@@ -38,4 +38,8 @@ When writing final response status indicators, use the /quick-recap skill always
 When long-running or parallel work needs usage-limit checks, use the /stay-within-limits skill always.
 <!-- END @agent-native/skills -->
 
+## Testing
+Use `agent-desktop` to see and operate desktop apps. Before the first use, run
+`agent-desktop skills get desktop` and `agent-desktop skills get platform`, and follow them.
+
 Use those skills when available in the agent environment; if unavailable, say so and avoid inventing their instructions. Follow explicit user authorization and higher-priority environment rules.
