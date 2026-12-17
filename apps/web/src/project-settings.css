@@ -229,10 +229,6 @@
   border: 1px solid var(--border);
   border-radius: 8px;
 }
-.project-settings .button.danger {
-  color: var(--error);
-  background: transparent;
-}
 @media (max-width: 600px) {
   .project-settings-scope {
     padding-inline: 0;

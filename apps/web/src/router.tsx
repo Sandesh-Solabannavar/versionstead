@@ -791,14 +791,12 @@ function UtilityControls() {
               Check for updates
             </Button>
             {update?.releaseUrl && (
-              <a
-                className="button outline"
-                href={update.releaseUrl}
-                target="_blank"
-                rel="noreferrer"
+              <Button
+                variant="outline"
+                render={<a href={update.releaseUrl} target="_blank" rel="noreferrer" />}
               >
                 View release <ExternalLink size={14} />
-              </a>
+              </Button>
             )}
           </div>
           <p className="muted">

@@ -1209,13 +1209,14 @@ export function Attention() {
                         {computer.error ? " · Unreachable, evidence retained" : ""}
                       </p>
                     </div>
-                    <Link
-                      className="button outline"
-                      to="/computers/$computerId"
-                      params={{ computerId: computer.id }}
+                    <Button
+                      variant="outline"
+                      render={
+                        <Link to="/computers/$computerId" params={{ computerId: computer.id }} />
+                      }
                     >
                       View evidence
-                    </Link>
+                    </Button>
                   </div>
                 );
               })}

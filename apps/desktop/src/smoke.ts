@@ -766,6 +766,8 @@ export async function runSmoke() {
       ["pc", "/pc"],
       ["projects", "/projects"],
       ["service", "/service"],
+      ["settings-general", "/settings/general"],
+      ["settings-appearance", "/settings/appearance"],
     ]) {
       await window.loadURL(`versionstead://app${path}`);
       await window.webContents.executeJavaScript(`new Promise((resolve, reject) => {
