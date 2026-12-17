@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { access } from "node:fs/promises";
-import { constants, existsSync } from "node:fs";
+import { access, open } from "node:fs/promises";
+import { closeSync, constants, existsSync, openSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -8,6 +8,7 @@ import {
   acquireCoordinatorLock,
   createDataDirectory,
   dataDirectoryNotRestricted,
+  ownerSafeStartupMessage,
   readRuntime,
   resolveDataDir,
   windowsPolicyIssue,
@@ -125,9 +126,8 @@ export function startupFailureMessage(error: unknown) {
 
 /**
  * What must hold before a coordinator is started on Windows: PowerShell runs in full language mode, and
- * a data folder that does not exist yet can be restricted to its owner. The coordinator starts with its
- * output discarded, so either failure there would only show as a timeout; here each becomes a
- * StartupError that the tray dialogs and the launch failure show.
+ * a data folder that does not exist yet can be restricted to its owner. Checking them before it starts
+ * turns each into a StartupError that the tray dialogs and the launch failure show.
  */
 export async function checkWindowsStartup(
   folder: string,
@@ -393,36 +393,74 @@ async function connectCoordinator(restart: boolean) {
       await delay(200);
     }
   }
-  const child = spawn(
-    executable,
-    [
-      entry,
-      "--data-dir",
-      dataDir,
-      "--port",
-      "0",
-      "--mode",
-      "interactive",
-      "--host",
-      "session",
-      "--web-root",
-      webRoot,
-    ],
-    { detached: true, stdio: "ignore", windowsHide: true },
-  );
+  createDataDirectory(dataDir);
+  const startLog = join(dataDir, "coordinator-start.log");
+  // A file, not a pipe: the detached coordinator outlives this process and must never write to a
+  // closed pipe. It prints only fixed messages, or a stack trace that is never shown (below).
+  const stderr = openSync(startLog, "w", 0o600);
+  let child;
+  try {
+    child = spawn(
+      executable,
+      [
+        entry,
+        "--data-dir",
+        dataDir,
+        "--port",
+        "0",
+        "--mode",
+        "interactive",
+        "--host",
+        "session",
+        "--web-root",
+        webRoot,
+      ],
+      { detached: true, stdio: ["ignore", "ignore", stderr], windowsHide: true },
+    );
+  } finally {
+    closeSync(stderr);
+  }
   let spawnFailed = false;
+  let exited = false;
   child.on("error", () => {
     spawnFailed = true;
+  });
+  child.once("exit", () => {
+    exited = true;
   });
   child.unref();
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
     if (spawnFailed) break;
+    // Checked once more after an exit: a competing session coordinator may have won the race.
     const connected = await readyCoordinator();
     if (connected) return connected;
+    if (exited) {
+      const reason = await startupReason(startLog);
+      if (reason) throw new StartupError(reason);
+      break;
+    }
     await delay(200);
   }
   throw new Error(
     "The independent coordinator did not become ready. Check Node.js, data-directory access, and the background host status.",
   );
+}
+
+/** The last line a coordinator printed before exiting, if it is one of its fixed, path-free messages. */
+async function startupReason(path: string) {
+  try {
+    const file = await open(path, "r");
+    try {
+      const { size } = await file.stat();
+      const length = Math.min(size, 4096);
+      const { buffer, bytesRead } = await file.read(Buffer.alloc(length), 0, length, size - length);
+      const line = buffer.toString("utf8", 0, bytesRead).trim().split(/\r?\n/).at(-1)?.trim() ?? "";
+      return ownerSafeStartupMessage(line) ? line : null;
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return null;
+  }
 }

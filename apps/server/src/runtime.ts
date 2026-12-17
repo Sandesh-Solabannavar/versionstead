@@ -18,6 +18,12 @@ import {
 
 export { CredentialStorageUnavailable };
 
+/** True for the fixed, path-free startup failures a coordinator prints that its owner may see as they are. */
+export const ownerSafeStartupMessage = (message: string) =>
+  /^(A coordinator already|Port must|Invalid |Data directory must|Web root must|The monitoring database |The coordinator lock file |Windows policy blocks|Windows could not restrict)/.test(
+    message,
+  );
+
 // The only frontend origin a development coordinator accepts besides its own.
 export const DEV_ORIGIN = "http://127.0.0.1:4317";
 const RuntimeFile = Schema.Struct({
