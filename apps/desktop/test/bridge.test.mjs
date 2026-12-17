@@ -15,3 +15,9 @@ test("the preload uses exactly the contract's channels and main names none of it
   // Protocol checks ("versionstead:") and app URLs ("versionstead://") are not channels.
   assert.doesNotMatch(await built("main.js"), /["'`]versionstead:[a-z]/);
 });
+
+test("main registers a handler or sender for every channel", async () => {
+  const main = await built("main.js");
+  for (const key of Object.keys(desktopChannels))
+    assert.ok(main.includes(`desktopChannels.${key}`), `main.js never uses desktopChannels.${key}`);
+});

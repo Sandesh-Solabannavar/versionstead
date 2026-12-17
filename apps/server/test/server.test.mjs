@@ -37,6 +37,8 @@ import {
 } from "../dist/runtime.js";
 import { randomBytes } from "node:crypto";
 
+import { fakeKeyring } from "./credentials.mjs";
+
 test("only fixed, path-free startup messages are shown to the owner", () => {
   assert.equal(ownerSafeStartupMessage("A coordinator already owns this data directory"), true);
   assert.equal(ownerSafeStartupMessage("Invalid coordinator host"), true);
@@ -44,7 +46,6 @@ test("only fixed, path-free startup messages are shown to the owner", () => {
   assert.equal(ownerSafeStartupMessage("    at main (/home/x/dist/bin.js:12:3)"), false);
   assert.equal(ownerSafeStartupMessage(""), false);
 });
-import { fakeKeyring } from "./credentials.mjs";
 
 test("live coordinator reports its environment without claiming scanner coverage", async () => {
   const server = await startServer({ port: 0 });

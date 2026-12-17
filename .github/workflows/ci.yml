@@ -41,6 +41,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends dbus gnome-keyring libsecret-tools
           dbus-run-session -- sh -c 'printf versionstead | gnome-keyring-daemon --unlock >/dev/null && VERSIONSTEAD_KEYRING_TESTS=1 pnpm --filter @versionstead/server test'
       - name: Linux systemd user-service smoke
+        id: systemd
         if: runner.os == 'Linux'
         run: |
           sudo loginctl enable-linger "$(id -un)"
@@ -53,11 +54,12 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 6
         run: |
+          sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           # Source-control checks need OS credential storage: the keyring step's secret-tool and a
           # throwaway unlocked keyring, as for the credential tests above.
           dbus-run-session -- sh -c 'printf versionstead | gnome-keyring-daemon --unlock >/dev/null && xvfb-run -a pnpm desktop:smoke'
-      - name: systemd journal after a failed smoke
-        if: failure() && runner.os == 'Linux'
+      - name: systemd journal after a failed systemd smoke
+        if: failure() && steps.systemd.outcome == 'failure'
         run: XDG_RUNTIME_DIR="/run/user/$(id -u)" journalctl --user -u versionstead.service --no-pager -n 100 || true
