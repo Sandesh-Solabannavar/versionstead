@@ -305,6 +305,7 @@ test("a finding snoozed while its notification is pending leaves the summary", a
     1,
   );
   const rule = coordinator.addFindingRule({ findingId: update.id, mode: "snooze", days: 7 });
+  // Asserts that nothing happened, so real scheduler ticks must pass.
   await new Promise((resolve) => setTimeout(resolve, 2100));
   assert.equal(
     coordinator.snapshot().notificationSummary,

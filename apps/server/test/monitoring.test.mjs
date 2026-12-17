@@ -1131,6 +1131,7 @@ test("single scan queue coalesces repeated requests and paused schedules catch u
   });
   coordinator.changeSettings({ paused: true });
   const project = await coordinator.addProject({ path: projectRoot, mode: "watch" });
+  // Asserts that nothing happened, so real scheduler ticks must pass.
   await new Promise((resolve) => setTimeout(resolve, 1100));
   assert.equal(coordinator.snapshot().history.length, 0);
   coordinator.requestScan({ target: "projects", projectId: project.id });
@@ -1178,6 +1179,7 @@ test("first-use PC evidence stays empty until a manual scan starts its normal sc
   coordinator = new MonitoringCoordinator({ dataDir, inventoryLookup });
   coordinator.changeSettings({ pcIntervalMinutes: 5 });
   assert.equal(coordinator.snapshot().runtime.nextScanAt, null);
+  // Asserts that nothing happened, so real scheduler ticks must pass.
   await new Promise((resolve) => setTimeout(resolve, 1100));
   assert.equal(coordinator.snapshot().inventory.evidence.status, "not-scanned");
   assert.equal(coordinator.snapshot().history.length, 0);
@@ -3790,4 +3792,21 @@ test("every finding of a successful scan, its incomplete-checks gap included, is
     RealDate.parse(gap.detectedAt) <= RealDate.parse(projects[0].evidence.lastSuccess),
     `${gap.detectedAt} is after ${projects[0].evidence.lastSuccess}`,
   );
+});
+
+test("live progress carries only progress fields, never inventory or findings", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "versionstead-progress-shape-"));
+  const coordinator = new MonitoringCoordinator({ dataDir, lookup: false });
+  t.after(async () => {
+    await coordinator.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  // Polled every few seconds, so it must not grow with projects, inventory or findings.
+  assert.deepEqual(Object.keys(coordinator.progressSnapshot()).sort(), [
+    "notificationNextAt",
+    "notificationSummary",
+    "revision",
+    "scanProgress",
+    "settings",
+  ]);
 });

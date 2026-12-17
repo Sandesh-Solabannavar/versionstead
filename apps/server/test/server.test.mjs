@@ -396,8 +396,12 @@ test("authenticated HTTP exposes real scan progress and atomically acknowledges 
       if (!coordinator.snapshot().scanProgress.active) break;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    await new Promise((resolve) => setTimeout(resolve, 2100));
-    snapshot = await (await call("/api/monitoring")).json();
+    // The summary appears on a later scheduler tick; poll for it instead of sleeping past it.
+    const summaryDeadline = Date.now() + 5000;
+    do {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      snapshot = await (await call("/api/monitoring")).json();
+    } while (!snapshot.notificationSummary && Date.now() < summaryDeadline);
     assert.equal(snapshot.notificationSummary.newUpdateCount, 1);
     const receipt = { summaryId: snapshot.notificationSummary.id };
     assert.equal((await call("/api/notifications/summary/ack", receipt)).status, 200);
@@ -1096,6 +1100,12 @@ test("static serving exposes built routes/assets, never arbitrary workspace path
       "<main>Versionstead</main>",
     );
     assert.equal((await fetch(`${server.origin}/assets/app.js`)).status, 200);
+    // Vite content-hashes every built asset, so only those may be cached for good.
+    const cache = async (path) =>
+      (await fetch(`${server.origin}${path}`)).headers.get("cache-control");
+    assert.equal(await cache("/assets/app.js"), "public, max-age=31536000, immutable");
+    assert.equal(await cache("/coverage"), "no-store");
+    assert.equal(await cache("/assets/missing.js"), "no-store");
     assert.equal(
       await (await fetch(`${server.origin}/settings/project`)).text(),
       "<main>Versionstead</main>",

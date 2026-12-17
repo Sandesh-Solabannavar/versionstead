@@ -1,11 +1,13 @@
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
+import { useContext } from "react";
+import { DialogPortalContainer } from "./dialog-portal";
 import { cn } from "../../lib/utils";
 
 export const Menu = MenuPrimitive.Root;
 export const MenuTrigger = MenuPrimitive.Trigger;
 export function MenuPopup({ children, className, ...props }: MenuPrimitive.Popup.Props) {
   return (
-    <MenuPrimitive.Portal>
+    <MenuPrimitive.Portal container={useContext(DialogPortalContainer)}>
       <MenuPrimitive.Positioner align="end" sideOffset={4} className="z-[130]">
         <MenuPrimitive.Popup className={cn("connection-menu dropdown-glass", className)} {...props}>
           {children}
