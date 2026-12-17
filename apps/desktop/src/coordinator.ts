@@ -23,12 +23,12 @@ import {
   type Project,
 } from "@versionstead/contracts/monitoring";
 import { decodeStatus } from "@versionstead/contracts/status";
-import { discoverGlobalToolSources } from "../../server/dist/adapters/inventory.js";
+import { discoverGlobalToolSources } from "@versionstead/server/adapters/inventory";
 import {
   inspectNode,
   miseInstalls,
   toolDirectories,
-} from "../../server/dist/adapters/tool-paths.js";
+} from "@versionstead/server/adapters/tool-paths";
 
 export const dataDir = resolveDataDir();
 /** The built web app, which a session coordinator serves and the desktop window loads. */

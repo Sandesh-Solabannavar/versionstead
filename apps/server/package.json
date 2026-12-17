@@ -11,6 +11,30 @@
     "./runtime": {
       "types": "./dist/runtime.d.ts",
       "default": "./dist/runtime.js"
+    },
+    "./adapters/inventory": {
+      "types": "./dist/adapters/inventory.d.ts",
+      "default": "./dist/adapters/inventory.js"
+    },
+    "./adapters/tool-paths": {
+      "types": "./dist/adapters/tool-paths.d.ts",
+      "default": "./dist/adapters/tool-paths.js"
+    },
+    "./adapters/background-host": {
+      "types": "./dist/adapters/background-host.d.ts",
+      "default": "./dist/adapters/background-host.js"
+    },
+    "./adapters/global-tool-updates": {
+      "types": "./dist/adapters/global-tool-updates.d.ts",
+      "default": "./dist/adapters/global-tool-updates.js"
+    },
+    "./adapters/projects": {
+      "types": "./dist/adapters/projects.d.ts",
+      "default": "./dist/adapters/projects.js"
+    },
+    "./web-files": {
+      "types": "./dist/web-files.d.ts",
+      "default": "./dist/web-files.js"
     }
   },
   "scripts": {

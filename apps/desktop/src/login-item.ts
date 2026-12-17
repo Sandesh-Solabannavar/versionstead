@@ -4,7 +4,7 @@ import type { App } from "electron";
 import {
   hasControlCharacter,
   launchAgentPlist,
-} from "../../server/dist/adapters/background-host.js";
+} from "@versionstead/server/adapters/background-host";
 
 export const UI_AGENT_LABEL = "dev.versionstead.ui";
 export const AUTOSTART_FILE = "dev.versionstead.desktop";

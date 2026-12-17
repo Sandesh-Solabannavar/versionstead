@@ -34,7 +34,7 @@ import {
   type CoordinatorPoll,
   type CoordinatorRuntime,
 } from "./coordinator.js";
-import { readWebFile, responseHeaders } from "../../server/dist/web-files.js";
+import { readWebFile, responseHeaders } from "@versionstead/server/web-files";
 import { externalApplicationUrl } from "./navigation.js";
 import { decodeAcceptedResponse } from "@versionstead/contracts/monitoring";
 import {
