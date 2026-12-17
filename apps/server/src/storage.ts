@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -92,6 +92,10 @@ export class MonitoringStorage implements SourceStore {
         throw new StartupFailure("The monitoring database needs a newer Versionstead version.");
       // Version 2 splits the version 1 single-row snapshot into per-subject rows. Older builds
       // refuse version 2, so a migrated database cannot be downgraded.
+      const backup = join(dataDir, "monitoring.v1-backup.sqlite");
+      // A copy of the last database older builds can open, taken once before it is rewritten.
+      if (version === 1 && !existsSync(backup))
+        this.database.exec(`VACUUM INTO '${backup.replaceAll("'", "''")}'`);
       if (version !== 2)
         this.transaction(() => {
           const old =
@@ -117,6 +121,12 @@ export class MonitoringStorage implements SourceStore {
         });
     } catch (error) {
       this.database.close();
+      // SQLITE_CORRUPT and SQLITE_NOTADB: SQLite's own text names the file path.
+      if (isObject(error) && (error.errcode === 11 || error.errcode === 26))
+        throw new StartupFailure(
+          "The monitoring database is damaged. Restore it from a backup or move it aside to start fresh.",
+          { cause: error },
+        );
       throw error;
     }
   }

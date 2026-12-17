@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { randomBytes } from "node:crypto";
 import { MonitoringCoordinator } from "../dist/monitoring.js";
 import { MonitoringStorage } from "../dist/storage.js";
+import { StartupFailure } from "../dist/runtime.js";
 import {
   inspectProject,
   inspectProjectFiles,
@@ -2652,6 +2654,45 @@ test("a version 1 database migrates to per-subject rows in one transaction and k
   }
   database.exec("PRAGMA user_version=3");
   assert.throws(() => new MonitoringStorage(dataDir), /needs a newer Versionstead version/);
+});
+
+test("a version 1 database is backed up before it is migrated", async (t) => {
+  const dataDir = join(await temporary(t), "state");
+  await mkdir(dataDir);
+  const stored = storedFixture();
+  const v1 = new DatabaseSync(join(dataDir, "monitoring.sqlite"));
+  v1.exec(`CREATE TABLE monitoring_state (id INTEGER PRIMARY KEY CHECK(id=1), snapshot TEXT NOT NULL, due TEXT NOT NULL, notified TEXT NOT NULL);
+    PRAGMA user_version=1;`);
+  v1.prepare("INSERT INTO monitoring_state(id,snapshot,due,notified) VALUES(1,?,?,?)").run(
+    JSON.stringify(stored.snapshot),
+    JSON.stringify(stored.due),
+    JSON.stringify(stored.notified),
+  );
+  v1.close();
+  new MonitoringStorage(dataDir).close();
+  const backup = new DatabaseSync(join(dataDir, "monitoring.v1-backup.sqlite"), { readOnly: true });
+  try {
+    assert.equal(backup.prepare("PRAGMA user_version").get().user_version, 1);
+    assert.equal(backup.prepare("SELECT count(*) AS n FROM monitoring_state").get().n, 1);
+  } finally {
+    backup.close();
+  }
+  const live = new DatabaseSync(join(dataDir, "monitoring.sqlite"), { readOnly: true });
+  assert.equal(live.prepare("PRAGMA user_version").get().user_version, 2);
+  live.close();
+});
+
+test("a damaged database reports a fixed message", async (t) => {
+  const dataDir = join(await temporary(t), "state");
+  await mkdir(dataDir);
+  await writeFile(join(dataDir, "monitoring.sqlite"), randomBytes(4096));
+  assert.throws(
+    () => new MonitoringStorage(dataDir),
+    (error) =>
+      error instanceof StartupFailure &&
+      error.message ===
+        "The monitoring database is damaged. Restore it from a backup or move it aside to start fresh.",
+  );
 });
 
 test("a project scan rewrites only its own rows, removal deletes them and a restart reads the same state", async (t) => {
