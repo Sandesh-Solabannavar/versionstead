@@ -51,6 +51,7 @@ import {
 } from "./adapters/lifecycle.ts";
 import { lookupReleaseFacts } from "./adapters/release-facts.ts";
 import { pcRuntimes } from "./adapters/runtimes.ts";
+import { StartupFailure } from "./runtime.ts";
 export { InputError } from "./adapters/projects.ts";
 
 type Mutable<T> = T extends readonly (infer U)[]
@@ -277,7 +278,9 @@ export class MonitoringCoordinator {
       this.state.notificationNextAt !== null &&
       !Number.isFinite(Date.parse(this.state.notificationNextAt))
     )
-      throw new Error("The monitoring database contains an invalid notification cooldown.");
+      throw new StartupFailure(
+        "The monitoring database contains an invalid notification cooldown.",
+      );
     delete this.state.scanProgress;
     delete this.state.notificationSummary;
     this.due = stored?.due ?? {};

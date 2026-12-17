@@ -24,12 +24,12 @@ import {
   discardSecret,
   dpapi,
   dpapiScript,
-  ownerSafeStartupMessage,
   protectSecret,
   readRuntime,
   removeRuntime,
   resolveDataDir,
   runPowerShell,
+  startupFailureReason,
   unprotectSecret,
   windowsPolicyBlocked,
   windowsPolicyIssue,
@@ -39,12 +39,17 @@ import { randomBytes } from "node:crypto";
 
 import { fakeKeyring } from "./credentials.mjs";
 
-test("only fixed, path-free startup messages are shown to the owner", () => {
-  assert.equal(ownerSafeStartupMessage("A coordinator already owns this data directory"), true);
-  assert.equal(ownerSafeStartupMessage("Invalid coordinator host"), true);
-  assert.equal(ownerSafeStartupMessage("Error: ENOENT: no such file, open '/home/x/y'"), false);
-  assert.equal(ownerSafeStartupMessage("    at main (/home/x/dist/bin.js:12:3)"), false);
-  assert.equal(ownerSafeStartupMessage(""), false);
+test("the desktop shows only lines a coordinator marked as a startup failure", () => {
+  assert.equal(
+    startupFailureReason(
+      "Versionstead could not start: A coordinator already owns this data directory",
+    ),
+    "A coordinator already owns this data directory",
+  );
+  assert.equal(startupFailureReason("    at main (/home/x/dist/bin.js:12:3)"), null);
+  assert.equal(startupFailureReason("Invalid project path /home/x"), null);
+  assert.equal(startupFailureReason("Versionstead could not start: "), null);
+  assert.equal(startupFailureReason(""), null);
 });
 
 test("live coordinator reports its environment without claiming scanner coverage", async () => {
@@ -645,7 +650,10 @@ test("a lock file that is not a database fails every host with exit 1, never as 
     );
     // A boot-task host that exited 0 here would stay stopped under launchd and systemd.
     assert.equal(run.status, 1, `${host}: ${run.stderr}`);
-    assert.match(run.stderr, /^The coordinator lock file could not be locked/m);
+    assert.match(
+      run.stderr,
+      /^Versionstead could not start: The coordinator lock file could not be locked/m,
+    );
     assert(!/already/.test(run.stderr), "A broken lock file is not another coordinator");
     assert(!run.stderr.includes(dataDir), "The data directory's path stays out of the output");
   }
@@ -680,9 +688,12 @@ test("a coordinator that cannot open its monitoring database says why, without l
     database.close();
     const started = start();
     assert.equal(started.status, 1, started.stderr);
-    assert.match(started.stderr, new RegExp(`^${message.replaceAll(".", "\\.")}$`, "m"));
+    assert.match(
+      started.stderr,
+      new RegExp(`^Versionstead could not start: ${message.replaceAll(".", "\\.")}$`, "m"),
+    );
     assert(
-      !started.stderr.includes("could not start"),
+      !started.stderr.includes("Check the local data directory"),
       "The specific reason replaces the generic one",
     );
     assert(!started.stderr.includes(dataDir), "The data directory's path stays out of the output");

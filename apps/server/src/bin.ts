@@ -6,7 +6,9 @@ import { MonitoringCoordinator } from "./monitoring.ts";
 import {
   acquireCoordinatorLock,
   DEV_ORIGIN,
-  ownerSafeStartupMessage,
+  StartupFailure,
+  startupFailurePrefix,
+  windowsPolicyBlocked,
   removeRuntime,
   resolveDataDir,
   writeRuntime,
@@ -54,18 +56,18 @@ if (values.help) {
   try {
     const port = Number(values.port);
     if (!/^\d+$/.test(values.port) || !Number.isInteger(port) || port < 0 || port > 65535) {
-      throw new Error("Port must be an integer between 0 and 65535");
+      throw new StartupFailure("Port must be an integer between 0 and 65535");
     }
     if (values.mode !== "interactive" && values.mode !== "background")
-      throw new Error("Invalid coordinator mode");
+      throw new StartupFailure("Invalid coordinator mode");
     if (values.host !== "session" && values.host !== "boot-task" && values.host !== "unconfigured")
-      throw new Error("Invalid coordinator host");
+      throw new StartupFailure("Invalid coordinator host");
     if (values["data-dir"] && !isAbsolute(values["data-dir"]))
-      throw new Error("Data directory must be absolute");
+      throw new StartupFailure("Data directory must be absolute");
     if (values["web-root"] && !isAbsolute(values["web-root"]))
-      throw new Error("Web root must be absolute");
+      throw new StartupFailure("Web root must be absolute");
     if (values["dev-origin"] && values["dev-origin"] !== DEV_ORIGIN)
-      throw new Error("Invalid development origin");
+      throw new StartupFailure("Invalid development origin");
     dataDir = values["data-dir"] ? resolve(values["data-dir"]) : resolveDataDir();
     release = acquireCoordinatorLock(dataDir);
     coordinator = new MonitoringCoordinator({
@@ -104,7 +106,8 @@ if (values.help) {
     process.once("SIGINT", signalStop);
     process.once("SIGTERM", signalStop);
   } catch (error) {
-    const conflict = error instanceof Error && error.message.startsWith("A coordinator already");
+    const conflict =
+      error instanceof StartupFailure && error.message.startsWith("A coordinator already");
     if (conflict && values.host === "boot-task") {
       // A desktop session that started first (both open at login) serves this data directory; a clean
       // exit keeps launchd's KeepAlive and systemd's Restart=on-failure from retrying every ten seconds.
@@ -116,10 +119,11 @@ if (values.help) {
       await stop();
       process.exitCode = 0;
     } else {
-      // Only these fixed, path-free messages are shown as they are.
+      // Only fixed, path-free messages are shown as they are; the desktop reads this marked line.
       console.error(
-        error instanceof Error && ownerSafeStartupMessage(error.message)
-          ? error.message
+        error instanceof StartupFailure ||
+          (error instanceof Error && error.message === windowsPolicyBlocked)
+          ? `${startupFailurePrefix}${error.message}`
           : "Versionstead could not start. Check the local data directory and Node 24 runtime.",
       );
       await stop();

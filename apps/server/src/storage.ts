@@ -6,7 +6,7 @@ import {
   type Finding,
   type MonitoringSnapshot,
 } from "@versionstead/contracts/monitoring";
-import { DATABASE_FILE } from "./runtime.ts";
+import { DATABASE_FILE, StartupFailure } from "./runtime.ts";
 
 export type StoredMonitoring = {
   snapshot: MonitoringSnapshot;
@@ -29,7 +29,7 @@ export type SourceStore = {
 type Rows = { meta: string; projects: Map<string, string>; findings: Map<string, string> };
 
 const invalid = (record: string, cause?: unknown) =>
-  new Error(`The monitoring database contains an invalid ${record}.`, { cause });
+  new StartupFailure(`The monitoring database contains an invalid ${record}.`, { cause });
 const parse = (value: unknown, record: string): unknown => {
   try {
     return JSON.parse(String(value));
@@ -89,7 +89,7 @@ export class MonitoringStorage implements SourceStore {
       this.database.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
       const version = this.database.prepare("PRAGMA user_version").get()?.user_version;
       if (version !== 0 && version !== 1 && version !== 2)
-        throw new Error("The monitoring database needs a newer Versionstead version.");
+        throw new StartupFailure("The monitoring database needs a newer Versionstead version.");
       // Version 2 splits the version 1 single-row snapshot into per-subject rows. Older builds
       // refuse version 2, so a migrated database cannot be downgraded.
       if (version !== 2)
