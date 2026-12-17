@@ -3,6 +3,7 @@ import { afterEach, expect, test } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import "./index.css";
 import { AppearanceSettings } from "./appearance-settings";
+import { TooltipProvider } from "./components/ui/tooltip";
 import { AppearanceProvider } from "./theme";
 
 const host = document.createElement("div");
@@ -13,7 +14,9 @@ afterEach(() => root.render(null));
 test("an icon button shows its tooltip on keyboard focus", async () => {
   root.render(
     <AppearanceProvider>
-      <AppearanceSettings />
+      <TooltipProvider delay={0}>
+        <AppearanceSettings />
+      </TooltipProvider>
     </AppearanceProvider>,
   );
   const duplicate = page.getByRole("button", { name: /^Duplicate / }).first();

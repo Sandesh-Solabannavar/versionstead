@@ -104,6 +104,9 @@ test("Shift+Home selects the typed text and runs no command", async () => {
 
 test("Enter that ends an IME composition runs no command", async () => {
   await userEvent.type(page.getByRole("combobox"), "scan");
+  // A live option is highlighted, so a plain Enter here would run it.
+  await expect.element(page.getByRole("option").first()).toBeVisible();
+  expect(input().getAttribute("aria-activedescendant")).toBeTruthy();
   const field = input();
   field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
   field.dispatchEvent(
@@ -137,15 +140,9 @@ test("a highlighted command a refresh removes is never run, and the highlight na
     .poll(() => options().some((o) => o.textContent?.startsWith("Cancel scan")))
     .toBe(false);
   const highlighted = input().getAttribute("aria-activedescendant");
-  if (highlighted) expect(options().map((o) => o.id)).toContain(highlighted);
+  expect(highlighted).toBeTruthy();
+  expect(options().map((o) => o.id)).toContain(highlighted);
   await userEvent.keyboard("{Enter}");
   await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(spies.mutate).not.toHaveBeenCalledWith(
-    "/api/scans/cancel",
-    expect.anything(),
-    expect.anything(),
-    expect.anything(),
-    expect.anything(),
-    expect.anything(),
-  );
+  expect(spies.mutate.mock.calls.flat()).not.toContain("/api/scans/cancel");
 });

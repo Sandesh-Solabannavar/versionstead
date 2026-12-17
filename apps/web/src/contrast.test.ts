@@ -223,7 +223,7 @@ test("a success badge is green and an update or info badge is blue, never the sa
 });
 
 test("every project monogram color keeps 4.5:1 text on its tint", () => {
-  const badge = declarations(projectCss, ".project-badge");
+  const monogram = declarations(projectCss, ".project-badge");
   const palette = [
     ...projectCss.matchAll(/\.project-color-([a-z]+) \{\s*--project-color:\s*(#[\da-f]{6});/g),
   ];
@@ -232,8 +232,8 @@ test("every project monogram color keeps 4.5:1 text on its tint", () => {
     for (const [, name, color] of palette) {
       const evaluate = colors(mode, { "--project-color": color! });
       const ratioFor = ratio(
-        evaluate(must(badge["color"], "badge color")),
-        evaluate(must(badge["background"], "badge background")),
+        evaluate(must(monogram["color"], "badge color")),
+        evaluate(must(monogram["background"], "badge background")),
       );
       assert.ok(ratioFor >= 4.5, `${name} (${mode}) is ${ratioFor.toFixed(2)}:1`);
     }

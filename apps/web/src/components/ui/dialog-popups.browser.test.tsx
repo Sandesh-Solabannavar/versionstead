@@ -18,7 +18,8 @@ test("a menu and a tooltip opened in a centered dialog are drawn whole, above ev
   await page.viewport(900, 600);
   root = createRoot(document.body.appendChild(document.createElement("div")));
   root.render(
-    <TooltipProvider>
+    // No open delay: the test checks placement, not timing.
+    <TooltipProvider delay={0}>
       <Dialog title="Installation evidence" onClose={() => {}}>
         <div style={{ display: "flex", justifyContent: "space-between" }}>
           <Tooltip>
