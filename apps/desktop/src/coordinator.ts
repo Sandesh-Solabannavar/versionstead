@@ -430,18 +430,21 @@ async function connectCoordinator(restart: boolean) {
   });
   child.unref();
   const deadline = Date.now() + 30_000;
+  let lockedBy: string | null = null;
   while (Date.now() < deadline) {
     if (spawnFailed) break;
-    // Checked once more after an exit: a competing session coordinator may have won the race.
     const connected = await readyCoordinator();
     if (connected) return connected;
-    if (exited) {
+    if (exited && lockedBy === null) {
       const reason = await startupReason(startLog);
-      if (reason) throw new StartupError(reason);
-      break;
+      // Another host owns the data folder and may still be starting (a boot task at sign-in): wait.
+      if (reason?.startsWith("A coordinator already")) lockedBy = reason;
+      else if (reason) throw new StartupError(reason);
+      else break;
     }
     await delay(200);
   }
+  if (lockedBy) throw new StartupError(lockedBy);
   throw new Error(
     "The independent coordinator did not become ready. Check Node.js, data-directory access, and the background host status.",
   );
