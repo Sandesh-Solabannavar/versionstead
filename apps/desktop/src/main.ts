@@ -60,6 +60,7 @@ import {
 import {
   decodeLoginItemChange,
   decodeLoginItemState,
+  desktopChannels,
   decodeWindowTheme,
   decodeWindowPreferences,
   type WindowPreferences,
@@ -448,7 +449,7 @@ async function pollNotifications() {
     notifications.set(summary.id, notification);
     notification.once("show", () => {
       if (window && !window.isDestroyed() && trustedLocation(window.webContents.getURL()))
-        window.webContents.send("versionstead:notification-summary", summary);
+        window.webContents.send(desktopChannels.notificationSummary, summary);
       presented.add(summary.id);
       pendingReceipts.add(summary.id);
       if (presented.size > 200) presented.delete(presented.values().next().value!);
@@ -2239,7 +2240,7 @@ async function runSmoke() {
     filter: "updates",
   };
   console.log("Desktop smoke: checking validated notification summary");
-  window.webContents.send("versionstead:notification-summary", {
+  window.webContents.send(desktopChannels.notificationSummary, {
     ...summary,
     filter: "invalid",
   });
@@ -2248,7 +2249,7 @@ async function runSmoke() {
     `document.querySelector('[data-slot="toast-viewport"]')?.textContent.includes(${JSON.stringify(summary.body)})`,
   );
   if (invalidSummaryShown) throw new Error("An invalid native notification was displayed");
-  window.webContents.send("versionstead:notification-summary", summary);
+  window.webContents.send(desktopChannels.notificationSummary, summary);
   const summarySelector = `[...document.querySelectorAll('[data-slot="toast"]:not([data-ending-style])')].filter(item=>item.textContent.includes(${JSON.stringify(summary.body)}))`;
   await new Promise((resolve) => setTimeout(resolve, 150));
   if (await window.webContents.executeJavaScript(`${summarySelector}.length>0`))
@@ -2259,10 +2260,10 @@ async function runSmoke() {
   await waitSettings(
     "document.querySelector('[aria-label=\"Notify about new findings\"]')?.getAttribute('aria-checked')==='true' && !document.querySelector('[aria-label=\"Notify about new findings\"]').disabled",
   );
-  window.webContents.send("versionstead:notification-summary", summary);
+  window.webContents.send(desktopChannels.notificationSummary, summary);
   await waitSettings(`${summarySelector}.length===1`);
   console.log("Desktop smoke: checking notification keyboard focus");
-  window.webContents.send("versionstead:notification-summary", summary);
+  window.webContents.send(desktopChannels.notificationSummary, summary);
   await new Promise((resolve) => setTimeout(resolve, 150));
   await waitSettings(`${summarySelector}.length===1`);
   await window.webContents.executeJavaScript("document.getElementById('content').focus()");
@@ -2305,7 +2306,7 @@ async function runSmoke() {
   await waitSettings(
     "document.querySelector('[data-testid=\"connection-state\"]')?.dataset.state==='online'",
   );
-  window.webContents.send("versionstead:notification-summary", summary);
+  window.webContents.send(desktopChannels.notificationSummary, summary);
   await new Promise((resolve) => setTimeout(resolve, 150));
   if (await window.webContents.executeJavaScript(`${summarySelector}.length>0`))
     throw new Error("Reload replayed an already-reviewed notification");
@@ -2424,7 +2425,7 @@ if (!app.requestSingleInstanceLock()) {
         (_webContents, permission, requestingOrigin) =>
           clipboardWrite(permission, requestingOrigin),
       );
-      ipcMain.handle("versionstead:select-project-directory", async (event) => {
+      ipcMain.handle(desktopChannels.selectProjectDirectory, async (event) => {
         if (
           !window ||
           event.sender !== window.webContents ||
@@ -2451,7 +2452,7 @@ if (!app.requestSingleInstanceLock()) {
         )
           throw new Error("Unauthorized desktop request");
       };
-      ipcMain.handle("versionstead:window-theme", async (event, input: unknown) => {
+      ipcMain.handle(desktopChannels.windowTheme, async (event, input: unknown) => {
         assertActionSender(event);
         const theme = decodeWindowTheme(input);
         nativeTheme.themeSource = theme;
@@ -2459,31 +2460,31 @@ if (!app.requestSingleInstanceLock()) {
         syncWindowAppearance();
         await persistWindowPreferences();
       });
-      ipcMain.handle("versionstead:login-item", async (event) => {
+      ipcMain.handle(desktopChannels.loginItem, async (event) => {
         assertActionSender(event);
         return decodeLoginItemState(await readLoginItem(loginContext()));
       });
-      ipcMain.handle("versionstead:login-item-set", async (event, input: unknown) => {
+      ipcMain.handle(desktopChannels.loginItemSet, async (event, input: unknown) => {
         assertActionSender(event);
         return decodeLoginItemState(
           await changeLoginItem(loginContext(), decodeLoginItemChange(input)),
         );
       });
-      for (const operation of ["start", "command"] as const)
-        ipcMain.handle(
-          `versionstead:global-tool-update-${operation}`,
-          async (event, input: unknown) => {
-            assertActionSender(event);
-            const request = decodeGlobalToolUpdateRequest(input);
-            const item = currentUpdateItems((await readyCoordinator())?.snapshot ?? null, [
-              request,
-            ])[0]!;
-            return operation === "command"
-              ? (await globalToolUpdateDependencies.resolve(item)).command
-              : decodeGlobalToolUpdateRun(globalToolUpdateRunner.start(item));
-          },
-        );
-      ipcMain.handle("versionstead:global-tool-update-all", async (event, input: unknown) => {
+      for (const [operation, channel] of [
+        ["start", desktopChannels.globalToolUpdateStart],
+        ["command", desktopChannels.globalToolUpdateCommand],
+      ] as const)
+        ipcMain.handle(channel, async (event, input: unknown) => {
+          assertActionSender(event);
+          const request = decodeGlobalToolUpdateRequest(input);
+          const item = currentUpdateItems((await readyCoordinator())?.snapshot ?? null, [
+            request,
+          ])[0]!;
+          return operation === "command"
+            ? (await globalToolUpdateDependencies.resolve(item)).command
+            : decodeGlobalToolUpdateRun(globalToolUpdateRunner.start(item));
+        });
+      ipcMain.handle(desktopChannels.globalToolUpdateAll, async (event, input: unknown) => {
         assertActionSender(event);
         const { items } = decodeGlobalToolUpdateBatchRequest(input);
         // Every package is checked against the current evidence before any of them starts.
@@ -2493,8 +2494,11 @@ if (!app.requestSingleInstanceLock()) {
           ),
         );
       });
-      for (const operation of ["stop", "batch"] as const)
-        ipcMain.handle(`versionstead:global-tool-update-${operation}`, (event) => {
+      for (const [operation, channel] of [
+        ["stop", desktopChannels.globalToolUpdateStop],
+        ["batch", desktopChannels.globalToolUpdateBatch],
+      ] as const)
+        ipcMain.handle(channel, (event) => {
           assertActionSender(event);
           return decodeGlobalToolUpdateBatchStatus(
             operation === "stop"
@@ -2502,11 +2506,11 @@ if (!app.requestSingleInstanceLock()) {
               : globalToolUpdateRunner.readBatch(),
           );
         });
-      ipcMain.handle("versionstead:global-tool-update-status", (event) => {
+      ipcMain.handle(desktopChannels.globalToolUpdateStatus, (event) => {
         assertActionSender(event);
         return decodeGlobalToolUpdateRuns(globalToolUpdateRunner.read());
       });
-      ipcMain.handle("versionstead:run-project-action", async (event, input: unknown) => {
+      ipcMain.handle(desktopChannels.runProjectAction, async (event, input: unknown) => {
         assertActionSender(event);
         let request;
         try {
@@ -2522,12 +2526,15 @@ if (!app.requestSingleInstanceLock()) {
           throw new Error("This command changed. Refresh and review it before running.");
         return decodeActionRun(await projectActionRunner.start(project, actionId));
       });
-      ipcMain.handle("versionstead:project-action-shell", async (event) => {
+      ipcMain.handle(desktopChannels.projectActionShell, async (event) => {
         assertActionSender(event);
         return decodeActionShell(await projectActionShell());
       });
-      for (const operation of ["status", "stop"] as const)
-        ipcMain.handle(`versionstead:project-action-${operation}`, async (event, id: unknown) => {
+      for (const [operation, channel] of [
+        ["status", desktopChannels.projectActionStatus],
+        ["stop", desktopChannels.projectActionStop],
+      ] as const)
+        ipcMain.handle(channel, async (event, id: unknown) => {
           assertActionSender(event);
           if (operation === "status" && typeof id === "object" && id !== null) {
             let request;

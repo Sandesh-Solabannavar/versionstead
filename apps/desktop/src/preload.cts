@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron") as typeof import("electron");
 
-contextBridge.exposeInMainWorld("versionstead", {
+// Channel strings stay literal: a sandboxed preload cannot load workspace modules (test/bridge.test.mjs).
+const bridge = {
   platform: process.platform,
   onNotificationSummary: (listener: (summary: unknown) => void): (() => void) => {
     const receive = (_event: Electron.IpcRendererEvent, summary: unknown) => listener(summary);
@@ -42,4 +43,6 @@ contextBridge.exposeInMainWorld("versionstead", {
     ipcRenderer.invoke("versionstead:global-tool-update-stop"),
   globalToolUpdateBatch: (): Promise<unknown> =>
     ipcRenderer.invoke("versionstead:global-tool-update-batch"),
-});
+} satisfies import("@versionstead/contracts/desktop").DesktopBridge;
+
+contextBridge.exposeInMainWorld("versionstead", bridge);

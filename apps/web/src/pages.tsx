@@ -34,6 +34,7 @@ import {
   type FindingRule,
   type Project,
 } from "@versionstead/contracts/monitoring";
+import type { DesktopBridge } from "@versionstead/contracts/desktop";
 import { useMonitoring } from "./monitoring";
 import { actionKeys } from "./monitoring-actions";
 import { useApplication } from "./application";
@@ -547,31 +548,7 @@ function PackageSignals({
 
 declare global {
   interface Window {
-    versionstead?: {
-      platform: string;
-      onNotificationSummary: (listener: (summary: unknown) => void) => () => void;
-      setWindowTheme: (theme: unknown) => Promise<void>;
-      selectProjectDirectory: () => Promise<string | null>;
-      // Windows PowerShell or the owner's login shell runs project commands; a browser has no bridge.
-      runProjectAction?: (
-        projectId: string,
-        actionId: string,
-        expectedCommand: string,
-      ) => Promise<unknown>;
-      projectActionStatus?: (
-        input: string | { projectId: string; actionId: string },
-      ) => Promise<unknown>;
-      stopProjectAction?: (id: string) => Promise<unknown>;
-      projectActionShell?: () => Promise<unknown>;
-      loginItem?: () => Promise<unknown>;
-      setLoginItem?: (openAtLogin: boolean) => Promise<unknown>;
-      updateGlobalTool: (input: unknown) => Promise<unknown>;
-      globalToolUpdateCommand: (input: unknown) => Promise<unknown>;
-      globalToolUpdateStatus: () => Promise<unknown>;
-      updateAllGlobalTools: (input: unknown) => Promise<unknown>;
-      stopGlobalToolUpdates: () => Promise<unknown>;
-      globalToolUpdateBatch: () => Promise<unknown>;
-    };
+    versionstead?: DesktopBridge;
   }
 }
 
