@@ -71,6 +71,7 @@ import {
   initialWindowBounds,
   loadWindowPreferences,
   maximizedToSave,
+  rendererRecovery,
   restoreMaximized,
   saveWindowPreferences,
   titleBarOptions,
@@ -189,6 +190,7 @@ async function showWindow(path = "/") {
   window.focus();
 }
 
+let rendererCrashes: number[] = [];
 async function createWindow(show = !smoke) {
   window = new BrowserWindow({
     ...initialWindowBounds(
@@ -230,6 +232,20 @@ async function createWindow(show = !smoke) {
   });
   window.webContents.on("will-navigate", (event, url) => {
     if (!trustedLocation(url)) event.preventDefault();
+  });
+  window.webContents.on("render-process-gone", (_event, { reason }) => {
+    if (quitting || !window) return;
+    const now = performance.now();
+    const recovery = rendererRecovery(reason, rendererCrashes, now);
+    if (recovery === "ignore") return;
+    console.error(`Renderer process ended: ${reason}`);
+    if (recovery === "reload") {
+      rendererCrashes.push(now);
+      window.webContents.reload();
+    } else {
+      rendererCrashes = [];
+      window.destroy();
+    }
   });
   window.on("close", (event) => {
     if (!quitting) {
