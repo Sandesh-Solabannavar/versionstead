@@ -34,12 +34,14 @@
 ### Task 1: Report why the coordinator failed to start
 
 **Files:**
+
 - Modify: `apps/server/src/runtime.ts` (add `ownerSafeStartupMessage`)
 - Modify: `apps/server/src/bin.ts:119-125` (use it instead of the inline regex)
 - Modify: `apps/desktop/src/coordinator.ts:396-427` (spawn and wait loop)
 - Test: `apps/desktop/test/coordinator.test.mjs`, `apps/server/test/server.test.mjs` (or the existing runtime test file)
 
 **Interfaces:**
+
 - Produces: `ownerSafeStartupMessage(message: string): boolean` exported from `@versionstead/server/runtime`. It is true only for the fixed, path-free prefixes now listed in `bin.ts`: `A coordinator already`, `Port must`, `Invalid `, `Data directory must`, `Web root must`, `The monitoring database `, `The coordinator lock file `, `Windows policy blocks`, `Windows could not restrict`.
 - Produces: the startup log file `join(dataDir, "coordinator-start.log")`.
 
@@ -51,8 +53,11 @@ Desktop, in `coordinator.test.mjs` (fresh temp `dataDir`, `VERSIONSTEAD_DATA_DIR
 
 ```js
 const started = performance.now();
-await assert.rejects(desktop.ensureCoordinator(), (error) =>
-  error instanceof desktop.StartupError && /A coordinator already owns/.test(error.message));
+await assert.rejects(
+  desktop.ensureCoordinator(),
+  (error) =>
+    error instanceof desktop.StartupError && /A coordinator already owns/.test(error.message),
+);
 assert.ok(performance.now() - started < 10_000);
 ```
 
@@ -88,6 +93,7 @@ git commit -m "fix(desktop): report why the coordinator exited before it was rea
 ### Task 2: Keep e2e tests off the owner's real data directory
 
 **Files:**
+
 - Modify: `e2e.config.ts:31-42`
 
 - [ ] **Step 1: Remove the default-directory fallback**
@@ -111,11 +117,13 @@ git commit -m "test(e2e): never read the default data directory's access token"
 ### Task 3: Recover the window after a renderer crash
 
 **Files:**
+
 - Modify: `apps/desktop/src/window.ts` (add the pure decision)
 - Modify: `apps/desktop/src/main.ts` `createWindow` (around line 231)
 - Test: `apps/desktop/test/window.test.mjs`
 
 **Interfaces:**
+
 - Produces: `rendererRecovery(reason: string, recentCrashes: readonly number[], now: number): "ignore" | "reload" | "recreate"` in `window.ts`. The `"clean-exit"` reason gives `"ignore"`. Fewer than 3 crashes in the last 60 000 ms gives `"reload"`, otherwise `"recreate"`.
 
 - [ ] **Step 1: Write the failing test**
@@ -154,11 +162,13 @@ git commit -m "fix(desktop): reload the window after a renderer crash, with a re
 ### Task 4: Import server code through package exports, not `server/dist`
 
 **Files:**
+
 - Modify: `apps/server/package.json` `exports`
 - Modify: `apps/desktop/src/coordinator.ts:25-30`, `global-tool-updates.ts:13-14`, `login-item.ts:7`, `project-actions.ts:10`, `main.ts:37`
 - Modify: `apps/desktop/scripts/smoke-test.mjs:12-17`
 
 **Interfaces:**
+
 - Produces these subpaths, each with `types` → `./dist/<path>.d.ts` and `default` → `./dist/<path>.js`, in the format of the existing `./runtime` entry: `./adapters/inventory`, `./adapters/tool-paths`, `./adapters/background-host`, `./adapters/global-tool-updates`, `./adapters/projects`, `./web-files`.
 
 - [ ] **Step 1: Add the six exports and rewrite the imports**
@@ -184,6 +194,7 @@ git commit -m "refactor(desktop): import server adapters through package exports
 ### Task 5: Pin CI actions, cancel outdated pull-request runs, keep pins updated
 
 **Files:**
+
 - Modify: `.github/workflows/ci.yml`
 - Create: `.github/dependabot.yml`
 
@@ -220,6 +231,7 @@ git commit -m "ci: pin actions to commit SHAs and cancel superseded PR runs"
 ### Task 6: Define the desktop bridge once in contracts
 
 **Files:**
+
 - Modify: `packages/contracts/src/desktop.ts`
 - Modify: `apps/desktop/src/preload.cts`
 - Modify: `apps/desktop/src/main.ts` (every `ipcMain.handle`, line 435's `webContents.send`)
@@ -227,13 +239,14 @@ git commit -m "ci: pin actions to commit SHAs and cancel superseded PR runs"
 - Test: create `apps/desktop/test/bridge.test.mjs`
 
 **Interfaces:**
+
 - Produces, in `@versionstead/contracts/desktop`:
   - `desktopChannels`: an `as const` object holding all 15 channel strings now in `preload.cts`. The keys are `notificationSummary`, `windowTheme`, `selectProjectDirectory`, `runProjectAction`, `projectActionStatus`, `projectActionStop`, `projectActionShell`, `loginItem`, `loginItemSet`, `globalToolUpdateStart`, `globalToolUpdateCommand`, `globalToolUpdateStatus`, `globalToolUpdateAll`, `globalToolUpdateStop` and `globalToolUpdateBatch`, each mapped to its existing `versionstead:…` string.
   - `interface DesktopBridge`: exactly the members of the `window.versionstead` type now declared in `pages.tsx:550-572`, with the same optional markers.
 
 - [ ] **Step 1: Write the failing test**
 
-`bridge.test.mjs`: read `apps/desktop/dist/preload.cjs` and `dist/main.js` as text. Collect `/"versionstead:[a-z-]+"/g` from the preload and compare the sorted set with `Object.values(desktopChannels)` sorted (`assert.deepEqual`). Assert that `main.js` has no match for `/["'`]versionstead:[a-z]/`, so every handler uses `desktopChannels`; `"versionstead:"` protocol checks and `versionstead://` URLs do not match.
+`bridge.test.mjs`: read `apps/desktop/dist/preload.cjs` and `dist/main.js` as text. Collect `/"versionstead:[a-z-]+"/g` from the preload and compare the sorted set with `Object.values(desktopChannels)` sorted (`assert.deepEqual`). Assert that `main.js` has no match for `/["'`]versionstead:[a-z]/`, so every handler uses `desktopChannels`; `"versionstead:"`protocol checks and`versionstead://` URLs do not match.
 
 - [ ] **Step 2: Run it to verify it fails**
 
@@ -265,11 +278,13 @@ git commit -m "refactor(desktop): define the preload bridge and its channels in 
 ### Task 7: Move the smoke test out of `main.ts` and run it in Linux CI
 
 **Files:**
+
 - Create: `apps/desktop/src/smoke.ts`
 - Modify: `apps/desktop/src/main.ts:469-2345` (remove `runSmoke`), `main.ts` startup (`if (smoke) await runSmoke()`)
 - Modify: `.github/workflows/ci.yml`
 
 **Interfaces:**
+
 - Consumes: the `desktopChannels` names from Task 6, if the moved code references channels.
 - Produces: `export async function runSmoke(context: SmokeContext): Promise<void>` in `smoke.ts`. `SmokeContext` gives getters for the mutable `main.ts` state (`window()`, `tray()`, `runtime()`, `started()`) and direct references for the rest of what `runSmoke` reads today: `requestedFiles`, `notifications`, `projectActionRunner`, `globalToolUpdateRunner`, `captureWindowPreferences`, `persistWindowPreferences`, `loginContext`, `showWindow`, `trayIcon`. `tsc` reports anything missed.
 
@@ -303,6 +318,7 @@ git commit -m "refactor(desktop): load the smoke test from its own module and ru
 ### Task 8: Make desktop-only settings findable in search and the palette
 
 **Files:**
+
 - Modify: `apps/web/src/settings-navigation.ts`
 - Modify: `apps/web/src/palette-items.ts:31,58`
 - Modify: `apps/web/src/router.tsx:563`, wherever `paletteItems` is called from the palette component
@@ -310,6 +326,7 @@ git commit -m "refactor(desktop): load the smoke test from its own module and ru
 - Test: `apps/web/src/settings-navigation.test.ts`, `apps/web/src/palette-items.test.ts`
 
 **Interfaces:**
+
 - Produces: `searchSettings(query: string, desktop = false)` and `paletteItems(snapshot, query, connected, desktop = false)`. Desktop-only rows (`"Open Versionstead at login"` under `/settings/general`) are included only when `desktop` is true. Row keyword for it: `"startup login autostart"`.
 - Callers pass `desktop = Boolean(window.versionstead?.loginItem && window.versionstead.setLoginItem)`, the same condition `LoginItemRow` renders under.
 
@@ -317,10 +334,20 @@ git commit -m "refactor(desktop): load the smoke test from its own module and ru
 
 ```ts
 assert.equal(searchSettings("startup", true)[0]?.target, "setting-open-versionstead-at-login");
-assert.equal(searchSettings("open at login", true)[0]?.target, "setting-open-versionstead-at-login");
-assert.deepEqual(searchSettings("startup").map((s) => s.target), []);
-assert.ok(paletteItems(snapshot, "login", true, true).some((i) => i.label === "Open Versionstead at login"));
-assert.ok(!paletteItems(snapshot, "login", true).some((i) => i.label === "Open Versionstead at login"));
+assert.equal(
+  searchSettings("open at login", true)[0]?.target,
+  "setting-open-versionstead-at-login",
+);
+assert.deepEqual(
+  searchSettings("startup").map((s) => s.target),
+  [],
+);
+assert.ok(
+  paletteItems(snapshot, "login", true, true).some((i) => i.label === "Open Versionstead at login"),
+);
+assert.ok(
+  !paletteItems(snapshot, "login", true).some((i) => i.label === "Open Versionstead at login"),
+);
 ```
 
 - [ ] **Step 2: Run them to verify they fail**

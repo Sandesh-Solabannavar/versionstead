@@ -39,6 +39,7 @@ When long-running or parallel work needs usage-limit checks, use the /stay-withi
 <!-- END @agent-native/skills -->
 
 ## Testing
+
 Use `agent-desktop` to see and operate desktop apps. Before the first use, run
 `agent-desktop skills get desktop` and `agent-desktop skills get platform`, and follow them.
 
