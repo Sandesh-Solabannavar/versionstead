@@ -55,7 +55,9 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends xvfb
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          xvfb-run -a pnpm desktop:smoke
+          # Source-control checks need OS credential storage: the keyring step's secret-tool and a
+          # throwaway unlocked keyring, as for the credential tests above.
+          dbus-run-session -- sh -c 'printf versionstead | gnome-keyring-daemon --unlock >/dev/null && xvfb-run -a pnpm desktop:smoke'
       - name: systemd journal after a failed smoke
         if: failure() && runner.os == 'Linux'
         run: XDG_RUNTIME_DIR="/run/user/$(id -u)" journalctl --user -u versionstead.service --no-pager -n 100 || true
