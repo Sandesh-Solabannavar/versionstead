@@ -27,6 +27,7 @@ No GitHub/GitLab token or Tailscale setup is needed for local monitoring; those 
 | `pnpm fmt:check`     | Verify formatting without rewriting files.                                                  |
 | `pnpm test`          | Run the repository’s automated checks.                                                      |
 | `pnpm check`         | Run the combined validation commands.                                                       |
+| `pnpm test:browser`  | Run the web app's rendered component tests in headless Chromium (Playwright).               |
 
 The package scripts and lockfile are authoritative for exact tool versions and command details. Commit lockfile changes with dependency changes. For a repeatable installation in CI, use `pnpm install --frozen-lockfile`.
 
@@ -86,7 +87,7 @@ A background-mode probe under the owner account, with PATH deliberately empty, r
 
 Read-only Windows boot-script parsing and saved-source checks pass under Windows PowerShell 5.1 and PowerShell 7. Owner-source capture also passes without changing ACLs or registering/stopping a task. No boot host was installed during implementation.
 
-GitHub Actions defines workspace checks for Windows, Linux, and macOS on pull requests and pushes to `main`; it does not run native desktop smoke checks. On Linux it also defines the credential tests under a throwaway GNOME Keyring (`dbus-run-session`, `VERSIONSTEAD_KEYRING_TESTS=1`) and an install, stop, start and removal of the real systemd user service (`VERSIONSTEAD_SYSTEMD_SMOKE=1`); on macOS the keychain tests use a temporary keychain inside `pnpm check`. On commit 0c12bc3, with Waves 1 to 4 complete, all three systems and both Linux steps passed ([CI on the final commit](#ci-on-the-final-commit-october-11-2026)). LocalService installation/access, boot-before-login, sign-out monitoring, automatic tray startup at login, native macOS/Linux behavior, installers, and signing remain unverified or unimplemented. No release has been published.
+GitHub Actions defines workspace checks for Windows, Linux, and macOS on pull requests and pushes to `main`. On Linux it also runs the web app's rendered component tests (`pnpm test:browser`, outside `pnpm check` because they need Chromium: run `pnpm --filter @versionstead/web exec playwright install chromium` once locally), the native desktop smoke under Xvfb, and defines the credential tests under a throwaway GNOME Keyring (`dbus-run-session`, `VERSIONSTEAD_KEYRING_TESTS=1`) and an install, stop, start and removal of the real systemd user service (`VERSIONSTEAD_SYSTEMD_SMOKE=1`); on macOS the keychain tests use a temporary keychain inside `pnpm check`. On commit 0c12bc3, with Waves 1 to 4 complete, all three systems and both Linux steps passed ([CI on the final commit](#ci-on-the-final-commit-october-11-2026)). LocalService installation/access, boot-before-login, sign-out monitoring, automatic tray startup at login, native macOS/Linux behavior, installers, and signing remain unverified or unimplemented. No release has been published.
 
 ## Credential storage tests
 
