@@ -8,6 +8,8 @@ import { playwright } from "vite-plus/test/browser-playwright";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
+  // Find every dependency before the first test: one found mid-run reloads the page and fails it.
+  optimizeDeps: { entries: ["src/**/*.browser.test.tsx"] },
   test: {
     include: ["src/**/*.browser.test.tsx"],
     browser: {
