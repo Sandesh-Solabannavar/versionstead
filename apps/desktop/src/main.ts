@@ -246,6 +246,13 @@ async function createWindow(show = !smoke) {
     } else {
       rendererCrashes = [];
       window.destroy();
+      // Async: a modal error box would block the main process, and with it the tray.
+      void dialog.showMessageBox({
+        type: "warning",
+        title: "Versionstead",
+        message: "The Versionstead window stopped working and was closed.",
+        detail: "Open it again from the tray icon. Monitoring keeps running.",
+      });
     }
   });
   window.on("close", (event) => {
