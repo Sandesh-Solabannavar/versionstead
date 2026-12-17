@@ -7,6 +7,7 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Project } from "@versionstead/contracts/monitoring";
 import { validateProjectChanges, type ActionRun } from "@versionstead/contracts/project-settings";
+import { stopProcessTree } from "@versionstead/server/adapters/process-tree";
 import { toolDirectories } from "@versionstead/server/adapters/tool-paths";
 
 type Running = {
@@ -166,7 +167,6 @@ export class ProjectActionRunner {
               stdio: ["ignore", "pipe", "pipe"],
               env: actionEnvironment(),
             });
-      const pid = child.pid;
       let stopped: Promise<void> | undefined;
       let finished = false;
       let bytes = 0;
@@ -174,65 +174,11 @@ export class ProjectActionRunner {
       const done = new Promise<void>((resolve) => {
         resolveDone = resolve;
       });
-      const signalGroup = (signal: NodeJS.Signals) => {
-        try {
-          process.kill(-pid!, signal);
-        } catch {
-          // The group has already exited.
-        }
-      };
-      // Signal 0 only asks whether any process is left in the group (EPERM: one that is not ours).
-      const groupRunning = () => {
-        try {
-          process.kill(-pid!, 0);
-          return true;
-        } catch (error) {
-          return (error as NodeJS.ErrnoException).code === "EPERM";
-        }
-      };
       const stop = (reason: string): Promise<void> => {
         if (stopped) return stopped;
         if (finished) return Promise.resolve();
         state.error = reason;
-        stopped = (async () => {
-          if (!pid) child.kill();
-          else if (shell === null)
-            await new Promise<void>((resolve) => {
-              const killer = spawn(
-                join(systemRoot!, "System32", "taskkill.exe"),
-                ["/PID", String(pid), "/T", "/F"],
-                { windowsHide: true, stdio: "ignore", shell: false, timeout: 5000 },
-              );
-              killer.once("error", () => {
-                child.kill();
-                resolve();
-              });
-              killer.once("close", () => {
-                child.kill();
-                resolve();
-              });
-            });
-          else {
-            // SIGTERM first, SIGKILL after the grace period, like taskkill /T. A detached grandchild
-            // can keep the output pipes open after the group is gone, so stop waiting for them too.
-            signalGroup("SIGTERM");
-            const giveUp = performance.now() + this.graceMs * 2;
-            const kill = setTimeout(() => signalGroup("SIGKILL"), this.graceMs);
-            const release = setTimeout(() => {
-              child.stdout?.destroy();
-              child.stderr?.destroy();
-            }, this.graceMs * 2);
-            await done;
-            // The shell and everything holding its output are gone, but a process of the group that
-            // ignored SIGTERM and holds no pipe may not be: the SIGKILL timer stays until the group is
-            // gone, so Stop and Quit leave nothing behind (up to the same limit as the output wait).
-            while (groupRunning() && performance.now() < giveUp) await delay(25);
-            clearTimeout(kill);
-            clearTimeout(release);
-            return;
-          }
-          await done;
-        })();
+        stopped = stopProcessTree(child, done, this.graceMs);
         return stopped;
       };
       const decoders = [new StringDecoder("utf8"), new StringDecoder("utf8")];

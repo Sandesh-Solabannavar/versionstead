@@ -28,6 +28,10 @@
       "types": "./dist/adapters/global-tool-updates.d.ts",
       "default": "./dist/adapters/global-tool-updates.js"
     },
+    "./adapters/process-tree": {
+      "types": "./dist/adapters/process-tree.d.ts",
+      "default": "./dist/adapters/process-tree.js"
+    },
     "./adapters/projects": {
       "types": "./dist/adapters/projects.d.ts",
       "default": "./dist/adapters/projects.js"

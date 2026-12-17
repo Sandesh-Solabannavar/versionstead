@@ -1,0 +1,64 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { isAbsolute, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+/**
+ * Stops a child and everything it started, then waits for `exited`. On POSIX the child must be a
+ * group leader (spawned with `detached: true`): SIGTERM first, SIGKILL after `graceMs`, like
+ * `taskkill /T` on Windows.
+ */
+export async function stopProcessTree(
+  child: ChildProcess,
+  exited: Promise<unknown>,
+  graceMs: number,
+): Promise<void> {
+  const pid = child.pid;
+  const systemRoot = process.env.SystemRoot;
+  if (!pid) child.kill();
+  else if (process.platform === "win32") {
+    if (systemRoot && isAbsolute(systemRoot))
+      await new Promise<void>((resolve) => {
+        const killer = spawn(
+          join(systemRoot, "System32", "taskkill.exe"),
+          ["/PID", String(pid), "/T", "/F"],
+          { windowsHide: true, stdio: "ignore", shell: false, timeout: 5000 },
+        );
+        killer.once("error", () => resolve());
+        killer.once("close", () => resolve());
+      });
+    child.kill();
+  } else {
+    const signalGroup = (signal: NodeJS.Signals) => {
+      try {
+        process.kill(-pid, signal);
+      } catch {
+        // The group has already exited.
+      }
+    };
+    // Signal 0 only asks whether any process is left in the group (EPERM: one that is not ours).
+    const groupRunning = () => {
+      try {
+        process.kill(-pid, 0);
+        return true;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "EPERM";
+      }
+    };
+    signalGroup("SIGTERM");
+    const giveUp = performance.now() + graceMs * 2;
+    const kill = setTimeout(() => signalGroup("SIGKILL"), graceMs);
+    // A detached grandchild can keep the output pipes open after the group is gone.
+    const release = setTimeout(() => {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }, graceMs * 2);
+    await exited;
+    // A process of the group that ignored SIGTERM and holds no pipe may outlive the child: keep the
+    // SIGKILL timer until the group is gone, up to the same limit as the output wait.
+    while (groupRunning() && performance.now() < giveUp) await delay(25);
+    clearTimeout(kill);
+    clearTimeout(release);
+    return;
+  }
+  await exited;
+}
