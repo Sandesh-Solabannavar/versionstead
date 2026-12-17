@@ -8,8 +8,8 @@ import {
   acquireCoordinatorLock,
   createDataDirectory,
   dataDirectoryNotRestricted,
-  ownerSafeStartupMessage,
   readRuntime,
+  startupFailureReason,
   resolveDataDir,
   windowsPolicyIssue,
 } from "@versionstead/server/runtime";
@@ -450,7 +450,7 @@ async function connectCoordinator(restart: boolean) {
   );
 }
 
-/** The last line a coordinator printed before exiting, if it is one of its fixed, path-free messages. */
+/** The reason a coordinator printed on its last line before exiting, if it marked it as owner-safe. */
 async function startupReason(path: string) {
   try {
     const file = await open(path, "r");
@@ -459,7 +459,7 @@ async function startupReason(path: string) {
       const length = Math.min(size, 4096);
       const { buffer, bytesRead } = await file.read(Buffer.alloc(length), 0, length, size - length);
       const line = buffer.toString("utf8", 0, bytesRead).trim().split(/\r?\n/).at(-1)?.trim() ?? "";
-      return ownerSafeStartupMessage(line) ? line : null;
+      return startupFailureReason(line);
     } finally {
       await file.close();
     }

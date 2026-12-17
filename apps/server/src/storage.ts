@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -6,7 +6,7 @@ import {
   type Finding,
   type MonitoringSnapshot,
 } from "@versionstead/contracts/monitoring";
-import { DATABASE_FILE } from "./runtime.ts";
+import { DATABASE_FILE, StartupFailure } from "./runtime.ts";
 
 export type StoredMonitoring = {
   snapshot: MonitoringSnapshot;
@@ -29,7 +29,7 @@ export type SourceStore = {
 type Rows = { meta: string; projects: Map<string, string>; findings: Map<string, string> };
 
 const invalid = (record: string, cause?: unknown) =>
-  new Error(`The monitoring database contains an invalid ${record}.`, { cause });
+  new StartupFailure(`The monitoring database contains an invalid ${record}.`, { cause });
 const parse = (value: unknown, record: string): unknown => {
   try {
     return JSON.parse(String(value));
@@ -39,6 +39,16 @@ const parse = (value: unknown, record: string): unknown => {
 };
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+// SQLITE_CORRUPT and SQLITE_NOTADB, extended codes included: the owner's next step is a fixed one.
+const damaged = (error: unknown) =>
+  isObject(error) &&
+  typeof error.errcode === "number" &&
+  ((error.errcode & 0xff) === 11 || (error.errcode & 0xff) === 26)
+    ? new StartupFailure(
+        "The monitoring database is damaged. Restore it from a backup or move it aside to start fresh.",
+        { cause: error },
+      )
+    : error;
 
 function validated(snapshot: unknown, due: unknown, notified: unknown): StoredMonitoring {
   let decoded;
@@ -89,9 +99,17 @@ export class MonitoringStorage implements SourceStore {
       this.database.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
       const version = this.database.prepare("PRAGMA user_version").get()?.user_version;
       if (version !== 0 && version !== 1 && version !== 2)
-        throw new Error("The monitoring database needs a newer Versionstead version.");
+        throw new StartupFailure("The monitoring database needs a newer Versionstead version.");
       // Version 2 splits the version 1 single-row snapshot into per-subject rows. Older builds
       // refuse version 2, so a migrated database cannot be downgraded.
+      const backup = join(dataDir, "monitoring.v1-backup.sqlite");
+      // A copy of the last database older builds can open, taken once before it is rewritten.
+      if (version === 1 && !existsSync(backup)) {
+        // Written aside and renamed, so a crash part-way never leaves a partial backup in place.
+        rmSync(`${backup}.tmp`, { force: true });
+        this.database.prepare("VACUUM INTO ?").run(`${backup}.tmp`);
+        renameSync(`${backup}.tmp`, backup);
+      }
       if (version !== 2)
         this.transaction(() => {
           const old =
@@ -117,11 +135,19 @@ export class MonitoringStorage implements SourceStore {
         });
     } catch (error) {
       this.database.close();
-      throw error;
+      throw damaged(error);
     }
   }
 
   read(): StoredMonitoring | null {
+    try {
+      return this.readRows();
+    } catch (error) {
+      throw damaged(error);
+    }
+  }
+
+  private readRows(): StoredMonitoring | null {
     const meta = this.database.prepare("SELECT value FROM monitoring_meta WHERE id=1").get();
     const projects = this.database
       .prepare("SELECT id, value FROM monitoring_projects ORDER BY rowid")
@@ -151,11 +177,15 @@ export class MonitoringStorage implements SourceStore {
   }
 
   readApplication(): unknown {
-    this.database.exec(
-      "CREATE TABLE IF NOT EXISTS application_state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)",
-    );
-    const row = this.database.prepare("SELECT value FROM application_state WHERE id=1").get();
-    return row ? JSON.parse(String(row.value)) : null;
+    try {
+      this.database.exec(
+        "CREATE TABLE IF NOT EXISTS application_state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)",
+      );
+      const row = this.database.prepare("SELECT value FROM application_state WHERE id=1").get();
+      return row ? parse(row.value, "application state") : null;
+    } catch (error) {
+      throw damaged(error);
+    }
   }
 
   writeApplication(value: unknown) {

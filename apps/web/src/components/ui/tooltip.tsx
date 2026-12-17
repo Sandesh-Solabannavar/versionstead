@@ -1,4 +1,6 @@
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip";
+import { useContext } from "react";
+import { DialogPortalContainer } from "./dialog-portal";
 
 import { cn } from "../../lib/utils";
 
@@ -28,7 +30,7 @@ function TooltipPopup({
   anchor?: TooltipPrimitive.Positioner.Props["anchor"];
 }) {
   return (
-    <TooltipPrimitive.Portal>
+    <TooltipPrimitive.Portal container={useContext(DialogPortalContainer)}>
       <TooltipPrimitive.Positioner
         align={align}
         anchor={anchor}

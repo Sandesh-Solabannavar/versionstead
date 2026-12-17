@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { randomBytes } from "node:crypto";
 import { MonitoringCoordinator } from "../dist/monitoring.js";
 import { MonitoringStorage } from "../dist/storage.js";
+import { StartupFailure } from "../dist/runtime.js";
 import {
   inspectProject,
   inspectProjectFiles,
@@ -1131,6 +1133,7 @@ test("single scan queue coalesces repeated requests and paused schedules catch u
   });
   coordinator.changeSettings({ paused: true });
   const project = await coordinator.addProject({ path: projectRoot, mode: "watch" });
+  // Asserts that nothing happened, so real scheduler ticks must pass.
   await new Promise((resolve) => setTimeout(resolve, 1100));
   assert.equal(coordinator.snapshot().history.length, 0);
   coordinator.requestScan({ target: "projects", projectId: project.id });
@@ -1178,6 +1181,7 @@ test("first-use PC evidence stays empty until a manual scan starts its normal sc
   coordinator = new MonitoringCoordinator({ dataDir, inventoryLookup });
   coordinator.changeSettings({ pcIntervalMinutes: 5 });
   assert.equal(coordinator.snapshot().runtime.nextScanAt, null);
+  // Asserts that nothing happened, so real scheduler ticks must pass.
   await new Promise((resolve) => setTimeout(resolve, 1100));
   assert.equal(coordinator.snapshot().inventory.evidence.status, "not-scanned");
   assert.equal(coordinator.snapshot().history.length, 0);
@@ -2652,6 +2656,45 @@ test("a version 1 database migrates to per-subject rows in one transaction and k
   assert.throws(() => new MonitoringStorage(dataDir), /needs a newer Versionstead version/);
 });
 
+test("a version 1 database is backed up before it is migrated", async (t) => {
+  const dataDir = join(await temporary(t), "state");
+  await mkdir(dataDir);
+  const stored = storedFixture();
+  const v1 = new DatabaseSync(join(dataDir, "monitoring.sqlite"));
+  v1.exec(`CREATE TABLE monitoring_state (id INTEGER PRIMARY KEY CHECK(id=1), snapshot TEXT NOT NULL, due TEXT NOT NULL, notified TEXT NOT NULL);
+    PRAGMA user_version=1;`);
+  v1.prepare("INSERT INTO monitoring_state(id,snapshot,due,notified) VALUES(1,?,?,?)").run(
+    JSON.stringify(stored.snapshot),
+    JSON.stringify(stored.due),
+    JSON.stringify(stored.notified),
+  );
+  v1.close();
+  new MonitoringStorage(dataDir).close();
+  const backup = new DatabaseSync(join(dataDir, "monitoring.v1-backup.sqlite"), { readOnly: true });
+  try {
+    assert.equal(backup.prepare("PRAGMA user_version").get().user_version, 1);
+    assert.equal(backup.prepare("SELECT count(*) AS n FROM monitoring_state").get().n, 1);
+  } finally {
+    backup.close();
+  }
+  const live = new DatabaseSync(join(dataDir, "monitoring.sqlite"), { readOnly: true });
+  assert.equal(live.prepare("PRAGMA user_version").get().user_version, 2);
+  live.close();
+});
+
+test("a damaged database reports a fixed message", async (t) => {
+  const dataDir = join(await temporary(t), "state");
+  await mkdir(dataDir);
+  await writeFile(join(dataDir, "monitoring.sqlite"), randomBytes(4096));
+  assert.throws(
+    () => new MonitoringStorage(dataDir),
+    (error) =>
+      error instanceof StartupFailure &&
+      error.message ===
+        "The monitoring database is damaged. Restore it from a backup or move it aside to start fresh.",
+  );
+});
+
 test("a project scan rewrites only its own rows, removal deletes them and a restart reads the same state", async (t) => {
   let coordinator;
   let database;
@@ -3790,4 +3833,21 @@ test("every finding of a successful scan, its incomplete-checks gap included, is
     RealDate.parse(gap.detectedAt) <= RealDate.parse(projects[0].evidence.lastSuccess),
     `${gap.detectedAt} is after ${projects[0].evidence.lastSuccess}`,
   );
+});
+
+test("live progress carries only progress fields, never inventory or findings", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "versionstead-progress-shape-"));
+  const coordinator = new MonitoringCoordinator({ dataDir, lookup: false });
+  t.after(async () => {
+    await coordinator.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  // Polled every few seconds, so it must not grow with projects, inventory or findings.
+  assert.deepEqual(Object.keys(coordinator.progressSnapshot()).sort(), [
+    "notificationNextAt",
+    "notificationSummary",
+    "revision",
+    "scanProgress",
+    "settings",
+  ]);
 });

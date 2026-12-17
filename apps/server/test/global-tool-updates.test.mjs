@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import semver from "semver";
+import { gone } from "./processes.mjs";
 import { noAutoInstall, toolDirectories, toolExecutable } from "../dist/adapters/tool-paths.js";
 import {
   discoverGlobalToolSources,
@@ -311,6 +312,41 @@ test("manual update subprocesses have sanitized failures, cancellation, output a
   setTimeout(() => controller.abort(), 100);
   await assert.rejects(running, /stopped/);
 });
+
+test(
+  "a stopped update settles only after a grandchild that ignores SIGTERM is gone",
+  { skip: process.platform === "win32", timeout: 15_000 },
+  async (t) => {
+    const f = await fixture(t);
+    const pidFile = join(f.base, "grandchild.pid");
+    // Like npm: the manager exits on SIGTERM, a lifecycle script it started ignores it and holds no pipe.
+    // It writes its pid only once its handler is installed, so SIGTERM alone cannot end it.
+    const grandchild = `process.on('SIGTERM',()=>{}); setInterval(()=>{},1000);
+      require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`;
+    const manager = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: 'ignore' });
+      setInterval(()=>{}, 1000);`;
+    const controller = new AbortController();
+    const running = executeGlobalToolUpdate(
+      {
+        executable: process.execPath,
+        args: ["-e", manager],
+        cwd: f.base,
+        env: { ...process.env, NODE_OPTIONS: "" },
+        command: "fixture",
+        source: f.source,
+      },
+      controller.signal,
+    );
+    let pid;
+    while (!pid) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      pid = Number(await readFile(pidFile, "utf8").catch(() => "")) || undefined;
+    }
+    controller.abort();
+    await assert.rejects(running, /stopped/);
+    assert(gone(pid), "the grandchild is gone");
+  },
+);
 
 test(
   "live: a disposable npm prefix updates semver@7.0.0 to the current release, and a read-only one reports it is not writable",

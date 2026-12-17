@@ -18,11 +18,13 @@ import {
 
 export { CredentialStorageUnavailable };
 
-/** True for the fixed, path-free startup failures a coordinator prints that its owner may see as they are. */
-export const ownerSafeStartupMessage = (message: string) =>
-  /^(A coordinator already|Port must|Invalid |Data directory must|Web root must|The monitoring database |The coordinator lock file |Windows policy blocks|Windows could not restrict)/.test(
-    message,
-  );
+/** A startup failure whose fixed message holds no paths, so the owner may see it as it is. */
+export class StartupFailure extends Error {}
+/** How a coordinator prints a StartupFailure; the desktop shows only lines that start with it. */
+export const startupFailurePrefix = "Versionstead could not start: ";
+/** The owner-facing reason in a line a coordinator printed, or null for anything else. */
+export const startupFailureReason = (line: string) =>
+  (line.startsWith(startupFailurePrefix) && line.slice(startupFailurePrefix.length)) || null;
 
 // The only frontend origin a development coordinator accepts besides its own.
 export const DEV_ORIGIN = "http://127.0.0.1:4317";
@@ -86,8 +88,8 @@ export function acquireCoordinatorLock(dataDir: string): () => void {
     // The low byte drops an extended result code. The cause is SQLite's own error, which names no path.
     const code = (error as { errcode?: unknown }).errcode;
     if (typeof code === "number" && (code & 0xff) === SQLITE_BUSY)
-      throw new Error("A coordinator already owns this data directory", { cause: error });
-    throw new Error(
+      throw new StartupFailure("A coordinator already owns this data directory", { cause: error });
+    throw new StartupFailure(
       "The coordinator lock file could not be locked. Check the data directory's permissions, or remove coordinator-lock.sqlite while Versionstead is stopped.",
       { cause: error },
     );
@@ -246,7 +248,7 @@ export function createDataDirectory(
     } catch {
       // The owner's message below matters more than a leftover directory (see the note above).
     }
-    throw new Error(dataDirectoryNotRestricted);
+    throw new StartupFailure(dataDirectoryNotRestricted);
   }
 }
 
@@ -317,7 +319,7 @@ function validateDescriptor(runtime: RuntimeFile): void {
     runtime.pid < 1 ||
     runtime.protectedToken.length > 8192
   ) {
-    throw new Error("Invalid coordinator descriptor");
+    throw new StartupFailure("Invalid coordinator descriptor");
   }
 }
 

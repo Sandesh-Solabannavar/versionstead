@@ -9,6 +9,7 @@ import {
   npmGlobalCommand,
   readGlobalInstallation,
 } from "./inventory.ts";
+import { stopProcessTree } from "./process-tree.ts";
 import { object, readSelectedFile, string, InputError, packageName } from "./projects.ts";
 import { noAutoInstall, toolDirectories, toolExecutable } from "./tool-paths.ts";
 
@@ -172,32 +173,12 @@ export async function executeGlobalToolUpdate(
     let failure: string | null = null;
     let bytes = 0;
     let permission = false;
-    let stopping = false;
+    let stopped: Promise<void> | undefined;
+    const exited = new Promise((settle) => child.once("close", settle));
     const stop = (message: string) => {
-      if (stopping) return;
-      stopping = true;
+      if (stopped) return;
       failure = message;
-      if (
-        process.platform === "win32" &&
-        child.pid &&
-        process.env.SystemRoot &&
-        isAbsolute(process.env.SystemRoot)
-      ) {
-        const killer = spawn(
-          join(process.env.SystemRoot, "System32", "taskkill.exe"),
-          ["/PID", String(child.pid), "/T", "/F"],
-          { windowsHide: true, stdio: "ignore", shell: false, timeout: 5000 },
-        );
-        killer.once("error", () => child.kill());
-        killer.once("close", () => child.kill());
-      } else {
-        try {
-          if (child.pid) process.kill(-child.pid, "SIGKILL");
-          else child.kill();
-        } catch {
-          child.kill();
-        }
-      }
+      stopped = stopProcessTree(child, exited, 5000);
     };
     const abort = () => stop("The update was stopped. Scan this PC before retrying.");
     const timer = setTimeout(
@@ -218,9 +199,11 @@ export async function executeGlobalToolUpdate(
     child.once("error", () => {
       failure = "The package manager could not start.";
     });
-    child.once("close", (code) => {
+    child.once("close", async (code) => {
       clearTimeout(timer);
       signal.removeEventListener("abort", abort);
+      // Settle only once the group is gone: Quit exits right after, which would drop a pending SIGKILL.
+      await stopped;
       if (failure || code !== 0)
         reject(
           new InputError(

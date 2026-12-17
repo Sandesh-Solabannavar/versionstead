@@ -2286,6 +2286,12 @@ dialog {
   max-height: calc(100dvh - 40px);
   width: min(500px, calc(100vw - 32px));
   box-shadow: 0 16px 60px #0003;
+  /* .dialog-body scrolls; the dialog must not clip the menus and tooltips portaled into it. */
+  overflow: visible;
+}
+dialog[open] {
+  display: flex;
+  flex-direction: column;
 }
 dialog::backdrop {
   background: #0006;
@@ -2308,6 +2314,7 @@ dialog::backdrop {
 }
 .dialog-body {
   padding: 22px;
+  min-height: 0;
   overflow-y: auto;
   max-height: calc(100dvh - 90px);
 }

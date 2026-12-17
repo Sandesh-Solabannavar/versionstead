@@ -45,6 +45,7 @@ import {
   credentialStorageIssue,
   discardSecret,
   protectSecret,
+  StartupFailure,
   unprotectSecret,
 } from "./runtime.ts";
 
@@ -63,6 +64,15 @@ const StoredApplication = Schema.Struct({
   secrets: Schema.Array(Schema.Struct({ key: Schema.String, encrypted: Schema.String })),
   clientHashes: Schema.Array(Schema.Struct({ id: Schema.String, hash: Schema.String })),
 });
+const decodeStoredApplication = (saved: unknown) => {
+  try {
+    return Schema.decodeUnknownSync(StoredApplication)(saved);
+  } catch (cause) {
+    throw new StartupFailure("The monitoring database contains an invalid application state.", {
+      cause,
+    });
+  }
+};
 type Stored = typeof StoredApplication.Type;
 // The digest is computed when evidence arrives or is loaded and is never saved.
 type Computer = Stored["computers"][number] & { snapshotDigest: string | null };
@@ -155,7 +165,7 @@ export class ApplicationService {
     this.probeTools = tools;
     const saved = coordinator.readApplication();
     const stored: Stored = saved
-      ? Schema.decodeUnknownSync(StoredApplication)(saved)
+      ? decodeStoredApplication(saved)
       : {
           preferences: {
             gitEnabled: true,
@@ -195,7 +205,7 @@ export class ApplicationService {
       new Set(this.state.providers.map((p) => p.kind)).size !== 2 ||
       this.state.secrets.length > 20
     )
-      throw new Error("Invalid connection storage.");
+      throw new StartupFailure("Invalid connection storage.");
     this.update = {
       status: "idle",
       currentVersion: version,

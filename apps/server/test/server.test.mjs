@@ -24,12 +24,12 @@ import {
   discardSecret,
   dpapi,
   dpapiScript,
-  ownerSafeStartupMessage,
   protectSecret,
   readRuntime,
   removeRuntime,
   resolveDataDir,
   runPowerShell,
+  startupFailureReason,
   unprotectSecret,
   windowsPolicyBlocked,
   windowsPolicyIssue,
@@ -37,14 +37,27 @@ import {
 } from "../dist/runtime.js";
 import { randomBytes } from "node:crypto";
 
-test("only fixed, path-free startup messages are shown to the owner", () => {
-  assert.equal(ownerSafeStartupMessage("A coordinator already owns this data directory"), true);
-  assert.equal(ownerSafeStartupMessage("Invalid coordinator host"), true);
-  assert.equal(ownerSafeStartupMessage("Error: ENOENT: no such file, open '/home/x/y'"), false);
-  assert.equal(ownerSafeStartupMessage("    at main (/home/x/dist/bin.js:12:3)"), false);
-  assert.equal(ownerSafeStartupMessage(""), false);
-});
 import { fakeKeyring } from "./credentials.mjs";
+
+test("the desktop shows only lines a coordinator marked as a startup failure", () => {
+  assert.equal(
+    startupFailureReason(
+      "Versionstead could not start: A coordinator already owns this data directory",
+    ),
+    "A coordinator already owns this data directory",
+  );
+  assert.equal(startupFailureReason("    at main (/home/x/dist/bin.js:12:3)"), null);
+  assert.equal(startupFailureReason("Invalid project path /home/x"), null);
+  assert.equal(startupFailureReason("Versionstead could not start: "), null);
+  // The generic line differs from the prefix by one character and carries no reason.
+  assert.equal(
+    startupFailureReason(
+      "Versionstead could not start. Check the local data directory and Node 24 runtime.",
+    ),
+    null,
+  );
+  assert.equal(startupFailureReason(""), null);
+});
 
 test("live coordinator reports its environment without claiming scanner coverage", async () => {
   const server = await startServer({ port: 0 });
@@ -395,8 +408,12 @@ test("authenticated HTTP exposes real scan progress and atomically acknowledges 
       if (!coordinator.snapshot().scanProgress.active) break;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    await new Promise((resolve) => setTimeout(resolve, 2100));
-    snapshot = await (await call("/api/monitoring")).json();
+    // The summary appears on a later scheduler tick; poll for it instead of sleeping past it.
+    const summaryDeadline = Date.now() + 5000;
+    do {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      snapshot = await (await call("/api/monitoring")).json();
+    } while (!snapshot.notificationSummary && Date.now() < summaryDeadline);
     assert.equal(snapshot.notificationSummary.newUpdateCount, 1);
     const receipt = { summaryId: snapshot.notificationSummary.id };
     assert.equal((await call("/api/notifications/summary/ack", receipt)).status, 200);
@@ -640,7 +657,10 @@ test("a lock file that is not a database fails every host with exit 1, never as 
     );
     // A boot-task host that exited 0 here would stay stopped under launchd and systemd.
     assert.equal(run.status, 1, `${host}: ${run.stderr}`);
-    assert.match(run.stderr, /^The coordinator lock file could not be locked/m);
+    assert.match(
+      run.stderr,
+      /^Versionstead could not start: The coordinator lock file could not be locked/m,
+    );
     assert(!/already/.test(run.stderr), "A broken lock file is not another coordinator");
     assert(!run.stderr.includes(dataDir), "The data directory's path stays out of the output");
   }
@@ -669,15 +689,32 @@ test("a coordinator that cannot open its monitoring database says why, without l
        INSERT INTO monitoring_state VALUES (1, '{}', '{}', '[]');`,
       "The monitoring database contains an invalid monitoring snapshot.",
     ],
+    ...["not json", '{"preferences":{}}'].map((value) => [
+      `CREATE TABLE application_state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
+       INSERT INTO application_state VALUES (1, '${value}');`,
+      "The monitoring database contains an invalid application state.",
+    ]),
+    [
+      randomBytes(4096),
+      "The monitoring database is damaged. Restore it from a backup or move it aside to start fresh.",
+    ],
   ]) {
-    const database = new DatabaseSync(join(dataDir, DATABASE_FILE));
-    database.exec(setup);
-    database.close();
+    for (const suffix of ["", "-wal", "-shm"])
+      await rm(join(dataDir, DATABASE_FILE + suffix), { force: true });
+    if (Buffer.isBuffer(setup)) await writeFile(join(dataDir, DATABASE_FILE), setup);
+    else {
+      const database = new DatabaseSync(join(dataDir, DATABASE_FILE));
+      database.exec(setup);
+      database.close();
+    }
     const started = start();
     assert.equal(started.status, 1, started.stderr);
-    assert.match(started.stderr, new RegExp(`^${message.replaceAll(".", "\\.")}$`, "m"));
+    assert.match(
+      started.stderr,
+      new RegExp(`^Versionstead could not start: ${message.replaceAll(".", "\\.")}$`, "m"),
+    );
     assert(
-      !started.stderr.includes("could not start"),
+      !started.stderr.includes("Check the local data directory"),
       "The specific reason replaces the generic one",
     );
     assert(!started.stderr.includes(dataDir), "The data directory's path stays out of the output");
@@ -1064,7 +1101,10 @@ test(
       { encoding: "utf8", timeout: 30_000 },
     );
     assert.equal(started.status, 1, started.stderr);
-    assert.equal(started.stderr.trim(), dataDirectoryNotRestricted);
+    assert.equal(
+      started.stderr.trim(),
+      `Versionstead could not start: ${dataDirectoryNotRestricted}`,
+    );
     assert(!started.stderr.includes(base), "The path stays out of the output");
     assert(!existsSync(dataDir), "The folder that could not be restricted is not left behind");
   },
@@ -1095,6 +1135,13 @@ test("static serving exposes built routes/assets, never arbitrary workspace path
       "<main>Versionstead</main>",
     );
     assert.equal((await fetch(`${server.origin}/assets/app.js`)).status, 200);
+    // Vite content-hashes every built asset, so only those may be cached for good.
+    const cache = async (path) =>
+      (await fetch(`${server.origin}${path}`)).headers.get("cache-control");
+    assert.equal(await cache("/assets/app.js"), "public, max-age=31536000, immutable");
+    assert.equal(await cache("/coverage"), "no-store");
+    assert.equal(await cache("/assets/missing.js"), "no-store");
+    assert.equal(await cache("/api/status"), "no-store");
     assert.equal(
       await (await fetch(`${server.origin}/settings/project`)).text(),
       "<main>Versionstead</main>",

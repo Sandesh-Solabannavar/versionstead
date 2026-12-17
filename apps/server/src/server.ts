@@ -427,7 +427,13 @@ export async function startServer(
         throw new HttpError(405, "Method not allowed");
       const found = await readWebFile(options.webRoot, path);
       if (!found) throw new HttpError(404, "Not found");
-      response.writeHead(200, { "Content-Type": found.contentType });
+      response.writeHead(200, {
+        "Content-Type": found.contentType,
+        // Vite content-hashes everything under /assets/, so a changed file always has a new name.
+        ...(path.startsWith("/assets/")
+          ? { "Cache-Control": "public, max-age=31536000, immutable" }
+          : {}),
+      });
       response.end(request.method === "HEAD" ? undefined : found.content);
     } catch (error) {
       if (response.headersSent) {
