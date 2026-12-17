@@ -26,12 +26,14 @@ const pages = [
 /**
  * The palette's options: pages, settings rows (the settings search), projects, direct dependencies
  * and global tools (each opens its evidence sheet), and actions while connected. An empty query lists
- * pages and actions. Labels that start with the query come first; at most `paletteLimit`.
+ * pages and actions. Labels that start with the query come first; at most `paletteLimit`. `desktop`
+ * adds settings rows only the desktop app has.
  */
 export function paletteItems(
   snapshot: MonitoringSnapshot | null,
   query: string,
   connected: boolean,
+  desktop = false,
 ): PaletteItem[] {
   const text = query.trim().toLowerCase();
   const words = text.split(/\s+/).filter(Boolean);
@@ -55,7 +57,7 @@ export function paletteItems(
     }))
     .filter(matches);
   if (words.length) {
-    for (const setting of searchSettings(query))
+    for (const setting of searchSettings(query, desktop))
       items.push({
         id: `setting:${setting.id}`,
         label: setting.label,

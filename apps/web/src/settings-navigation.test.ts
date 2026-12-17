@@ -29,6 +29,19 @@ test("settings search finds actual controls across sections, ignores case, and m
   assert.equal(searchSettings("daily digest")[0]?.target, "setting-notification-delivery");
 });
 
+test("desktop-only settings are found only where the desktop app shows them", () => {
+  assert.equal(searchSettings("startup", true)[0]?.target, "setting-open-versionstead-at-login");
+  assert.equal(
+    searchSettings("open at login", true)[0]?.target,
+    "setting-open-versionstead-at-login",
+  );
+  assert.deepEqual(
+    searchSettings("startup").map((item) => item.target),
+    [],
+    "a browser has no login setting to land on",
+  );
+});
+
 test("Back keeps the last workspace filter and remote PC while rejecting utility and external URLs", () => {
   for (const href of [
     "/",

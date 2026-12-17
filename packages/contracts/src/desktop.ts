@@ -22,3 +22,51 @@ export const LoginItemState = Schema.Struct({ openAtLogin: Schema.Boolean });
 export type LoginItemState = typeof LoginItemState.Type;
 export const decodeLoginItemState = Schema.decodeUnknownSync(LoginItemState);
 export const decodeLoginItemChange = Schema.decodeUnknownSync(Schema.Boolean);
+
+/** Every IPC channel between the desktop window and the main process. The sandboxed preload keeps
+ * these as literals; a desktop test checks that it uses exactly this set. */
+export const desktopChannels = {
+  notificationSummary: "versionstead:notification-summary",
+  windowTheme: "versionstead:window-theme",
+  selectProjectDirectory: "versionstead:select-project-directory",
+  runProjectAction: "versionstead:run-project-action",
+  projectActionStatus: "versionstead:project-action-status",
+  projectActionStop: "versionstead:project-action-stop",
+  projectActionShell: "versionstead:project-action-shell",
+  loginItem: "versionstead:login-item",
+  loginItemSet: "versionstead:login-item-set",
+  globalToolUpdateStart: "versionstead:global-tool-update-start",
+  globalToolUpdateCommand: "versionstead:global-tool-update-command",
+  globalToolUpdateStatus: "versionstead:global-tool-update-status",
+  globalToolUpdateAll: "versionstead:global-tool-update-all",
+  globalToolUpdateStop: "versionstead:global-tool-update-stop",
+  globalToolUpdateBatch: "versionstead:global-tool-update-batch",
+} as const;
+
+/** What the desktop preload exposes as `window.versionstead`; a browser has no bridge. Replies stay
+ * `unknown` until the caller decodes them. */
+export interface DesktopBridge {
+  platform: string;
+  onNotificationSummary: (listener: (summary: unknown) => void) => () => void;
+  setWindowTheme: (theme: unknown) => Promise<void>;
+  selectProjectDirectory: () => Promise<string | null>;
+  // Windows PowerShell or the owner's login shell runs project commands.
+  runProjectAction?: (
+    projectId: string,
+    actionId: string,
+    expectedCommand: string,
+  ) => Promise<unknown>;
+  projectActionStatus?: (
+    input: string | { projectId: string; actionId: string },
+  ) => Promise<unknown>;
+  stopProjectAction?: (id: string) => Promise<unknown>;
+  projectActionShell?: () => Promise<unknown>;
+  loginItem?: () => Promise<unknown>;
+  setLoginItem?: (openAtLogin: boolean) => Promise<unknown>;
+  updateGlobalTool: (input: unknown) => Promise<unknown>;
+  globalToolUpdateCommand: (input: unknown) => Promise<unknown>;
+  globalToolUpdateStatus: () => Promise<unknown>;
+  updateAllGlobalTools: (input: unknown) => Promise<unknown>;
+  stopGlobalToolUpdates: () => Promise<unknown>;
+  globalToolUpdateBatch: () => Promise<unknown>;
+}

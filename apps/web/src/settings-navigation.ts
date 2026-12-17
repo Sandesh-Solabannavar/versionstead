@@ -51,21 +51,28 @@ const entries: readonly [SettingsPath, readonly string[]][] = [
     ["Local environment", "Version", "Network access", "Tailscale HTTPS", "Background monitoring"],
   ],
 ];
+// Rows only the desktop app renders; a browser search must not land on a row that is not there.
+const desktopEntries: readonly [SettingsPath, readonly string[]][] = [
+  ["/settings/general", ["Open Versionstead at login"]],
+];
+const rows = (list: readonly [SettingsPath, readonly string[]][]) =>
+  list.flatMap(([path, labels]) =>
+    labels.map((label) => ({
+      path,
+      label,
+      id: `${path}:${label}`,
+      target: settingTargetId(label) as string | null,
+    })),
+  );
 export const searchableSettings = [
   ...settingsSections.map((s) => ({
     ...s,
     id: s.path,
     target: null as string | null,
   })),
-  ...entries.flatMap(([path, labels]) =>
-    labels.map((label) => ({
-      path,
-      label,
-      id: `${path}:${label}`,
-      target: settingTargetId(label),
-    })),
-  ),
+  ...rows(entries),
 ];
+const desktopSettings = rows(desktopEntries);
 const pageKeywords: Partial<Record<SettingsPath, string>> = {
   "/settings/general": "restore device defaults monitoring notifications schedules quiet snooze",
   "/settings/appearance": "themes palettes system light dark",
@@ -75,11 +82,20 @@ const pageKeywords: Partial<Record<SettingsPath, string>> = {
   "/settings/connections": "pc device pairing ssh tailscale network",
 };
 // Words a control answers to beyond its label, so the search lands on the control, not its page.
-const rowKeywords: Readonly<Record<string, string>> = { "Notification delivery": "digest daily" };
-export function searchSettings(query: string) {
+const rowKeywords: Readonly<Record<string, string>> = {
+  "Notification delivery": "digest daily",
+  "Open Versionstead at login": "startup autostart",
+};
+/** True where the desktop app's own settings rows render (the same bridge methods LoginItemRow needs). */
+export const hasDesktopSettings = () =>
+  Boolean(
+    globalThis.window?.versionstead?.loginItem && globalThis.window.versionstead.setLoginItem,
+  );
+/** `desktop`: include rows only the desktop app renders (see hasDesktopSettings). */
+export function searchSettings(query: string, desktop = false) {
   const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   if (!words.length) return [];
-  return searchableSettings
+  return (desktop ? [...searchableSettings, ...desktopSettings] : searchableSettings)
     .filter((item) => {
       const section = settingsSections.find((s) => s.path === item.path)!.label;
       const keywords =

@@ -6,6 +6,7 @@ import { MonitoringCoordinator } from "./monitoring.ts";
 import {
   acquireCoordinatorLock,
   DEV_ORIGIN,
+  ownerSafeStartupMessage,
   removeRuntime,
   resolveDataDir,
   writeRuntime,
@@ -117,10 +118,7 @@ if (values.help) {
     } else {
       // Only these fixed, path-free messages are shown as they are.
       console.error(
-        error instanceof Error &&
-          /^(A coordinator already|Port must|Invalid |Data directory must|Web root must|The monitoring database |The coordinator lock file |Windows policy blocks|Windows could not restrict)/.test(
-            error.message,
-          )
+        error instanceof Error && ownerSafeStartupMessage(error.message)
           ? error.message
           : "Versionstead could not start. Check the local data directory and Node 24 runtime.",
       );

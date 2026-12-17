@@ -7,7 +7,7 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Project } from "@versionstead/contracts/monitoring";
 import { validateProjectChanges, type ActionRun } from "@versionstead/contracts/project-settings";
-import { toolDirectories } from "../../server/dist/adapters/tool-paths.js";
+import { toolDirectories } from "@versionstead/server/adapters/tool-paths";
 
 type Running = {
   state: { -readonly [K in keyof ActionRun]: ActionRun[K] };

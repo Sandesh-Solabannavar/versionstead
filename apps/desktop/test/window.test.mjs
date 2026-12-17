@@ -10,11 +10,21 @@ import {
   initialWindowBounds,
   loadWindowPreferences,
   maximizedToSave,
+  rendererRecovery,
   restoreMaximized,
   saveWindowPreferences,
   titleBarOptions,
 } from "../dist/window.js";
 import { decodeWindowTheme } from "@versionstead/contracts/desktop";
+
+test("a crashed renderer reloads, but not after a clean exit or past 3 crashes in a minute", () => {
+  assert.equal(rendererRecovery("clean-exit", [], 0), "ignore");
+  assert.equal(rendererRecovery("crashed", [], 100_000), "reload");
+  assert.equal(rendererRecovery("oom", [50_000, 60_000], 100_000), "reload");
+  assert.equal(rendererRecovery("crashed", [50_000, 60_000, 90_000], 100_000), "recreate");
+  // Crashes older than 60 s no longer count.
+  assert.equal(rendererRecovery("crashed", [1_000, 2_000, 3_000], 100_000), "reload");
+});
 
 test("native caption controls follow the theme and leave macOS traffic lights native", () => {
   assert.equal(titleBarOptions(true, "win32").titleBarStyle, "hidden");

@@ -110,3 +110,14 @@ export async function saveWindowPreferences(directory: string, preferences: Wind
   await writeFile(temporary, JSON.stringify(value), { mode: 0o600 });
   await rename(temporary, join(directory, "window-settings.json"));
 }
+
+/** What to do when the window's renderer process ends: reload it, unless it ended cleanly or has
+ * crashed 3 times in the last minute, when a fresh window (opened from the tray) is the next try. */
+export function rendererRecovery(
+  reason: string,
+  recentCrashes: readonly number[],
+  now: number,
+): "ignore" | "reload" | "recreate" {
+  if (reason === "clean-exit") return "ignore";
+  return recentCrashes.filter((time) => now - time < 60_000).length < 3 ? "reload" : "recreate";
+}

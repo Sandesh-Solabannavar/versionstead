@@ -10,8 +10,8 @@ import {
   resolveGlobalToolUpdate,
   executeGlobalToolUpdate,
   verifyGlobalToolUpdate,
-} from "../../server/dist/adapters/global-tool-updates.js";
-import { InputError } from "../../server/dist/adapters/projects.js";
+} from "@versionstead/server/adapters/global-tool-updates";
+import { InputError } from "@versionstead/server/adapters/projects";
 
 type Dependencies = {
   resolve: typeof resolveGlobalToolUpdate;

@@ -13,8 +13,8 @@ import {
   npmGlobalCommand,
   discoverGlobalToolSources,
   inspectGlobalSources,
-} from "../../server/dist/adapters/inventory.js";
-import { toolExecutable } from "../../server/dist/adapters/tool-paths.js";
+} from "@versionstead/server/adapters/inventory";
+import { toolExecutable } from "@versionstead/server/adapters/tool-paths";
 
 assert.equal(
   externalAdvisoryUrl("https://osv.dev/vulnerability/GHSA-abcd-1234-wxyz"),

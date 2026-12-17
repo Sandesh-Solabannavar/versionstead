@@ -7,12 +7,11 @@ import { resolve } from "node:path";
 // Isolated test data directory so this coordinator never conflicts with production.
 const testDataDir = resolve(".e2e/coordinator-data");
 
-function readAccessToken(dataDir?: string): string {
-  const env = dataDir ? { ...process.env, VERSIONSTEAD_DATA_DIR: dataDir } : { ...process.env };
+function readAccessToken(dataDir: string): string {
   const out = execFileSync(process.execPath, ["apps/server/src/access.ts"], {
     encoding: "utf8",
     cwd: process.cwd(),
-    env,
+    env: { ...process.env, VERSIONSTEAD_DATA_DIR: dataDir },
   });
   const token = out.trim().split("\n").at(-1)?.trim() ?? "";
   // access.ts prints the 43-char base64url token as the last line.
@@ -29,16 +28,14 @@ export default {
   },
   secrets: {
     // Lazily read the coordinator access token at fill time (the server is already up by then).
-    // Tries the isolated test data dir first, then the default dir, then the env-var fallback for CI.
+    // Only the isolated test data dir, then the env-var fallback for CI: a reused dev server that
+    // runs on the owner's real data dir refuses this token, so tests fail instead of scanning into it.
     accessToken: () => {
-      for (const dir of [testDataDir, undefined]) {
-        try {
-          return readAccessToken(dir);
-        } catch {
-          // try next
-        }
+      try {
+        return readAccessToken(testDataDir);
+      } catch {
+        return process.env.VERSIONSTEAD_ACCESS_TOKEN ?? "";
       }
-      return process.env.VERSIONSTEAD_ACCESS_TOKEN ?? "";
     },
   },
   targets: [
