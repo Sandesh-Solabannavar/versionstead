@@ -15,6 +15,7 @@ import {
   resultsNotice,
   type PaletteItem,
 } from "./palette-items";
+import { hasDesktopSettings } from "./settings-navigation";
 import { Dialog } from "./ui";
 
 /**
@@ -37,7 +38,7 @@ export function CommandPalette({
   const [activeId, setActiveId] = useState<string | null>(null);
   const listId = useId();
   const items = useMemo(
-    () => paletteItems(snapshot, deferredQuery, connection === "connected"),
+    () => paletteItems(snapshot, deferredQuery, connection === "connected", hasDesktopSettings()),
     [snapshot, deferredQuery, connection],
   );
   const selected = activeIndex(items, activeId);

@@ -129,6 +129,15 @@ test("an empty palette lists pages and actions; without the coordinator, only pa
   );
 });
 
+test("the palette lists the login setting only in the desktop app", () => {
+  const login = (desktop?: boolean) =>
+    paletteItems(snapshot, "login", true, desktop).some(
+      (item) => item.label === "Open Versionstead at login",
+    );
+  assert.equal(login(true), true);
+  assert.equal(login(), false);
+});
+
 test("a query reaches settings through the settings search, projects, direct packages, and project scans", () => {
   const settings = paletteItems(snapshot, "scan interval", true).filter((item) =>
     item.detail.startsWith("Settings"),

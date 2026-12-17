@@ -131,7 +131,6 @@ function LoginItemRow() {
       <SettingRow
         label="Open Versionstead at login"
         description="Start the tray app hidden when you sign in. The switch shows what the operating system has registered for this app and checkout."
-        searchable={false}
       >
         <Switch
           aria-label="Open Versionstead at login"
