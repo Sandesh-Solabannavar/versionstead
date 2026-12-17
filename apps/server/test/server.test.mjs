@@ -1101,7 +1101,10 @@ test(
       { encoding: "utf8", timeout: 30_000 },
     );
     assert.equal(started.status, 1, started.stderr);
-    assert.equal(started.stderr.trim(), dataDirectoryNotRestricted);
+    assert.equal(
+      started.stderr.trim(),
+      `Versionstead could not start: ${dataDirectoryNotRestricted}`,
+    );
     assert(!started.stderr.includes(base), "The path stays out of the output");
     assert(!existsSync(dataDir), "The folder that could not be restricted is not left behind");
   },
