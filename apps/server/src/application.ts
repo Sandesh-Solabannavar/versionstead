@@ -45,6 +45,7 @@ import {
   credentialStorageIssue,
   discardSecret,
   protectSecret,
+  StartupFailure,
   unprotectSecret,
 } from "./runtime.ts";
 
@@ -195,7 +196,7 @@ export class ApplicationService {
       new Set(this.state.providers.map((p) => p.kind)).size !== 2 ||
       this.state.secrets.length > 20
     )
-      throw new Error("Invalid connection storage.");
+      throw new StartupFailure("Invalid connection storage.");
     this.update = {
       status: "idle",
       currentVersion: version,

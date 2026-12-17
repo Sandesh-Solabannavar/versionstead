@@ -49,6 +49,13 @@ test("the desktop shows only lines a coordinator marked as a startup failure", (
   assert.equal(startupFailureReason("    at main (/home/x/dist/bin.js:12:3)"), null);
   assert.equal(startupFailureReason("Invalid project path /home/x"), null);
   assert.equal(startupFailureReason("Versionstead could not start: "), null);
+  // The generic line differs from the prefix by one character and carries no reason.
+  assert.equal(
+    startupFailureReason(
+      "Versionstead could not start. Check the local data directory and Node 24 runtime.",
+    ),
+    null,
+  );
   assert.equal(startupFailureReason(""), null);
 });
 
@@ -1124,6 +1131,7 @@ test("static serving exposes built routes/assets, never arbitrary workspace path
     assert.equal(await cache("/assets/app.js"), "public, max-age=31536000, immutable");
     assert.equal(await cache("/coverage"), "no-store");
     assert.equal(await cache("/assets/missing.js"), "no-store");
+    assert.equal(await cache("/api/status"), "no-store");
     assert.equal(
       await (await fetch(`${server.origin}/settings/project`)).text(),
       "<main>Versionstead</main>",

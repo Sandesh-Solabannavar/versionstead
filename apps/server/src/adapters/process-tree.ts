@@ -44,7 +44,12 @@ export async function stopProcessTree(
         return (error as NodeJS.ErrnoException).code === "EPERM";
       }
     };
-    signalGroup("SIGTERM");
+    try {
+      process.kill(-pid, "SIGTERM");
+    } catch {
+      // Not a group leader (spawned without `detached`), or already gone: stop the child alone.
+      child.kill("SIGKILL");
+    }
     const giveUp = performance.now() + graceMs * 2;
     const kill = setTimeout(() => signalGroup("SIGKILL"), graceMs);
     // A detached grandchild can keep the output pipes open after the group is gone.

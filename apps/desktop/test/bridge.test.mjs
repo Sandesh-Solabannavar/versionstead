@@ -19,5 +19,9 @@ test("the preload uses exactly the contract's channels and main names none of it
 test("main registers a handler or sender for every channel", async () => {
   const main = await built("main.js");
   for (const key of Object.keys(desktopChannels))
-    assert.ok(main.includes(`desktopChannels.${key}`), `main.js never uses desktopChannels.${key}`);
+    assert.match(
+      main,
+      new RegExp(`desktopChannels\\.${key}\\b`),
+      `main.js never uses desktopChannels.${key}`,
+    );
 });

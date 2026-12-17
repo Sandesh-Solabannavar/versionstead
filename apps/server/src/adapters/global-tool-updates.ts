@@ -173,13 +173,12 @@ export async function executeGlobalToolUpdate(
     let failure: string | null = null;
     let bytes = 0;
     let permission = false;
-    let stopping = false;
+    let stopped: Promise<void> | undefined;
     const exited = new Promise((settle) => child.once("close", settle));
     const stop = (message: string) => {
-      if (stopping) return;
-      stopping = true;
+      if (stopped) return;
       failure = message;
-      void stopProcessTree(child, exited, 5000);
+      stopped = stopProcessTree(child, exited, 5000);
     };
     const abort = () => stop("The update was stopped. Scan this PC before retrying.");
     const timer = setTimeout(
@@ -200,9 +199,11 @@ export async function executeGlobalToolUpdate(
     child.once("error", () => {
       failure = "The package manager could not start.";
     });
-    child.once("close", (code) => {
+    child.once("close", async (code) => {
       clearTimeout(timer);
       signal.removeEventListener("abort", abort);
+      // Settle only once the group is gone: Quit exits right after, which would drop a pending SIGKILL.
+      await stopped;
       if (failure || code !== 0)
         reject(
           new InputError(
