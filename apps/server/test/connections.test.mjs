@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
@@ -39,8 +40,8 @@ const identity = () => ({
 });
 async function freePort() {
   const server = createServer();
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = server.address().port;
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const port = /** @type {import("node:net").AddressInfo} */ (server.address()).port;
   await new Promise((resolve) => server.close(resolve));
   return port;
 }
@@ -172,7 +173,7 @@ test("real HTTPS pairing links persist enable switches and keep last evidence wh
   const evidence = client.app.computerSnapshot(computer.id).snapshot;
   assert.equal(evidence.device.id, host.core.snapshot().device.id);
   await client.app.changeComputer(computer.id, false);
-  assert.equal(client.core.readApplication().computers[0].enabled, false);
+  assert.equal(/** @type {any} */ (client.core.readApplication()).computers[0].enabled, false);
   assert.deepEqual(client.app.computerSnapshot(computer.id).snapshot, evidence);
   await assert.rejects(client.app.scanComputer(computer.id), /Enable this environment/);
   await assert.rejects(client.app.refreshComputer(computer.id), /Enable this environment/);
@@ -213,12 +214,12 @@ test("forwarded HTTPS preserves peer authority and validates the pin before cred
     }
     socket.pipe(upstream).pipe(socket);
   });
-  await new Promise((resolve) => forward.listen(0, "127.0.0.1", resolve));
+  await new Promise((resolve) => forward.listen(0, "127.0.0.1", () => resolve(undefined)));
   t.after(async () => {
     for (const socket of sockets) socket.destroy();
     await new Promise((resolve) => forward.close(resolve));
   });
-  const tunnelPort = forward.address().port;
+  const tunnelPort = /** @type {import("node:net").AddressInfo} */ (forward.address()).port;
   await assert.rejects(
     peerRequest(invitation.origin, "b".repeat(64), "/pair", {
       tunnelPort,
@@ -227,6 +228,7 @@ test("forwarded HTTPS preserves peer authority and validates the pin before cred
     /verify its certificate/,
   );
   assert.equal(host.app.snapshot().sharing.clients.length, 0);
+  /** @type {any} */
   const paired = await peerRequest(invitation.origin, invitation.fingerprint, "/pair", {
     tunnelPort,
     body: { code: invitation.code, label: "Tunnel fixture", deviceId: randomUUID() },
@@ -237,6 +239,7 @@ test("forwarded HTTPS preserves peer authority and validates the pin before cred
     "A failed pin must not consume the one-time code",
   );
   const nonce = randomBytes(32).toString("base64url");
+  /** @type {any} */
   const evidence = await peerRequest(invitation.origin, invitation.fingerprint, "/evidence", {
     tunnelPort,
     token: paired.token,

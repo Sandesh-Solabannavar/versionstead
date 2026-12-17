@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { randomBytes } from "node:crypto";
@@ -28,7 +29,7 @@ const summary = (id) => ({
   newAdvisoryCount: 0,
   title: "2 updates available",
   body: "1 newly detected update. Across 1 project. Click to review.",
-  filter: "updates",
+  filter: /** @type {const} */ ("updates"),
 });
 
 /**
@@ -259,13 +260,13 @@ test("a poll that cannot read the coordinator is not connected", async (t) => {
   const first = await pollCoordinator(null);
   assert(first);
   const failing = (code) => async () => new Response("unavailable", { status: code });
-  for (const [path, reply] of [
+  for (const [path, reply] of /** @type {const} */ ([
     [progress, failing(401)],
     [progress, failing(500)],
     [status, failing(500)],
     [progress, async () => Response.json({ revision: 7 })],
     [progress, withField("settings", { paused: "no" })],
-  ]) {
+  ])) {
     replies[path] = reply;
     assert.equal(await pollCoordinator(first), null, path);
     delete replies[path];

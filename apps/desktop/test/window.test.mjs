@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter } from "node:events";
@@ -28,9 +29,13 @@ test("a crashed renderer reloads, but not after a clean exit or past 3 crashes i
 
 test("native caption controls follow the theme and leave macOS traffic lights native", () => {
   assert.equal(titleBarOptions(true, "win32").titleBarStyle, "hidden");
-  assert.equal(titleBarOptions(true, "win32").titleBarOverlay.height, 40);
-  assert.equal(titleBarOptions(true, "win32").titleBarOverlay.symbolColor, "#f8fafc");
-  assert.equal(titleBarOptions(false, "win32").titleBarOverlay.symbolColor, "#1f2937");
+  const overlay = (dark) =>
+    /** @type {import("electron").TitleBarOverlay} */ (
+      titleBarOptions(dark, "win32").titleBarOverlay
+    );
+  assert.equal(overlay(true).height, 40);
+  assert.equal(overlay(true).symbolColor, "#f8fafc");
+  assert.equal(overlay(false).symbolColor, "#1f2937");
   assert.equal(titleBarOptions(false, "darwin").titleBarStyle, "hiddenInset");
   assert.equal(titleBarOptions(false, "darwin").titleBarOverlay, undefined);
   assert.equal(decodeWindowTheme("system"), "system");
@@ -48,7 +53,7 @@ test("the application menu keeps editing, zoom and close shortcuts without reloa
   // The standard View menu without Reload, Force Reload or Toggle Developer Tools.
   const view = "View: resetZoom zoomIn zoomOut separator togglefullscreen";
   // Window (Windows/Linux) and File (macOS) carry Close, the Ctrl/Cmd+W hide-to-tray shortcut.
-  for (const platform of ["win32", "linux"]) {
+  for (const platform of /** @type {const} */ (["win32", "linux"])) {
     assert.deepEqual(shape(applicationMenu(platform, false)), ["editMenu", view, "windowMenu"]);
     assert.deepEqual(shape(applicationMenu(platform, true)), [
       "editMenu",
@@ -99,6 +104,7 @@ test("restore saved windows only when the entire normal bounds fit a connected d
 
 test("a window that starts hidden is maximized by its first show, never at creation", () => {
   const maximized = [];
+  /** @returns {any} An EventEmitter standing in for a BrowserWindow. */
   const fake = (name) =>
     Object.assign(new EventEmitter(), { maximize: () => maximized.push(name) });
   // BrowserWindow.maximize() also shows a hidden window, so a hidden login start must wait.
@@ -137,11 +143,11 @@ test("native device settings survive restart and safely ignore malformed or over
   const directory = await mkdtemp(join(tmpdir(), "versionstead-window-test-"));
   try {
     assert.deepEqual(await loadWindowPreferences(directory), defaultWindowPreferences);
-    const saved = {
+    const saved = /** @type {const} */ ({
       theme: "dark",
       bounds: { x: 40, y: 40, width: 1000, height: 700 },
       maximized: true,
-    };
+    });
     await saveWindowPreferences(directory, saved);
     assert.deepEqual(await loadWindowPreferences(directory), saved);
     await saveWindowPreferences(directory, { ...saved, theme: "light" });
@@ -154,7 +160,9 @@ test("native device settings survive restart and safely ignore malformed or over
       await writeFile(join(directory, "window-settings.json"), contents);
       assert.deepEqual(await loadWindowPreferences(directory), defaultWindowPreferences);
     }
-    await assert.rejects(saveWindowPreferences(directory, { ...saved, theme: "invalid" }));
+    await assert.rejects(
+      saveWindowPreferences(directory, { ...saved, theme: /** @type {any} */ ("invalid") }),
+    );
   } finally {
     assert.equal(directory.startsWith(join(tmpdir(), "versionstead-window-test-")), true);
     await rm(directory, { recursive: true, force: true });

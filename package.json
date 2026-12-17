@@ -11,7 +11,7 @@
     "access": "node apps/server/src/access.ts",
     "desktop": "pnpm build && pnpm --filter @versionstead/desktop start",
     "desktop:smoke": "pnpm --filter @versionstead/desktop smoke",
-    "typecheck": "pnpm --filter @versionstead/server... build && pnpm -r typecheck",
+    "typecheck": "pnpm --filter @versionstead/desktop... build && pnpm -r typecheck",
     "test": "pnpm --filter @versionstead/desktop... build && pnpm --filter @versionstead/server test && pnpm --filter @versionstead/desktop test && node --test apps/web/src/*.test.ts",
     "test:browser": "pnpm --filter @versionstead/web test:browser",
     "lint": "vp lint",

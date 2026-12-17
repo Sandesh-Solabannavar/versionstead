@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { randomBytes } from "node:crypto";
@@ -38,18 +39,18 @@ async function listen(server) {
 }
 
 test("the tray restarts only a dead interactive session coordinator, at most once a minute", () => {
-  const session = { host: "session", mode: "interactive" };
+  const session = /** @type {const} */ ({ host: "session", mode: "interactive" });
   assert.equal(shouldRecoverCoordinator(session, false, -Infinity, 0), true);
   assert.equal(shouldRecoverCoordinator(session, false, 0, 59_999), false);
   assert.equal(shouldRecoverCoordinator(session, false, 0, 60_000), true);
   assert.equal(shouldRecoverCoordinator(session, true, -Infinity, 0), false, "Stop monitoring");
   // A graceful stop removes the descriptor; only a crash or kill leaves it behind.
   assert.equal(shouldRecoverCoordinator(null, false, -Infinity, 0), false);
-  for (const descriptor of [
+  for (const descriptor of /** @type {const} */ ([
     { host: "boot-task", mode: "background" },
     { host: "session", mode: "background" },
     { host: "unconfigured", mode: "interactive" },
-  ])
+  ]))
     assert.equal(
       shouldRecoverCoordinator(descriptor, false, -Infinity, 0),
       false,
@@ -59,7 +60,7 @@ test("the tray restarts only a dead interactive session coordinator, at most onc
 
 test("background-host advice names the platform's own tool and never Windows elsewhere", () => {
   assert.match(backgroundRestartMessage("win32"), /Windows background host/);
-  for (const platform of ["darwin", "linux"])
+  for (const platform of /** @type {const} */ (["darwin", "linux"]))
     assert.equal(
       backgroundRestartMessage(platform),
       "Restart this coordinator with node scripts/background-host.mjs restart.",
@@ -67,7 +68,7 @@ test("background-host advice names the platform's own tool and never Windows els
   assert.match(stopMonitoringDetail("boot-task", "win32"), /Windows startup registration/);
   assert.match(stopMonitoringDetail("boot-task", "darwin"), /LaunchAgent stays installed/);
   assert.match(stopMonitoringDetail("boot-task", "linux"), /systemd user service stays enabled/);
-  for (const platform of ["win32", "darwin", "linux", "freebsd"])
+  for (const platform of /** @type {const} */ (["win32", "darwin", "linux", "freebsd"]))
     assert.equal(stopMonitoringDetail("session", platform), "Use Start monitoring to resume.");
   // A platform with no background host of its own is told neither Windows nor another tool.
   assert.match(backgroundRestartMessage("freebsd"), /background host/);
@@ -80,10 +81,17 @@ test("recovery replaces only a crashed session coordinator, never a live or stop
   const origin = await listen(closed);
   await new Promise((resolve) => closed.close(resolve));
   const token = randomBytes(32).toString("base64url");
-  const dead = { origin, pid: 999_999, token, mode: "interactive", host: "session" };
+  const dead = /** @type {const} */ ({
+    origin,
+    pid: 999_999,
+    token,
+    mode: "interactive",
+    host: "session",
+  });
   // Starting a real coordinator is covered by coordinator.test.mjs; here only the decision is checked.
   const starts = [];
-  const replacement = { replaced: true };
+  // A stand-in: only its identity is checked.
+  const replacement = /** @type {any} */ ({ replaced: true });
   const ensure = async () => {
     starts.push((await readRuntime(dataDir))?.pid);
     return replacement;

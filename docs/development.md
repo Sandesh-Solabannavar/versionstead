@@ -13,21 +13,21 @@ No GitHub/GitLab token or Tailscale setup is needed for local monitoring; those 
 
 ## Commands
 
-| Command              | Purpose                                                                                     |
-| -------------------- | ------------------------------------------------------------------------------------------- |
-| `pnpm dev`           | Run the local coordinator and web development server.                                       |
-| `pnpm build`         | Build workspace packages and applications.                                                  |
-| `pnpm start`         | Serve the built application locally after `pnpm build`.                                     |
-| `pnpm desktop`       | Build and launch the local Electron application.                                            |
-| `pnpm run access`    | Deliberately display the running coordinator’s browser address and private session code.    |
-| `pnpm desktop:smoke` | Check tray/reconnection, real scans, and independent coordinator lifetime in isolated data. |
-| `pnpm typecheck`     | Check TypeScript across the workspace.                                                      |
-| `pnpm lint`          | Run the configured linter.                                                                  |
-| `pnpm fmt`           | Apply the repository formatter.                                                             |
-| `pnpm fmt:check`     | Verify formatting without rewriting files.                                                  |
-| `pnpm test`          | Run the repository’s automated checks.                                                      |
-| `pnpm check`         | Run the combined validation commands.                                                       |
-| `pnpm test:browser`  | Run the web app's rendered component tests in headless Chromium (Playwright).               |
+| Command              | Purpose                                                                                        |
+| -------------------- | ---------------------------------------------------------------------------------------------- |
+| `pnpm dev`           | Run the local coordinator and web development server.                                          |
+| `pnpm build`         | Build workspace packages and applications.                                                     |
+| `pnpm start`         | Serve the built application locally after `pnpm build`.                                        |
+| `pnpm desktop`       | Build and launch the local Electron application.                                               |
+| `pnpm run access`    | Deliberately display the running coordinator’s browser address and private session code.       |
+| `pnpm desktop:smoke` | Check tray/reconnection, real scans, and independent coordinator lifetime in isolated data.    |
+| `pnpm typecheck`     | Check TypeScript across the workspace, and the server and desktop tests marked `// @ts-check`. |
+| `pnpm lint`          | Run the configured linter.                                                                     |
+| `pnpm fmt`           | Apply the repository formatter.                                                                |
+| `pnpm fmt:check`     | Verify formatting without rewriting files.                                                     |
+| `pnpm test`          | Run the repository’s automated checks.                                                         |
+| `pnpm check`         | Run the combined validation commands.                                                          |
+| `pnpm test:browser`  | Run the web app's rendered component tests in headless Chromium (Playwright).                  |
 
 The package scripts and lockfile are authoritative for exact tool versions and command details. Commit lockfile changes with dependency changes. For a repeatable installation in CI, use `pnpm install --frozen-lockfile`.
 

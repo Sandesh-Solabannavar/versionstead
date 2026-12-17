@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -446,7 +447,10 @@ test("release facts are kept in the SQLite store between runs", async () => {
     await lookupReleaseFacts(candidates, first, async () =>
       Response.json(depsDev("esbuild", "0.28.2")),
     );
-    assert.equal(first.readSource("deps.dev:npm:esbuild@0.28.2")?.value.license, "MIT");
+    assert.equal(
+      /** @type {any} */ (first.readSource("deps.dev:npm:esbuild@0.28.2"))?.value.license,
+      "MIT",
+    );
   } finally {
     first.close();
   }
@@ -580,9 +584,19 @@ test("update findings carry deps.dev facts once, and the Settings switch stops t
   assert.deepEqual(facts(updateOf(coordinator)), known);
   assert.equal(sent.length, 1, "Switching the lookups back on reads the cached release");
 
+  // Deliberately invalid settings, so the casts.
   for (const releaseCooldownDays of [31, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "3"])
-    assert.throws(() => coordinator.changeSettings({ releaseCooldownDays }), /0 to 30/);
-  assert.throws(() => coordinator.changeSettings({ useDepsDev: "no" }), /Invalid monitoring/);
+    assert.throws(
+      () =>
+        coordinator.changeSettings({
+          releaseCooldownDays: /** @type {any} */ (releaseCooldownDays),
+        }),
+      /0 to 30/,
+    );
+  assert.throws(
+    () => coordinator.changeSettings({ useDepsDev: /** @type {any} */ ("no") }),
+    /Invalid monitoring/,
+  );
   assert.deepEqual(
     release(coordinator.snapshot().settings),
     [3, true],
@@ -723,7 +737,7 @@ test("global tool updates on This PC carry deps.dev facts, one request per relea
   const coordinator = new MonitoringCoordinator({
     dataDir: join(root, "state"),
     lookup: false,
-    inventoryLookup: async () => inventory,
+    inventoryLookup: async () => /** @type {any} */ (inventory),
     sourceFetch: async (url) => {
       sent.push(url);
       return Response.json(
@@ -847,6 +861,7 @@ test("the release settings survive a restart, and a database from before them ge
   // Settings saved by a build without these two fields.
   const storage = new MonitoringStorage(dataDir);
   try {
+    /** @type {any} */
     const stored = storage.read();
     delete stored.snapshot.settings.releaseCooldownDays;
     delete stored.snapshot.settings.useDepsDev;

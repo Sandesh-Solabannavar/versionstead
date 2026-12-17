@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
@@ -306,7 +307,7 @@ test("lookups consider only absolute local candidates, never the current directo
 });
 
 test("a local path is absolute with a drive letter on Windows and never a network share", () => {
-  for (const [path, platform, expected] of [
+  for (const [path, platform, expected] of /** @type {const} */ ([
     ["/usr/bin", "linux", true],
     ["/Applications/Tailscale.app", "darwin", true],
     ["bin", "linux", false],
@@ -319,7 +320,7 @@ test("a local path is absolute with a drive letter on Windows and never a networ
     ["relative\\tools", "win32", false],
     ["\\\\server\\share\\tools", "win32", false],
     ["//server/share/tools", "win32", false],
-  ])
+  ]))
     assert.equal(localPath(path, platform), expected, `${platform}: ${path}`);
 });
 
