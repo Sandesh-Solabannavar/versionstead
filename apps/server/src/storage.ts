@@ -177,11 +177,15 @@ export class MonitoringStorage implements SourceStore {
   }
 
   readApplication(): unknown {
-    this.database.exec(
-      "CREATE TABLE IF NOT EXISTS application_state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)",
-    );
-    const row = this.database.prepare("SELECT value FROM application_state WHERE id=1").get();
-    return row ? JSON.parse(String(row.value)) : null;
+    try {
+      this.database.exec(
+        "CREATE TABLE IF NOT EXISTS application_state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)",
+      );
+      const row = this.database.prepare("SELECT value FROM application_state WHERE id=1").get();
+      return row ? parse(row.value, "application state") : null;
+    } catch (error) {
+      throw damaged(error);
+    }
   }
 
   writeApplication(value: unknown) {

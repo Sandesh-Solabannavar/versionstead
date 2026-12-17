@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import semver from "semver";
+import { gone } from "./processes.mjs";
 import { noAutoInstall, toolDirectories, toolExecutable } from "../dist/adapters/tool-paths.js";
 import {
   discoverGlobalToolSources,
@@ -343,7 +344,7 @@ test(
     }
     controller.abort();
     await assert.rejects(running, /stopped/);
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    assert(gone(pid), "the grandchild is gone");
   },
 );
 

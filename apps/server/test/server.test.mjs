@@ -689,11 +689,18 @@ test("a coordinator that cannot open its monitoring database says why, without l
        INSERT INTO monitoring_state VALUES (1, '{}', '{}', '[]');`,
       "The monitoring database contains an invalid monitoring snapshot.",
     ],
+    ...["not json", '{"preferences":{}}'].map((value) => [
+      `CREATE TABLE application_state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
+       INSERT INTO application_state VALUES (1, '${value}');`,
+      "The monitoring database contains an invalid application state.",
+    ]),
     [
       randomBytes(4096),
       "The monitoring database is damaged. Restore it from a backup or move it aside to start fresh.",
     ],
   ]) {
+    for (const suffix of ["", "-wal", "-shm"])
+      await rm(join(dataDir, DATABASE_FILE + suffix), { force: true });
     if (Buffer.isBuffer(setup)) await writeFile(join(dataDir, DATABASE_FILE), setup);
     else {
       const database = new DatabaseSync(join(dataDir, DATABASE_FILE));

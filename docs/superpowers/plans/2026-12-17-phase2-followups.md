@@ -299,6 +299,7 @@ Render the palette with the providers it needs (read `command-palette.tsx` and i
 1. Typing "scan" then Shift+Home selects the input text (`selectionStart === 0`, `selectionEnd === 4`), and no option action runs.
 2. Enter during IME composition (`compositionstart`, keydown Enter with `isComposing: true`, `compositionend`) runs no action.
 3. Highlight the second result, then re-render with a snapshot that removes it. `aria-activedescendant` is either absent or names an element present in the listbox, and Enter does not run the removed item's action.
+4. A `Menu` and a `Tooltip` opened in a centered `Dialog` lie fully inside the viewport and are the top element at their centers (`elementFromPoint`; for the tooltip, which ignores the pointer, check its bounding box instead). This guards the dialog `overflow: visible` and flex-column rules added after a by-eye check on 2026-12-18.
 
 - [ ] **Step 2: Run them**
 
