@@ -43,6 +43,9 @@ test("PATH gains the folder once and loses only it", () => {
   assert.equal(withPathEntry(`C:\\a;${f.toLowerCase()}\\`, f), `C:\\a;${f.toLowerCase()}\\`);
   assert.equal(withPathEntry("", f), f);
   assert.equal(withoutPathEntry(`C:\\a;${f};C:\\b`, f), "C:\\a;C:\\b");
+  // Uninstall gives back exactly the value install found (found on the owner's PC: a trailing ";").
+  for (const value of ["", "C:\\a", "C:\\a;", "C:\\a;;", ";C:\\a", "%SystemRoot%;C:\\b;"])
+    assert.equal(withoutPathEntry(withPathEntry(value, f), f), value, JSON.stringify(value));
   assert.throws(() => withPathEntry("C:\\a", "C:\\x;y"), HostError);
 });
 
