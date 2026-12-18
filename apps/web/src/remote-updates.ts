@@ -18,7 +18,7 @@ export function remoteUpdateHold(
   if (computer.error) return "Reconnect to this PC";
   if (status === null) return "Wait for this PC's update status";
   if (!status.allowed)
-    return `On ${computer.label}, allow updates from ${ownLabel ?? "this computer"} in Connections`;
+    return `On ${computer.label}, allow updates from ${ownLabel ?? "this computer"} in Connections › Authorized clients`;
   if (!status.appRunning) return `Open Versionstead on ${computer.label}`;
   return pcUpdateHold(true, snapshot);
 }

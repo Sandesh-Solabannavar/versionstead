@@ -615,10 +615,14 @@ function UpdateAllDialog({
   const notesId = useId();
   const chosen = entries.filter((entry) => selected.has(entry.item.id));
   const majors = chosen.filter((entry) => entry.kind === "major").length;
+  // On a paired PC's page the updates run, and the rescan happens, on that PC.
+  const ownId = useMonitoring().snapshot?.device.id;
+  const target = updater.snapshot?.device;
+  const rescanned = target && target.id !== ownId ? target.label : "this PC";
   return (
     <Dialog
       title={`Review ${plural(entries.length, "global tool update")}`}
-      description="Updates run one at a time in each tool's observed global location. Each is verified, and this PC is rescanned at the end."
+      description={`Updates run one at a time in each tool's observed global location. Each is verified, and ${rescanned} is rescanned at the end.`}
       onClose={close}
       dismissible={!starting}
     >

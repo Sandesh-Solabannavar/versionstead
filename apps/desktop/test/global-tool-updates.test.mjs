@@ -245,7 +245,7 @@ test("Stop lets the package being installed finish and starts nothing after it",
     batch.items.map((entry) => entry.status),
     ["succeeded", "skipped", "skipped"],
   );
-  assert.match(batch.items[1].message, /you stopped Update all/);
+  assert.match(batch.items[1].message, /Update all was stopped/);
 });
 
 test("quitting during Update all stops the running installer, starts nothing else, and still rescans", async () => {

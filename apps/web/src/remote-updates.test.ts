@@ -43,11 +43,11 @@ test("a paired PC's update button says why it is inactive, in order", () => {
     ],
     ["Wait for this PC's update status", [computer, null, pc("scanning"), "Desk PC"]],
     [
-      "On Studio PC, allow updates from Desk PC in Connections",
+      "On Studio PC, allow updates from Desk PC in Connections › Authorized clients",
       [computer, { allowed: false, appRunning: false, batch: null }, pc("scanning"), "Desk PC"],
     ],
     [
-      "On Studio PC, allow updates from this computer in Connections",
+      "On Studio PC, allow updates from this computer in Connections › Authorized clients",
       [computer, { ...ready, allowed: false }, pc("complete"), null],
     ],
     [
