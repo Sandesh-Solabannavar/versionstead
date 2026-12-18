@@ -22,6 +22,7 @@ import {
   runCommand,
   systemdUnit,
   taskDataDir,
+  exportTaskXml,
   unitDataDir,
   windowsTask,
   windowsTaskName,
@@ -927,8 +928,19 @@ async function windowsFixture(t) {
   };
   const scripts = /** @type {{ script: string; input: string }[]} */ ([]);
   fixture.context.powershell = async (script, input) => {
-    fixture.calls.push("powershell Get-Acl");
     scripts.push({ script, input });
+    if (script.includes("Export-ScheduledTask")) {
+      fixture.calls.push("powershell Export-ScheduledTask");
+      assert.equal(Buffer.from(input, "base64").toString("utf8"), winTask);
+      // Task Scheduler's own export may lead with a byte order mark.
+      return registered
+        ? {
+            code: 0,
+            stdout: `${Buffer.from(`\uFEFF${registered}`, "utf8").toString("base64")}\r\n`,
+          }
+        : { code: 1, stdout: "" };
+    }
+    fixture.calls.push("powershell Get-Acl");
     return acl;
   };
   const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
@@ -951,10 +963,9 @@ async function windowsFixture(t) {
       case "/Query":
         if (args.at(-1) === oldTask) return old ? ok() : missing;
         if (!registered) return missing;
-        // Task Scheduler's own export may lead with a byte order mark.
-        return args[1] === "/XML"
-          ? ok(`\uFEFF${registered}`)
-          : ok(`"\\${winTask}","N/A","${state}"\r\n`);
+        // /XML would come back in the console code page; versionstead reads XML through PowerShell.
+        assert.notEqual(args[1], "/XML");
+        return ok(`"\\${winTask}","N/A","${state}"\r\n`);
       case "/Create": {
         tempFiles.push(args[2]);
         const bytes = await readFile(args[2]);
@@ -1000,7 +1011,7 @@ test("schtasks: install registers the task for this user, clears a stop and wait
     "whoami.exe /user /fo csv /nh",
     schtasks("/Query", "/TN", oldTask),
     "powershell Get-Acl",
-    schtasks("/Query", "/XML", "/TN", winTask),
+    schtasks("/Query", "/TN", winTask),
     "coordinator stop",
     // An old instance that hangs or is still exiting would make /Run a no-op under IgnoreNew.
     schtasks("/End", "/TN", winTask),
@@ -1106,7 +1117,8 @@ test("schtasks: stop ends the task and leaves it installed; start clears the sto
   fixture.lines.length = 0;
   await runBackgroundHost("stop", later);
   assert.deepEqual(fixture.calls, [
-    schtasks("/Query", "/XML", "/TN", winTask),
+    schtasks("/Query", "/TN", winTask),
+    "powershell Export-ScheduledTask",
     "coordinator stop",
     schtasks("/End", "/TN", winTask),
   ]);
@@ -1123,7 +1135,8 @@ test("schtasks: stop ends the task and leaves it installed; start clears the sto
   await runBackgroundHost("start", later);
   assert.equal(existsSync(marker), false);
   assert.deepEqual(fixture.calls, [
-    schtasks("/Query", "/XML", "/TN", winTask),
+    schtasks("/Query", "/TN", winTask),
+    "powershell Export-ScheduledTask",
     schtasks("/Run", "/TN", winTask),
     "coordinator ready",
   ]);
@@ -1133,7 +1146,8 @@ test("schtasks: stop ends the task and leaves it installed; start clears the sto
   await runBackgroundHost("restart", later);
   assert.equal(existsSync(marker), false);
   assert.deepEqual(fixture.calls, [
-    schtasks("/Query", "/XML", "/TN", winTask),
+    schtasks("/Query", "/TN", winTask),
+    "powershell Export-ScheduledTask",
     "coordinator stop",
     schtasks("/End", "/TN", winTask),
     schtasks("/Run", "/TN", winTask),
@@ -1175,13 +1189,19 @@ test("schtasks: status and uninstall read the pinned data directory back from Ta
         !error.message.includes(fixture.context.home),
       action,
     );
-  assert.deepEqual(fixture.calls, Array(5).fill(schtasks("/Query", "/XML", "/TN", winTask)));
+  assert.deepEqual(
+    fixture.calls,
+    Array(5)
+      .fill([schtasks("/Query", "/TN", winTask), "powershell Export-ScheduledTask"])
+      .flat(),
+  );
   await writeFile(join(pinned, "stopped.json"), JSON.stringify({ boot: 1 }));
   fixture.calls.length = 0;
   fixture.lines.length = 0;
   await runBackgroundHost("uninstall", later);
   assert.deepEqual(fixture.calls, [
-    schtasks("/Query", "/XML", "/TN", winTask),
+    schtasks("/Query", "/TN", winTask),
+    "powershell Export-ScheduledTask",
     "coordinator stop",
     schtasks("/End", "/TN", winTask),
     schtasks("/Delete", "/TN", winTask, "/F"),
@@ -1386,9 +1406,7 @@ test(
     };
     try {
       await tolerant("install");
-      const xml = await query("/XML");
-      assert.equal(xml.code, 0);
-      assert.equal(taskDataDir(xml.stdout), dataDir);
+      assert.equal(taskDataDir(await exportTaskXml(name)), dataDir);
       lines.length = 0;
       await runBackgroundHost("status", context);
       assert.ok(lines.includes("Sign-in task: installed"), lines.join("\n"));
@@ -1406,3 +1424,31 @@ test(
     }
   },
 );
+
+test("the task XML is read through PowerShell as base64 UTF-8, so a non-ASCII data directory survives", async () => {
+  const xml = windowsTask(
+    { node: "C:\\node.exe", workspace: "C:\\vs", dataDir: "C:\\Users\\Zoë\\vs data" },
+    { userId: "DESK\\Zoë", conhost: "C:\\Windows\\System32\\conhost.exe" },
+  );
+  const answer = (/** @type {{ code: number | null; stdout: string }} */ result) => async () =>
+    result;
+  const encoded = Buffer.from(`\uFEFF${xml}`, "utf8").toString("base64");
+  assert.equal(
+    taskDataDir(await exportTaskXml(winTask, answer({ code: 0, stdout: `${encoded}\r\n` }))),
+    "C:\\Users\\Zoë\\vs data",
+  );
+  /** @type {string[]} */
+  const seen = [];
+  await exportTaskXml(winTask, async (script, input) => {
+    seen.push(script, Buffer.from(input, "base64").toString("utf8"));
+    return { code: 0, stdout: encoded };
+  });
+  assert.equal(seen[1], winTask);
+  assert.ok(!seen[0]?.includes(winTask), "the task name never enters the script");
+  await assert.rejects(exportTaskXml(winTask, answer({ code: 1, stdout: "" })), HostError);
+  await assert.rejects(exportTaskXml(winTask, answer({ code: 0, stdout: "<Task>" })), HostError);
+  await assert.rejects(
+    exportTaskXml(winTask, answer({ code: 3, stdout: "versionstead-constrained-language" })),
+    /Constrained Language Mode/,
+  );
+});

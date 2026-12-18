@@ -103,7 +103,7 @@ export function acquireCoordinatorLock(dataDir: string): () => void {
 export const windowsPolicyBlocked =
   "Windows policy blocks the PowerShell features Versionstead needs (Constrained Language Mode).";
 // Checked first: Add-Type and the .NET calls below fail under Constrained Language Mode.
-const languageGuard =
+export const languageGuard =
   "if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { Write-Output 'versionstead-constrained-language'; exit 3 }";
 
 export type PowerShellRunner = (

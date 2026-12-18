@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { decodeMonitoringProgress } from "@versionstead/contracts/monitoring";
-import { readRuntime, runPowerShell, type PowerShellRunner } from "../runtime.ts";
+import {
+  languageGuard,
+  readRuntime,
+  runPowerShell,
+  windowsPolicyBlocked,
+  type PowerShellRunner,
+} from "../runtime.ts";
 import { bootTime, clearStop, recordStop } from "../stop-marker.ts";
 import { discoverGlobalToolSources } from "./inventory.ts";
 
@@ -141,6 +147,26 @@ $ErrorActionPreference = 'Stop'
 $path = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
 [Console]::Out.Write((Get-Acl -LiteralPath $path).Sddl)
 `;
+
+// schtasks /Query /XML writes in the console code page, which garbles a non-ASCII data directory;
+// PowerShell hands the export back as base64 UTF-8. The task name arrives on stdin the same way.
+const EXPORT_SCRIPT = `${languageGuard}
+$ErrorActionPreference = 'Stop'
+$name = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
+$xml = Export-ScheduledTask -TaskPath '\\' -TaskName $name
+[Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($xml)))
+`;
+
+/** The registered XML of a task that exists, read without the console code page. */
+export async function exportTaskXml(name: string, powershell: PowerShellRunner = runPowerShell) {
+  const result = await powershell(EXPORT_SCRIPT, Buffer.from(name, "utf8").toString("base64"));
+  if (result.stdout.includes("versionstead-constrained-language"))
+    throw new HostError(windowsPolicyBlocked);
+  const encoded = result.stdout.trim();
+  if (result.code !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded))
+    throw new HostError("Windows would not let versionstead read its sign-in task.");
+  return Buffer.from(encoded, "base64").toString("utf8");
+}
 
 /**
  * True when an SDDL string grants LocalService (alias LS, S-1-5-19) access explicitly, as the old
@@ -389,7 +415,7 @@ export type HostContext = Omit<HostPaths, "dataDir"> & {
    */
   dataDir?: string;
   run: CommandRunner;
-  /** Windows PowerShell, which reads the data directory's access list; tests stand in for it. */
+  /** Windows PowerShell, which reads the data directory's access list and the task's XML; tests stand in for it. */
   powershell?: PowerShellRunner;
   out: (line: string) => void;
   coordinator?: CoordinatorControl;
@@ -746,11 +772,9 @@ async function schtasks(action: HostAction, context: HostContext, control: Coord
   const required = async (result: Promise<CommandResult>, message: string) => {
     if ((await result).code !== 0) throw new HostError(message);
   };
-  // ponytail: the export is decoded as UTF-8, and a leading byte order mark does not disturb taskDataDir;
-  // adjust here once the Windows CI smoke shows the encoding schtasks really writes.
   const installedTask = async () => {
-    const query = await task("/Query", "/XML", "/TN", name);
-    return query.code === 0 ? installedFrom(query.stdout, taskDataDir, win32) : null;
+    if ((await task("/Query", "/TN", name)).code !== 0) return null;
+    return installedFrom(await exportTaskXml(name, context.powershell), taskDataDir, win32);
   };
   const status = async (isInstalled: boolean, dataDir: string | undefined) => {
     context.out(`Sign-in task: ${isInstalled ? "installed" : "not installed"}`);
