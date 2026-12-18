@@ -201,7 +201,7 @@ export const dataDirectoryNotRestricted =
 /**
  * Creates the data directory owner-only. On Windows a directory created outside the profile would
  * inherit its parent's access list, so it gets the owner, SYSTEM and Administrators only. An existing
- * directory is left alone (the Windows boot-task installer sets its own list). If the list cannot be
+ * directory is left alone (the Windows sign-in task installer sets its own list). If the list cannot be
  * applied, the new empty directory is removed again and dataDirectoryNotRestricted is thrown.
  *
  * ponytail: the new directory has its parent's access list until icacls finishes, parents that

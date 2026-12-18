@@ -166,7 +166,7 @@ export type LifecycleRow = {
 
 const signOutUnavailable =
   "Background monitoring after sign-out is not available yet on this platform.";
-const posixSetup = "node scripts/background-host.mjs";
+const serviceCommand = "node scripts/versionstead.mjs service";
 
 /**
  * What a connected background host is called on Background service's first row, the Connections
@@ -174,7 +174,7 @@ const posixSetup = "node scripts/background-host.mjs";
  * calls a host that starts at login a boot host.
  */
 export function bootHostBadge(platform: string): string {
-  if (platform === "win32") return "Boot host";
+  if (platform === "win32") return "Sign-in task";
   if (platform === "darwin") return "LaunchAgent";
   if (platform === "linux") return "User service";
   return "Background host";
@@ -186,7 +186,7 @@ export const firewallName = (platform: string) =>
 
 /**
  * The startup and sign-out rows of Background service, for the coordinator host's platform: the
- * Windows boot task, the macOS LaunchAgent (login to logout) or the Linux systemd user service (with
+ * Windows sign-in task, the macOS LaunchAgent (login to logout) or the Linux systemd user service (with
  * lingering, also before login and after logout). The tray belongs to the desktop app, so a browser is
  * not told about it; on macOS it is in the menu bar.
  */
@@ -245,7 +245,7 @@ export function lifecycleRows(
       {
         title: "After logout",
         text: boot
-          ? `With lingering enabled the service keeps scanning after logout; run ${posixSetup} status to see whether lingering is on. Provider and paired-PC credentials stay locked in your keyring until you log in.`
+          ? `With lingering enabled the service keeps scanning after logout; run ${serviceCommand} status to see whether lingering is on. Provider and paired-PC credentials stay locked in your keyring until you log in.`
           : "Monitoring ends at logout. Install the systemd user service with lingering to keep scanning.",
         badge: boot
           ? { label: "Verify lingering", tone: "info" }
@@ -263,10 +263,10 @@ export function lifecycleRows(
     ];
   return [
     {
-      title: "Windows boot",
+      title: "Windows sign-in",
       text: boot
-        ? "Connected to the Windows boot-task host. Verify reboot and sign-out behavior before relying on unattended coverage."
-        : "Startup registration has not been confirmed. This coordinator currently belongs to the signed-in session.",
+        ? "Connected to the Windows sign-in task. It starts when you sign in, runs without a window and restarts within a minute."
+        : "The Windows sign-in task is not installed. This coordinator currently belongs to the signed-in session.",
       badge: boot
         ? { label: bootHostBadge(platform), tone: "info" }
         : { label: "Setup required", tone: "warning" },
@@ -275,15 +275,15 @@ export function lifecycleRows(
     {
       title: "After Windows sign-out",
       text: boot
-        ? "The independent boot host is designed to continue collecting accessible sources after sign-out. Folder access and session-dependent sources still need verification."
-        : `${desktop ? "A tray process cannot survive sign-out." : "Monitoring ends at sign-out."} Configure the Windows background host to enable monitoring outside your signed-in session.`,
+        ? "Monitoring pauses when you sign out and resumes when you sign in. Lock the screen instead of signing out to keep monitoring."
+        : `${desktop ? "A tray process cannot survive sign-out." : "Monitoring ends at sign-out."} Install the Windows sign-in task to start monitoring when you sign in.`,
       badge: boot
-        ? { label: "Verify access", tone: "info" }
+        ? { label: "Signed-in only", tone: "neutral" }
         : { label: "Not configured", tone: "warning" },
     },
     {
       title: "Account and folder coverage",
-      text: "The desktop saves the owner's npm and Bun global locations for the boot host. Inaccessible folders and unverified package origins produce explicit coverage errors.",
+      text: "The sign-in task runs as you, so it sees your own npm and Bun global tools. Inaccessible folders and unverified package origins produce explicit coverage errors.",
       badge: null,
     },
   ];
@@ -296,10 +296,8 @@ export function lifecycleRows(
  */
 export function restartAdvice(host: Runtime["host"], desktop: boolean, platform: string): string {
   if (host === "boot-task") {
-    if (platform === "win32")
-      return "Run the Windows background setup command with -Action Restart in administrator PowerShell.";
-    if (platform === "darwin" || platform === "linux")
-      return `Run ${posixSetup} restart from the Versionstead project folder.`;
+    if (platform === "win32" || platform === "darwin" || platform === "linux")
+      return "Run versionstead service restart.";
     return "Restart the background host that runs this coordinator.";
   }
   return desktop
@@ -310,10 +308,8 @@ export function restartAdvice(host: Runtime["host"], desktop: boolean, platform:
 /** The closing note of Background service. */
 export function lifecycleNote(platform: string): string {
   const sleeping = "A sleeping or powered-off PC cannot scan.";
-  if (platform === "win32")
-    return `Startup registration requires the Windows setup command in the development documentation. Pausing schedules keeps the coordinator running; it does not remove startup registration. ${sleeping}`;
-  if (platform === "darwin" || platform === "linux")
-    return `Startup registration uses ${posixSetup}; Stop monitoring keeps it installed. Pausing schedules keeps the coordinator running. ${sleeping}`;
+  if (platform === "win32" || platform === "darwin" || platform === "linux")
+    return `Startup registration uses ${serviceCommand} install; Stop monitoring keeps it installed. Pausing schedules keeps the coordinator running. ${sleeping}`;
   return `Pausing schedules keeps the coordinator running. ${sleeping}`;
 }
 
@@ -325,7 +321,7 @@ export function backgroundSummary({
 }: Pick<Runtime, "host" | "mode" | "platform">): string {
   if (host === "boot-task") {
     if (platform === "win32")
-      return "Windows boot host is configured. Verify connectivity and scan history after sign-out.";
+      return "Windows sign-in task is configured. It runs while you are signed in.";
     if (platform === "darwin")
       return "LaunchAgent host is configured. It runs while you are logged in.";
     if (platform === "linux")
@@ -335,7 +331,7 @@ export function backgroundSummary({
   if (mode === "background") return "Background host. The app window can stay closed.";
   const advice =
     platform === "win32"
-      ? "Install the Windows boot host for access after sign-out."
+      ? "Install the Windows sign-in task to start monitoring when you sign in."
       : platform === "darwin"
         ? "Install the LaunchAgent host to start monitoring at login."
         : platform === "linux"
@@ -348,18 +344,18 @@ export function backgroundSummary({
 export function backgroundSetup(platform: string) {
   if (platform === "win32")
     return {
-      summary: "Windows startup setup",
-      intro: "From the Versionstead project folder, run this in an administrator PowerShell:",
-      command: ".\\scripts\\windows-background.ps1 -Action Install",
-      label: "Copy Windows startup setup command",
-      note: "Use the documented ProjectRoots option to grant read access to selected folders. Verify boot, sign-out, and source coverage after setup.",
+      summary: "Windows sign-in task setup",
+      intro: "From the Versionstead project folder, after pnpm build, run this with Node.js 24:",
+      command: `${serviceCommand} install`,
+      label: "Copy Windows sign-in task setup command",
+      note: "The task runs while you are signed in, without a window. Lock the screen instead of signing out to keep monitoring.",
     };
   if (platform === "darwin")
     return {
       summary: "macOS LaunchAgent setup",
       intro:
         "From the Versionstead project folder, after pnpm build, run this in Terminal with Node.js 24:",
-      command: `${posixSetup} install`,
+      command: `${serviceCommand} install`,
       label: "Copy macOS LaunchAgent setup command",
       note: "The LaunchAgent runs from login to logout. Protected credentials use your login keychain.",
     };
@@ -367,7 +363,7 @@ export function backgroundSetup(platform: string) {
     return {
       summary: "Linux user service setup",
       intro: "From the Versionstead project folder, after pnpm build, run this with Node.js 24:",
-      command: `${posixSetup} install --linger`,
+      command: `${serviceCommand} install --linger`,
       label: "Copy Linux user service setup command",
       note: "--linger keeps the service running before login and after logout; keyring credentials stay locked until you log in. Leave it out to monitor only while logged in.",
     };
@@ -377,7 +373,7 @@ export function backgroundSetup(platform: string) {
 /** The host line on Settings › General. */
 export function hostLabel(host: Runtime["host"], platform: string) {
   if (host !== "boot-task") return "Signed-in session";
-  if (platform === "win32") return "Windows boot task";
+  if (platform === "win32") return "Windows sign-in task";
   if (platform === "darwin") return "macOS LaunchAgent";
   if (platform === "linux") return "systemd user service";
   return "Background host";

@@ -124,7 +124,7 @@ if (values.help) {
     if (conflict && values.host === "boot-task") {
       // A desktop session that started first (both open at login) serves this data directory; a clean
       // exit keeps launchd's KeepAlive and systemd's Restart=on-failure from retrying every ten seconds.
-      // ponytail: monitoring stays with that session coordinator until `background-host.mjs restart`;
+      // ponytail: monitoring stays with that session coordinator until `versionstead service restart`;
       // let the desktop hand over to an installed host if owners hit this often.
       console.error(
         "Another Versionstead coordinator already serves this data directory; this background host stays stopped.",
