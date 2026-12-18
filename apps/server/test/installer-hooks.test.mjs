@@ -1,12 +1,16 @@
 // @ts-check
 import assert from "node:assert/strict";
 import test from "node:test";
-import { HostError, windowsTask } from "../dist/adapters/background-host.js";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { HostError, runBackgroundHost, windowsTask } from "../dist/adapters/background-host.js";
 import {
   afterReplace,
   beforeReplace,
   decodeInstallerState,
   installFolderLeftovers,
+  ownedCoordinator,
   quitApp,
   registryLoginEntry,
   removeInstall,
@@ -284,4 +288,64 @@ test("leftovers send the install folder and the processes to spare on stdin, nev
 test("quitApp waits for the exe it starts to exit", async () => {
   // Node refuses the unknown --quit option and exits at once.
   await quitApp(process.execPath);
+});
+
+test("the host stops or removes its task without stopping a coordinator this install does not run", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "vs-installer-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  // A rooted path counts as absolute for Windows too, and the stop marker lands in a real folder.
+  const dataDir = join(home, "data");
+  await mkdir(dataDir);
+  const task = windowsTask({ node: EXE, workspace: W, dataDir, electron: true }, tools);
+  for (const action of /** @type {const} */ (["stop", "uninstall"]))
+    for (const [runs, expected] of /** @type {const} */ ([
+      ["C:\\node\\node.exe", []],
+      [EXE.toUpperCase(), [dataDir]],
+    ])) {
+      /** @type {string[]} */
+      const stopped = [];
+      /** @type {import("../dist/adapters/background-host.js").CoordinatorControl} */
+      const inner = {
+        stop: async (dir) => void stopped.push(dir),
+        ready: async () => "none",
+        captureSources: async () => false,
+      };
+      await runBackgroundHost(action, {
+        platform: "win32",
+        home,
+        uid: 1,
+        user: "josé",
+        domain: "PC",
+        node: EXE,
+        workspace: W,
+        electron: true,
+        linger: false,
+        run: async () => ({ code: 0, stdout: "", stderr: "" }),
+        powershell: async () => ({
+          code: 0,
+          stdout: Buffer.from(task, "utf8").toString("base64"),
+        }),
+        out: () => {},
+        coordinator: ownedCoordinator(EXE, async () => ({ executable: runs }), inner),
+      });
+      assert.deepEqual(stopped, expected, `${action} ${runs}`);
+    }
+});
+
+test("the installer's coordinator control passes readiness through and stops only its own", async () => {
+  /** @type {string[]} */
+  const calls = [];
+  /** @type {import("../dist/adapters/background-host.js").CoordinatorControl} */
+  const inner = {
+    stop: async (dir) => void calls.push(`stop:${dir}`),
+    ready: async (dir, ms) => (calls.push(`ready:${dir}:${ms}`), "host"),
+    captureSources: async (dir) => (calls.push(`capture:${dir}`), true),
+  };
+  /** @type {Record<string, { executable?: string } | null>} */
+  const runtimes = { [D]: { executable: EXE.toLowerCase() }, [D2]: {}, "D:\\none": null };
+  const control = ownedCoordinator(EXE, async (dir) => runtimes[dir] ?? null, inner);
+  for (const dir of [D, D2, "D:\\none"]) await control.stop(dir);
+  assert.equal(await control.ready(D, 5), "host");
+  assert.equal(await control.captureSources(D), true);
+  assert.deepEqual(calls, [`stop:${D}`, `ready:${D}:5`, `capture:${D}`]);
 });

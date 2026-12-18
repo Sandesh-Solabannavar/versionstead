@@ -1,6 +1,11 @@
 import { spawn } from "node:child_process";
 import * as Schema from "effect/Schema";
-import { HostError, taskDataDir, taskUses } from "./adapters/background-host.ts";
+import {
+  HostError,
+  taskDataDir,
+  taskUses,
+  type CoordinatorControl,
+} from "./adapters/background-host.ts";
 import type { LauncherStatus } from "./adapters/command-launcher.ts";
 import { languageGuard, runPowerShell, type PowerShellRunner } from "./runtime.ts";
 
@@ -36,6 +41,23 @@ export type InstallerContext = {
 };
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * The host's coordinator control for installer steps: the host stops whatever answers on the task's data
+ * directory, which may be a checkout's coordinator, so stop acts only on one this install's exe runs.
+ */
+export const ownedCoordinator = (
+  executable: string,
+  readRuntime: (dataDir: string) => Promise<{ executable?: string } | null>,
+  inner: CoordinatorControl,
+): CoordinatorControl => ({
+  async stop(dataDir) {
+    const runs = (await readRuntime(dataDir))?.executable;
+    if (runs && same(runs, executable)) await inner.stop(dataDir);
+  },
+  ready: (dataDir, timeoutMs) => inner.ready(dataDir, timeoutMs),
+  captureSources: (dataDir) => inner.captureSources(dataDir),
+});
 
 /** Each step fails alone: it prints its fixed line, the next step still runs, and `failed` remembers it. */
 function stepper(context: InstallerContext) {
@@ -201,7 +223,10 @@ $ids = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $
 if ($ids.Count -eq 0) { exit 0 }
 $running = @(Get-Process -Id $ids -ErrorAction SilentlyContinue)
 $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
-$running | Where-Object { -not $_.HasExited } | Stop-Process -Force
+# A process may exit on its own between the check and the stop; only one still running is a failure.
+$running | Where-Object { -not $_.HasExited } | Stop-Process -Force -ErrorAction SilentlyContinue
+$running | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
+if (@($running | Where-Object { -not $_.HasExited }).Count -gt 0) { exit 1 }
 `;
 
 /** Gives processes from the install folder 10 s to exit, then force-stops them, sparing `keep`. */

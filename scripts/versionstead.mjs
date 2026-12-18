@@ -67,7 +67,7 @@ const resolveData = () => {
 const out = (line) => console.log(line);
 // Install pins a data directory: --data-dir, else the one this environment resolves. Every other action
 // works on the installed one and is given a data directory only when --data-dir names one to check against it.
-async function service(action, { linger = false, dataDir } = {}) {
+async function service(action, { linger = false, dataDir, coordinator } = {}) {
   await host.runBackgroundHost(action, {
     platform: process.platform,
     home: homedir(),
@@ -83,6 +83,7 @@ async function service(action, { linger = false, dataDir } = {}) {
     linger,
     run: host.runCommand,
     out,
+    coordinator,
   });
 }
 const launcherContext = () => ({
@@ -103,6 +104,12 @@ function installerContext() {
       throw new host.HostError("Windows did not report your account's domain.");
     return host.windowsTaskName(process.env.USERDOMAIN, userInfo().username);
   };
+  // The host stops whatever coordinator holds the task's data directory; spare one this exe does not run.
+  const coordinator = hooks.ownedCoordinator(
+    process.execPath,
+    runtime.readRuntime,
+    host.coordinatorControl,
+  );
   return {
     executable: process.execPath,
     workspace,
@@ -116,7 +123,7 @@ function installerContext() {
       ]);
       return query.code === 0 ? host.exportTaskXml(name) : null;
     },
-    service: (action) => service(action),
+    service: (action) => service(action, { coordinator }),
     stoppedThisBoot: (dir) => stopMarker.stoppedThisBoot(dir, stopMarker.bootTime()),
     launcher: {
       status: () => launcher.launcherStatus(launcherContext()),
