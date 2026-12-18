@@ -1,20 +1,28 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArrowUpCircle, Copy, Download, LoaderCircle } from "lucide-react";
-import type { Installation } from "@versionstead/contracts/monitoring";
+import type { ConnectedComputer } from "@versionstead/contracts/application";
+import {
+  decodeAcceptedResponse,
+  type Installation,
+  type MonitoringSnapshot,
+} from "@versionstead/contracts/monitoring";
 import {
   decodeGlobalToolUpdateBatch,
   decodeGlobalToolUpdateBatchStatus,
   decodeGlobalToolUpdateCommand,
   decodeGlobalToolUpdateRun,
   decodeGlobalToolUpdateRuns,
+  decodeRemoteUpdateStatus,
   globalToolUpdateActive,
   globalToolUpdateBatchActive,
   type GlobalToolUpdateBatch,
   type GlobalToolUpdateRun,
+  type RemoteUpdateStatus,
 } from "@versionstead/contracts/global-tool-updates";
-import { useMonitoring } from "./monitoring";
+import { RequestError, request, useMonitoring } from "./monitoring";
 import { installationUpdate, pcUpdateHold, plural } from "./monitoring-view";
 import { updateWarnings } from "./release-signals";
+import { remoteUpdateHold } from "./remote-updates";
 import {
   batchSummary,
   initialSelection,
@@ -151,6 +159,7 @@ export function useGlobalToolUpdates() {
   // built from those results alike; the reason says which.
   const blocked = pcUpdateHold(connection === "connected", snapshot);
   return {
+    snapshot,
     runs,
     batch,
     start,
@@ -164,6 +173,124 @@ export function useGlobalToolUpdates() {
   };
 }
 type Updater = ReturnType<typeof useGlobalToolUpdates>;
+
+const noRuns: GlobalToolUpdateRun[] = [];
+// The coordinator passes a paired PC's refusal on as a 400 with an owner-safe message.
+const refusal = (failure: unknown, fallback: string) =>
+  failure instanceof RequestError && failure.status === 400 ? failure.message : fallback;
+
+/**
+ * Update now and Update all for a paired PC: the same controls as This PC's, run by that PC's
+ * desktop app through the coordinators. Nothing is read until the PC is known.
+ */
+export function useRemoteGlobalToolUpdates(
+  computer: ConnectedComputer | undefined,
+  snapshot: MonitoringSnapshot | null,
+): Updater {
+  const path = computer && `/api/application/computers/${encodeURIComponent(computer.id)}/updates`;
+  // Each is kept with the PC it came from, so another PC's page, or a late answer, never shows it.
+  const [read, setRead] = useState<{ path: string; status: RemoteUpdateStatus } | null>(null);
+  const [failure, setFailure] = useState<{ path: string | undefined; message: string } | null>(
+    null,
+  );
+  const status = read && read.path === path ? read.status : null;
+  const error = failure && failure.path === path ? failure.message : null;
+  const [pendingItem, setPendingItem] = useState<Installation | null>(null);
+  const starting = useRef(false);
+  const batch = status?.batch ?? null;
+  const polling = globalToolUpdateBatchActive(batch);
+  useEffect(() => {
+    if (!path) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const next = await request(path, decodeRemoteUpdateStatus, { signal: controller.signal });
+        setRead({ path, status: next });
+      } catch {
+        // The last status stays; before the first read the buttons wait for one.
+      }
+      if (!controller.signal.aborted) timer = setTimeout(() => void poll(), polling ? 2000 : 30000);
+    };
+    void poll();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [path, polling]);
+  const post = useCallback(
+    async (suffix: string, body: unknown) => {
+      if (!path) throw new Error("No paired PC.");
+      await request(`${path}${suffix}`, decodeAcceptedResponse, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      // Accepted: read the status now, so a run that started shows without waiting for the next poll.
+      void request(path, decodeRemoteUpdateStatus).then(
+        (next) => setRead({ path, status: next }),
+        () => {},
+      );
+    },
+    [path],
+  );
+  const startAll = useCallback(
+    async (items: readonly Installation[], onError: (message: string) => void) => {
+      try {
+        await post("", { items: items.map(updateRequest) });
+        return true;
+      } catch (cause) {
+        onError(refusal(cause, "Update all could not start. Refresh this PC and retry."));
+        return false;
+      }
+    },
+    [post],
+  );
+  const start = useCallback(
+    async (item: Installation) => {
+      if (starting.current) return;
+      starting.current = true;
+      setPendingItem(item);
+      setFailure(null);
+      await startAll([item], (message) => setFailure({ path, message }));
+      starting.current = false;
+      setPendingItem(null);
+    },
+    [startAll, path],
+  );
+  const stopAll = useCallback(async () => {
+    try {
+      await post("/stop", {});
+    } catch (cause) {
+      setFailure({ path, message: refusal(cause, "Update all could not be stopped.") });
+    }
+  }, [post, path]);
+  // The same question This PC asks, about that PC's own findings.
+  const warnings = useCallback(
+    (item: Installation) =>
+      snapshot
+        ? updateWarnings(
+            installationUpdate(snapshot.findings, snapshot.device.id, item),
+            snapshot.settings.releaseCooldownDays ?? 3,
+            Date.now(),
+          )
+        : [],
+    [snapshot],
+  );
+  return {
+    snapshot,
+    runs: noRuns,
+    batch,
+    start,
+    startAll,
+    stopAll,
+    warnings,
+    blocked: computer ? remoteUpdateHold(computer, status, snapshot) : "Reconnect to this PC",
+    pendingItem,
+    error,
+    desktop: true,
+  };
+}
 
 export function GlobalToolUpdateButton({
   item,
@@ -400,7 +527,7 @@ const itemStatus: Record<GlobalToolUpdateBatch["items"][number]["status"], strin
 
 /** "Update all (N)": opens the confirmation for every verified update the desktop can run. */
 export function UpdateAllButton({ updater }: { updater: Updater }) {
-  const { snapshot } = useMonitoring();
+  const { snapshot } = updater;
   const [entries, setEntries] = useState<UpdateAllEntry[] | null>(null);
   const reasonId = useId();
   if (!updater.desktop || !snapshot) return null;

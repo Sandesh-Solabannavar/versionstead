@@ -23,7 +23,7 @@ import { reportError } from "./ui";
 type Connection = "connecting" | "connected" | "disconnected" | "unauthorized";
 type Decoder<T> = (value: unknown) => T;
 
-class RequestError extends Error {
+export class RequestError extends Error {
   readonly status: number;
 
   constructor(message: string, status: number) {
