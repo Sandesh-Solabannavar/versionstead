@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -49,6 +50,7 @@ const advisory = (name) => ({
     },
   ],
 });
+/** @returns {import("@versionstead/contracts/monitoring").Dependency} */
 const dependency = (name, extra = {}) => ({
   id: `${name}@1.0.0`,
   name,
@@ -350,6 +352,7 @@ test("the cached record keeps each version's deprecation and install-script flag
 
 test("one retry follows a 429 or 503 after Retry-After plus jitter, or a network error after a short pause", async (t) => {
   const time = clock(t);
+  /** @type {[string, () => Response, number][]} */
   const cases = [
     [
       "429 with delta-seconds",
@@ -733,6 +736,7 @@ test("This PC reuses project metadata and reports when it was actually checked",
     join(root, "shared-a", "package.json"),
     JSON.stringify({ name: "shared-a", version: "1.0.0" }),
   );
+  /** @returns {import("@versionstead/contracts/monitoring").GlobalToolSource[]} */
   const managers = () => [
     {
       manager: "npm",

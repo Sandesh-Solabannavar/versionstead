@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -93,9 +94,9 @@ const withUpdate =
   };
 
 test("only updates and advisories notify, never a hidden one, a watch-only project's only on request, within Notify about", () => {
-  const update = { kind: "update", severity: "info" };
-  const high = { kind: "advisory", severity: "high" };
-  const moderate = { kind: "advisory", severity: "moderate" };
+  const update = /** @type {const} */ ({ kind: "update", severity: "info" });
+  const high = /** @type {const} */ ({ kind: "advisory", severity: "high" });
+  const moderate = /** @type {const} */ ({ kind: "advisory", severity: "moderate" });
   assert.equal(notificationEligible(update, {}, null, false), true);
   assert.equal(
     notificationEligible({ kind: "coverage", severity: "unknown" }, {}, null, false),
@@ -264,14 +265,15 @@ test("watch-only projects and Notify about decide which new findings create noti
     ],
     ["high-advisories", true],
   );
-  for (const invalid of [
+  // Deliberately invalid settings that the request type would reject.
+  for (const invalid of /** @type {any[]} */ ([
     { notificationScope: "everything" },
     { notificationScope: null },
     { notificationScope: 1 },
     { notifyWatchOnly: "yes" },
     { notifyWatchOnly: 1 },
     { notifyWatchOnly: null },
-  ])
+  ]))
     assert.throws(
       () => coordinator.changeSettings(invalid),
       /Invalid monitoring settings/,
@@ -374,6 +376,7 @@ test("the summary counts only what may notify", async (t) => {
   await finishScan(coordinator, maintained.id);
   await finishScan(coordinator, watched.id);
   await waitFor(() => coordinator.snapshot().notificationSummary !== null);
+  /** @param {import("@versionstead/contracts/monitoring").MonitoringSnapshot} snapshot */
   const counts = ({ notificationSummary: s }) => [
     s.id,
     s.updateCount,
@@ -415,7 +418,8 @@ test("the Notify about settings survive a restart, and a database from before th
   // Settings saved by a build without these two fields.
   const storage = new MonitoringStorage(dataDir);
   try {
-    const stored = storage.read();
+    // The fixture rewrites stored state that the type marks read-only.
+    const stored = /** @type {any} */ (storage.read());
     delete stored.snapshot.settings.notificationScope;
     delete stored.snapshot.settings.notifyWatchOnly;
     storage.write(stored);
@@ -447,6 +451,12 @@ const SAO_PAULO = "America/Sao_Paulo";
 const APIA = "Pacific/Apia";
 const KIRITIMATI = "Pacific/Kiritimati";
 const PAGO_PAGO = "Pacific/Pago_Pago";
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {string} zone
+ * @param {readonly string[]} window
+ * @param {string} instant
+ */
 const quietIn = (t, zone, [start, end], instant) => {
   inZone(t, zone);
   return inQuietHours({ start, end }, new Date(instant));
@@ -524,7 +534,7 @@ test("the latest daily digest time is today's once it has passed, once per day a
 test("quiet hours include their start, exclude their end, cross midnight, and equal ends are no window", (t) => {
   inZone(t, "Asia/Kabul"); // UTC+04:30, so neither the hour nor the minute matches UTC.
   const at = (time) => new Date(`2026-10-09T${time}+04:30`);
-  for (const [start, end, time, expected] of [
+  for (const [start, end, time, expected] of /** @type {const} */ ([
     // Across midnight.
     ["22:00", "07:00", "21:59:59", false],
     ["22:00", "07:00", "22:00:00", true],
@@ -550,14 +560,14 @@ test("quiet hours include their start, exclude their end, cross midnight, and eq
     ["09:00", "09:00", "09:00:00", false],
     ["09:00", "09:00", "12:00:00", false],
     ["23:59", "23:59", "23:59:30", false],
-  ])
+  ]))
     assert.equal(inQuietHours({ start, end }, at(time)), expected, `${start}-${end} at ${time}`);
   assert.equal(inQuietHours(null, at("23:00:00")), false);
   assert.equal(inQuietHours(undefined, at("23:00:00")), false);
 });
 
 test("quiet hours follow the wall clock through skipped and repeated hours in London and Sydney", (t) => {
-  for (const [zone, quiet, instant, expected, reading] of [
+  for (const [zone, quiet, instant, expected, reading] of /** @type {const} */ ([
     // London, 2026-03-29: 01:00 GMT jumps to 02:00 BST, so 01:00-01:59 never happens.
     [LONDON, ["23:00", "03:00"], "2026-03-29T00:59:00Z", true, "00:59 GMT"],
     [LONDON, ["23:00", "03:00"], "2026-03-29T01:00:00Z", true, "02:00 BST"],
@@ -583,7 +593,7 @@ test("quiet hours follow the wall clock through skipped and repeated hours in Lo
     [SYDNEY, ["02:00", "03:00"], "2026-04-04T15:30:00Z", true, "02:30 AEDT"],
     [SYDNEY, ["02:00", "03:00"], "2026-04-04T16:30:00Z", true, "02:30 AEST"],
     [SYDNEY, ["02:00", "03:00"], "2026-04-04T17:00:00Z", false, "03:00 AEST"],
-  ])
+  ]))
     assert.equal(quietIn(t, zone, quiet, instant), expected, `${zone} ${quiet} at ${reading}`);
 });
 
@@ -676,6 +686,7 @@ function wallClock(zone) {
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 // A skipped hour and a repeated hour in three zones, a skipped midnight, and a repeated 23:00.
+/** @type {[string, number][]} */
 const changes = [
   [NEW_YORK, "2026-03-08T07:00:00Z"],
   [NEW_YORK, "2026-11-01T06:00:00Z"],
@@ -929,7 +940,8 @@ test("the digest and quiet hours survive a restart, and a digest missed while th
   // Settings saved by a build without these two fields.
   const storage = new MonitoringStorage(dataDir);
   try {
-    const stored = storage.read();
+    // The fixture rewrites stored state that the type marks read-only.
+    const stored = /** @type {any} */ (storage.read());
     delete stored.snapshot.settings.quietHours;
     delete stored.snapshot.settings.digestAt;
     storage.write(stored);
@@ -950,7 +962,8 @@ test("quiet hours and the digest time must be HH:MM, and a rejected change chang
   coordinator.changeSettings({ quietHours: { start: "22:00", end: "07:00" }, digestAt: "18:00" });
   const settings = () => JSON.stringify(coordinator.snapshot().settings);
   const before = settings();
-  for (const quietHours of [
+  // Deliberately invalid values that the settings type would reject.
+  for (const quietHours of /** @type {any[]} */ ([
     { start: "09:00", end: "09:00" },
     { start: "7:00", end: "22:00" },
     { start: "22:00", end: "24:00" },
@@ -966,13 +979,13 @@ test("quiet hours and the digest time must be HH:MM, and a rejected change chang
     "22:00-07:00",
     7,
     true,
-  ])
+  ]))
     assert.throws(
       () => coordinator.changeSettings({ paused: true, quietHours }),
       /Quiet hours need different start and end times \(HH:MM\)/,
       JSON.stringify(quietHours),
     );
-  for (const digestAt of [
+  for (const digestAt of /** @type {any[]} */ ([
     "24:00",
     "18:60",
     "6pm",
@@ -984,7 +997,7 @@ test("quiet hours and the digest time must be HH:MM, and a rejected change chang
     ["18:00"],
     true,
     {},
-  ])
+  ]))
     assert.throws(
       () => coordinator.changeSettings({ paused: true, digestAt }),
       /The digest time must be HH:MM/,
@@ -1162,7 +1175,8 @@ test("an event whose creation time cannot be read is still presented", async (t)
   }
   const storage = new MonitoringStorage(dataDir);
   try {
-    const stored = storage.read();
+    // The fixture rewrites stored state that the type marks read-only.
+    const stored = /** @type {any} */ (storage.read());
     for (const event of stored.snapshot.notifications) event.createdAt = "unreadable";
     storage.write(stored);
   } finally {

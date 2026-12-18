@@ -2550,6 +2550,19 @@ dialog::backdrop {
   padding: 3px 8px;
   font-size: calc(11px * var(--interface-scale, 1));
 }
+/* Touch screens: the compact contextual sizes above still reach the 40 px target. */
+@media (pointer: coarse) {
+  .app-titlebar [data-slot="button"],
+  .utility-button[data-slot="button"],
+  .source-control-controls [data-slot="button"],
+  .source-control-settings .section-title-row [data-slot="button"],
+  .theme-card-actions [data-slot="button"],
+  .appearance-reset[data-slot="button"],
+  .appearance-settings .section-title-row .row-actions [data-slot="button"] {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
 .appearance-control,
 .appearance-range,
 .appearance-motion-control,

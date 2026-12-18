@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFile } from "node:child_process";
@@ -145,6 +146,7 @@ test("a keychain tool that does not finish is a storage failure to try again, no
   assert.equal((await runKeychain(process.execPath, ["-e", "process.exit(3)"])).code, 3);
   // So every operation reports it, never a missing credential or a locked store, and the probe says it too.
   const reference = `keychain:v1:device-5.${randomBytes(16).toString("base64url")}`;
+  /** @type {import("../dist/adapters/keychain.js").CredentialOptions} */
   const hung = {
     platform: "linux",
     tool: "/usr/bin/secret-tool",
@@ -168,6 +170,7 @@ test("a Linux host with no Secret Service is told so, not to unlock a keyring", 
     "secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY\n",
     "secret-tool: Could not connect: No such file or directory\n",
   ]) {
+    /** @type {import("../dist/adapters/keychain.js").CredentialOptions} */
     const options = {
       platform: "linux",
       tool: "/usr/bin/secret-tool",
@@ -325,7 +328,9 @@ test("only Linux probes after finding nothing; a locked store is reported as una
 
 test("every operation names the missing tool before running anything", async () => {
   const reference = `keychain:v1:device-3.${randomBytes(16).toString("base64url")}`;
+  /** @type {import("../dist/adapters/keychain.js").CredentialOptions} */
   const linux = { platform: "linux", tool: null };
+  /** @type {import("../dist/adapters/keychain.js").CredentialOptions} */
   const mac = { platform: "darwin", tool: null };
   await assert.rejects(readFromKeychain(reference, linux), /Install libsecret-tools/);
   await assert.rejects(deleteFromKeychain(reference, linux), /Install libsecret-tools/);

@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
@@ -28,6 +29,7 @@ import {
 } from "../dist/adapters/global-tool-updates.js";
 import { decodeGlobalToolUpdateRequest } from "@versionstead/contracts/global-tool-updates";
 
+/** @param {"npm" | "bun"} [manager] */
 async function fixture(t, manager = "npm", alias = "@scope/tool", name = alias) {
   const base = await realpath(await mkdtemp(join(tmpdir(), "versionstead-updates-")));
   t.after(() => rm(base, { recursive: true, force: true }));
@@ -49,6 +51,7 @@ async function fixture(t, manager = "npm", alias = "@scope/tool", name = alias) 
         },
       }),
     );
+  /** @type {import("@versionstead/contracts/monitoring").GlobalToolSource} */
   const source = {
     manager,
     status: "detected",
@@ -59,6 +62,7 @@ async function fixture(t, manager = "npm", alias = "@scope/tool", name = alias) 
     checkedAt: new Date().toISOString(),
     error: null,
   };
+  /** @type {import("@versionstead/contracts/monitoring").Installation} */
   const item = {
     ...(await readGlobalInstallation(
       source,
@@ -208,7 +212,7 @@ test("Bun refuses a missing exact global manifest or declaration before resolvin
 
 test("update refuses stale versions, roots, private sources, prereleases and malformed target requests", async (t) => {
   const f = await fixture(t);
-  for (const changes of [
+  for (const changes of /** @type {Partial<import("@versionstead/contracts/monitoring").Installation>[]} */ ([
     { version: "0.9.0" },
     { rootId: "0".repeat(32) },
     { name: "../escape" },
@@ -217,13 +221,13 @@ test("update refuses stale versions, roots, private sources, prereleases and mal
     { availableVersion: "2.0.0; touch secret" },
     { origin: "local" },
     { updateStatus: "unknown" },
-  ])
+  ]))
     await assert.rejects(resolveGlobalToolUpdate({ ...f.item, ...changes }, undefined, f.options));
-  for (const changes of [
+  for (const changes of /** @type {Partial<import("@versionstead/contracts/monitoring").GlobalToolSource>[]} */ ([
     { registry: "unsupported" },
     { blockedScopes: ["@scope"] },
     { status: "unavailable" },
-  ])
+  ]))
     await assert.rejects(
       resolveGlobalToolUpdate(f.item, undefined, {
         ...f.options,
@@ -284,7 +288,8 @@ test("manual update subprocesses have sanitized failures, cancellation, output a
       },
       new AbortController().signal,
     ),
-    (error) => /not writable/.test(error.message) && !error.message.includes("secret"),
+    (/** @type {Error} */ error) =>
+      /not writable/.test(error.message) && !error.message.includes("secret"),
   );
   await assert.rejects(
     executeGlobalToolUpdate(
@@ -394,6 +399,7 @@ test(
       process.env.npm_config_prefix = prefix;
       const source = (await discoverGlobalToolSources()).find((s) => s.manager === "npm");
       assert.equal(source.root, await realpath(join(prefix, "lib", "node_modules")));
+      /** @type {import("@versionstead/contracts/monitoring").Installation} */
       const item = {
         ...(await readGlobalInstallation(source, "semver", null)),
         availableVersion: latest,

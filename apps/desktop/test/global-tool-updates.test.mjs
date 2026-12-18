@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
@@ -12,7 +13,9 @@ import {
   globalToolUpdateBatchActive,
 } from "@versionstead/contracts/global-tool-updates";
 
-const item = {
+/** @typedef {import("@versionstead/contracts/monitoring").Installation} Installation */
+// Partial Installations: the runner reads only these fields.
+const item = /** @type {Installation} */ ({
   id: "a".repeat(32),
   rootId: "b".repeat(32),
   manager: "npm",
@@ -22,7 +25,7 @@ const item = {
   availableVersion: "2.0.0",
   origin: "registry",
   updateStatus: "available",
-};
+});
 async function settle(runner) {
   for (let i = 0; runner.active && i < 100; i++) await delay(10);
   assert(!runner.active);
@@ -36,7 +39,8 @@ test("desktop updater locks a global root, verifies before success and refreshes
   const runner = new GlobalToolUpdateRunner({
     resolve: async () => {
       calls.push("resolve");
-      return { command: "fixture" };
+      // Fake plans in this file carry only the command the runner reports.
+      return /** @type {any} */ ({ command: "fixture" });
     },
     execute: async () => {
       calls.push("execute");
@@ -63,7 +67,7 @@ test("desktop updater locks a global root, verifies before success and refreshes
 test("failed verification remains failed, triggers a rescan and permits a manual retry", async () => {
   let refreshes = 0;
   const runner = new GlobalToolUpdateRunner({
-    resolve: async () => ({ command: "fixture" }),
+    resolve: async () => /** @type {any} */ ({ command: "fixture" }),
     execute: async () => {},
     verify: async () => {
       throw new InputError("The installed version could not be verified.");
@@ -84,7 +88,7 @@ test("failed verification remains failed, triggers a rescan and permits a manual
 test("desktop quit cancels manual work while keeping raw process errors out of UI results", async () => {
   let refreshed = false;
   const runner = new GlobalToolUpdateRunner({
-    resolve: async () => ({ command: "fixture" }),
+    resolve: async () => /** @type {any} */ ({ command: "fixture" }),
     execute: async (_plan, signal) => {
       await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
       throw new Error("credential-bearing raw stderr");
@@ -105,24 +109,25 @@ test("desktop quit cancels manual work while keeping raw process errors out of U
   assert.throws(() => runner.start(item), /shutting down/);
 });
 
-const tool = (name, manager = "npm", changes = {}) => ({
-  id: createHash("md5").update(`${manager}:${name}`).digest("hex"),
-  rootId: (manager === "npm" ? "b" : "c").repeat(32),
-  manager,
-  name,
-  packageId: name,
-  version: "1.0.0",
-  availableVersion: "2.0.0",
-  origin: "registry",
-  updateStatus: "available",
-  ...changes,
-});
+const tool = (name, manager = "npm", changes = {}) =>
+  /** @type {Installation} */ ({
+    id: createHash("md5").update(`${manager}:${name}`).digest("hex"),
+    rootId: (manager === "npm" ? "b" : "c").repeat(32),
+    manager,
+    name,
+    packageId: name,
+    version: "1.0.0",
+    availableVersion: "2.0.0",
+    origin: "registry",
+    updateStatus: "available",
+    ...changes,
+  });
 
 test("Update all runs one package at a time, verifies each, rescans once, and updates npm itself last", async () => {
   const calls = [];
   let installing = 0;
   const runner = new GlobalToolUpdateRunner({
-    resolve: async (candidate) => ({ command: candidate.name }),
+    resolve: async (candidate) => /** @type {any} */ ({ command: candidate.name }),
     execute: async (plan) => {
       installing++;
       assert.equal(installing, 1, "Never two installers at once");
@@ -180,7 +185,7 @@ test("a global location that becomes unwritable midway skips the rest of it, kee
   const executed = [];
   let refreshes = 0;
   const runner = new GlobalToolUpdateRunner({
-    resolve: async (candidate) => ({ command: candidate.name }),
+    resolve: async (candidate) => /** @type {any} */ ({ command: candidate.name }),
     execute: async (plan) => {
       executed.push(plan.command);
       if (plan.command === "second")
@@ -217,7 +222,7 @@ test("Stop lets the package being installed finish and starts nothing after it",
     release = resolve;
   });
   const runner = new GlobalToolUpdateRunner({
-    resolve: async (candidate) => ({ command: candidate.name }),
+    resolve: async (candidate) => /** @type {any} */ ({ command: candidate.name }),
     execute: async (plan, signal) => {
       if (plan.command === "first") await gate;
       assert.equal(signal.aborted, false, "Stop never interrupts an installer");
@@ -246,7 +251,7 @@ test("Stop lets the package being installed finish and starts nothing after it",
 test("quitting during Update all stops the running installer, starts nothing else, and still rescans", async () => {
   let refreshed = false;
   const runner = new GlobalToolUpdateRunner({
-    resolve: async (candidate) => ({ command: candidate.name }),
+    resolve: async (candidate) => /** @type {any} */ ({ command: candidate.name }),
     execute: async (_plan, signal) => {
       await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
       throw new InputError("The update was stopped. Scan this PC before retrying.");
@@ -296,15 +301,17 @@ test("Update all refuses empty, repeated, and unverified packages before anythin
 
 test("Update all requests are checked against the coordinator's current evidence, exactly like Update now", () => {
   const installation = tool("tsx");
-  const snapshot = (changes = {}) => ({
-    inventory: {
-      evidence: { status: "complete" },
-      updateEvidence: { status: "complete" },
-      installations: [installation],
-    },
-    scanProgress: { active: null, queued: [] },
-    ...changes,
-  });
+  // Partial snapshots: only the fields currentUpdateItems reads.
+  const snapshot = (changes = {}) =>
+    /** @type {any} */ ({
+      inventory: {
+        evidence: { status: "complete" },
+        updateEvidence: { status: "complete" },
+        installations: [installation],
+      },
+      scanProgress: { active: null, queued: [] },
+      ...changes,
+    });
   const request = {
     installationId: installation.id,
     expectedVersion: "1.0.0",
@@ -350,7 +357,7 @@ test("Update all is refused while a single update is installing", async () => {
     release = resolve;
   });
   const runner = new GlobalToolUpdateRunner({
-    resolve: async (candidate) => ({ command: candidate.name }),
+    resolve: async (candidate) => /** @type {any} */ ({ command: candidate.name }),
     execute: async () => {
       await gate;
     },
@@ -372,7 +379,7 @@ test("Update all stays running and blocks other updates until its closing rescan
     release = resolve;
   });
   const runner = new GlobalToolUpdateRunner({
-    resolve: async (candidate) => ({ command: candidate.name }),
+    resolve: async (candidate) => /** @type {any} */ ({ command: candidate.name }),
     execute: async () => {},
     verify: async () => {},
     refresh: async () => {
@@ -394,7 +401,7 @@ test("Update all stays running and blocks other updates until its closing rescan
 
 test("a rescan that cannot start still finishes Update all, leaves a note, and frees the runner", async () => {
   const runner = new GlobalToolUpdateRunner({
-    resolve: async (candidate) => ({ command: candidate.name }),
+    resolve: async (candidate) => /** @type {any} */ ({ command: candidate.name }),
     execute: async () => {},
     verify: async () => {},
     refresh: async () => {
@@ -417,7 +424,7 @@ test("a rescan that cannot start still finishes Update all, leaves a note, and f
 
 test("Stop after Update all finished changes nothing and never blocks later updates", async () => {
   const runner = new GlobalToolUpdateRunner({
-    resolve: async (candidate) => ({ command: candidate.name }),
+    resolve: async (candidate) => /** @type {any} */ ({ command: candidate.name }),
     execute: async () => {},
     verify: async () => {},
     refresh: async () => {},
@@ -438,7 +445,7 @@ test("Stop after Update all finished changes nothing and never blocks later upda
 test("quitting waits for the closing rescan before it resolves", async () => {
   let rescanned = false;
   const runner = new GlobalToolUpdateRunner({
-    resolve: async (candidate) => ({ command: candidate.name }),
+    resolve: async (candidate) => /** @type {any} */ ({ command: candidate.name }),
     execute: async (_plan, signal) => {
       await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
       throw new InputError("The update was stopped. Scan this PC before retrying.");
@@ -459,7 +466,7 @@ test("quitting waits for the closing rescan before it resolves", async () => {
 test("Update all verifies each package against its confirmed installation and resolved plan", async () => {
   const verified = [];
   const runner = new GlobalToolUpdateRunner({
-    resolve: async (candidate) => ({ command: `resolved ${candidate.name}` }),
+    resolve: async (candidate) => /** @type {any} */ ({ command: `resolved ${candidate.name}` }),
     execute: async () => {},
     verify: async (plan, candidate) => {
       verified.push([plan.command, candidate.name, candidate.availableVersion]);
@@ -481,15 +488,16 @@ test("Update all refuses a moved target, a stale update, and a PC scan that is r
     expectedVersion: "1.0.0",
     targetVersion: "2.0.0",
   };
-  const snapshot = (inventory = {}, scanProgress = { active: null, queued: [] }) => ({
-    inventory: {
-      evidence: { status: "complete" },
-      updateEvidence: { status: "complete" },
-      installations: [installation],
-      ...inventory,
-    },
-    scanProgress,
-  });
+  const snapshot = (inventory = {}, scanProgress = { active: null, queued: [] }) =>
+    /** @type {any} */ ({
+      inventory: {
+        evidence: { status: "complete" },
+        updateEvidence: { status: "complete" },
+        installations: [installation],
+        ...inventory,
+      },
+      scanProgress,
+    });
   // Each case differs from the confirmed request in one way, so only its own check can refuse it.
   const changed = (installationChanges) =>
     snapshot({ installations: [{ ...installation, ...installationChanges }] });
@@ -548,7 +556,7 @@ test("quitting while a package is still being checked never starts its installer
     resolve: async (candidate) => {
       calls.push(`resolve ${candidate.name}`);
       await gate;
-      return { command: candidate.name };
+      return /** @type {any} */ ({ command: candidate.name });
     },
     execute: async () => {
       calls.push("execute");

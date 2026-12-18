@@ -110,7 +110,11 @@ export function fakeKeyring({ locked = false } = {}) {
     unlock: () => {
       unlocked = true;
     },
-    options: { platform: "linux", tool: "/usr/bin/secret-tool", run },
+    options: /** @type {import("../dist/adapters/keychain.js").CredentialOptions} */ ({
+      platform: "linux",
+      tool: "/usr/bin/secret-tool",
+      run,
+    }),
   };
 }
 
@@ -146,6 +150,10 @@ export function fakeSecurity() {
     lock: () => {
       unlocked = false;
     },
-    options: { platform: "darwin", tool: "/usr/bin/security", run },
+    options: /** @type {import("../dist/adapters/keychain.js").CredentialOptions} */ ({
+      platform: "darwin",
+      tool: "/usr/bin/security",
+      run,
+    }),
   };
 }

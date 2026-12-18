@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, open, writeFile, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -76,6 +77,7 @@ async function scan(coordinator, projectId) {
 }
 
 // A global tool from the public npm registry with a newer release: This PC asks deps.dev about it.
+/** @type {import("@versionstead/contracts/monitoring").Installation} */
 const publicTool = {
   id: "global-tool",
   name: "public-example",
@@ -205,14 +207,27 @@ snapshots:
 
 // Records each worker thread started during a test: its messages and whether it has exited. A worker
 // that is not terminated always delivers its result before it exits.
+/**
+ * @typedef {{
+ *   worker: import("node:worker_threads").Worker;
+ *   messages: number;
+ *   exited: boolean;
+ *   exit?: Promise<void>;
+ * }} WorkerRecord
+ */
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {(record: WorkerRecord) => void} [onStart]
+ */
 function watchWorkers(t, onStart = () => {}) {
   const workers = [];
   const started = (worker) => {
+    /** @type {WorkerRecord} */
     const record = { worker, messages: 0, exited: false };
     record.exit = new Promise((resolve) =>
       worker.once("exit", () => {
         record.exited = true;
-        resolve();
+        resolve(undefined);
       }),
     );
     worker.on("message", () => (record.messages += 1));
@@ -448,7 +463,8 @@ test("application and repository scans pass their signal to the lockfile parse",
   const controller = new AbortController();
   onWorker = () => controller.abort();
   await assert.rejects(
-    inspectRepository({ repository }, "token", fetcher, controller.signal),
+    // Only the repository is read, so a partial project stands in for a whole one.
+    inspectRepository(/** @type {any} */ ({ repository }), "token", fetcher, controller.signal),
     (e) =>
       e instanceof InputError &&
       e.message === "The scan stopped before the pnpm lockfile was parsed.",
@@ -468,7 +484,10 @@ test("missing, malformed and unsupported inputs never produce complete coverage"
   await writeFile(join(root, "package-lock.json"), "{broken}");
   await assert.rejects(inspectProject(root), /malformed/);
   await writeFile(join(root, "package-lock.json"), JSON.stringify({ lockfileVersion: 1 }));
-  await assert.rejects(inspectProject(root), (e) => e.status === "unsupported");
+  await assert.rejects(
+    inspectProject(root),
+    (/** @type {InputError} */ e) => e.status === "unsupported",
+  );
   await rm(join(root, "package-lock.json"));
   await writeFile(
     join(root, "pnpm-lock.yaml"),
@@ -655,10 +674,12 @@ test("offline and paginated OSV responses stay failed instead of reassuring clea
     "unsupported",
   );
   assert.ok(offline.errors.length);
-  const paginated = await lookupDependencies(inputs.dependencies, async (url) =>
-    url.endsWith("/querybatch")
-      ? Response.json({ results: [{ next_page_token: "more" }, {}] })
-      : Response.json({}),
+  const paginated = await lookupDependencies(
+    inputs.dependencies,
+    async (/** @type {string} */ url) =>
+      url.endsWith("/querybatch")
+        ? Response.json({ results: [{ next_page_token: "more" }, {}] })
+        : Response.json({}),
   );
   assert.ok(paginated.dependencies.every((d) => d.advisoryStatus === "failed"));
 });
@@ -667,14 +688,16 @@ test("successfully current direct dependencies differ from failed checks and eve
   const root = await temporary(t);
   await npmFixture(root);
   const inputs = await inspectProject(root);
-  const current = await lookupDependencies(inputs.dependencies, async (url) =>
-    url.endsWith("/querybatch")
-      ? Response.json({ results: [{}, {}] })
-      : Response.json({
-          name: "public-example",
-          "dist-tags": { latest: "1.0.0" },
-          versions: { "1.0.0": {} },
-        }),
+  const current = await lookupDependencies(
+    inputs.dependencies,
+    async (/** @type {string} */ url) =>
+      url.endsWith("/querybatch")
+        ? Response.json({ results: [{}, {}] })
+        : Response.json({
+            name: "public-example",
+            "dist-tags": { latest: "1.0.0" },
+            versions: { "1.0.0": {} },
+          }),
   );
   const checked = current.dependencies.find((d) => d.name === "alias");
   assert.equal(checked.versionStatus, "checked");
@@ -699,6 +722,7 @@ test("lookup progress measures actual batches and attempts while failed names le
   const root = await temporary(t);
   await npmFixture(root);
   const base = (await inspectProject(root)).dependencies.find((d) => d.name === "alias");
+  /** @type {import("@versionstead/contracts/monitoring").Dependency[]} */
   const dependencies = Array.from({ length: 121 }, (_, index) => ({
     ...base,
     id: `progress-${index}`,
@@ -709,7 +733,7 @@ test("lookup progress measures actual batches and attempts while failed names le
   const progress = [];
   const results = await lookupDependencies(
     dependencies,
-    async (url, options) => {
+    async (/** @type {string} */ url, /** @type {RequestInit & { body: string }} */ options) => {
       if (url.endsWith("/querybatch")) {
         const queries = JSON.parse(options.body).queries;
         return Response.json({
@@ -750,6 +774,7 @@ test("a failed OSV batch remains unverified while later batches collect advisory
   const root = await temporary(t);
   await npmFixture(root);
   const base = (await inspectProject(root)).dependencies.find((d) => d.name === "alias");
+  /** @type {import("@versionstead/contracts/monitoring").Dependency[]} */
   const dependencies = Array.from({ length: 121 }, (_, index) => ({
     ...base,
     id: `osv-batch-${index}`,
@@ -762,7 +787,7 @@ test("a failed OSV batch remains unverified while later batches collect advisory
   const progress = [];
   const result = await lookupDependencies(
     dependencies,
-    async (url, options) => {
+    async (/** @type {string} */ url, /** @type {RequestInit & { body: string }} */ options) => {
       if (url.endsWith("/querybatch")) {
         const queries = JSON.parse(options.body).queries;
         batches.push(queries.length);
@@ -811,13 +836,14 @@ test("project lookups check every unique direct name beyond 100 with bounded con
   const root = await temporary(t);
   await npmFixture(root);
   const base = (await inspectProject(root)).dependencies.find((d) => d.name === "alias");
+  /** @type {import("@versionstead/contracts/monitoring").Dependency[]} */
   const dependencies = Array.from({ length: 105 }, (_, index) => ({
     ...base,
     id: `complete-${index}`,
     name: `complete-${index}`,
     packageName: `complete-${index}`,
     requested: "^1.0.0",
-    role: ["production", "development", "optional"][index % 3],
+    role: /** @type {const} */ (["production", "development", "optional"])[index % 3],
   }));
   dependencies.push(
     {
@@ -846,7 +872,7 @@ test("project lookups check every unique direct name beyond 100 with bounded con
   t.mock.method(Date, "now", () => scanClock);
   const result = await lookupDependencies(
     dependencies,
-    async (url, options) => {
+    async (/** @type {string} */ url, /** @type {RequestInit & { body: string }} */ options) => {
       if (url.endsWith("/querybatch"))
         return Response.json({ results: JSON.parse(options.body).queries.map(() => ({})) });
       const name = decodeURIComponent(new URL(url).pathname.slice(1));
@@ -935,7 +961,7 @@ test("all advisory details beyond 50 are attempted with bounded concurrency and 
   let maximum = 0;
   const result = await lookupDependencies(
     dependencies,
-    async (url, options) => {
+    async (/** @type {string} */ url, /** @type {RequestInit & { body: string }} */ options) => {
       if (url.endsWith("/querybatch"))
         return Response.json({
           results: JSON.parse(options.body).queries.map((query) =>
@@ -1018,7 +1044,7 @@ test("cancelling project lookup stops launching further registry batches", async
   await assert.rejects(
     lookupDependencies(
       dependencies,
-      async (url, options) => {
+      async (/** @type {string} */ url, /** @type {RequestInit & { body: string }} */ options) => {
         if (url.endsWith("/querybatch"))
           return Response.json({ results: JSON.parse(options.body).queries.map(() => ({})) });
         if (controller.signal.aborted) launchedAfterAbort++;
@@ -1082,7 +1108,8 @@ test("durable attempts preserve successful evidence on failure and restart; new 
   assert.notEqual(failed.projects[0].evidence.lastAttempt, failed.projects[0].evidence.lastSuccess);
   await coordinator.close();
   const storage = new MonitoringStorage(join(root, "state"));
-  const interrupted = storage.read();
+  // The saved state is edited on purpose, as an interrupted scan would leave it.
+  const interrupted = /** @type {any} */ (storage.read());
   interrupted.snapshot.projects[0].evidence.status = "scanning";
   interrupted.snapshot.history[0].status = "scanning";
   interrupted.snapshot.history[0].finishedAt = null;
@@ -1166,6 +1193,7 @@ test("first-use PC evidence stays empty until a manual scan starts its normal sc
   t.after(() => coordinator?.close());
   const root = await temporary(t);
   const dataDir = join(root, "state");
+  /** @type {typeof import("../dist/adapters/inventory.js").inspectInventory} */
   const inventoryLookup = async (_platform, _mode, _signal, progress) => {
     progress?.({ stage: "inventory", completed: null, total: null });
     return {
@@ -1208,6 +1236,7 @@ test("global tool findings preserve failed roots and distinguish npm/Bun install
   t.after(() => coordinator?.close());
   const root = await temporary(t);
   const checkedAt = "2026-10-02T08:00:00.000Z";
+  /** @returns {import("@versionstead/contracts/monitoring").GlobalToolSource} */
   const source = (manager) => ({
     manager,
     status: "detected",
@@ -1220,6 +1249,7 @@ test("global tool findings preserve failed roots and distinguish npm/Bun install
   });
   const managers = [source("npm"), source("bun")];
   const rootId = (manager) => identity("global-root", manager, source(manager).root);
+  /** @returns {import("@versionstead/contracts/monitoring").Installation} */
   const installation = (
     manager,
     version = "1.0.0",
@@ -1240,6 +1270,7 @@ test("global tool findings preserve failed roots and distinguish npm/Bun install
     updateStatus: availableVersion ? "available" : "current",
     updateCheckedAt: checkedAt,
   });
+  /** @type {import("../dist/adapters/inventory.js").InventoryResult} */
   let result = {
     installations: [installation("npm"), installation("bun")],
     coverage: ["Top-level npm/Bun global roots and public npm stable releases"],
@@ -1538,6 +1569,7 @@ test("captured global roots persist and cannot be replaced during their active s
   const gate = new Promise((resolve) => {
     release = resolve;
   });
+  /** @type {typeof import("../dist/adapters/inventory.js").inspectInventory} */
   const inventoryLookup = async (_platform, _mode, _signal, _progress, capturedSources) => {
     entered = true;
     await gate;
@@ -1598,6 +1630,7 @@ test("legacy Windows inventory migration clears only active PC data and runs onc
   const projectRoot = join(root, "selected");
   await npmFixture(projectRoot);
   const dataDir = join(root, "state");
+  /** @type {typeof import("../dist/adapters/inventory.js").inspectInventory} */
   const inventoryLookup = async () => ({
     installations: [
       {
@@ -1629,7 +1662,8 @@ test("legacy Windows inventory migration clears only active PC data and runs onc
   const before = coordinator.snapshot();
   await coordinator.close();
   const storage = new MonitoringStorage(dataDir);
-  const saved = storage.read();
+  // The saved state is edited on purpose, into what an older version wrote.
+  const saved = /** @type {any} */ (storage.read());
   delete saved.snapshot.inventory.collector;
   delete saved.snapshot.inventory.managers;
   saved.snapshot.inventory.installations = [
@@ -1720,10 +1754,12 @@ test("severity/fix changes notify, while failed detail and version refreshes ret
   const root = await temporary(t);
   const projectRoot = join(root, "project");
   await npmFixture(projectRoot);
+  /** @type {import("../dist/adapters/lookups.js").Advisory["severity"]} */
   let severity = "high";
   let fixed = "1.5.0";
   let detailsUnavailable = false;
   let versionsFailed = false;
+  /** @type {import("../dist/adapters/lookups.js").DependencyLookup} */
   const lookup = async (dependencies) => {
     const alias = dependencies.find((d) => d.name === "alias");
     return {
@@ -1929,12 +1965,14 @@ test("live progress and one settled summary preserve frozen receipts, new arriva
   const dataDir = join(root, "state");
   const releases = [];
   let calls = 0;
+  /** @type {import("../dist/adapters/lookups.js").DependencyLookup} */
   const lookup = async (dependencies, _signal, onProgress) => {
     const call = ++calls;
     onProgress?.({ stage: "advisories", completed: 0, total: 2 });
     if (call <= 2) await new Promise((resolve) => releases.push(resolve));
     onProgress?.({ stage: "advisories", completed: 2, total: 2 });
     const alias = dependencies.find((d) => d.name === "alias");
+    /** @type {import("@versionstead/contracts/monitoring").Dependency[]} */
     const checked = dependencies.map((d) => ({
       ...d,
       availableVersion: d.id === alias.id ? "1.5.0" : null,
@@ -2065,7 +2103,8 @@ test("live progress and one settled summary preserve frozen receipts, new arriva
   assert.equal(coordinator.snapshot().scanProgress.active, null);
   await coordinator.close();
   const storage = new MonitoringStorage(dataDir);
-  const expired = storage.read();
+  // The saved state is edited on purpose, so the notification time has passed.
+  const expired = /** @type {any} */ (storage.read());
   expired.snapshot.notificationNextAt = new Date(Date.now() - 1000).toISOString();
   storage.write(expired);
   storage.close();
@@ -2150,6 +2189,7 @@ test("a failed durable write is recorded as a sanitized attempt error and never 
     if (++writes === failAt) throw new Error(`Storage unavailable at ${root}`);
     return write.call(this, state);
   });
+  /** @type {import("../dist/adapters/inventory.js").InventoryResult["updateChecks"]} */
   let updateChecks = "complete";
   coordinator = new MonitoringCoordinator({
     dataDir: join(root, "state"),
@@ -2203,10 +2243,10 @@ test("a failed durable write is recorded as a sanitized attempt error and never 
   assert.equal(coordinator.snapshot().history[0].status, "complete");
 
   // An unsaved PC result also marks its update checks, never upgrading a failed check.
-  for (const [checks, expected] of [
+  for (const [checks, expected] of /** @type {const} */ ([
     ["complete", "partial"],
     ["failed", "failed"],
-  ]) {
+  ])) {
     updateChecks = checks;
     failAt = writes + 2;
     const previous = coordinator.snapshot().history[0].id;
@@ -2787,7 +2827,8 @@ test("a failed storage write rolls back every row and a corrupt row fails clearl
   storage = new MonitoringStorage(dataDir);
   storage.write(before);
   database = new DatabaseSync(join(dataDir, "monitoring.sqlite"));
-  const after = structuredClone(before);
+  // The copy is edited on purpose below, so it is not held to the read-only stored type.
+  const after = /** @type {any} */ (structuredClone(before));
   after.snapshot.history[0].status = "partial";
   after.snapshot.projects[0].evidence.status = "partial";
   after.snapshot.findings[1].lastSeenAt = "2026-10-02T10:00:00.000Z";
@@ -2812,7 +2853,7 @@ test("a failed storage write rolls back every row and a corrupt row fails clearl
   storage.write(after);
   assert.deepEqual(reopened(), after);
 
-  for (const [corruption, message] of [
+  for (const [corruption, message] of /** @type {[string, RegExp][]} */ ([
     ["UPDATE monitoring_projects SET value='{'", /invalid project record/],
     ["UPDATE monitoring_projects SET value=json_remove(value,'$.evidence')", /invalid monitoring/],
     [
@@ -2820,7 +2861,7 @@ test("a failed storage write rolls back every row and a corrupt row fails clearl
       /invalid findings record/,
     ],
     ["DELETE FROM monitoring_meta", /invalid monitoring state record/],
-  ]) {
+  ])) {
     database.exec(corruption);
     const reader = new MonitoringStorage(dataDir);
     try {
@@ -2933,7 +2974,9 @@ test("Cancel is refused once a scan is writing its results, which then finish no
   coordinator = new MonitoringCoordinator({
     dataDir: join(root, "state"),
     dependencyLookup: async (dependencies) => ({
-      dependencies,
+      dependencies: /** @type {import("@versionstead/contracts/monitoring").Dependency[]} */ (
+        dependencies
+      ),
       advisories: new Map(),
       coverage: [],
       errors: [],
@@ -3005,7 +3048,9 @@ test("Retry failed checks rescans only targets that still exist and failed or le
   coordinator = new MonitoringCoordinator({
     dataDir: join(root, "state"),
     dependencyLookup: async (dependencies) => ({
-      dependencies,
+      dependencies: /** @type {import("@versionstead/contracts/monitoring").Dependency[]} */ (
+        dependencies
+      ),
       advisories: new Map(),
       coverage: [],
       errors: [],
@@ -3054,7 +3099,9 @@ test("Retry failed checks includes a target that left gaps and This PC when only
   coordinator = new MonitoringCoordinator({
     dataDir: join(root, "state"),
     dependencyLookup: async (dependencies) => ({
-      dependencies,
+      dependencies: /** @type {import("@versionstead/contracts/monitoring").Dependency[]} */ (
+        dependencies
+      ),
       advisories: new Map(),
       coverage: [],
       errors: gaps ? ["Advisory lookup failed."] : [],
@@ -3115,7 +3162,14 @@ test("Retry failed checks queues nothing for a project that is rescanning", asyn
     dependencyLookup: async (dependencies) => {
       if (mode === "fail") throw new Error("Lookup unavailable.");
       if (mode === "hold") await new Promise((resolve) => (release = resolve));
-      return { dependencies, advisories: new Map(), coverage: [], errors: [] };
+      return {
+        dependencies: /** @type {import("@versionstead/contracts/monitoring").Dependency[]} */ (
+          dependencies
+        ),
+        advisories: new Map(),
+        coverage: [],
+        errors: [],
+      };
     },
   });
   coordinator.changeSettings({ paused: true });
@@ -3447,7 +3501,8 @@ test("evidence saved before resolved history loads with an empty list and an unk
   await coordinator.close();
   const storage = new MonitoringStorage(dataDir);
   try {
-    const stored = storage.read();
+    // The saved state is edited on purpose, into what an older version wrote.
+    const stored = /** @type {any} */ (storage.read());
     delete stored.snapshot.resolvedFindings;
     const older = {
       ...stored.snapshot.projects[0].evidence,
@@ -3475,6 +3530,7 @@ test("resolved findings older than 30 days leave on a schedule tick, without a r
   const root = await temporary(t);
   const dataDir = join(root, "state");
   const day = 86_400_000;
+  /** @type {import("../dist/adapters/lookups.js").Advisory} */
   const advisory = {
     id: "GHSA-test-0001",
     summary: "A known advisory.",
@@ -3554,6 +3610,7 @@ async function outageProject(t) {
   await npmFixture(app);
   const lockfile = join(app, "package-lock.json");
   const lock = JSON.parse(await readFile(lockfile, "utf8"));
+  /** @type {import("../dist/adapters/lookups.js").Advisory} */
   const advisory = {
     id: "GHSA-test-0001",
     summary: "A known advisory.",
@@ -3721,6 +3778,7 @@ test("a scan resolves only its own target's findings", async (t) => {
   const root = await temporary(t);
   let clock = Date.parse("2026-10-08T12:00:00.000Z");
   let aliasUpdate = "1.5.0";
+  /** @type {Pick<import("@versionstead/contracts/monitoring").Installation, "version" | "availableVersion" | "updateStatus">} */
   let tool = { version: "1.0.0", availableVersion: "2.0.0", updateStatus: "available" };
   coordinator = new MonitoringCoordinator({
     dataDir: join(root, "state"),
@@ -3790,18 +3848,22 @@ test("every finding of a successful scan, its incomplete-checks gap included, is
   const RealDate = Date;
   let clock = RealDate.parse("2026-10-08T12:00:00.000Z");
   // A clock that moves on at every reading, as a slow machine's does between a scan's last steps.
-  globalThis.Date = class extends RealDate {
-    constructor(...args) {
-      if (args.length === 0) {
+  // A stand-in for the global Date: it has no call signature, so it is not a DateConstructor.
+  globalThis.Date = /** @type {any} */ (
+    class extends RealDate {
+      constructor(...args) {
+        if (args.length === 0) {
+          clock += 1;
+          super(clock);
+        } else super(.../** @type {[any]} */ (args));
+      }
+      /** @override */
+      static now() {
         clock += 1;
-        super(clock);
-      } else super(...args);
+        return clock;
+      }
     }
-    static now() {
-      clock += 1;
-      return clock;
-    }
-  };
+  );
   let coordinator;
   t.after(() => {
     globalThis.Date = RealDate;
@@ -3811,7 +3873,9 @@ test("every finding of a successful scan, its incomplete-checks gap included, is
   coordinator = new MonitoringCoordinator({
     dataDir: join(root, "state"),
     dependencyLookup: async (dependencies) => ({
-      dependencies,
+      dependencies: /** @type {import("@versionstead/contracts/monitoring").Dependency[]} */ (
+        dependencies
+      ),
       advisories: new Map(),
       coverage: [],
       errors: [

@@ -14,6 +14,12 @@ export async function stopProcessTree(
 ): Promise<void> {
   const pid = child.pid;
   const systemRoot = process.env.SystemRoot;
+  // A grandchild that outlives the kill (detached on POSIX, or one taskkill missed) can keep the
+  // output pipes open, so `exited` would never settle: let go of them after twice the grace.
+  const release = setTimeout(() => {
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+  }, graceMs * 2);
   if (!pid) child.kill();
   else if (process.platform === "win32") {
     if (systemRoot && isAbsolute(systemRoot))
@@ -52,11 +58,6 @@ export async function stopProcessTree(
     }
     const giveUp = performance.now() + graceMs * 2;
     const kill = setTimeout(() => signalGroup("SIGKILL"), graceMs);
-    // A detached grandchild can keep the output pipes open after the group is gone.
-    const release = setTimeout(() => {
-      child.stdout?.destroy();
-      child.stderr?.destroy();
-    }, graceMs * 2);
     await exited;
     // A process of the group that ignored SIGTERM and holds no pipe may outlive the child: keep the
     // SIGKILL timer until the group is gone, up to the same limit as the output wait.
@@ -66,4 +67,5 @@ export async function stopProcessTree(
     return;
   }
   await exited;
+  clearTimeout(release);
 }
