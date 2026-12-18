@@ -24,7 +24,7 @@ Scope: an independent Windows background host, owner npm/Bun global tools, selec
 Acceptance:
 
 - Monitoring starts when you sign in to Windows (a per-user sign-in task, no administrator rights) and continues after closing Electron and while the screen is locked, but stops at sign-out; the UI reconnects to the existing coordinator instead of starting a duplicate.
-- Follow-ups: protect Windows credentials with DPAPI `CurrentUser` scope (they use `LocalMachine` today), and add `versionstead update` with releases.
+- Follow-ups: protect Windows credentials with DPAPI `CurrentUser` scope (they use `LocalMachine` today), and add `versionstead update` (stage 2 under 5).
 - Verify selected-project and captured global-root access under the actual background identity. Inaccessible sources remain unknown; notifications collected while signed out are delivered when the user returns.
 - Collect installed package versions using a verified structured source; unsupported/unmatched installations remain visible as unknown.
 - Read manifests and a supported lockfile without installing, restoring, or running project scripts.
@@ -89,6 +89,12 @@ Acceptance:
 - Daily digests, quiet hours, expiring snoozes, and reconnect behavior have deterministic tests.
 - Backup/restore and database migrations are verified on an existing data file. (Wave 3 verified the monitoring database's version 1 to 2 migration on a database built with the version 1 schema; backup/restore is not yet verified.)
 - Runtime support timelines identify their authoritative source and last verification date.
+
+## 5 — Releases and updates
+
+Stage 1 is built and unverified on hardware: a per-user Windows installer (unsigned NSIS, x64) with upgrade and uninstall hooks, the `versionstead` command from the installed app, and a CI workflow that builds, smoke-tests and drafts a release from a version tag. CI has run the installer on a Windows runner; no real PC has, and no release has been published. See [development](development.md#windows-installer-and-releases).
+
+Stage 2: `versionstead update` reads `latest.yml` from the release, verifies and applies a newer installer. Not started.
 
 ## Later, only when needed
 
