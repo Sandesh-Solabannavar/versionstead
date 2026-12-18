@@ -178,6 +178,8 @@ test("the project command bridge is exposed on every desktop platform, and Updat
     "projectActionShell",
     "loginItem",
     "setLoginItem",
+    "commandItem",
+    "setCommandItem",
   ];
   for (const platform of ["win32", "darwin", "linux"]) {
     const api = bridge(platform);
@@ -188,6 +190,7 @@ test("the project command bridge is exposed on every desktop platform, and Updat
   }
   // The page sees exactly these members: a channel added to the bridge has to be named here.
   assert.deepEqual(Object.keys(bridge("win32")).sort(), [
+    "commandItem",
     "globalToolUpdateBatch",
     "globalToolUpdateCommand",
     "globalToolUpdateStatus",
@@ -198,6 +201,7 @@ test("the project command bridge is exposed on every desktop platform, and Updat
     "projectActionStatus",
     "runProjectAction",
     "selectProjectDirectory",
+    "setCommandItem",
     "setLoginItem",
     "setWindowTheme",
     "stopGlobalToolUpdates",

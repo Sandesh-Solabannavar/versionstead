@@ -28,6 +28,10 @@
       "types": "./dist/adapters/global-tool-updates.d.ts",
       "default": "./dist/adapters/global-tool-updates.js"
     },
+    "./adapters/command-launcher": {
+      "types": "./dist/adapters/command-launcher.d.ts",
+      "default": "./dist/adapters/command-launcher.js"
+    },
     "./adapters/process-tree": {
       "types": "./dist/adapters/process-tree.d.ts",
       "default": "./dist/adapters/process-tree.js"

@@ -31,6 +31,9 @@ const bridge = {
   loginItem: (): Promise<unknown> => ipcRenderer.invoke("versionstead:login-item"),
   setLoginItem: (openAtLogin: unknown): Promise<unknown> =>
     ipcRenderer.invoke("versionstead:login-item-set", openAtLogin),
+  commandItem: (): Promise<unknown> => ipcRenderer.invoke("versionstead:command-item"),
+  setCommandItem: (installed: unknown): Promise<unknown> =>
+    ipcRenderer.invoke("versionstead:command-item-set", installed),
   updateGlobalTool: (input: unknown): Promise<unknown> =>
     ipcRenderer.invoke("versionstead:global-tool-update-start", input),
   globalToolUpdateCommand: (input: unknown): Promise<unknown> =>
