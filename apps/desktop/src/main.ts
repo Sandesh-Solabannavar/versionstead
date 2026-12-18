@@ -30,6 +30,7 @@ import {
   StartupError,
   startupFailureMessage,
   stopMonitoringDetail,
+  usePackagedRuntime,
   summaryToShow,
   webRoot,
   type CoordinatorPoll,
@@ -78,6 +79,7 @@ import {
   rendererRecovery,
   restoreMaximized,
   saveWindowPreferences,
+  secondInstanceAction,
   titleBarOptions,
 } from "./window.js";
 
@@ -90,6 +92,7 @@ export const loginContext = (): LoginItemContext => ({
   env: process.env,
   executable: process.execPath,
   appPath: app.getAppPath(),
+  packaged: app.isPackaged,
   app,
 });
 export let runtime: CoordinatorRuntime | null = null;
@@ -167,6 +170,7 @@ function syncWindowAppearance() {
 
 app.setName("Versionstead");
 app.setAppUserModelId("Versionstead.Desktop");
+if (app.isPackaged) usePackagedRuntime();
 if (process.env.VERSIONSTEAD_USER_DATA) app.setPath("userData", process.env.VERSIONSTEAD_USER_DATA);
 app.enableSandbox();
 protocol.registerSchemesAsPrivileged([
@@ -510,9 +514,14 @@ function fail(error: unknown) {
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
+} else if (process.argv.includes("--quit")) {
+  // The installer's --quit with no tray running: nothing to close, so start nothing.
+  app.exit(0);
 } else {
   app.on("second-instance", (_event, argv) => {
-    if (!argv.includes("--hidden")) void showWindow().catch(reopenFailed);
+    const action = secondInstanceAction(argv);
+    if (action === "quit") app.quit();
+    else if (action === "show") void showWindow().catch(reopenFailed);
   });
   app.on("activate", () => {
     void showWindow().catch(reopenFailed);

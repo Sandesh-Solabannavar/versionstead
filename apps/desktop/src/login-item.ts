@@ -16,6 +16,8 @@ export type LoginItemContext = {
   /** The Electron binary (process.execPath) and the unpackaged app directory (app.getAppPath()). */
   executable: string;
   appPath: string;
+  /** An installed app: Windows starts its own executable with no app path. */
+  packaged: boolean;
   app: Pick<App, "getLoginItemSettings" | "setLoginItemSettings">;
 };
 
@@ -69,7 +71,7 @@ function loginEntry(context: LoginItemContext) {
 // pre-quoted app path would reach the app wrapped in literal quote characters.
 const windowsItem = (context: LoginItemContext) => ({
   path: context.executable,
-  args: [context.appPath, "--hidden"],
+  args: context.packaged ? ["--hidden"] : [context.appPath, "--hidden"],
 });
 
 /** Read back from the OS: on for an entry that starts this app and checkout, off otherwise (including

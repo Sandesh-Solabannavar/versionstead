@@ -77,6 +77,9 @@ export function initialWindowBounds(
     ? b
     : { width: 1280, height: 860 };
 }
+/** A second launch: the installer's --quit closes the tray app, --hidden (a login start) shows nothing. */
+export const secondInstanceAction = (argv: readonly string[]): "quit" | "show" | "none" =>
+  argv.includes("--quit") ? "quit" : argv.includes("--hidden") ? "none" : "show";
 /** BrowserWindow.maximize() also shows a hidden window, so a window that starts hidden (a login start)
  * is maximized by its own first show instead. */
 export function restoreMaximized(

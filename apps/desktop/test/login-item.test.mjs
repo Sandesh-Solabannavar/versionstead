@@ -48,6 +48,7 @@ async function context(t, platform, env = {}) {
       env,
       executable: "/opt/electron/Electron.app/Contents/MacOS/Electron",
       appPath: "/Users/me/versionstead/apps/desktop",
+      packaged: false,
       app: /** @type {any} */ (app), // a fake standing in for Electron's App
     },
   };
@@ -65,6 +66,17 @@ test("Windows registers Electron with the app path and --hidden, and reads that 
     args: [value.appPath, "--hidden"],
   });
   assert.deepEqual(await changeLoginItem(value, false), { openAtLogin: false });
+});
+
+test("the packaged Windows login entry passes no app path", async (t) => {
+  const { value, calls } = await context(t, "win32");
+  value.packaged = true;
+  assert.deepEqual(await changeLoginItem(value, true), { openAtLogin: true });
+  assert.deepEqual(calls.find(([kind]) => kind === "set")[1], {
+    openAtLogin: true,
+    path: value.executable,
+    args: ["--hidden"],
+  });
 });
 
 test("Windows reads Off for an entry that starts another checkout or another Electron", async (t) => {
