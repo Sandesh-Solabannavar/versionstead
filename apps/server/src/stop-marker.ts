@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { uptime } from "node:os";
 import { join } from "node:path";
 
@@ -9,10 +9,9 @@ const BOOT_TOLERANCE_SECONDS = 120;
 export const bootTime = (now = Date.now(), uptimeSeconds = uptime()): number =>
   Math.round(now / 1000 - uptimeSeconds);
 
-export const recordStop = async (dataDir: string, boot: number): Promise<void> => {
-  await mkdir(dataDir, { recursive: true });
-  await writeFile(join(dataDir, STOP_MARKER), JSON.stringify({ boot }));
-};
+// The pinned data directory already exists; a missing one fails rather than being created from a bad read-back.
+export const recordStop = (dataDir: string, boot: number): Promise<void> =>
+  writeFile(join(dataDir, STOP_MARKER), JSON.stringify({ boot }));
 
 export const clearStop = (dataDir: string): Promise<void> =>
   rm(join(dataDir, STOP_MARKER), { force: true });

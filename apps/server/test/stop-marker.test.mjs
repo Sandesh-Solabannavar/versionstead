@@ -26,6 +26,12 @@ test("a recorded stop holds for the same boot only", async () => {
   assert.equal(await stoppedThisBoot(dir, 5), false);
 });
 
+test("a stop is never recorded into a data directory that does not exist", async () => {
+  const missing = join(await mkdtemp(join(tmpdir(), "vs-stop-")), "gone");
+  await assert.rejects(recordStop(missing, 1), { code: "ENOENT" });
+  assert.equal(existsSync(missing), false);
+});
+
 test("only the Windows background host keeps its stop", () => {
   assert.equal(stickyStop({ platform: "win32", mode: "background", host: "boot-task" }), true);
   /** @type {Parameters<typeof stickyStop>[0][]} */
