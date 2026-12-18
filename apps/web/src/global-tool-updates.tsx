@@ -1,20 +1,28 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArrowUpCircle, Copy, Download, LoaderCircle } from "lucide-react";
-import type { Installation } from "@versionstead/contracts/monitoring";
+import type { ConnectedComputer } from "@versionstead/contracts/application";
+import {
+  decodeAcceptedResponse,
+  type Installation,
+  type MonitoringSnapshot,
+} from "@versionstead/contracts/monitoring";
 import {
   decodeGlobalToolUpdateBatch,
   decodeGlobalToolUpdateBatchStatus,
   decodeGlobalToolUpdateCommand,
   decodeGlobalToolUpdateRun,
   decodeGlobalToolUpdateRuns,
+  decodeRemoteUpdateStatus,
   globalToolUpdateActive,
   globalToolUpdateBatchActive,
   type GlobalToolUpdateBatch,
   type GlobalToolUpdateRun,
+  type RemoteUpdateStatus,
 } from "@versionstead/contracts/global-tool-updates";
-import { useMonitoring } from "./monitoring";
+import { RequestError, request, useMonitoring } from "./monitoring";
 import { installationUpdate, pcUpdateHold, plural } from "./monitoring-view";
 import { updateWarnings } from "./release-signals";
+import { remoteUpdateHold } from "./remote-updates";
 import {
   batchSummary,
   initialSelection,
@@ -151,6 +159,7 @@ export function useGlobalToolUpdates() {
   // built from those results alike; the reason says which.
   const blocked = pcUpdateHold(connection === "connected", snapshot);
   return {
+    snapshot,
     runs,
     batch,
     start,
@@ -164,6 +173,145 @@ export function useGlobalToolUpdates() {
   };
 }
 type Updater = ReturnType<typeof useGlobalToolUpdates>;
+
+const noRuns: GlobalToolUpdateRun[] = [];
+// The coordinator passes a paired PC's refusal on as a 400 with an owner-safe message.
+const refusal = (failure: unknown, fallback: string) =>
+  failure instanceof RequestError && failure.status === 400 ? failure.message : fallback;
+
+/**
+ * Update now and Update all for a paired PC: the same controls as This PC's, run by that PC's
+ * desktop app through the coordinators. Nothing is read until the PC is known.
+ */
+export function useRemoteGlobalToolUpdates(
+  computer: ConnectedComputer | undefined,
+  snapshot: MonitoringSnapshot | null,
+): Updater {
+  const ownLabel = useMonitoring().snapshot?.device.label ?? null;
+  // A disabled environment refuses every read, so it is not polled; its hold says to turn it on.
+  const path =
+    computer?.enabled === false
+      ? undefined
+      : computer && `/api/application/computers/${encodeURIComponent(computer.id)}/updates`;
+  // Each is kept with the PC it came from, so another PC's page, or a late answer, never shows it.
+  const [read, setRead] = useState<{ path: string; status: RemoteUpdateStatus } | null>(null);
+  // `polled`: a status read's refusal, which the next successful read clears.
+  const [failure, setFailure] = useState<{
+    path: string | undefined;
+    message: string;
+    polled?: boolean;
+  } | null>(null);
+  const status = read && read.path === path ? read.status : null;
+  const error = failure && failure.path === path ? failure.message : null;
+  const [pendingItem, setPendingItem] = useState<Installation | null>(null);
+  const starting = useRef(false);
+  const batch = status?.batch ?? null;
+  const polling = globalToolUpdateBatchActive(batch);
+  useEffect(() => {
+    if (!path) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let prior: RemoteUpdateStatus | null = null;
+    const poll = async () => {
+      try {
+        const next = await request(path, decodeRemoteUpdateStatus, { signal: controller.signal });
+        setRead({ path, status: next });
+        // A start or stop refusal stays until its cause may have cleared: the permission or the app changed.
+        const changed =
+          prior !== null &&
+          (prior.allowed !== next.allowed || prior.appRunning !== next.appRunning);
+        prior = next;
+        setFailure((held) => (held?.path === path && (held.polled || changed) ? null : held));
+      } catch (cause) {
+        // The last status stays. A refusal (such as an older paired PC) is shown, or the page
+        // would only ever say to wait for the status.
+        if (cause instanceof RequestError && cause.status === 400)
+          setFailure({ path, message: cause.message, polled: true });
+      }
+      if (!controller.signal.aborted) timer = setTimeout(() => void poll(), polling ? 2000 : 30000);
+    };
+    void poll();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [path, polling]);
+  const post = useCallback(
+    async (suffix: string, body: unknown) => {
+      if (!path) throw new Error("No paired PC.");
+      await request(`${path}${suffix}`, decodeAcceptedResponse, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      // Accepted: read the status before returning, so the started run shows before the pending
+      // button is released and a second press cannot meet the cooldown.
+      await request(path, decodeRemoteUpdateStatus).then(
+        (next) => setRead({ path, status: next }),
+        () => {},
+      );
+    },
+    [path],
+  );
+  const startAll = useCallback(
+    async (items: readonly Installation[], onError: (message: string) => void) => {
+      setFailure(null);
+      try {
+        await post("", { items: items.map(updateRequest) });
+        return true;
+      } catch (cause) {
+        onError(refusal(cause, "Update all could not start. Refresh this PC and retry."));
+        return false;
+      }
+    },
+    [post],
+  );
+  const start = useCallback(
+    async (item: Installation) => {
+      if (starting.current) return;
+      starting.current = true;
+      setPendingItem(item);
+      await startAll([item], (message) => setFailure({ path, message }));
+      starting.current = false;
+      setPendingItem(null);
+    },
+    [startAll, path],
+  );
+  const stopAll = useCallback(async () => {
+    try {
+      await post("/stop", {});
+    } catch (cause) {
+      setFailure({ path, message: refusal(cause, "Update all could not be stopped.") });
+    }
+  }, [post, path]);
+  // The same question This PC asks, about that PC's own findings.
+  const warnings = useCallback(
+    (item: Installation) =>
+      snapshot
+        ? updateWarnings(
+            installationUpdate(snapshot.findings, snapshot.device.id, item),
+            snapshot.settings.releaseCooldownDays ?? 3,
+            Date.now(),
+          )
+        : [],
+    [snapshot],
+  );
+  return {
+    snapshot,
+    runs: noRuns,
+    batch,
+    start,
+    startAll,
+    stopAll,
+    warnings,
+    blocked: computer
+      ? remoteUpdateHold(computer, status, snapshot, ownLabel)
+      : "Reconnect to this PC",
+    pendingItem,
+    error,
+    desktop: true,
+  };
+}
 
 export function GlobalToolUpdateButton({
   item,
@@ -400,7 +548,7 @@ const itemStatus: Record<GlobalToolUpdateBatch["items"][number]["status"], strin
 
 /** "Update all (N)": opens the confirmation for every verified update the desktop can run. */
 export function UpdateAllButton({ updater }: { updater: Updater }) {
-  const { snapshot } = useMonitoring();
+  const { snapshot } = updater;
   const [entries, setEntries] = useState<UpdateAllEntry[] | null>(null);
   const reasonId = useId();
   if (!updater.desktop || !snapshot) return null;
@@ -467,10 +615,14 @@ function UpdateAllDialog({
   const notesId = useId();
   const chosen = entries.filter((entry) => selected.has(entry.item.id));
   const majors = chosen.filter((entry) => entry.kind === "major").length;
+  // On a paired PC's page the updates run, and the rescan happens, on that PC.
+  const ownId = useMonitoring().snapshot?.device.id;
+  const target = updater.snapshot?.device;
+  const rescanned = target && target.id !== ownId ? target.label : "this PC";
   return (
     <Dialog
       title={`Review ${plural(entries.length, "global tool update")}`}
-      description="Updates run one at a time in each tool's observed global location. Each is verified, and this PC is rescanned at the end."
+      description={`Updates run one at a time in each tool's observed global location. Each is verified, and ${rescanned} is rescanned at the end.`}
       onClose={close}
       dismissible={!starting}
     >

@@ -6,6 +6,13 @@ import type { IncomingMessage } from "node:http";
 import type { ActiveScan, Finding, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { decodeMonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { normalizePeerOrigin, privatePeerAddress } from "@versionstead/contracts/application";
+import {
+  decodeGlobalToolUpdateBatchRequest,
+  type GlobalToolUpdateRequest,
+  type RemoteUpdateStatus,
+} from "@versionstead/contracts/global-tool-updates";
+import { RemoteUpdateRefused } from "../remote-updates.ts";
+import { plainMessage } from "./lookups.ts";
 import { InputError, object } from "./projects.ts";
 
 export { createPeerCertificate } from "./certificate.ts";
@@ -180,14 +187,14 @@ export function sharedEvidence(
   });
 }
 
-async function body(request: IncomingMessage) {
+async function body(request: IncomingMessage, limit = 4096) {
   if (!/^application\/json(?:;|$)/i.test(request.headers["content-type"] ?? ""))
     throw new InputError("Send application/json.");
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > 4096) {
+    if (size > limit) {
       request.resume();
       throw new InputError("Pairing request is too large.");
     }
@@ -209,6 +216,14 @@ export async function startPeerServer(options: {
   authenticate: (token: string) => string | null;
   scan: () => void;
   revoke: (id: string) => void;
+  /** Called with the authenticated client's id; the application checks its permission. */
+  updates: {
+    /** Throws the host's `RemoteUpdateRefused` for a client not allowed to start updates. */
+    checkAllowed(client: string): void;
+    start(client: string, items: readonly GlobalToolUpdateRequest[]): Promise<void>;
+    read(client: string): RemoteUpdateStatus;
+    stop(client: string): void;
+  };
 }) {
   if (
     !privateAddress(options.address) ||
@@ -297,8 +312,30 @@ export async function startPeerServer(options: {
           reply({ accepted: true });
           return;
         }
+        if (request.url === "/updates" && request.method === "POST") {
+          // Before the large body: a client without permission cannot make this PC read 512 KiB.
+          options.updates.checkAllowed(client);
+          const { items } = decodeGlobalToolUpdateBatchRequest(await body(request, 512 * 1024));
+          await options.updates.start(client, items);
+          reply({ accepted: true }, 202);
+          return;
+        }
+        if (request.url === "/updates" && request.method === "GET") {
+          reply(options.updates.read(client));
+          return;
+        }
+        if (request.url === "/updates/stop" && request.method === "POST") {
+          await body(request);
+          options.updates.stop(client);
+          reply({ accepted: true });
+          return;
+        }
         reply({ error: "Not found" }, 404);
-      } catch {
+      } catch (error) {
+        if (error instanceof RemoteUpdateRefused) {
+          reply({ error: error.message }, error.status);
+          return;
+        }
         reply(
           { error: "The paired-PC request was rejected. Check the invitation and try again." },
           400,
@@ -331,7 +368,7 @@ export async function startPeerServer(options: {
 export async function peerRequest(
   origin: string,
   fingerprint: string,
-  path: "/pair" | "/evidence" | "/scan" | "/revoke",
+  path: "/pair" | "/evidence" | "/scan" | "/revoke" | "/updates" | "/updates/stop",
   options: {
     token?: string;
     body?: unknown;
@@ -340,6 +377,8 @@ export async function peerRequest(
     features?: string;
     signal?: AbortSignal;
     tunnelPort?: number;
+    /** The message for a 404, which an older host gives for a route it does not have. */
+    notFound?: string;
   } = {},
 ): Promise<unknown> {
   const url = new URL(path, peerOrigin(origin));
@@ -422,10 +461,14 @@ export async function peerRequest(
             if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
               reject(
                 new InputError(
-                  // The listener's per-client scan cooldown; the PC itself is reachable and paired.
-                  response.statusCode === 429
-                    ? "This PC was asked to scan recently. Try again in a minute."
-                    : "The paired PC rejected access or is unavailable.",
+                  response.statusCode === 404 && options.notFound !== undefined
+                    ? options.notFound
+                    : path === "/updates" || path === "/updates/stop"
+                      ? (hostError(chunks) ?? "The paired PC rejected access or is unavailable.")
+                      : // The listener's per-client scan cooldown; the PC itself is reachable and paired.
+                        response.statusCode === 429
+                        ? "This PC was asked to scan recently. Try again in a minute."
+                        : "The paired PC rejected access or is unavailable.",
                 ),
               );
               return;
@@ -450,5 +493,15 @@ export async function peerRequest(
     });
   } finally {
     agent.destroy();
+  }
+}
+
+/** The owner-facing reason a host gave, as plain text; it crossed the network, so it is untrusted. */
+function hostError(chunks: Buffer[]) {
+  try {
+    const { error } = object(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    return typeof error === "string" ? plainMessage(error, 300) : null;
+  } catch {
+    return null;
   }
 }

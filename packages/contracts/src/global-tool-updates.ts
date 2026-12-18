@@ -85,3 +85,34 @@ export const decodeGlobalToolUpdateBatchStatus = Schema.decodeUnknownSync(
 );
 export const globalToolUpdateBatchActive = (batch: GlobalToolUpdateBatch | null) =>
   batch !== null && batch.status !== "finished";
+
+/** What a paired PC's owner asked this PC to do: start one verified Update all, or stop the running one. */
+export const RemoteUpdateDelivery = Schema.Struct({
+  start: Schema.NullOr(
+    Schema.Struct({
+      requestId: Schema.String.check(Schema.isPattern(/^[0-9a-f-]{36}$/)),
+      clientLabel: Schema.String.check(Schema.isMaxLength(100)),
+      items: Schema.Array(GlobalToolUpdateRequest).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(1000),
+      ),
+    }),
+  ),
+  stop: Schema.Boolean,
+});
+export type RemoteUpdateDelivery = typeof RemoteUpdateDelivery.Type;
+export const decodeRemoteUpdateDelivery = Schema.decodeUnknownSync(RemoteUpdateDelivery);
+export const RemoteUpdateResult = Schema.Struct({
+  requestId: Schema.String.check(Schema.isPattern(/^[0-9a-f-]{36}$/)),
+  ok: Schema.Boolean,
+  message: Schema.String.check(Schema.isMaxLength(500)),
+});
+export type RemoteUpdateResult = typeof RemoteUpdateResult.Type;
+export const decodeRemoteUpdateResult = Schema.decodeUnknownSync(RemoteUpdateResult);
+export const RemoteUpdateStatus = Schema.Struct({
+  allowed: Schema.Boolean,
+  appRunning: Schema.Boolean,
+  batch: Schema.NullOr(GlobalToolUpdateBatch),
+});
+export type RemoteUpdateStatus = typeof RemoteUpdateStatus.Type;
+export const decodeRemoteUpdateStatus = Schema.decodeUnknownSync(RemoteUpdateStatus);

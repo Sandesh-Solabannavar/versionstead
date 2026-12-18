@@ -198,7 +198,8 @@ export class GlobalToolUpdateRunner {
         const skip = this.closing
           ? "Not started: Versionstead quit first."
           : state.stopped
-            ? "Not started: you stopped Update all."
+            ? // Either PC can stop a remote run, so the message names no one.
+              "Not started: Update all was stopped."
             : failedRoots.has(entry.rootId)
               ? "Not started: an earlier update in this global location failed. Scan this PC, then retry."
               : null;

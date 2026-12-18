@@ -20,6 +20,7 @@ import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
 import {
   coordinatorRequest,
+  dataDir,
   ensureCoordinator,
   forwardRequest,
   pollCoordinator,
@@ -35,6 +36,7 @@ import {
   type CoordinatorRuntime,
 } from "./coordinator.js";
 import { readWebFile, responseHeaders } from "@versionstead/server/web-files";
+import { readRuntime } from "@versionstead/server/runtime";
 import { externalApplicationUrl } from "./navigation.js";
 import { decodeAcceptedResponse } from "@versionstead/contracts/monitoring";
 import {
@@ -57,6 +59,7 @@ import {
   GlobalToolUpdateRunner,
   globalToolUpdateDependencies,
 } from "./global-tool-updates.js";
+import { runRemoteUpdates } from "./remote-updates.js";
 import {
   decodeLoginItemChange,
   decodeLoginItemState,
@@ -119,6 +122,8 @@ export const globalToolUpdateRunner = new GlobalToolUpdateRunner({
     decodeAcceptedResponse(await response.json());
   },
 });
+// Ends the remote update loop on quit; a start that still arrives is refused by the closing runner.
+const remoteUpdates = new AbortController();
 let closingActions = false;
 let notificationRuntimePid: number | null = null;
 let windowPreferences: WindowPreferences = defaultWindowPreferences;
@@ -519,6 +524,7 @@ if (!app.requestSingleInstanceLock()) {
       closingActions = true;
       if (preferencesTimer) clearTimeout(preferencesTimer);
       captureWindowPreferences();
+      remoteUpdates.abort();
       void Promise.all([
         projectActionRunner.close(),
         globalToolUpdateRunner.close(),
@@ -767,6 +773,25 @@ if (!app.requestSingleInstanceLock()) {
         notificationTimer = setInterval(() => {
           void pollNotifications();
         }, 30_000);
+        void runRemoteUpdates({
+          request: async (path, init) => {
+            // Only the runtime: a full snapshot read on every poll and progress report is wasted work.
+            const current = await readRuntime(dataDir);
+            if (!current) throw new Error("Monitoring is unavailable.");
+            return coordinatorRequest(current, path, init);
+          },
+          runner: globalToolUpdateRunner,
+          snapshot: async () => (await readyCoordinator())?.snapshot ?? null,
+          notify: (clientLabel) => {
+            if (!Notification.isSupported()) return;
+            new Notification({
+              title: "Versionstead",
+              body: `Updates started from ${clientLabel}`,
+              icon: trayIcon(),
+            }).show();
+          },
+          signal: remoteUpdates.signal,
+        });
       }
     })
     .catch(fail);

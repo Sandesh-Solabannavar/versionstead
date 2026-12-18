@@ -22,6 +22,12 @@ import {
   MonitoringSnapshot,
   type Project,
 } from "@versionstead/contracts/monitoring";
+import {
+  decodeRemoteUpdateStatus,
+  type GlobalToolUpdateRequest,
+  type RemoteUpdateStatus,
+} from "@versionstead/contracts/global-tool-updates";
+import { RemoteUpdateBroker, RemoteUpdateRefused } from "./remote-updates.ts";
 import { features, type MonitoringCoordinator } from "./monitoring.ts";
 import { InputError, inspectProject, object } from "./adapters/projects.ts";
 import { discoverTools, inspectGit, runTool } from "./adapters/development-tools.ts";
@@ -107,6 +113,7 @@ const certificateProblems = {
 class CertificateNeedsRenewal extends InputError {}
 
 export class ApplicationService {
+  readonly remoteUpdates = new RemoteUpdateBroker();
   private state: State;
   private readonly plainSecrets = new Map<string, string>();
   private readonly repositoryLists = new Map<ProviderKind, readonly Repository[]>();
@@ -745,6 +752,17 @@ export class ApplicationService {
       authenticate: (token) => this.authenticateClient(token),
       scan: () => this.coordinator.requestScan({ target: "all" }),
       revoke: (id) => this.revokeClient(id),
+      // The client record is read on every request, so switching the permission off applies at once.
+      updates: {
+        checkAllowed: (id) => void this.updatingClient(id),
+        start: (id, items) =>
+          this.remoteUpdates.start(this.updatingClient(id), this.coordinator.device.label, items),
+        read: (id) => ({
+          allowed: this.state.sharing.clients.find((c) => c.id === id)?.canUpdate === true,
+          ...this.remoteUpdates.read(id, this.coordinator.device.label),
+        }),
+        stop: (id) => this.remoteUpdates.stop(id),
+      },
     });
     this.state.sharing = {
       ...this.state.sharing,
@@ -756,6 +774,16 @@ export class ApplicationService {
       notice,
     };
     this.save();
+  }
+  /** The paired client allowed to start updates here, or the refusal it receives. */
+  private updatingClient(id: string) {
+    const client = this.state.sharing.clients.find((c) => c.id === id);
+    if (client?.canUpdate !== true)
+      throw new RemoteUpdateRefused(
+        403,
+        `${this.coordinator.device.label} has not allowed updates from this PC.`,
+      );
+    return client;
   }
   /**
    * The certificate the listener serves. A saved one that cannot be read, or has expired, is replaced
@@ -849,6 +877,18 @@ export class ApplicationService {
       clients: this.state.sharing.clients.filter((c) => c.id !== id),
     };
     this.save();
+  }
+  changeClientUpdates(id: string, allowed: boolean) {
+    if (!this.state.sharing.clients.some((c) => c.id === id))
+      throw new InputError("This client is no longer paired.");
+    this.state.sharing = {
+      ...this.state.sharing,
+      clients: this.state.sharing.clients.map((c) =>
+        c.id === id ? { ...c, canUpdate: allowed } : c,
+      ),
+    };
+    this.save();
+    return this.snapshot();
   }
   async sshHosts() {
     if (this.coordinator.mode !== "interactive")
@@ -1014,6 +1054,38 @@ export class ApplicationService {
       }),
     );
     return this.refreshComputer(id);
+  }
+  /** A paired PC's update route: the same lookup and transport as a scan, and a malformed answer is a refusal. */
+  async #updates<T>(
+    id: string,
+    path: "/updates" | "/updates/stop",
+    decode: (value: unknown) => T,
+    body?: unknown,
+  ): Promise<T> {
+    const c = this.state.computers.find((computer) => computer.id === id);
+    if (!c) throw new InputError("This PC is no longer connected.");
+    if (c.enabled === false) throw new InputError("Enable this environment before updating it.");
+    const answer = await this.peer(c.origin, c.fingerprint, path, {
+      ...(await this.transport(c)),
+      token: await this.secret(`computer:${id}`),
+      ...(body === undefined ? {} : { body }),
+      notFound: `Update Versionstead on ${c.label} to start updates from here.`,
+      signal: this.shutdown.signal,
+    });
+    try {
+      return decode(answer);
+    } catch {
+      throw new InputError(`${c.label} sent an answer Versionstead could not read.`);
+    }
+  }
+  async startComputerUpdates(id: string, items: readonly GlobalToolUpdateRequest[]) {
+    await this.#updates(id, "/updates", decodeAcceptedResponse, { items });
+  }
+  computerUpdates(id: string): Promise<RemoteUpdateStatus> {
+    return this.#updates(id, "/updates", decodeRemoteUpdateStatus);
+  }
+  async stopComputerUpdates(id: string) {
+    await this.#updates(id, "/updates/stop", decodeAcceptedResponse, {});
   }
   async removeComputer(id: string) {
     const c = this.state.computers.find((computer) => computer.id === id);

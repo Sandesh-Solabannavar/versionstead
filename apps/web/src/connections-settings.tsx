@@ -496,6 +496,8 @@ export function ConnectionsSettings() {
   const [networkOpen, setNetworkOpen] = useState(false);
   // The client whose access is being revoked, awaiting confirmation.
   const [revoking, setRevoking] = useState<string | null>(null);
+  // The client being allowed to start updates, awaiting confirmation.
+  const [allowing, setAllowing] = useState<string | null>(null);
   const [address, setAddress] = useState("");
   const [port, setPort] = useState("");
   const [invite, setInvite] = useState<ReturnType<typeof decodeInvitation> | null>(null);
@@ -507,6 +509,8 @@ export function ConnectionsSettings() {
   const [inviteError, failInvite, clearInviteError] = useFailure(invite !== null);
   const revokingOpen = app?.sharing.clients.some((client) => client.id === revoking) ?? false;
   const [revokeError, failRevoke, clearRevokeError] = useFailure(revokingOpen);
+  const allowingOpen = app?.sharing.clients.some((client) => client.id === allowing) ?? false;
+  const [allowError, failAllow, clearAllowError] = useFailure(allowingOpen);
   useEffect(() => {
     if (!invite) return;
     const timer = window.setInterval(() => setClock(Date.now()), 1000);
@@ -523,6 +527,15 @@ export function ConnectionsSettings() {
   const protectedCredentials = app.credentialStorageAvailable;
   const noteId = protectedCredentials ? undefined : credentialNoteId;
   const revokingClient = app.sharing.clients.find((client) => client.id === revoking);
+  const allowingClient = app.sharing.clients.find((client) => client.id === allowing);
+  const setClientUpdates = (id: string, allowed: boolean, onError?: (message: string) => void) =>
+    change(
+      "clients/updates",
+      { id, allowed },
+      allowed ? "Updates allowed." : "Updates no longer allowed.",
+      "PATCH",
+      { key: actionKeys.client(id), onError },
+    );
   const chosen = address || app.sharing.address || app.networkAddresses[0] || "";
   const chosenPort = port || String(app.sharing.port);
   const tailnetAddress = app.networkAddresses.find((a) => a.startsWith("100."));
@@ -767,8 +780,24 @@ export function ConnectionsSettings() {
                 key={client.id}
                 label={client.label}
                 searchable={false}
-                description={<>Paired {timestamp(client.createdAt)}</>}
+                description={
+                  <>
+                    Paired {timestamp(client.createdAt)} ·{" "}
+                    {client.canUpdate === true ? "Can start updates" : "Cannot start updates"}
+                  </>
+                }
               >
+                <Switch
+                  aria-label={`Allow updates from ${client.label}`}
+                  checked={client.canUpdate === true}
+                  disabled={waiting(actionKeys.client(client.id))}
+                  onCheckedChange={(value) => {
+                    if (value) {
+                      clearAllowError();
+                      setAllowing(client.id);
+                    } else void setClientUpdates(client.id, false);
+                  }}
+                />
                 <Button
                   variant="ghost"
                   disabled={waiting(actionKeys.client(client.id))}
@@ -839,10 +868,26 @@ export function ConnectionsSettings() {
           }}
         />
       )}
+      {allowingClient && (
+        <ConfirmDialog
+          title="Allow updates?"
+          description={`${allowingClient.label} will be able to install verified updates of this PC's npm and Bun global tools.`}
+          confirmLabel="Allow updates"
+          pending={pending.has(actionKeys.client(allowingClient.id))}
+          error={allowError}
+          onClose={() => setAllowing(null)}
+          onConfirm={() => {
+            clearAllowError();
+            void setClientUpdates(allowingClient.id, true, failAllow).then((result) => {
+              if (result) setAllowing(null);
+            });
+          }}
+        />
+      )}
       {networkOpen && (
         <Dialog
           title={app.sharing.enabled ? "Configure network access" : "Enable network access?"}
-          description="Let paired devices read this PC's evidence and request scans of its selected sources."
+          description="Let paired devices read this PC's evidence and request scans of its selected sources. Paired PCs you allow can also start verified updates."
           className="network-dialog"
           dismissible={!applying}
           onClose={() => setNetworkOpen(false)}

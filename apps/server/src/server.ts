@@ -29,6 +29,7 @@ import {
   ChangeApplicationPreferences,
   ChangeSharing,
   PairComputer,
+  ChangeClientUpdates,
   ChangeComputer,
   decodeSshHostList,
   ComputerAction,
@@ -38,6 +39,12 @@ import {
   decodeRepositoryList,
   decodeInvitation,
 } from "@versionstead/contracts/application";
+import {
+  GlobalToolUpdateBatch,
+  GlobalToolUpdateBatchRequest,
+  RemoteUpdateResult,
+  decodeRemoteUpdateDelivery,
+} from "@versionstead/contracts/global-tool-updates";
 
 class HttpError extends Error {
   status: number;
@@ -46,7 +53,7 @@ class HttpError extends Error {
     this.status = status;
   }
 }
-async function readJson(request: IncomingMessage): Promise<unknown> {
+async function readJson(request: IncomingMessage, limit = 32 * 1024): Promise<unknown> {
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers["content-type"] ?? "")) {
     throw new HttpError(415, "Send application/json");
   }
@@ -54,7 +61,7 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   let length = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     length += chunk.length;
-    if (length > 32 * 1024) {
+    if (length > limit) {
       request.resume();
       throw new HttpError(413, "Request is too large");
     }
@@ -247,6 +254,13 @@ export async function startServer(
             json(decodeSshHostList(await application.sshHosts()));
             return;
           }
+          if (path === "/api/application/clients/updates" && request.method === "PATCH") {
+            const input = decode(ChangeClientUpdates, await readJson(request));
+            json(
+              decodeApplicationSnapshot(application.changeClientUpdates(input.id, input.allowed)),
+            );
+            return;
+          }
           if (path === "/api/application/computers/enabled" && request.method === "PATCH") {
             const input = decode(ChangeComputer, await readJson(request));
             json(
@@ -271,6 +285,27 @@ export async function startServer(
             const evidence = application.computerSnapshot(evidenceOf);
             if (!evidence) throw new HttpError(404, "This PC is no longer connected.");
             json(decodeComputerSnapshot(evidence));
+            return;
+          }
+          const updates = /^\/api\/application\/computers\/([a-f0-9-]{36})\/updates(\/stop)?$/.exec(
+            path,
+          );
+          if (updates && request.method === "GET" && !updates[2]) {
+            json(await application.computerUpdates(updates[1]!));
+            return;
+          }
+          if (updates && request.method === "POST") {
+            if (updates[2]) {
+              decode(Schema.Struct({}), await readJson(request));
+              await application.stopComputerUpdates(updates[1]!);
+            } else {
+              const input = decode(
+                GlobalToolUpdateBatchRequest,
+                await readJson(request, 512 * 1024),
+              );
+              await application.startComputerUpdates(updates[1]!, input.items);
+            }
+            json({ accepted: true });
             return;
           }
           const action = /^\/api\/application\/computers\/(refresh|scan|remove|revoke)$/.exec(
@@ -381,6 +416,31 @@ export async function startServer(
               }),
             ),
           );
+          return;
+        }
+        if (application && path === "/api/remote-updates/next" && request.method === "GET") {
+          const controller = new AbortController();
+          const abort = () => controller.abort();
+          request.once("close", abort);
+          try {
+            const delivery = await application.remoteUpdates.next(controller.signal);
+            if (delivery === null) response.writeHead(204).end();
+            else json(decodeRemoteUpdateDelivery(delivery));
+          } finally {
+            request.off("close", abort);
+          }
+          return;
+        }
+        if (application && path === "/api/remote-updates/result" && request.method === "POST") {
+          application.remoteUpdates.result(decode(RemoteUpdateResult, await readJson(request)));
+          json({ accepted: true });
+          return;
+        }
+        if (application && path === "/api/remote-updates/progress" && request.method === "POST") {
+          application.remoteUpdates.progress(
+            decode(GlobalToolUpdateBatch, await readJson(request, 2 * 1024 * 1024)),
+          );
+          json({ accepted: true });
           return;
         }
         if (path === "/api/global-tools/sources" && request.method === "POST") {

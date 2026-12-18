@@ -68,6 +68,8 @@ export const PairedClient = Schema.Struct({
   label: Schema.String,
   deviceId: Schema.String,
   createdAt: Schema.String,
+  // Absent until the owner allows this client to start updates on this PC.
+  canUpdate: Schema.optional(Schema.Boolean),
 });
 export const Sharing = Schema.Struct({
   enabled: Schema.Boolean,
@@ -142,6 +144,7 @@ export const PairComputer = Schema.Struct({
   invitation: Schema.String,
   ssh: Schema.optional(SshTarget),
 });
+export const ChangeClientUpdates = Schema.Struct({ id: Schema.String, allowed: Schema.Boolean });
 export const ChangeComputer = Schema.Struct({ id: Schema.String, enabled: Schema.Boolean });
 export const Invitation = Schema.Struct({ invitation: Schema.String, expiresAt: Schema.String });
 export const decodeInvitation = Schema.decodeUnknownSync(Invitation);

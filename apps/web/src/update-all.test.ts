@@ -202,6 +202,26 @@ test("a snoozed or ignored update is listed with its rule and does not start tic
   );
 });
 
+test("a paired PC's snoozed or ignored update opens unticked under its group, without the rule's reason", () => {
+  // A paired PC's evidence carries each finding's rule id but not the rules themselves.
+  const held = tool("held-cli");
+  const open = tool("open-cli");
+  const entries = updateAllEntries(
+    snapshot([held, open], [update(held, { ruleId: "rule-remote" }), update(open)]),
+    now,
+  );
+  const entry = entries.find((candidate) => candidate.item.name === "held-cli")!;
+  assert.equal(entry.held, "Snoozed or ignored");
+  assert.deepEqual(
+    updateAllGroups(entries).map((group) => [group.title, group.items.map((e) => e.item.name)]),
+    [
+      ["Updates", ["open-cli"]],
+      ["Snoozed or ignored", ["held-cli"]],
+    ],
+  );
+  assert.equal(initialSelection(entries).has(held.id), false);
+});
+
 test("the confirmation lists each package under one heading: held by the owner, then too new, then of unknown age", () => {
   const ready = tool("ready-cli");
   const unknown = tool("unknown-cli");

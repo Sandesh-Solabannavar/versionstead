@@ -7,9 +7,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, connect } from "node:net";
+import { createServer as createHttpsServer } from "node:https";
 import { MonitoringCoordinator } from "../dist/monitoring.js";
 import { ApplicationService } from "../dist/application.js";
 import { startServer } from "../dist/server.js";
+import { RemoteUpdateRefused } from "../dist/remote-updates.js";
 import {
   createPeerCertificate,
   peerCertificate,
@@ -29,6 +31,13 @@ import {
 } from "@versionstead/contracts/application";
 import { keyringSkip, testCredentials } from "./credentials.mjs";
 
+/** Update routes for a listener whose test never reaches them. */
+const noUpdates = {
+  checkAllowed: () => {},
+  start: async () => {},
+  read: () => ({ allowed: false, appRunning: false, batch: null }),
+  stop: () => {},
+};
 const encode = (data) => Buffer.from(JSON.stringify(data)).toString("base64url");
 const identity = () => ({
   version: 1,
@@ -195,6 +204,71 @@ test("real HTTPS pairing links persist enable switches and keep last evidence wh
   assert.deepEqual(reopened.computerSnapshot(computer.id).snapshot, evidence);
 });
 
+test("an allowed paired PC's updates start from the requesting PC and its progress comes back", async (t) => {
+  const { credentials, available } = await testCredentials(t);
+  if (!available) return t.skip(keyringSkip);
+  const host = await fixture(t, credentials);
+  const client = await fixture(t, credentials);
+  await host.app.changeSharing(true, "127.0.0.1", await freePort());
+  const link = parsePairingInvitation(host.app.createInvitation().invitation).url;
+  const computer = (await client.app.pairComputer(link)).computers[0];
+  const item = { installationId: "a".repeat(32), expectedVersion: "1.0.0", targetVersion: "1.1.0" };
+  const label = host.core.snapshot().device.label;
+  await assert.rejects(
+    client.app.startComputerUpdates(computer.id, [item]),
+    new RegExp(`${label} has not allowed updates from this PC`),
+  );
+  host.app.changeClientUpdates(host.app.snapshot().sharing.clients[0].id, true);
+  await assert.rejects(
+    client.app.startComputerUpdates(computer.id, [item]),
+    /desktop app isn't running/,
+  );
+  /** @type {import("@versionstead/contracts/global-tool-updates").GlobalToolUpdateBatch} */
+  const batch = {
+    id: randomUUID(),
+    status: "running",
+    stopped: false,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    note: null,
+    items: [
+      {
+        installationId: item.installationId,
+        rootId: "b".repeat(32),
+        manager: "npm",
+        name: "tool",
+        packageId: "tool",
+        previousVersion: item.expectedVersion,
+        targetVersion: item.targetVersion,
+        status: "updating",
+        message: "",
+      },
+    ],
+  };
+  const delivery = host.app.remoteUpdates.next().then((delivered) => {
+    assert(delivered?.start);
+    host.app.remoteUpdates.result({ requestId: delivered.start.requestId, ok: true, message: "" });
+    host.app.remoteUpdates.progress(batch);
+  });
+  await client.app.startComputerUpdates(computer.id, [item]);
+  await delivery;
+  assert.deepEqual(await client.app.computerUpdates(computer.id), {
+    allowed: true,
+    appRunning: true,
+    batch,
+  });
+  await client.app.stopComputerUpdates(computer.id);
+  await client.app.changeComputer(computer.id, false);
+  await assert.rejects(
+    client.app.computerUpdates(computer.id),
+    /Enable this environment before updating it\./,
+  );
+  await assert.rejects(
+    client.app.stopComputerUpdates("missing"),
+    /This PC is no longer connected\./,
+  );
+});
+
 test("forwarded HTTPS preserves peer authority and validates the pin before credentials cross the tunnel", async (t) => {
   const { credentials, available } = await testCredentials(t);
   if (!available) return t.skip(keyringSkip);
@@ -267,6 +341,7 @@ test("a scan requested again within the peer's cooldown reads as recent, not as 
       scans++;
     },
     revoke: () => {},
+    updates: noUpdates,
   });
   t.after(() => peer.close());
   const scan = () =>
@@ -286,6 +361,160 @@ test("a scan requested again within the peer's cooldown reads as recent, not as 
     }),
     /rejected access or is unavailable/,
   );
+});
+
+const updateItem = {
+  installationId: "a".repeat(32),
+  expectedVersion: "1.0.0",
+  targetVersion: "1.1.0",
+};
+
+/**
+ * A real peer listener whose update routes reach `updates`, and a request to it as the fixture client.
+ * @param {import("node:test").TestContext} t
+ * @param {Partial<Parameters<typeof startPeerServer>[0]["updates"]>} updates
+ */
+async function updatePeer(t, updates) {
+  const certificate = await createPeerCertificate();
+  const peer = await startPeerServer({
+    address: "127.0.0.1",
+    port: 0,
+    certificate,
+    snapshot: () => {
+      throw new Error("unused");
+    },
+    pair: () => {
+      throw new Error("unused");
+    },
+    authenticate: (token) => (token === "fixture-token" ? "fixture-client" : null),
+    scan: () => {},
+    revoke: () => {},
+    updates: { ...noUpdates, ...updates },
+  });
+  t.after(() => peer.close());
+  /** @type {(path: "/updates" | "/updates/stop", options?: Parameters<typeof peerRequest>[3]) => Promise<unknown>} */
+  return (path, options = {}) =>
+    peerRequest(`https://127.0.0.1:${peer.port}`, certificate.fingerprint, path, {
+      token: "fixture-token",
+      ...options,
+    });
+}
+
+test("the peer update routes pass the host's refusal and its reason to the requesting PC", async (t) => {
+  /** @type {string[]} */
+  const calls = [];
+  const request = await updatePeer(t, {
+    start: async (client, items) => {
+      calls.push(`start ${client} ${items.length}`);
+      throw new RemoteUpdateRefused(403, "Desk has not allowed updates from this PC.");
+    },
+    read: (client) => {
+      calls.push(`read ${client}`);
+      return { allowed: false, appRunning: true, batch: null };
+    },
+    stop: (client) => {
+      calls.push(`stop ${client}`);
+    },
+  });
+  await assert.rejects(request("/updates", { body: { items: [updateItem] } }), {
+    message: "Desk has not allowed updates from this PC.",
+  });
+  assert.deepEqual(await request("/updates"), { allowed: false, appRunning: true, batch: null });
+  assert.deepEqual(await request("/updates/stop", { body: {} }), { accepted: true });
+  assert.deepEqual(calls, ["start fixture-client 1", "read fixture-client", "stop fixture-client"]);
+  await assert.rejects(
+    request("/updates", { token: "revoked-token", body: { items: [updateItem] } }),
+    { message: "This pairing is missing or revoked." },
+  );
+  assert.equal(calls.length, 3, "An unauthenticated client never reaches the app");
+});
+
+test("a client without permission is refused before its update request is read", async (t) => {
+  let starts = 0;
+  const request = await updatePeer(t, {
+    checkAllowed: (client) => {
+      assert.equal(client, "fixture-client");
+      throw new RemoteUpdateRefused(403, "Desk has not allowed updates from this PC.");
+    },
+    start: async () => {
+      starts++;
+    },
+  });
+  // Not a valid update request: the refusal comes first, so the body is never parsed.
+  await assert.rejects(request("/updates", { body: {} }), {
+    message: "Desk has not allowed updates from this PC.",
+  });
+  assert.equal(starts, 0);
+});
+
+test("a malformed or oversized update request never reaches the app", async (t) => {
+  let starts = 0;
+  const request = await updatePeer(t, {
+    start: async () => {
+      starts++;
+    },
+  });
+  const generic = {
+    message: "The paired-PC request was rejected. Check the invitation and try again.",
+  };
+  await assert.rejects(
+    request("/updates", { body: { items: [{ ...updateItem, installationId: "../x" }] } }),
+    generic,
+  );
+  await assert.rejects(
+    request("/updates", { body: { items: Array.from({ length: 1001 }, () => updateItem) } }),
+    generic,
+  );
+  await assert.rejects(
+    request("/updates", { body: { items: [updateItem], padding: "x".repeat(512 * 1024) } }),
+    generic,
+  );
+  assert.equal(starts, 0);
+  assert.deepEqual(await request("/updates", { body: { items: [updateItem] } }), {
+    accepted: true,
+  });
+  assert.equal(starts, 1, "A well-formed request within the limit does reach the app");
+});
+
+test("a host's long or control-character error reaches the requester as plain text of at most 300 characters", async (t) => {
+  const raw = `Desk has not allowed\u0007 updates ${"x".repeat(400)}`.slice(0, 400);
+  assert.equal(raw.length, 400);
+  const request = await updatePeer(t, {
+    start: async () => {
+      throw new RemoteUpdateRefused(403, raw);
+    },
+  });
+  const error = await request("/updates", { body: { items: [updateItem] } }).then(
+    () => assert.fail("The refusal must reject"),
+    (/** @type {Error} */ reason) => reason,
+  );
+  assert.equal(Array.from(error.message).length, 300);
+  assert.match(error.message, /^Desk has not allowed updates x+…$/);
+});
+
+test("an older host's 404 reads as the notFound message", async (t) => {
+  const certificate = await createPeerCertificate();
+  // A host from before remote updates: authenticated, but the routes do not exist.
+  const server = createHttpsServer({ key: certificate.key, cert: certificate.cert }, (_, res) => {
+    res.writeHead(404, { "Content-Type": "application/json" }).end('{"error":"Not found"}');
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const origin = `https://127.0.0.1:${/** @type {import("node:net").AddressInfo} */ (server.address()).port}`;
+  const notFound = "Update Versionstead on Desk to start updates from here.";
+  for (const [path, body] of /** @type {const} */ ([
+    ["/updates", { items: [updateItem] }],
+    ["/updates", undefined],
+    ["/updates/stop", {}],
+  ]))
+    await assert.rejects(
+      peerRequest(origin, certificate.fingerprint, path, {
+        token: "fixture-token",
+        body,
+        notFound,
+      }),
+      { message: notFound },
+    );
 });
 
 test("a stored certificate is a Node PEM pair or an earlier Windows PFX; anything else is refused", () => {
@@ -362,6 +591,7 @@ test(
       authenticate: (token) => (token === "fixture-token" ? "fixture-client" : null),
       scan: () => {},
       revoke: () => {},
+      updates: noUpdates,
     });
     t.after(() => peer.close());
     assert.deepEqual(

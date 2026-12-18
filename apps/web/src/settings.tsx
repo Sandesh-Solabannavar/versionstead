@@ -31,6 +31,12 @@ import {
   providerPresentation,
 } from "./source-control-status";
 import { AddProjectDialog } from "./add-project";
+import {
+  GlobalToolUpdateButton,
+  UpdateAllButton,
+  UpdateAllProgress,
+  useRemoteGlobalToolUpdates,
+} from "./global-tool-updates";
 import { RedactedSensitiveText } from "./components/redacted-sensitive-text";
 import { RefreshIcon } from "./components/ui/refresh-icon";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "./components/ui/tooltip";
@@ -988,6 +994,7 @@ export function ComputerPage() {
   const computer = app?.computers.find((c) => c.id === id);
   // The provider reads a PC's evidence when its digest changes, which includes this page's Refresh.
   const snapshot = computer && computerEvidence.get(computer.id)?.snapshot;
+  const updater = useRemoteGlobalToolUpdates(computer, snapshot ?? null);
   // Until the coordinator's settings arrive, no PC is known to be missing.
   if (!app)
     return error ? (
@@ -1153,7 +1160,16 @@ export function ComputerPage() {
             )}
           </section>
           <section className="setting-section">
-            <h2>Global tools · {snapshot.inventory.installations.length}</h2>
+            <div className="section-title-row">
+              <h2>Global tools · {snapshot.inventory.installations.length}</h2>
+              <UpdateAllButton updater={updater} />
+            </div>
+            {updater.error && (
+              <p role="alert" className="error-text small mb-4">
+                {updater.error}
+              </p>
+            )}
+            <UpdateAllProgress updater={updater} />
             <Evidence level={3} evidence={snapshot.inventory.evidence} />
             {snapshot.inventory.updateEvidence && (
               <Evidence level={3} evidence={snapshot.inventory.updateEvidence} />
@@ -1167,15 +1183,18 @@ export function ComputerPage() {
                 >
                   {/* Retained evidence from an unreachable PC, or a failed check, is not current:
                       it reads "previous, unverified" as This PC's own rows do. */}
-                  <Badge>
-                    {installation.availableVersion
-                      ? `Update available: ${installationCandidate(
-                          installation,
-                          Boolean(computer.error) ||
-                            snapshot.inventory.updateEvidence?.status === "failed",
-                        )}`
-                      : "No verified update"}
-                  </Badge>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <Badge>
+                      {installation.availableVersion
+                        ? `Update available: ${installationCandidate(
+                            installation,
+                            Boolean(computer.error) ||
+                              snapshot.inventory.updateEvidence?.status === "failed",
+                          )}`
+                        : "No verified update"}
+                    </Badge>
+                    <GlobalToolUpdateButton item={installation} updater={updater} />
+                  </div>
                 </SettingRow>
               ))}
             </div>
