@@ -879,11 +879,253 @@ test(
   },
 );
 
-test("Windows is pointed at its own boot-task script", async () => {
+const winTask = "Versionstead coordinator (DESK-owner)";
+const oldTask = "Versionstead Monitoring (S-1-5-21-1)";
+/** How a schtasks call appears in a fixture's recorded calls. */
+const schtasks = (...args) => ["schtasks.exe", ...args].join(" ");
+
+/**
+ * hostFixture for Windows: a stand-in Task Scheduler that keeps the registered task XML and its state,
+ * and a whoami that names the owner's SID. `oldTaskExists()` makes the old boot task answer.
+ *
+ * @param {import("node:test").TestContext} t
+ */
+async function windowsFixture(t) {
+  const fixture = await hostFixture(t, "win32");
+  fixture.context.domain = "DESK";
+  delete fixture.context.tools; // The fixed System32 locations, which the stand-in never runs.
+  await mkdir(fixture.context.dataDir, { recursive: true });
+  const files = new Set();
+  const tempFiles = [];
+  let registered = /** @type {string | null} */ (null);
+  let state = "Ready";
+  let old = false;
+  const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+  const missing = {
+    code: 1,
+    stdout: "",
+    stderr: "ERROR: The system cannot find the file specified.",
+  };
+  fixture.context.run = async (file, args) => {
+    files.add(file);
+    const name = win32.basename(file);
+    if (name === "whoami.exe") {
+      fixture.calls.push(["whoami.exe", ...args].join(" "));
+      return ok('"desk\\owner","S-1-5-21-1"\r\n');
+    }
+    // The temporary task file is named by its own path, which differs on every run.
+    const key = args[0] === "/Create" ? [args[0], args[1], "<tmp>", ...args.slice(3)] : args;
+    fixture.calls.push(schtasks(...key));
+    switch (args[0]) {
+      case "/Query":
+        if (args.at(-1) === oldTask) return old ? ok() : missing;
+        if (!registered) return missing;
+        // Task Scheduler's own export may lead with a byte order mark.
+        return args[1] === "/XML"
+          ? ok(`\uFEFF${registered}`)
+          : ok(`"\\${winTask}","N/A","${state}"\r\n`);
+      case "/Create": {
+        tempFiles.push(args[2]);
+        const bytes = await readFile(args[2]);
+        assert.deepEqual([...bytes.subarray(0, 2)], [0xff, 0xfe]);
+        registered = bytes.subarray(2).toString("utf16le");
+        return ok();
+      }
+      case "/Run":
+        state = "Running";
+        return ok();
+      case "/End":
+        state = "Ready";
+        return ok();
+      case "/Delete":
+        registered = null;
+        return ok();
+      default:
+        return missing;
+    }
+  };
+  return {
+    ...fixture,
+    files,
+    tempFiles,
+    registered: () => registered,
+    oldTaskExists: () => {
+      old = true;
+    },
+  };
+}
+
+test("schtasks: install registers the task for this user, clears a stop and waits for the host", async (t) => {
+  const fixture = await windowsFixture(t);
+  const { dataDir } = fixture.context;
+  await writeFile(join(dataDir, "stopped.json"), JSON.stringify({ boot: 1 }));
+  await runBackgroundHost("install", fixture.context);
+  assert.deepEqual(fixture.calls, [
+    "whoami.exe /user /fo csv /nh",
+    schtasks("/Query", "/TN", oldTask),
+    schtasks("/Query", "/XML", "/TN", winTask),
+    "coordinator stop",
+    schtasks("/Create", "/XML", "<tmp>", "/TN", winTask, "/F"),
+    schtasks("/Run", "/TN", winTask),
+    "coordinator ready",
+    "coordinator sources",
+  ]);
+  // Fixed System32 locations; PATH is never searched.
+  assert.deepEqual([...fixture.files].sort(), [
+    "C:\\Windows\\System32\\schtasks.exe",
+    "C:\\Windows\\System32\\whoami.exe",
+  ]);
+  assert.equal(
+    fixture.registered(),
+    windowsTask(fixture.context, {
+      userId: "DESK\\owner",
+      conhost: "C:\\Windows\\System32\\conhost.exe",
+    }),
+  );
+  assert.equal(fixture.tempFiles.length, 1);
+  assert.equal(existsSync(fixture.tempFiles[0]), false);
+  assert.equal(existsSync(dirname(fixture.tempFiles[0])), false);
+  assert.equal(existsSync(join(dataDir, "stopped.json")), false);
+  assert.equal(
+    fixture.lines.at(-1),
+    "Versionstead sign-in task installed. It starts when you sign in and stops when you sign out.",
+  );
+});
+
+test("schtasks: install refuses while the old boot task exists", async (t) => {
+  const fixture = await windowsFixture(t);
+  fixture.oldTaskExists();
   await assert.rejects(
-    // Deliberately incomplete: Windows refuses before reading anything else.
-    runBackgroundHost("install", /** @type {any} */ ({ platform: "win32" })),
-    /scripts\/windows-background\.ps1/,
+    runBackgroundHost("install", fixture.context),
+    /schtasks \/Delete \/TN "Versionstead Monitoring \(S-1-5-21-1\)" \/F/,
+  );
+  assert(!fixture.calls.some((call) => call.startsWith(schtasks("/Create"))));
+  assert(!fixture.calls.includes("coordinator stop"));
+});
+
+test("schtasks: running install twice replaces the task", async (t) => {
+  const fixture = await windowsFixture(t);
+  await runBackgroundHost("install", fixture.context);
+  fixture.calls.length = 0;
+  await runBackgroundHost("install", fixture.context);
+  assert(fixture.calls.includes(schtasks("/Create", "/XML", "<tmp>", "/TN", winTask, "/F")));
+  assert.equal(fixture.tempFiles.length, 2);
+  assert(fixture.tempFiles.every((file) => !existsSync(file)));
+  assert.match(fixture.lines.at(-1) ?? "", /sign-in task installed/);
+});
+
+test("schtasks: stop ends the task and leaves it installed; start clears the stop and runs it", async (t) => {
+  const fixture = await windowsFixture(t);
+  await assert.rejects(runBackgroundHost("start", fixture.context), /Run install first/);
+  await runBackgroundHost("install", fixture.context);
+  const later = { ...fixture.context, dataDir: undefined };
+  fixture.calls.length = 0;
+  fixture.lines.length = 0;
+  await runBackgroundHost("stop", later);
+  assert.deepEqual(fixture.calls, [
+    schtasks("/Query", "/XML", "/TN", winTask),
+    "coordinator stop",
+    schtasks("/End", "/TN", winTask),
+  ]);
+  assert.deepEqual(fixture.lines, [
+    "Stopped. The sign-in task stays installed and starts again after Windows restarts, or with versionstead service start.",
+  ]);
+  assert.notEqual(fixture.registered(), null);
+  // The coordinator recorded the stop when it shut down; start clears it before running the task.
+  const marker = join(fixture.context.dataDir, "stopped.json");
+  await writeFile(marker, JSON.stringify({ boot: 1 }));
+  fixture.calls.length = 0;
+  fixture.lines.length = 0;
+  await runBackgroundHost("start", later);
+  assert.equal(existsSync(marker), false);
+  assert.deepEqual(fixture.calls, [
+    schtasks("/Query", "/XML", "/TN", winTask),
+    schtasks("/Run", "/TN", winTask),
+    "coordinator ready",
+  ]);
+  assert.deepEqual(fixture.lines, ["The sign-in task is running."]);
+  await writeFile(marker, JSON.stringify({ boot: 1 }));
+  fixture.calls.length = 0;
+  await runBackgroundHost("restart", later);
+  assert.equal(existsSync(marker), false);
+  assert.deepEqual(fixture.calls, [
+    schtasks("/Query", "/XML", "/TN", winTask),
+    "coordinator stop",
+    schtasks("/End", "/TN", winTask),
+    schtasks("/Run", "/TN", winTask),
+    "coordinator ready",
+  ]);
+});
+
+test("schtasks: status and uninstall read the pinned data directory back from Task Scheduler", async (t) => {
+  const fixture = await windowsFixture(t);
+  const pinned = fixture.context.dataDir;
+  const status = async (context) => {
+    fixture.lines.length = 0;
+    await runBackgroundHost("status", context);
+    return [...fixture.lines];
+  };
+  assert.deepEqual(await status(fixture.context), [
+    "Sign-in task: not installed",
+    "Task Scheduler: not registered",
+    "Coordinator: ready (background host)",
+  ]);
+  await runBackgroundHost("install", fixture.context);
+  const later = { ...fixture.context, dataDir: undefined };
+  fixture.dataDirs.clear();
+  assert.deepEqual(await status(later), [
+    "Sign-in task: installed",
+    "Task Scheduler: Running",
+    "Coordinator: ready (background host)",
+  ]);
+  // The same directory, written with a trailing separator, is accepted.
+  await status({ ...fixture.context, dataDir: `${pinned}/` });
+  const elsewhere = { ...fixture.context, dataDir: join(fixture.context.home, "elsewhere") };
+  fixture.calls.length = 0;
+  for (const action of /** @type {const} */ (["start", "stop", "restart", "status", "uninstall"]))
+    await assert.rejects(
+      runBackgroundHost(action, elsewhere),
+      (error) =>
+        error instanceof HostError &&
+        /installed for a different data directory/.test(error.message) &&
+        !error.message.includes(fixture.context.home),
+      action,
+    );
+  assert.deepEqual(fixture.calls, Array(5).fill(schtasks("/Query", "/XML", "/TN", winTask)));
+  await writeFile(join(pinned, "stopped.json"), JSON.stringify({ boot: 1 }));
+  fixture.calls.length = 0;
+  fixture.lines.length = 0;
+  await runBackgroundHost("uninstall", later);
+  assert.deepEqual(fixture.calls, [
+    schtasks("/Query", "/XML", "/TN", winTask),
+    "coordinator stop",
+    schtasks("/End", "/TN", winTask),
+    schtasks("/Delete", "/TN", winTask, "/F"),
+  ]);
+  assert.deepEqual(fixture.lines, [
+    "Sign-in task removed. Evidence in the data directory is kept.",
+  ]);
+  assert.equal(existsSync(join(pinned, "stopped.json")), false);
+  assert.deepEqual([...fixture.dataDirs], [pinned]);
+  fixture.lines.length = 0;
+  await runBackgroundHost("uninstall", later);
+  assert.deepEqual(fixture.lines, ["The background host is not installed."]);
+});
+
+test("schtasks: the desktop's own coordinator owning the data directory is reported", async (t) => {
+  const fixture = await windowsFixture(t);
+  fixture.occupied();
+  await assert.rejects(runBackgroundHost("install", fixture.context), /desktop's own coordinator/);
+  fixture.lines.length = 0;
+  await runBackgroundHost("status", { ...fixture.context, dataDir: undefined });
+  assert.match(fixture.lines.at(-1) ?? "", /served by the desktop's own coordinator/);
+});
+
+test("other platforms are refused", async () => {
+  await assert.rejects(
+    // Deliberately incomplete: unsupported platforms are refused before anything else is read.
+    runBackgroundHost("install", /** @type {any} */ ({ platform: "freebsd" })),
+    /versionstead service supports Windows, macOS and Linux\./,
   );
 });
 
