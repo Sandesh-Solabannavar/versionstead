@@ -44,7 +44,11 @@ export const runCommand: CommandRunner = (file, args) =>
     );
   });
 
-export type HostPaths = { node: string; workspace: string; dataDir: string };
+/** `node` is the Electron exe when `electron` is set; the exe then runs scripts only through the trampoline. */
+export type HostPaths = { node: string; workspace: string; dataDir: string; electron?: boolean };
+
+/** The committed trampoline (under `scripts`) that sets ELECTRON_RUN_AS_NODE for one command. */
+export const RUN_AS_NODE = "run-as-node.cmd";
 
 /** The coordinator command both service managers run: the boot-task host with a pinned data directory. */
 export function coordinatorArguments(paths: HostPaths, path: typeof posix | typeof win32 = posix) {
@@ -186,8 +190,11 @@ export function windowsTaskName(domain: string, user: string) {
 }
 
 /** Task Scheduler runs headless as the user, and starts again within a minute of any exit. */
-export function windowsTask(paths: HostPaths, options: { userId: string; conhost: string }) {
-  for (const value of [paths.node, paths.workspace, paths.dataDir])
+export function windowsTask(
+  paths: HostPaths,
+  options: { userId: string; conhost: string; cmd?: string },
+) {
+  for (const value of [paths.node, paths.workspace, paths.dataDir, options.cmd ?? "C:\\"])
     if (!win32.isAbsolute(value) || /["%]/.test(value) || hasControlCharacter(value))
       throw new HostError(
         "Windows paths must be absolute and contain no quotes, % or control characters. Choose another location or --data-dir.",
@@ -197,12 +204,16 @@ export function windowsTask(paths: HostPaths, options: { userId: string; conhost
     const trimmed = value.replace(/[\\/]+$/, "");
     return /^[A-Za-z]:$/.test(trimmed) || trimmed === "" ? value : trimmed;
   };
-  const command = coordinatorArguments(
+  const coordinator = coordinatorArguments(
     { node: trim(paths.node), workspace: trim(paths.workspace), dataDir: trim(paths.dataDir) },
     win32,
   )
     .map((part) => (part.includes(" ") ? `"${part}"` : part))
     .join(" ");
+  // Task Scheduler cannot set environment variables, so cmd runs the trampoline that sets one.
+  const command = paths.electron
+    ? `${options.cmd ?? ""} /d /s /c "${`"${win32.join(trim(paths.workspace), "scripts", RUN_AS_NODE)}" `}${coordinator}"`
+    : coordinator;
   const user = xml(options.userId);
   // conhost reports exit code 0 whatever it hosted, so restart-on-failure never fires; the
   // repeating trigger with IgnoreNew starts the task again within a minute instead.
@@ -255,6 +266,15 @@ export function taskDataDir(taskXml: string) {
   const plain = args.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
   const found = /--data-dir (?:"([^"]*)"|(\S+))/.exec(plain);
   return found ? (found[1] ?? found[2] ?? null) : null;
+}
+
+/** Whether a task from windowsTask runs this workspace's coordinator (Windows paths compare ignoring case). */
+export function taskUses(taskXml: string, workspace: string) {
+  const args = /<Arguments>([^<]*)<\/Arguments>/.exec(taskXml)?.[1] ?? "";
+  const plain = args.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+  return plain
+    .toLowerCase()
+    .includes(win32.join(workspace, "apps", "server", "dist", "bin.js").toLowerCase());
 }
 
 /** Task Scheduler reads UTF-16LE with a byte order mark. */
@@ -426,6 +446,7 @@ export type HostContext = Omit<HostPaths, "dataDir"> & {
     loginctl?: string;
     schtasks?: string;
     conhost?: string;
+    cmd?: string;
     whoami?: string;
   };
   /** How long macOS stop waits for launchd to report the job gone (default 5000); tests shorten it. */
@@ -450,6 +471,8 @@ async function requireBuild(context: HostContext) {
     // The checkout is on this machine, so its paths join the way this platform's file system reads them.
     await access(join(context.workspace, "apps", "server", "dist", "bin.js"), constants.R_OK);
     await access(join(context.workspace, "apps", "web", "dist", "index.html"), constants.R_OK);
+    if (context.electron)
+      await access(join(context.workspace, "scripts", RUN_AS_NODE), constants.R_OK);
   } catch {
     throw new HostError(
       "Build Versionstead first with pnpm build, and run this script with Node.js 24.",
@@ -459,7 +482,12 @@ async function requireBuild(context: HostContext) {
 
 function installPaths(context: HostContext): HostPaths {
   if (context.dataDir === undefined) throw new HostError("Install needs a data directory.");
-  return { node: context.node, workspace: context.workspace, dataDir: context.dataDir };
+  return {
+    node: context.node,
+    workspace: context.workspace,
+    dataDir: context.dataDir,
+    ...(context.electron ? { electron: true } : {}),
+  };
 }
 
 type PathModule = typeof posix | typeof win32;
@@ -823,6 +851,7 @@ async function schtasks(action: HostAction, context: HostContext, control: Coord
     const contents = windowsTask(paths, {
       userId: `${context.domain}\\${context.user}`,
       conhost: context.tools?.conhost ?? win32.join(system32, "conhost.exe"),
+      cmd: context.tools?.cmd ?? win32.join(system32, "cmd.exe"),
     });
     await stopForInstall(control, paths.dataDir, await installedTask().catch(() => null));
     // An old instance that hangs or is still exiting would make /Run a no-op under IgnoreNew. Not running is fine.

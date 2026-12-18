@@ -9,6 +9,7 @@ import { HostError } from "../dist/adapters/background-host.js";
 import {
   LAUNCHER_MARK,
   installCommand,
+  launcherStatus,
   launcherFolder,
   posixLauncher,
   registryUserPath,
@@ -226,6 +227,49 @@ test(
       assert.equal(await kind(), seededKind);
     } finally {
       await userPath.write(original);
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
+test("an Electron launcher sets ELECTRON_RUN_AS_NODE only inside its own cmd scope", () => {
+  const text = windowsLauncher(
+    "C:\\P\\Versionstead.exe",
+    "C:\\P\\resources\\app\\scripts\\versionstead.mjs",
+    true,
+  );
+  assert.equal(
+    text,
+    '@echo off\r\nsetlocal\r\nrem versionstead launcher\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"C:\\P\\Versionstead.exe" "C:\\P\\resources\\app\\scripts\\versionstead.mjs" %*\r\n',
+  );
+  // The plain-Node launcher is unchanged.
+  assert.equal(
+    windowsLauncher("C:\\n\\node.exe", "C:\\r\\v.mjs"),
+    '@echo off\r\nrem versionstead launcher\r\n"C:\\n\\node.exe" "C:\\r\\v.mjs" %*\r\n',
+  );
+});
+
+test(
+  "launcherStatus tells this install's launcher from another copy's and a foreign file",
+  { skip: process.platform === "win32" },
+  async () => {
+    const home = await mkdtemp(join(tmpdir(), "vs-launcher-"));
+    try {
+      const context = {
+        platform: /** @type {NodeJS.Platform} */ ("linux"),
+        home,
+        env: {},
+        node: "/usr/bin/node",
+        entry: "/vs/scripts/versionstead.mjs",
+        out: () => {},
+      };
+      assert.equal(await launcherStatus(context), "absent");
+      await installCommand(context);
+      assert.equal(await launcherStatus(context), "this");
+      assert.equal(await launcherStatus({ ...context, entry: "/other/versionstead.mjs" }), "other");
+      await writeFile(join(home, ".local", "bin", "versionstead"), "#!/bin/sh\necho other\n");
+      assert.equal(await launcherStatus(context), "foreign");
+    } finally {
       await rm(home, { recursive: true, force: true });
     }
   },

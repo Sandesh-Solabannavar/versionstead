@@ -22,6 +22,7 @@ import {
   runCommand,
   systemdUnit,
   taskDataDir,
+  taskUses,
   exportTaskXml,
   unitDataDir,
   windowsTask,
@@ -1451,4 +1452,40 @@ test("the task XML is read through PowerShell as base64 UTF-8, so a non-ASCII da
     exportTaskXml(winTask, answer({ code: 3, stdout: "versionstead-constrained-language" })),
     /Constrained Language Mode/,
   );
+});
+
+test("the Electron sign-in task runs the coordinator through the trampoline under cmd", () => {
+  const xml = windowsTask(
+    {
+      node: "C:\\Users\\José Smith\\AppData\\Local\\Programs\\Versionstead\\Versionstead.exe",
+      workspace: "C:\\Users\\José Smith\\AppData\\Local\\Programs\\Versionstead\\resources\\app",
+      dataDir: "C:\\Users\\José Smith\\AppData\\Roaming\\Versionstead",
+      electron: true,
+    },
+    {
+      userId: "D\\u",
+      conhost: "C:\\Windows\\System32\\conhost.exe",
+      cmd: "C:\\Windows\\System32\\cmd.exe",
+    },
+  );
+  assert.match(
+    xml,
+    /<Arguments>--headless C:\\Windows\\System32\\cmd\.exe \/d \/s \/c ""C:\\Users\\José Smith\\AppData\\Local\\Programs\\Versionstead\\resources\\app\\scripts\\run-as-node\.cmd" "C:\\Users\\José Smith[^"]*\\Versionstead\.exe" "[^"]*\\apps\\server\\dist\\bin\.js" --data-dir "C:\\Users\\José Smith\\AppData\\Roaming\\Versionstead" .*"<\/Arguments>/,
+  );
+  assert.equal(taskDataDir(xml), "C:\\Users\\José Smith\\AppData\\Roaming\\Versionstead");
+  assert.ok(
+    taskUses(xml, "c:\\users\\josé smith\\appdata\\local\\programs\\versionstead\\resources\\app"),
+  );
+  assert.ok(!taskUses(xml, "C:\\src\\versionstead"));
+});
+
+test("a plain-Node task is unchanged and still reads as this checkout's", () => {
+  const xml = windowsTask(winPaths, {
+    userId: "u",
+    conhost: "C:\\Windows\\System32\\conhost.exe",
+    cmd: "C:\\Windows\\System32\\cmd.exe",
+  });
+  assert.doesNotMatch(xml, /cmd\.exe|run-as-node/);
+  assert.ok(taskUses(xml, winPaths.workspace));
+  assert.ok(!taskUses(xml, "D:\\Other"));
 });

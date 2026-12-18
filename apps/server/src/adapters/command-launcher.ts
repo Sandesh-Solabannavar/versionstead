@@ -13,6 +13,8 @@ export type LauncherContext = {
   env: NodeJS.ProcessEnv;
   node: string;
   entry: string;
+  /** `node` is the Electron exe, which runs scripts only with ELECTRON_RUN_AS_NODE set. */
+  electron?: boolean;
   out(line: string): void;
   userPath?: UserPath;
 };
@@ -28,12 +30,15 @@ export function posixLauncher(node: string, entry: string): string {
 }
 
 /** The cmd launcher; `%` would expand in cmd and `"` would end the quoted path. */
-export function windowsLauncher(node: string, entry: string): string {
+export function windowsLauncher(node: string, entry: string, electron = false): string {
   if ([node, entry].some((v) => /["%]/.test(v) || control.test(v)))
     throw new HostError(
       "The launcher cannot hold a quote, percent or control character in a path.",
     );
-  return `@echo off\r\nrem ${LAUNCHER_MARK}\r\n"${node}" "${entry}" %*\r\n`;
+  // setlocal keeps the variable out of the caller's shell.
+  const scope = electron ? "setlocal\r\n" : "";
+  const env = electron ? 'set "ELECTRON_RUN_AS_NODE=1"\r\n' : "";
+  return `@echo off\r\n${scope}rem ${LAUNCHER_MARK}\r\n${env}"${node}" "${entry}" %*\r\n`;
 }
 
 /** Windows: under the local app data; elsewhere `~/.local/bin`, or `~/bin` when only that exists. */
@@ -131,6 +136,23 @@ function where(context: LauncherContext) {
   return { windows, folder, file };
 }
 
+export type LauncherStatus = "absent" | "this" | "other" | "foreign";
+
+/** Whether the command here is this install's (it names context.entry), another copy's, or not ours. */
+export async function launcherStatus(context: LauncherContext): Promise<LauncherStatus> {
+  const { windows, file } = where(context);
+  const owner = await ownership(file);
+  if (owner !== "ours") return owner;
+  const text = await readFile(file, "utf8");
+  return (
+    windows
+      ? text.toLowerCase().includes(context.entry.toLowerCase())
+      : text.includes(context.entry)
+  )
+    ? "this"
+    : "other";
+}
+
 const foreignLine = (folder: string) =>
   `Another versionstead command is already at ${folder}; it was left unchanged.`;
 
@@ -139,7 +161,7 @@ export async function installCommand(context: LauncherContext): Promise<void> {
   if ((await ownership(file)) === "foreign") return context.out(foreignLine(folder));
   await mkdir(folder, { recursive: true });
   if (windows) {
-    await writeFile(file, windowsLauncher(context.node, context.entry));
+    await writeFile(file, windowsLauncher(context.node, context.entry, context.electron));
     const userPath = context.userPath ?? registryUserPath();
     const current = await userPath.read();
     const next = withPathEntry(current, folder);
