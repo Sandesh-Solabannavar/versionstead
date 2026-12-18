@@ -311,6 +311,8 @@ export const MonitoringSnapshot = Schema.Struct({
     mode: Schema.Literals(["interactive", "background"]),
     host: Schema.Literals(["session", "boot-task", "unconfigured"]),
     platform: Schema.String,
+    // Absent in snapshots from older coordinators.
+    packaged: Schema.optional(Schema.Boolean),
     nextScanAt: NullableString,
   }),
   device: Schema.Struct({ id: Schema.String, label: Schema.String, platform: Schema.String }),

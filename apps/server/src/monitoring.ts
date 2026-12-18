@@ -214,6 +214,7 @@ export class MonitoringCoordinator {
             mode: options.mode ?? "interactive",
             host: options.host ?? "session",
             platform,
+            packaged: process.versions.electron !== undefined,
             nextScanAt: null,
           },
           device: { id: randomUUID(), label: hostname(), platform },
@@ -240,6 +241,7 @@ export class MonitoringCoordinator {
       mode: options.mode ?? "interactive",
       host: options.host ?? "session",
       platform,
+      packaged: process.versions.electron !== undefined,
       nextScanAt: null,
     };
     this.state.device.platform = platform;
