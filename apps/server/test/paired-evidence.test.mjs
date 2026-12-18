@@ -292,6 +292,7 @@ test("the evidence endpoint reads the client's declared marker; an undeclared cl
     scan: () => {},
     revoke: () => {},
     updates: {
+      checkAllowed: () => {},
       start: async () => {},
       read: () => ({ allowed: false, appRunning: false, batch: null }),
       stop: () => {},

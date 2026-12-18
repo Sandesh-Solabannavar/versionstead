@@ -780,7 +780,12 @@ export function ConnectionsSettings() {
                 key={client.id}
                 label={client.label}
                 searchable={false}
-                description={<>Paired {timestamp(client.createdAt)}</>}
+                description={
+                  <>
+                    Paired {timestamp(client.createdAt)} ·{" "}
+                    {client.canUpdate === true ? "Can start updates" : "Cannot start updates"}
+                  </>
+                }
               >
                 <Switch
                   aria-label={`Allow updates from ${client.label}`}
@@ -882,7 +887,7 @@ export function ConnectionsSettings() {
       {networkOpen && (
         <Dialog
           title={app.sharing.enabled ? "Configure network access" : "Enable network access?"}
-          description="Let paired devices read this PC's evidence and request scans of its selected sources."
+          description="Let paired devices read this PC's evidence and request scans of its selected sources. Paired PCs you allow can also start verified updates."
           className="network-dialog"
           dismissible={!applying}
           onClose={() => setNetworkOpen(false)}

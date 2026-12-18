@@ -12,6 +12,8 @@ const items = [
 ];
 const absent = `Versionstead's desktop app isn't running on ${host}, or nobody is signed in.`;
 const busy = `Updates are already running on ${host}.`;
+const timeout = `${host} did not answer in time; updates may have started there.`;
+const cooldown = "Updates were started from this PC moments ago. Try again in a few seconds.";
 
 /** @param {"running" | "finished"} status */
 const batch = (status) =>
@@ -87,13 +89,10 @@ test("the app's refusal and its silence come back as 409 and 504", async () => {
   const poll2 = broker.next();
   const silent = broker.start(alice, host, items);
   assert.ok((await poll2).start);
-  await assert.rejects(silent, refused(504, `${host} did not answer in time.`));
+  await assert.rejects(silent, refused(504, timeout));
 
   // A start the app never collected is dropped with the timeout, not delivered to a later poll.
-  await assert.rejects(
-    broker.start(bob, host, items),
-    refused(504, `${host} did not answer in time.`),
-  );
+  await assert.rejects(broker.start(bob, host, items), refused(504, timeout));
   assert.equal(await broker.next(AbortSignal.abort()), null);
 });
 
@@ -144,12 +143,29 @@ test("the same client is held back for the cooldown", async () => {
   const { broker, clock } = setup();
   await accepted(broker, alice);
   broker.progress(batch("finished"));
-  const cooldown = "Updates were started from this PC moments ago. Try again in a few seconds.";
   await assert.rejects(broker.start(alice, host, items), refused(429, cooldown));
   clock.now += timings.cooldownMs - 1;
   await assert.rejects(broker.start(alice, host, items), refused(429, cooldown));
   clock.now += 1;
   await accepted(broker, alice);
+});
+
+test("a start the app refused or never collected does not hold the client back; one it may have seen does", async () => {
+  const { broker } = setup();
+  const poll = broker.next();
+  const refusedStart = broker.start(alice, host, items);
+  const { start } = await poll;
+  broker.result({ requestId: start.requestId, ok: false, message: "Updates are running here." });
+  await assert.rejects(refusedStart, refused(409, "Updates are running here."));
+
+  // No poll is held, so this start waits undelivered until it times out.
+  await assert.rejects(broker.start(alice, host, items), refused(504, timeout));
+
+  const poll2 = broker.next();
+  const silent = broker.start(alice, host, items);
+  assert.ok((await poll2).start);
+  await assert.rejects(silent, refused(504, timeout));
+  await assert.rejects(broker.start(alice, host, items), refused(429, cooldown));
 });
 
 test("stop from the owning client is delivered to the app; from another client it is ignored", async () => {

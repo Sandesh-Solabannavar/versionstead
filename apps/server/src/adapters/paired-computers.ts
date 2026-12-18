@@ -218,6 +218,8 @@ export async function startPeerServer(options: {
   revoke: (id: string) => void;
   /** Called with the authenticated client's id; the application checks its permission. */
   updates: {
+    /** Throws the host's `RemoteUpdateRefused` for a client not allowed to start updates. */
+    checkAllowed(client: string): void;
     start(client: string, items: readonly GlobalToolUpdateRequest[]): Promise<void>;
     read(client: string): RemoteUpdateStatus;
     stop(client: string): void;
@@ -311,6 +313,8 @@ export async function startPeerServer(options: {
           return;
         }
         if (request.url === "/updates" && request.method === "POST") {
+          // Before the large body: a client without permission cannot make this PC read 512 KiB.
+          options.updates.checkAllowed(client);
           const { items } = decodeGlobalToolUpdateBatchRequest(await body(request, 512 * 1024));
           await options.updates.start(client, items);
           reply({ accepted: true }, 202);

@@ -188,7 +188,11 @@ export function useRemoteGlobalToolUpdates(
   snapshot: MonitoringSnapshot | null,
 ): Updater {
   const ownLabel = useMonitoring().snapshot?.device.label ?? null;
-  const path = computer && `/api/application/computers/${encodeURIComponent(computer.id)}/updates`;
+  // A disabled environment refuses every read, so it is not polled; its hold says to turn it on.
+  const path =
+    computer?.enabled === false
+      ? undefined
+      : computer && `/api/application/computers/${encodeURIComponent(computer.id)}/updates`;
   // Each is kept with the PC it came from, so another PC's page, or a late answer, never shows it.
   const [read, setRead] = useState<{ path: string; status: RemoteUpdateStatus } | null>(null);
   // `polled`: a status read's refusal, which the next successful read clears.
@@ -207,11 +211,17 @@ export function useRemoteGlobalToolUpdates(
     if (!path) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let prior: RemoteUpdateStatus | null = null;
     const poll = async () => {
       try {
         const next = await request(path, decodeRemoteUpdateStatus, { signal: controller.signal });
         setRead({ path, status: next });
-        setFailure((held) => (held?.path === path && held.polled ? null : held));
+        // A start or stop refusal stays until its cause may have cleared: the permission or the app changed.
+        const changed =
+          prior !== null &&
+          (prior.allowed !== next.allowed || prior.appRunning !== next.appRunning);
+        prior = next;
+        setFailure((held) => (held?.path === path && (held.polled || changed) ? null : held));
       } catch (cause) {
         // The last status stays. A refusal (such as an older paired PC) is shown, or the page
         // would only ever say to wait for the status.

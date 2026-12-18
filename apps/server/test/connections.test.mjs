@@ -33,6 +33,7 @@ import { keyringSkip, testCredentials } from "./credentials.mjs";
 
 /** Update routes for a listener whose test never reaches them. */
 const noUpdates = {
+  checkAllowed: () => {},
   start: async () => {},
   read: () => ({ allowed: false, appRunning: false, batch: null }),
   stop: () => {},
@@ -426,6 +427,24 @@ test("the peer update routes pass the host's refusal and its reason to the reque
     { message: "This pairing is missing or revoked." },
   );
   assert.equal(calls.length, 3, "An unauthenticated client never reaches the app");
+});
+
+test("a client without permission is refused before its update request is read", async (t) => {
+  let starts = 0;
+  const request = await updatePeer(t, {
+    checkAllowed: (client) => {
+      assert.equal(client, "fixture-client");
+      throw new RemoteUpdateRefused(403, "Desk has not allowed updates from this PC.");
+    },
+    start: async () => {
+      starts++;
+    },
+  });
+  // Not a valid update request: the refusal comes first, so the body is never parsed.
+  await assert.rejects(request("/updates", { body: {} }), {
+    message: "Desk has not allowed updates from this PC.",
+  });
+  assert.equal(starts, 0);
 });
 
 test("a malformed or oversized update request never reaches the app", async (t) => {

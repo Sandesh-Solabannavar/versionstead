@@ -112,8 +112,17 @@ export class RemoteUpdateBroker {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         // An unanswered start must not reach an app that polls later; the requester was told it failed.
-        if (this.#pending?.start?.requestId === requestId) this.#pending = null;
-        settle(new RemoteUpdateRefused(504, `${hostLabel} did not answer in time.`));
+        if (this.#pending?.start?.requestId === requestId) {
+          this.#pending = null;
+          // Never delivered, so nothing started: a retry is not held back.
+          this.#lastStart.delete(client.id);
+        }
+        settle(
+          new RemoteUpdateRefused(
+            504,
+            `${hostLabel} did not answer in time; updates may have started there.`,
+          ),
+        );
       }, this.#timings.ackMs);
       const settle = (error: RemoteUpdateRefused | null) => {
         clearTimeout(timer);
@@ -133,7 +142,7 @@ export class RemoteUpdateBroker {
       this.#accepted = true;
       this.#batch = null;
       this.#closedAt = null;
-    }
+    } else this.#lastStart.delete(awaiting.clientId);
     awaiting.settle(result.ok ? null : new RemoteUpdateRefused(409, result.message));
   }
 

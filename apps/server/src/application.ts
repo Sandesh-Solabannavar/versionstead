@@ -754,13 +754,9 @@ export class ApplicationService {
       revoke: (id) => this.revokeClient(id),
       // The client record is read on every request, so switching the permission off applies at once.
       updates: {
-        start: async (id, items) => {
-          const client = this.state.sharing.clients.find((c) => c.id === id);
-          const host = this.coordinator.device.label;
-          if (client?.canUpdate !== true)
-            throw new RemoteUpdateRefused(403, `${host} has not allowed updates from this PC.`);
-          await this.remoteUpdates.start(client, host, items);
-        },
+        checkAllowed: (id) => void this.updatingClient(id),
+        start: (id, items) =>
+          this.remoteUpdates.start(this.updatingClient(id), this.coordinator.device.label, items),
         read: (id) => ({
           allowed: this.state.sharing.clients.find((c) => c.id === id)?.canUpdate === true,
           ...this.remoteUpdates.read(id, this.coordinator.device.label),
@@ -778,6 +774,16 @@ export class ApplicationService {
       notice,
     };
     this.save();
+  }
+  /** The paired client allowed to start updates here, or the refusal it receives. */
+  private updatingClient(id: string) {
+    const client = this.state.sharing.clients.find((c) => c.id === id);
+    if (client?.canUpdate !== true)
+      throw new RemoteUpdateRefused(
+        403,
+        `${this.coordinator.device.label} has not allowed updates from this PC.`,
+      );
+    return client;
   }
   /**
    * The certificate the listener serves. A saved one that cannot be read, or has expired, is replaced
