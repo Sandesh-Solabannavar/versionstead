@@ -1,7 +1,7 @@
 // @ts-check
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HostError, runBackgroundHost, windowsTask } from "../dist/adapters/background-host.js";
@@ -32,6 +32,8 @@ const checkoutTask = windowsTask(
   tools,
 );
 const pathLike = /[A-Za-z]:\\|\//;
+const checkoutLauncher =
+  '@echo off\r\nrem versionstead launcher\r\n"C:\\node\\node.exe" "C:\\src\\versionstead\\scripts\\versionstead.mjs" %*\r\n';
 
 /** @param {Partial<import("../dist/installer-hooks.js").InstallerContext>} overrides */
 function fake(overrides = {}) {
@@ -56,6 +58,10 @@ function fake(overrides = {}) {
       status: async () => "absent",
       install: record("launcher:install"),
       uninstall: record("launcher:uninstall"),
+      read: async () => checkoutLauncher,
+      restore: async (text) => {
+        calls.push(`launcher:restore:${text}`);
+      },
     },
     readRuntime: async () => null,
     stopCoordinator: async (dir) => {
@@ -77,6 +83,8 @@ const ours = {
     status: async () => /** @type {const} */ ("this"),
     install: async () => {},
     uninstall: async () => {},
+    read: async () => checkoutLauncher,
+    restore: async () => {},
   },
 };
 
@@ -95,14 +103,35 @@ test("before stops one shared data directory once", async () => {
   assert.deepEqual(calls, ["service:stop", `stop:${D}`, "quitApp", "leftovers"]);
 });
 
-test("before leaves a checkout's task, coordinator and launcher alone", async () => {
+test("before leaves a checkout's task, coordinator and launcher alone, and saves that launcher", async () => {
   const { context, calls } = fake({
     taskXml: async () => checkoutTask,
     readRuntime: async () => ({ executable: "C:\\node\\node.exe" }),
     launcher: { ...ours.launcher, status: async () => "other" },
   });
-  assert.deepEqual(await beforeReplace(context), { restartHost: false, launcher: false });
+  assert.deepEqual(await beforeReplace(context), {
+    restartHost: false,
+    launcher: false,
+    otherLauncher: checkoutLauncher,
+  });
   assert.deepEqual(calls, ["quitApp", "leftovers"]);
+});
+
+test("before saves no other launcher it cannot read or that is not a plain launcher", async () => {
+  for (const read of [
+    async () => {
+      throw new Error("denied");
+    },
+    async () => "@echo off\r\necho not ours\r\n",
+    async () => `${checkoutLauncher}rem ${"x".repeat(5000)}\r\n`,
+  ]) {
+    const { context, lines } = fake({
+      launcher: { ...ours.launcher, status: async () => "other", read },
+    });
+    assert.deepEqual(await beforeReplace(context), { restartHost: false, launcher: false });
+    assert.equal(lines.length, 1);
+    assert.doesNotMatch(lines[0] ?? "", pathLike);
+  }
 });
 
 test("before does not plan a restart when the owner stopped the host this boot", async () => {
@@ -130,7 +159,7 @@ test("before never rejects when every step throws", async () => {
     taskXml: reject,
     service: reject,
     stoppedThisBoot: reject,
-    launcher: { status: reject, install: reject, uninstall: reject },
+    launcher: { status: reject, install: reject, uninstall: reject, read: reject, restore: reject },
     readRuntime: reject,
     stopCoordinator: reject,
     quitApp: reject,
@@ -164,6 +193,33 @@ test("after restores the launcher and starts the host only as recorded", async (
   assert.deepEqual(calls, []); // a removed command stays removed
 });
 
+test("after puts back a checkout's launcher that the upgrade removed", async () => {
+  const { context, calls, lines } = fake();
+  await afterReplace(context, {
+    restartHost: false,
+    launcher: false,
+    otherLauncher: checkoutLauncher,
+  });
+  assert.deepEqual(calls, [`launcher:restore:${checkoutLauncher}`]);
+  assert.deepEqual(lines, []);
+  const failing = fake({
+    launcher: {
+      ...ours.launcher,
+      restore: async () => {
+        throw new Error(`denied at ${EXE}`);
+      },
+    },
+  });
+  await afterReplace(failing.context, {
+    restartHost: false,
+    launcher: false,
+    otherLauncher: checkoutLauncher,
+  });
+  assert.equal(failing.lines.length, 1);
+  // It names the checkout's relative command, never a full path.
+  assert.doesNotMatch(failing.lines[0] ?? "", /[A-Za-z]:\\/);
+});
+
 test("after reports a host that did not become ready without failing", async () => {
   const { context, calls, lines } = fake({
     service: async () => {
@@ -186,6 +242,7 @@ test("uninstall removes only this install's task, launcher and login entry", asy
   const mine = fake({
     ...ours,
     launcher: {
+      ...ours.launcher,
       status: async () => "this",
       install: async () => {},
       uninstall: async () => {
@@ -250,6 +307,14 @@ test("the installer state file decodes only a well-formed state", () => {
   });
   assert.throws(() => decodeInstallerState({ restartHost: "yes", launcher: false }));
   assert.throws(() => decodeInstallerState(null));
+  const saved = { restartHost: false, launcher: false, otherLauncher: checkoutLauncher };
+  assert.deepEqual(decodeInstallerState(saved), saved);
+  for (const otherLauncher of [
+    "@echo off\r\necho hi\r\n",
+    `${checkoutLauncher}${"x".repeat(5000)}`,
+    1,
+  ])
+    assert.throws(() => decodeInstallerState({ ...saved, otherLauncher }));
 });
 
 test("the login entry is read as base64 and a failed read is an error", async () => {
@@ -289,6 +354,29 @@ test("quitApp waits for the exe it starts to exit", async () => {
   // Node refuses the unknown --quit option and exits at once.
   await quitApp(process.execPath);
 });
+
+test(
+  "quitApp starts the app without ELECTRON_RUN_AS_NODE, so it runs as the app",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "vs-quit-"));
+    const saved = process.env.ELECTRON_RUN_AS_NODE;
+    t.after(async () => {
+      if (saved === undefined) delete process.env.ELECTRON_RUN_AS_NODE;
+      else process.env.ELECTRON_RUN_AS_NODE = saved;
+      await rm(dir, { recursive: true, force: true });
+    });
+    const app = join(dir, "app");
+    await writeFile(
+      app,
+      `#!/bin/sh\nprintf '%s %s' "\${ELECTRON_RUN_AS_NODE-unset}" "$1" > "$0.out"\n`,
+    );
+    await chmod(app, 0o755);
+    process.env.ELECTRON_RUN_AS_NODE = "1";
+    await quitApp(app);
+    assert.equal(await readFile(`${app}.out`, "utf8"), "unset --quit");
+  },
+);
 
 test("the host stops or removes its task without stopping a coordinator this install does not run", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "vs-installer-"));

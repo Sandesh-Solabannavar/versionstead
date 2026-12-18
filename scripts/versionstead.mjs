@@ -129,6 +129,8 @@ function installerContext() {
       status: () => launcher.launcherStatus(launcherContext()),
       install: () => launcher.installCommand(launcherContext()),
       uninstall: () => launcher.uninstallCommand(launcherContext()),
+      read: () => launcher.readLauncher(launcherContext()),
+      restore: (text) => launcher.restoreLauncher(launcherContext(), text),
     },
     readRuntime: runtime.readRuntime,
     stopCoordinator: (dir) => host.coordinatorControl.stop(dir),

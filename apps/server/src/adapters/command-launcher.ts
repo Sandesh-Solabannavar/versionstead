@@ -179,6 +179,19 @@ export async function launcherStatus(context: LauncherContext): Promise<Launcher
     : "other";
 }
 
+/** The launcher file's text. */
+export const readLauncher = (context: LauncherContext): Promise<string> =>
+  readFile(where(context).file, "utf8");
+
+/** Writes back a launcher's text only when no file is there; PATH is left as it is. */
+export async function restoreLauncher(context: LauncherContext, text: string): Promise<void> {
+  const { folder, file } = where(context);
+  await mkdir(folder, { recursive: true });
+  await writeFile(file, text, { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "EEXIST") throw error;
+  });
+}
+
 const foreignLine = (folder: string) =>
   `Another versionstead command is already at ${folder}; it was left unchanged.`;
 

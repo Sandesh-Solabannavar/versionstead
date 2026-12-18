@@ -12,7 +12,9 @@ import {
   launcherStatus,
   launcherFolder,
   posixLauncher,
+  readLauncher,
   registryUserPath,
+  restoreLauncher,
   uninstallCommand,
   windowsLauncher,
   withPathEntry,
@@ -335,6 +337,16 @@ test("the installed app's relative launcher is this install's; a checkout's is a
     await installCommand(checkout);
     assert.equal(await launcherStatus(checkout), "this");
     assert.equal(await launcherStatus(app), "other");
+
+    // An upgrade puts a checkout's launcher back as it was, never over a file, and leaves PATH alone.
+    const text = await readLauncher(app);
+    const path = stored;
+    await rm(file);
+    await restoreLauncher(app, text);
+    assert.equal(await readFile(file, "utf8"), text);
+    await restoreLauncher(app, "@echo off\r\nrem versionstead launcher\r\n");
+    assert.equal(await readFile(file, "utf8"), text);
+    assert.equal(stored, path);
   } finally {
     process.chdir(cwd);
     await rm(home, { recursive: true, force: true });

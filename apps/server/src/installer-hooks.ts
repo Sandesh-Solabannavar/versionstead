@@ -6,10 +6,21 @@ import {
   taskUses,
   type CoordinatorControl,
 } from "./adapters/background-host.ts";
-import type { LauncherStatus } from "./adapters/command-launcher.ts";
+import { LAUNCHER_MARK, type LauncherStatus } from "./adapters/command-launcher.ts";
 import { languageGuard, runPowerShell, type PowerShellRunner } from "./runtime.ts";
 
-const InstallerStateFile = Schema.Struct({ restartHost: Schema.Boolean, launcher: Schema.Boolean });
+// Another copy's launcher (a checkout's) text: a small file carrying the mark.
+const LauncherText = Schema.String.check(
+  Schema.isMaxLength(4096),
+  Schema.isPattern(new RegExp(LAUNCHER_MARK)),
+);
+const isLauncherText = Schema.is(LauncherText);
+const InstallerStateFile = Schema.Struct({
+  restartHost: Schema.Boolean,
+  launcher: Schema.Boolean,
+  /** Another copy's launcher in the install folder's bin, which the upgrade deletes with the folder. */
+  otherLauncher: Schema.optionalKey(LauncherText),
+});
 /** What `before` stopped that `after` puts back. */
 export type InstallerState = typeof InstallerStateFile.Type;
 export const decodeInstallerState = Schema.decodeUnknownSync(InstallerStateFile);
@@ -29,6 +40,9 @@ export type InstallerContext = {
     status(): Promise<LauncherStatus>;
     install(): Promise<void>;
     uninstall(): Promise<void>;
+    read(): Promise<string>;
+    /** Writes the text back when no launcher is there; PATH keeps its entry across an upgrade. */
+    restore(text: string): Promise<void>;
   };
   readRuntime(dataDir: string): Promise<{ executable?: string } | null>;
   stopCoordinator(dataDir: string): Promise<void>;
@@ -138,7 +152,23 @@ export async function beforeReplace(context: InstallerContext): Promise<Installe
     () => context.launcher.status(),
     "absent",
   );
-  return { restartHost, launcher: launcher === "this" };
+  const otherLauncher =
+    launcher === "other"
+      ? await steps.run(
+          "The other versionstead command could not be saved, so it will not be put back.",
+          async () => {
+            const text = await context.launcher.read();
+            if (!isLauncherText(text)) throw new HostError("Not a launcher.");
+            return text;
+          },
+          undefined,
+        )
+      : undefined;
+  return {
+    restartHost,
+    launcher: launcher === "this",
+    ...(otherLauncher === undefined ? {} : { otherLauncher }),
+  };
 }
 
 /** After files are in place: restores only what `before` recorded. Never rejects. */
@@ -153,6 +183,14 @@ export async function afterReplace(
       () => context.launcher.install(),
       undefined,
     );
+  else if (state.otherLauncher !== undefined) {
+    const text = state.otherLauncher;
+    await steps.run(
+      "The other versionstead command could not be put back. Run node scripts/versionstead.mjs install in its checkout.",
+      () => context.launcher.restore(text),
+      undefined,
+    );
+  }
   if (state.restartHost)
     await steps.run(
       "The background host did not start. Run versionstead service start.",
