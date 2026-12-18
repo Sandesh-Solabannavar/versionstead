@@ -29,6 +29,7 @@ import {
   ChangeApplicationPreferences,
   ChangeSharing,
   PairComputer,
+  ChangeClientUpdates,
   ChangeComputer,
   decodeSshHostList,
   ComputerAction,
@@ -245,6 +246,13 @@ export async function startServer(
           }
           if (path === "/api/application/ssh-hosts" && request.method === "GET") {
             json(decodeSshHostList(await application.sshHosts()));
+            return;
+          }
+          if (path === "/api/application/clients/updates" && request.method === "PATCH") {
+            const input = decode(ChangeClientUpdates, await readJson(request));
+            json(
+              decodeApplicationSnapshot(application.changeClientUpdates(input.id, input.allowed)),
+            );
             return;
           }
           if (path === "/api/application/computers/enabled" && request.method === "PATCH") {

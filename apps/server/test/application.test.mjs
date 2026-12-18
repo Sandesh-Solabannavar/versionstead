@@ -287,6 +287,19 @@ test("application settings routes require local authentication and validate muta
     });
   assert.equal((await call("/api/application", undefined, { Authorization: "" })).status, 401);
   assert.equal((await call("/api/application/computers/refresh", { id: "bad-id" })).status, 400);
+  const patch = (body) =>
+    fetch(`${server.origin}/api/application/clients/updates`, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  assert.equal((await patch({ id: 1 })).status, 400);
+  assert.equal((await patch({ id: "x", allowed: "yes" })).status, 400);
+  assert.equal(
+    (await patch({ id: "x", allowed: true })).status,
+    400,
+    "An unknown client is refused",
+  );
   assert.equal(
     (await call("/api/application/providers/connect", { kind: "bitbucket", token: "invalid" }))
       .status,
@@ -630,6 +643,29 @@ test("two HTTPS coordinators pair once, retain remote evidence offline, and revo
       )
     ),
   );
+});
+
+test("a paired client may start updates only after the owner allows it, and the choice survives a restart", async (t) => {
+  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  t.after(async () => {
+    await core.close();
+    await cleanupTemporary(t);
+  });
+  const id = randomUUID();
+  seedApplication(core, {
+    sharing: {
+      clients: [
+        { id, label: "Laptop", deviceId: randomUUID(), createdAt: new Date().toISOString() },
+      ],
+    },
+  });
+  let app = await ApplicationService.create(core);
+  assert.notEqual(app.snapshot().sharing.clients[0].canUpdate, true);
+  assert.equal(app.changeClientUpdates(id, true).sharing.clients[0].canUpdate, true);
+  app = await ApplicationService.create(core);
+  assert.equal(app.snapshot().sharing.clients[0].canUpdate, true);
+  assert.equal(app.changeClientUpdates(id, false).sharing.clients[0].canUpdate, false);
+  assert.throws(() => app.changeClientUpdates("unknown", true), /no longer paired/);
 });
 
 test("certificate pins are checked before sending credentials and peer endpoints reject browser/admin access", async (t) => {

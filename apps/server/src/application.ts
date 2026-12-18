@@ -850,6 +850,18 @@ export class ApplicationService {
     };
     this.save();
   }
+  changeClientUpdates(id: string, allowed: boolean) {
+    if (!this.state.sharing.clients.some((c) => c.id === id))
+      throw new InputError("This client is no longer paired.");
+    this.state.sharing = {
+      ...this.state.sharing,
+      clients: this.state.sharing.clients.map((c) =>
+        c.id === id ? { ...c, canUpdate: allowed } : c,
+      ),
+    };
+    this.save();
+    return this.snapshot();
+  }
   async sshHosts() {
     if (this.coordinator.mode !== "interactive")
       return {
