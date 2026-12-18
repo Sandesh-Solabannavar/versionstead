@@ -22,6 +22,7 @@ import {
   MonitoringSnapshot,
   type Project,
 } from "@versionstead/contracts/monitoring";
+import { RemoteUpdateBroker } from "./remote-updates.ts";
 import { features, type MonitoringCoordinator } from "./monitoring.ts";
 import { InputError, inspectProject, object } from "./adapters/projects.ts";
 import { discoverTools, inspectGit, runTool } from "./adapters/development-tools.ts";
@@ -107,6 +108,7 @@ const certificateProblems = {
 class CertificateNeedsRenewal extends InputError {}
 
 export class ApplicationService {
+  readonly remoteUpdates = new RemoteUpdateBroker();
   private state: State;
   private readonly plainSecrets = new Map<string, string>();
   private readonly repositoryLists = new Map<ProviderKind, readonly Repository[]>();

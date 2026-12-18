@@ -14,6 +14,7 @@ import { startServer } from "../dist/server.js";
 import { decodeStatus } from "@versionstead/contracts/status";
 import { decodeMonitoringProgress } from "@versionstead/contracts/monitoring";
 import { MonitoringCoordinator } from "../dist/monitoring.js";
+import { ApplicationService } from "../dist/application.js";
 import { MonitoringStorage } from "../dist/storage.js";
 import { InputError } from "../dist/adapters/projects.js";
 import {
@@ -351,6 +352,54 @@ test("private monitoring validates capabilities, origins, bodies, and durable mu
     await server.close();
     await coordinator.close();
     assert.ok(dataDir.startsWith(join(tmpdir(), "versionstead-auth-")));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("the desktop's remote-update routes need the owner token, hold for a delivery, and validate results", { timeout: 15000 }, async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "versionstead-remote-updates-"));
+  const coordinator = new MonitoringCoordinator({ dataDir, lookup: false });
+  const token = randomBytes(32).toString("base64url");
+  const application = await ApplicationService.create(coordinator);
+  const server = await startServer({
+    port: 0,
+    monitoring: coordinator,
+    authToken: token,
+    application,
+  });
+  const call = (path, method = "GET", body) =>
+    fetch(`${server.origin}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  try {
+    assert.equal((await fetch(`${server.origin}/api/remote-updates/next`)).status, 401);
+    const poll = call("/api/remote-updates/next");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const started = application.remoteUpdates.start({ id: "c", label: "Laptop" }, "Desk", [
+      { installationId: "a".repeat(32), expectedVersion: "5.6.0", targetVersion: "5.7.2" },
+    ]);
+    const response = await poll;
+    assert.equal(response.status, 200);
+    const delivery = await response.json();
+    assert.equal(delivery.start.clientLabel, "Laptop");
+    assert.equal((await call("/api/remote-updates/result", "POST", {})).status, 400);
+    const result = await call("/api/remote-updates/result", "POST", {
+      requestId: delivery.start.requestId,
+      ok: true,
+      message: "",
+    });
+    assert.equal(result.status, 200);
+    await started;
+    assert.equal((await call("/api/remote-updates/progress", "POST", {})).status, 400);
+    assert.equal((await call("/api/remote-updates/next")).status, 204);
+  } finally {
+    await server.close();
+    await coordinator.close();
     await rm(dataDir, { recursive: true, force: true });
   }
 });
