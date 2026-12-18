@@ -1,0 +1,165 @@
+import { existsSync } from "node:fs";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { posix, win32 } from "node:path";
+import { runPowerShell } from "../runtime.ts";
+import { HostError } from "./background-host.ts";
+
+export const LAUNCHER_MARK = "versionstead launcher";
+
+export type UserPath = { read(): Promise<string>; write(value: string): Promise<void> };
+export type LauncherContext = {
+  platform: NodeJS.Platform;
+  home: string;
+  env: NodeJS.ProcessEnv;
+  node: string;
+  entry: string;
+  out(line: string): void;
+  userPath?: UserPath;
+};
+
+// eslint-disable-next-line no-control-regex
+const control = /[\u0000-\u001f\u007f]/;
+
+/** The sh launcher: this checkout's script under the Node that ran the install. */
+export function posixLauncher(node: string, entry: string): string {
+  if ([node, entry].some((v) => v.includes("'") || control.test(v)))
+    throw new HostError("The launcher cannot hold a quote or control character in a path.");
+  return `#!/bin/sh\n# ${LAUNCHER_MARK}\nexec '${node}' '${entry}' "$@"\n`;
+}
+
+/** The cmd launcher; `%` would expand in cmd and `"` would end the quoted path. */
+export function windowsLauncher(node: string, entry: string): string {
+  if ([node, entry].some((v) => /["%]/.test(v) || control.test(v)))
+    throw new HostError(
+      "The launcher cannot hold a quote, percent or control character in a path.",
+    );
+  return `@echo off\r\nrem ${LAUNCHER_MARK}\r\n"${node}" "${entry}" %*\r\n`;
+}
+
+/** Windows: under the local app data; elsewhere `~/.local/bin`, or `~/bin` when only that exists. */
+export function launcherFolder(
+  platform: NodeJS.Platform,
+  home: string,
+  env: NodeJS.ProcessEnv,
+  exists: (path: string) => boolean,
+): string {
+  if (platform === "win32")
+    return win32.join(
+      env.LOCALAPPDATA || win32.join(home, "AppData", "Local"),
+      "Programs",
+      "Versionstead",
+      "bin",
+    );
+  const local = posix.join(home, ".local", "bin");
+  const bin = posix.join(home, "bin");
+  return !exists(local) && exists(bin) ? bin : local;
+}
+
+const key = (entry: string) => entry.replace(/[\\/]+$/, "").toLowerCase();
+
+function checkFolder(folder: string): void {
+  if (folder.includes(";")) throw new HostError("The launcher folder cannot contain a semicolon.");
+}
+
+export function withPathEntry(value: string, folder: string): string {
+  checkFolder(folder);
+  if (value.split(";").some((entry) => key(entry) === key(folder))) return value;
+  return !value ? folder : `${value.endsWith(";") ? value : `${value};`}${folder}`;
+}
+
+export function withoutPathEntry(value: string, folder: string): string {
+  checkFolder(folder);
+  return value
+    .split(";")
+    .filter((entry) => key(entry) !== key(folder))
+    .join(";");
+}
+
+// The value travels on stdin, never in the script. A failed read must exit non-zero so PATH is never
+// replaced from an empty read.
+const READ_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+$value = if ($key) { $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames') } else { '' }
+[Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$value)))
+`;
+const WRITE_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+$value = [Console]::In.ReadToEnd()
+$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+$kind = [Microsoft.Win32.RegistryValueKind]::String
+if (($value.Contains('%')) -or (($key.GetValueNames() -contains 'Path') -and ($key.GetValueKind('Path') -eq 'ExpandString'))) {
+  $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+}
+$key.SetValue('Path', $value, $kind)
+Add-Type -Namespace Versionstead -Name Env -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr SendMessageTimeout(System.IntPtr hWnd, uint Msg, System.UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out System.UIntPtr lpdwResult);'
+$result = [System.UIntPtr]::Zero
+[void][Versionstead.Env]::SendMessageTimeout([System.IntPtr]0xffff, 0x1A, [System.UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
+`;
+
+const registryUserPath: UserPath = {
+  async read() {
+    const { code, stdout } = await runPowerShell(READ_SCRIPT, "");
+    if (code !== 0) throw new HostError("Windows would not let versionstead read the user PATH.");
+    return Buffer.from(stdout.trim(), "base64").toString("utf8");
+  },
+  async write(value) {
+    const { code } = await runPowerShell(WRITE_SCRIPT, value);
+    if (code !== 0) throw new HostError("Windows would not let versionstead update the user PATH.");
+  },
+};
+
+async function ownership(file: string): Promise<"absent" | "ours" | "foreign"> {
+  const text = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  return text === null ? "absent" : text.includes(LAUNCHER_MARK) ? "ours" : "foreign";
+}
+
+function where(context: LauncherContext) {
+  const windows = context.platform === "win32";
+  const folder = launcherFolder(context.platform, context.home, context.env, existsSync);
+  const file = (windows ? win32 : posix).join(
+    folder,
+    windows ? "versionstead.cmd" : "versionstead",
+  );
+  return { windows, folder, file };
+}
+
+const foreignLine = (folder: string) =>
+  `Another versionstead command is already at ${folder}; it was left unchanged.`;
+
+export async function installCommand(context: LauncherContext): Promise<void> {
+  const { windows, folder, file } = where(context);
+  if ((await ownership(file)) === "foreign") return context.out(foreignLine(folder));
+  await mkdir(folder, { recursive: true });
+  if (windows) {
+    await writeFile(file, windowsLauncher(context.node, context.entry));
+    const userPath = context.userPath ?? registryUserPath;
+    const current = await userPath.read();
+    const next = withPathEntry(current, folder);
+    if (next !== current) await userPath.write(next);
+  } else {
+    await writeFile(file, posixLauncher(context.node, context.entry));
+    await chmod(file, 0o755);
+  }
+  context.out(`versionstead is installed at ${folder}.`);
+  if (windows) context.out("Open a new terminal to use versionstead.");
+  else if (!(context.env.PATH ?? "").split(":").includes(folder))
+    context.out(`Add it to your PATH: export PATH="${folder}:$PATH"`);
+}
+
+/** Removes only what install added: a launcher carrying the mark, and (Windows) its PATH entry. */
+export async function uninstallCommand(context: LauncherContext): Promise<void> {
+  const { windows, folder, file } = where(context);
+  if ((await ownership(file)) === "foreign") return context.out(foreignLine(folder));
+  await rm(file, { force: true });
+  if (windows) {
+    const userPath = context.userPath ?? registryUserPath;
+    const current = await userPath.read();
+    const next = withoutPathEntry(current, folder);
+    if (next !== current) await userPath.write(next);
+  }
+  context.out("versionstead command removed.");
+}
