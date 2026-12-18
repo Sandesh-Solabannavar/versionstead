@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, posix } from "node:path";
+import { join } from "node:path";
 import { runPowerShell } from "../dist/runtime.js";
 import { HostError } from "../dist/adapters/background-host.js";
 import {
@@ -66,47 +66,50 @@ test("launcher folder follows t3code's candidates", () => {
   );
 });
 
-test("install twice keeps one launcher and one PATH entry; a foreign versionstead is left alone", async () => {
-  const home = await mkdtemp(join(tmpdir(), "vs-launcher-"));
-  try {
-    const lines = /** @type {string[]} */ ([]);
-    const context = {
-      platform: /** @type {NodeJS.Platform} */ ("linux"),
-      home,
-      env: { PATH: "/usr/bin" },
-      node: "/usr/bin/node",
-      entry: "/vs/scripts/versionstead.mjs",
-      out: (/** @type {string} */ line) => lines.push(line),
-    };
-    // The module joins a "linux" home with POSIX separators, also on a Windows test host.
-    const folder = posix.join(home, ".local", "bin");
-    const file = posix.join(folder, "versionstead");
-    await installCommand(context);
-    await installCommand(context);
-    assert.equal(await readFile(file, "utf8"), posixLauncher(context.node, context.entry));
-    // Windows has no execute bit; Node reports 0o666 for any writable file there.
-    if (process.platform !== "win32") assert.equal((await stat(file)).mode & 0o777, 0o755);
-    assert.equal(lines[0], `versionstead is installed at ${folder}.`);
-    assert.equal(lines[1], `Add it to your PATH: export PATH="${folder}:$PATH"`);
-    lines.length = 0;
-    await installCommand({ ...context, env: { PATH: `/usr/bin:${folder}` } });
-    assert.deepEqual(lines, [`versionstead is installed at ${folder}.`]);
-    await uninstallCommand(context);
-    await assert.rejects(stat(file));
-    assert.equal(lines.at(-1), "versionstead command removed.");
+test(
+  "install twice keeps one launcher and one PATH entry; a foreign versionstead is left alone",
+  // A POSIX home on a Windows host has a drive colon, which breaks the ":"-separated PATH it simulates.
+  { skip: process.platform === "win32" },
+  async () => {
+    const home = await mkdtemp(join(tmpdir(), "vs-launcher-"));
+    try {
+      const lines = /** @type {string[]} */ ([]);
+      const context = {
+        platform: /** @type {NodeJS.Platform} */ ("linux"),
+        home,
+        env: { PATH: "/usr/bin" },
+        node: "/usr/bin/node",
+        entry: "/vs/scripts/versionstead.mjs",
+        out: (/** @type {string} */ line) => lines.push(line),
+      };
+      const folder = join(home, ".local", "bin");
+      const file = join(folder, "versionstead");
+      await installCommand(context);
+      await installCommand(context);
+      assert.equal(await readFile(file, "utf8"), posixLauncher(context.node, context.entry));
+      assert.equal((await stat(file)).mode & 0o777, 0o755);
+      assert.equal(lines[0], `versionstead is installed at ${folder}.`);
+      assert.equal(lines[1], `Add it to your PATH: export PATH="${folder}:$PATH"`);
+      lines.length = 0;
+      await installCommand({ ...context, env: { PATH: `/usr/bin:${folder}` } });
+      assert.deepEqual(lines, [`versionstead is installed at ${folder}.`]);
+      await uninstallCommand(context);
+      await assert.rejects(stat(file));
+      assert.equal(lines.at(-1), "versionstead command removed.");
 
-    await mkdir(folder, { recursive: true });
-    await writeFile(file, "#!/bin/sh\necho other\n");
-    lines.length = 0;
-    await installCommand(context);
-    await uninstallCommand(context);
-    assert.equal(await readFile(file, "utf8"), "#!/bin/sh\necho other\n");
-    const foreign = `Another versionstead command is already at ${folder}; it was left unchanged.`;
-    assert.deepEqual(lines, [foreign, foreign]);
-  } finally {
-    await rm(home, { recursive: true, force: true });
-  }
-});
+      await mkdir(folder, { recursive: true });
+      await writeFile(file, "#!/bin/sh\necho other\n");
+      lines.length = 0;
+      await installCommand(context);
+      await uninstallCommand(context);
+      assert.equal(await readFile(file, "utf8"), "#!/bin/sh\necho other\n");
+      const foreign = `Another versionstead command is already at ${folder}; it was left unchanged.`;
+      assert.deepEqual(lines, [foreign, foreign]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
 
 test("Windows install and uninstall edit only the user PATH through userPath", async () => {
   const home = await mkdtemp(join(tmpdir(), "vs-launcher-"));
