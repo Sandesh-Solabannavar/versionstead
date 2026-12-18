@@ -57,6 +57,7 @@ import {
   GlobalToolUpdateRunner,
   globalToolUpdateDependencies,
 } from "./global-tool-updates.js";
+import { runRemoteUpdates } from "./remote-updates.js";
 import {
   decodeLoginItemChange,
   decodeLoginItemState,
@@ -119,6 +120,8 @@ export const globalToolUpdateRunner = new GlobalToolUpdateRunner({
     decodeAcceptedResponse(await response.json());
   },
 });
+// Ends the remote update loop on quit; a start that still arrives is refused by the closing runner.
+const remoteUpdates = new AbortController();
 let closingActions = false;
 let notificationRuntimePid: number | null = null;
 let windowPreferences: WindowPreferences = defaultWindowPreferences;
@@ -519,6 +522,7 @@ if (!app.requestSingleInstanceLock()) {
       closingActions = true;
       if (preferencesTimer) clearTimeout(preferencesTimer);
       captureWindowPreferences();
+      remoteUpdates.abort();
       void Promise.all([
         projectActionRunner.close(),
         globalToolUpdateRunner.close(),
@@ -767,6 +771,24 @@ if (!app.requestSingleInstanceLock()) {
         notificationTimer = setInterval(() => {
           void pollNotifications();
         }, 30_000);
+        void runRemoteUpdates({
+          request: async (path, init) => {
+            const connected = await readyCoordinator();
+            if (!connected) throw new Error("Monitoring is unavailable.");
+            return coordinatorRequest(connected.runtime, path, init);
+          },
+          runner: globalToolUpdateRunner,
+          snapshot: async () => (await readyCoordinator())?.snapshot ?? null,
+          notify: (clientLabel) => {
+            if (!Notification.isSupported()) return;
+            new Notification({
+              title: "Versionstead",
+              body: `Updates started from ${clientLabel}`,
+              icon: trayIcon(),
+            }).show();
+          },
+          signal: remoteUpdates.signal,
+        });
       }
     })
     .catch(fail);
