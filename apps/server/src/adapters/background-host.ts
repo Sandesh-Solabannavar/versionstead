@@ -6,7 +6,7 @@ import { join, posix, win32 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { decodeMonitoringProgress } from "@versionstead/contracts/monitoring";
 import { readRuntime } from "../runtime.ts";
-import { clearStop } from "../stop-marker.ts";
+import { bootTime, clearStop, recordStop } from "../stop-marker.ts";
 import { discoverGlobalToolSources } from "./inventory.ts";
 
 export const COORDINATOR_LABEL = "dev.versionstead.coordinator";
@@ -810,8 +810,9 @@ async function schtasks(action: HostAction, context: HostContext, control: Coord
       return;
     }
     case "stop": {
-      // The coordinator records the stop as it shuts down, so the repeating trigger leaves it stopped.
+      // Recorded here too, not only by a coordinator that answered, so the repeating trigger leaves it stopped.
       const failure = await tryStop(control, dataDir);
+      await recordStop(dataDir, bootTime());
       if ((await task("/End", "/TN", name)).code !== 0 && failure) throw failure;
       context.out(
         "Stopped. The sign-in task stays installed and starts again after Windows restarts, or with versionstead service start.",

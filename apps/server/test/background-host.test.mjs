@@ -1031,9 +1031,10 @@ test("schtasks: stop ends the task and leaves it installed; start clears the sto
     "Stopped. The sign-in task stays installed and starts again after Windows restarts, or with versionstead service start.",
   ]);
   assert.notEqual(fixture.registered(), null);
-  // The coordinator recorded the stop when it shut down; start clears it before running the task.
+  // The stand-in coordinator records nothing, as when none answers: stop itself records the stop for
+  // the repeating trigger, and start clears it before running the task.
   const marker = join(fixture.context.dataDir, "stopped.json");
-  await writeFile(marker, JSON.stringify({ boot: 1 }));
+  assert.equal(typeof JSON.parse(await readFile(marker, "utf8")).boot, "number");
   fixture.calls.length = 0;
   fixture.lines.length = 0;
   await runBackgroundHost("start", later);
