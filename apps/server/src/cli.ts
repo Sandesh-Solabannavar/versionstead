@@ -1,5 +1,5 @@
 import { decodeApplicationSnapshot, decodeInvitation } from "@versionstead/contracts/application";
-import { hostActions, type HostAction } from "./adapters/background-host.ts";
+import { HostError, hostActions, type HostAction } from "./adapters/background-host.ts";
 import { readRuntime } from "./runtime.ts";
 
 export const USAGE = `Usage: versionstead <command>
@@ -135,5 +135,24 @@ export async function statusCommand(context: CliContext): Promise<number> {
     }
   }
   await context.service?.();
+  return code;
+}
+
+/** Removes the service, then the launcher even when the service step fails; 1 if either failed. */
+export async function uninstallEverything(steps: {
+  service(): Promise<void>;
+  launcher(): Promise<void>;
+  err(line: string): void;
+}): Promise<number> {
+  let code = 0;
+  try {
+    await steps.service();
+  } catch (error) {
+    steps.err(
+      error instanceof HostError ? error.message : "The background service could not be removed.",
+    );
+    code = 1;
+  }
+  await steps.launcher();
   return code;
 }

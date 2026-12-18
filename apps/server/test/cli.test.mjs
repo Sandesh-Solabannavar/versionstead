@@ -4,7 +4,14 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { USAGE, pairCommand, parseCommand, statusCommand } from "../dist/cli.js";
+import { HostError } from "../dist/adapters/background-host.js";
+import {
+  USAGE,
+  pairCommand,
+  parseCommand,
+  statusCommand,
+  uninstallEverything,
+} from "../dist/cli.js";
 import { writeRuntime } from "../dist/runtime.js";
 
 const token = "T".repeat(43);
@@ -186,5 +193,25 @@ test("status summarizes sharing, clients and PCs without the token", async () =>
     assert.doesNotMatch(h.lines.join("\n"), new RegExp(token));
   } finally {
     await rm(h.dir, { recursive: true });
+  }
+});
+
+test("uninstall removes the launcher even when the service step fails", async () => {
+  for (const [failure, code, lines] of [
+    [null, 0, []],
+    [new HostError("systemctl is not installed."), 1, ["systemctl is not installed."]],
+  ]) {
+    const seen = [];
+    const err = [];
+    const result = await uninstallEverything({
+      service: async () => {
+        if (failure) throw failure;
+      },
+      launcher: async () => void seen.push("launcher"),
+      err: (l) => void err.push(l),
+    });
+    assert.equal(result, code);
+    assert.deepEqual(seen, ["launcher"]);
+    assert.deepEqual(err, lines);
   }
 });

@@ -91,8 +91,11 @@ try {
       await launcher.installCommand(launcherContext());
       break;
     case "uninstall":
-      await service("uninstall");
-      await launcher.uninstallCommand(launcherContext());
+      process.exitCode = await cli.uninstallEverything({
+        service: () => service("uninstall"),
+        launcher: () => launcher.uninstallCommand(launcherContext()),
+        err: (line) => console.error(line),
+      });
       break;
     default: {
       const context = {
