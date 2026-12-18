@@ -14,6 +14,7 @@ import { startServer } from "../dist/server.js";
 import { decodeStatus } from "@versionstead/contracts/status";
 import { decodeMonitoringProgress } from "@versionstead/contracts/monitoring";
 import { MonitoringCoordinator } from "../dist/monitoring.js";
+import { MonitoringStorage } from "../dist/storage.js";
 import { InputError } from "../dist/adapters/projects.js";
 import {
   acquireCoordinatorLock,
@@ -1205,6 +1206,32 @@ test("static serving exposes built routes/assets, never arbitrary workspace path
     assert.ok(webRoot.startsWith(join(tmpdir(), "versionstead-test-")));
     await rm(webRoot, { recursive: true, force: true });
   }
+});
+
+test("a request that hits a damaged database names the fix, not the generic failure", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "versionstead-damaged-"));
+  const coordinator = new MonitoringCoordinator({ dataDir, lookup: false });
+  const token = randomBytes(32).toString("base64url");
+  const server = await startServer({ port: 0, monitoring: coordinator, authToken: token });
+  t.after(async () => {
+    await server.close();
+    await coordinator.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const write = t.mock.method(MonitoringStorage.prototype, "write", () => {
+    throw Object.assign(new Error(`database disk image is malformed: ${dataDir}`), { errcode: 11 });
+  });
+  const response = await fetch(`${server.origin}/api/settings`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ paused: true }),
+  });
+  assert.equal(response.status, 500);
+  assert.deepEqual(await response.json(), {
+    error:
+      "The monitoring database is damaged, so changes are not being saved. Quit Versionstead, then restore it from a backup or move it aside to start fresh.",
+  });
+  write.mock.restore(); // Shutdown saves too.
 });
 
 test("POST /api/scans/cancel validates its request and refuses a scan that is not running", async (t) => {

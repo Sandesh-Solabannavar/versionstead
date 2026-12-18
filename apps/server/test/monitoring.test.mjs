@@ -2185,8 +2185,10 @@ test("a failed durable write is recorded as a sanitized attempt error and never 
   const write = MonitoringStorage.prototype.write;
   let writes = 0;
   let failAt = 0;
+  /** @type {Error} */
+  let failure = new Error(`Storage unavailable at ${root}`);
   t.mock.method(MonitoringStorage.prototype, "write", function (state) {
-    if (++writes === failAt) throw new Error(`Storage unavailable at ${root}`);
+    if (++writes === failAt) throw failure;
     return write.call(this, state);
   });
   /** @type {import("../dist/adapters/inventory.js").InventoryResult["updateChecks"]} */
@@ -2231,6 +2233,18 @@ test("a failed durable write is recorded as a sanitized attempt error and never 
 
   await scan(coordinator, project.id);
   assert.equal(coordinator.snapshot().history[0].status, "complete", "The worker keeps running");
+
+  // A damaged database names the owner's fix instead of the generic reason, at either write.
+  const damaged =
+    "The monitoring database is damaged, so changes are not being saved. Quit Versionstead, then restore it from a backup or move it aside to start fresh.";
+  failure = Object.assign(new Error("database disk image is malformed"), { errcode: 11 });
+  for (const at of [1, 2]) {
+    failAt = writes + at;
+    await scan(coordinator, project.id);
+    assert.deepEqual(coordinator.snapshot().history[0].errors, [damaged], `write ${at}`);
+    assert.deepEqual(coordinator.snapshot().projects[0].evidence.errors, [damaged], `write ${at}`);
+  }
+  failure = new Error(`Storage unavailable at ${root}`);
 
   // Anything unexpected outside the attempt's own handling still cannot reject the worker.
   coordinator.mergeFindings = () => {

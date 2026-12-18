@@ -19,6 +19,7 @@ import {
 } from "@versionstead/contracts/monitoring";
 import { InputError, type MonitoringCoordinator } from "./monitoring.ts";
 import { getStatus } from "./status.ts";
+import { damagedWhileRunning, isDamaged } from "./storage.ts";
 import { ApplicationService } from "./application.ts";
 import { readWebFile, responseHeaders } from "./web-files.ts";
 import {
@@ -444,6 +445,7 @@ export async function startServer(
       else if (error instanceof InputError) json({ error: error.message }, 400);
       else if (error && typeof error === "object" && "code" in error && error.code === "ENOENT")
         json({ error: "Build the web app with pnpm build first." }, 404);
+      else if (isDamaged(error)) json({ error: damagedWhileRunning }, 500);
       else
         json(
           { error: "The local operation could not complete. Check scan evidence and retry." },
