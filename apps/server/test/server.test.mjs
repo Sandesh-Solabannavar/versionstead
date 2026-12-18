@@ -1,3 +1,4 @@
+// @ts-check
 import test from "node:test";
 import assert from "node:assert/strict";
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
@@ -145,7 +146,9 @@ test("private monitoring validates capabilities, origins, bodies, and durable mu
       notifyWatchOnly: true,
     });
     assert.equal(scope.status, 200);
-    const routed = await scope.json();
+    const routed = /** @type {import("@versionstead/contracts/monitoring").MonitoringSettings} */ (
+      await scope.json()
+    );
     assert.deepEqual([routed.notificationScope, routed.notifyWatchOnly], ["high-advisories", true]);
     assert.equal((await call("/api/settings", "PATCH", { notifyWatchOnly: false })).status, 200);
     assert.deepEqual(
@@ -175,7 +178,9 @@ test("private monitoring validates capabilities, origins, bodies, and durable mu
       digestAt: "18:00",
     });
     assert.equal(timing.status, 200);
-    const timed = await timing.json();
+    const timed = /** @type {import("@versionstead/contracts/monitoring").MonitoringSettings} */ (
+      await timing.json()
+    );
     assert.deepEqual(
       [timed.quietHours, timed.digestAt],
       [{ start: "22:00", end: "07:00" }, "18:00"],
@@ -204,12 +209,19 @@ test("private monitoring validates capabilities, origins, bodies, and durable mu
       useDepsDev: false,
     });
     assert.equal(release.status, 200);
-    const saved = await release.json();
+    const saved = /** @type {import("@versionstead/contracts/monitoring").MonitoringSettings} */ (
+      await release.json()
+    );
     assert.deepEqual([saved.releaseCooldownDays, saved.useDepsDev], [7, false]);
     const edges = await call("/api/settings", "PATCH", { releaseCooldownDays: 30 });
     assert.equal(edges.status, 200);
     assert.deepEqual(
-      [(await edges.json()).releaseCooldownDays, coordinator.snapshot().settings.useDepsDev],
+      [
+        /** @type {import("@versionstead/contracts/monitoring").MonitoringSettings} */ (
+          await edges.json()
+        ).releaseCooldownDays,
+        coordinator.snapshot().settings.useDepsDev,
+      ],
       [30, false],
       "A change names only what it changes",
     );
@@ -267,7 +279,12 @@ test("private monitoring validates capabilities, origins, bodies, and durable mu
       sources: [source, missingBun],
     });
     assert.equal(savedSources.status, 200);
-    assert.deepEqual((await savedSources.json()).inventory.managers, [source, missingBun]);
+    assert.deepEqual(
+      /** @type {import("@versionstead/contracts/monitoring").MonitoringSnapshot} */ (
+        await savedSources.json()
+      ).inventory.managers,
+      [source, missingBun],
+    );
     assert.equal(
       coordinator.snapshot().inventory.evidence.status,
       "not-scanned",
@@ -303,7 +320,10 @@ test("private monitoring validates capabilities, origins, bodies, and durable mu
       headers: { Cookie: cookie.split(";")[0] },
     });
     assert.equal(browser.status, 200);
-    const snapshot = await browser.json();
+    const snapshot =
+      /** @type {import("@versionstead/contracts/monitoring").MonitoringSnapshot} */ (
+        await browser.json()
+      );
     assert.equal(snapshot.settings.paused, true);
     assert.equal(JSON.stringify(snapshot).includes(token), false);
     assert.equal(
@@ -315,7 +335,9 @@ test("private monitoring validates capabilities, origins, bodies, and durable mu
       mode: "maintained",
     });
     assert.equal(projectResponse.status, 201);
-    const project = await projectResponse.json();
+    const project = /** @type {import("@versionstead/contracts/monitoring").Project} */ (
+      await projectResponse.json()
+    );
     assert.equal(
       (await call(`/api/projects/${project.id}`, "PATCH", { mode: "watch" })).status,
       200,
@@ -386,9 +408,9 @@ test("authenticated HTTP exposes real scan progress and atomically acknowledges 
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   try {
-    const project = await (
-      await call("/api/projects", { path: projectDir, mode: "maintained" })
-    ).json();
+    const project = /** @type {import("@versionstead/contracts/monitoring").Project} */ (
+      await (await call("/api/projects", { path: projectDir, mode: "maintained" })).json()
+    );
     assert.equal(
       (await call("/api/scans", { target: "projects", projectId: project.id })).status,
       202,
@@ -417,7 +439,9 @@ test("authenticated HTTP exposes real scan progress and atomically acknowledges 
     assert.equal(snapshot.notificationSummary.newUpdateCount, 1);
     const receipt = { summaryId: snapshot.notificationSummary.id };
     assert.equal((await call("/api/notifications/summary/ack", receipt)).status, 200);
-    const after = await (await call("/api/monitoring")).json();
+    const after = /** @type {import("@versionstead/contracts/monitoring").MonitoringSnapshot} */ (
+      await (await call("/api/monitoring")).json()
+    );
     assert.equal(after.notificationSummary, null);
     assert.ok(after.notifications.every((event) => event.deliveredAt));
     assert.equal((await call("/api/notifications/summary/ack", receipt)).status, 200);
@@ -471,6 +495,10 @@ test("snapshot revisions drive ETag/304 responses while live progress has its ow
   };
   let first = await open();
   let second;
+  /**
+   * @param {string} path
+   * @param {{ method?: string; headers?: Record<string, string>; body?: unknown }} [options]
+   */
   const call = (path, { method = "GET", headers = {}, body } = {}, instance = first) =>
     fetch(`${instance.server.origin}${path}`, {
       method,
@@ -497,15 +525,21 @@ test("snapshot revisions drive ETag/304 responses while live progress has its ow
     assert.equal(initial.status, 200);
     const tag = initial.headers.get("etag");
     assert.match(tag, /^"[^"]+"$/, "The revision is one quoted entity tag");
-    const body = await initial.json();
+    const body = /** @type {import("@versionstead/contracts/monitoring").MonitoringSnapshot} */ (
+      await initial.json()
+    );
     assert.equal(body.features, "settings-repositories-connections-v10");
     assert.deepEqual(body, first.coordinator.snapshot(), "Cached and live parts form the snapshot");
-    for (const [method, headers, status] of [
+    for (const [
+      method,
+      headers,
+      status,
+    ] of /** @type {[string, Record<string, string>, number][]} */ ([
       ["GET", { "If-None-Match": tag }, 304],
       ["GET", { "If-None-Match": `"stale", ${tag}` }, 304],
       ["HEAD", {}, 200],
       ["HEAD", { "If-None-Match": tag }, 304],
-    ]) {
+    ])) {
       const response = await call("/api/monitoring", { method, headers });
       assert.equal(response.status, status, `${method} ${JSON.stringify(headers)}`);
       assert.equal(response.headers.get("etag"), tag);
@@ -525,14 +559,18 @@ test("snapshot revisions drive ETag/304 responses while live progress has its ow
       assert.equal(response.status, 200, "A durable change is a new revision");
       assert.notEqual(response.headers.get("etag"), current);
       current = response.headers.get("etag");
-      return response.json();
+      return /** @type {Promise<import("@versionstead/contracts/monitoring").MonitoringSnapshot>} */ (
+        response.json()
+      );
     };
     const patch = { method: "PATCH", body: { projectIntervalMinutes: 30 } };
     assert.equal((await call("/api/settings", patch)).status, 200);
     assert.equal((await changed()).settings.projectIntervalMinutes, 30);
     assert.equal((await progress()).settings.projectIntervalMinutes, 30);
     const add = { method: "POST", body: { path: projectDir, mode: "maintained" } };
-    const project = await (await call("/api/projects", add)).json();
+    const project = /** @type {import("@versionstead/contracts/monitoring").Project} */ (
+      await (await call("/api/projects", add)).json()
+    );
     assert.equal((await changed()).projects[0].id, project.id);
     const rename = { method: "PATCH", body: { name: "Renamed" } };
     assert.equal((await call(`/api/projects/${project.id}`, rename)).status, 200);
@@ -581,6 +619,7 @@ test("runtime descriptor protects the token and an OS database lock prevents dup
   const release = acquireCoordinatorLock(dataDir);
   try {
     assert.throws(() => acquireCoordinatorLock(dataDir), /already owns/);
+    /** @type {import("../dist/runtime.js").CoordinatorRuntime} */
     const runtime = {
       origin: "http://127.0.0.1:4318",
       pid: process.pid,
@@ -643,7 +682,8 @@ test("a lock file that is not a database fails every host with exit 1, never as 
   await writeFile(join(dataDir, "coordinator-lock.sqlite"), "not a database, whatever wrote it");
   assert.throws(
     () => acquireCoordinatorLock(dataDir),
-    (error) => /^The coordinator lock file could not be locked/.test(error.message),
+    (/** @type {Error} */ error) =>
+      /^The coordinator lock file could not be locked/.test(error.message),
   );
   const bin = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
   for (const [host, mode] of [
@@ -681,7 +721,7 @@ test("a coordinator that cannot open its monitoring database says why, without l
       ],
       { encoding: "utf8", timeout: 30_000 },
     );
-  for (const [setup, message] of [
+  for (const [setup, message] of /** @type {[string | Buffer, string][]} */ ([
     ["PRAGMA user_version=9", "The monitoring database needs a newer Versionstead version."],
     [
       `PRAGMA user_version=1;
@@ -698,7 +738,7 @@ test("a coordinator that cannot open its monitoring database says why, without l
       randomBytes(4096),
       "The monitoring database is damaged. Restore it from a backup or move it aside to start fresh.",
     ],
-  ]) {
+  ])) {
     for (const suffix of ["", "-wal", "-shm"])
       await rm(join(dataDir, DATABASE_FILE + suffix), { force: true });
     if (Buffer.isBuffer(setup)) await writeFile(join(dataDir, DATABASE_FILE), setup);
@@ -723,6 +763,7 @@ test("a coordinator that cannot open its monitoring database says why, without l
 
 test("runtime descriptor round-trips the optional development origin that browser access prints", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "versionstead-runtime-"));
+  /** @type {import("../dist/runtime.js").CoordinatorRuntime} */
   const runtime = {
     origin: "http://127.0.0.1:4318",
     pid: process.pid,
@@ -936,10 +977,10 @@ test("DPAPI names the constrained marker before it reads the exit code, and fail
 
 test("a DPAPI run that never finished is a storage failure to try again, not a credential that cannot be read", async () => {
   // No exit code at all: PowerShell timed out or could not start.
-  for (const [operation, message] of [
+  for (const [operation, message] of /** @type {const} */ ([
     ["Unprotect", "Windows did not finish reading the protected credential. Try again."],
     ["Protect", "Windows did not finish protecting the credential. Try again."],
-  ])
+  ]))
     await assert.rejects(
       dpapi("AA==", operation, async () => ({ code: null, stdout: "" })),
       (error) => error instanceof CredentialStorageUnavailable && error.message === message,
@@ -1055,7 +1096,7 @@ test("a data directory that cannot be restricted is removed, and the owner's mes
     try {
       assert.throws(
         () => createDataDirectory(dataDir, "win32", profile),
-        (error) => error.message === dataDirectoryNotRestricted,
+        (/** @type {Error} */ error) => error.message === dataDirectoryNotRestricted,
       );
     } finally {
       tools.mock.restore();
@@ -1186,7 +1227,7 @@ test("POST /api/scans/cancel validates its request and refuses a scan that is no
   assert.equal((await post("/api/scans/cancel", { scanId: "x".repeat(101) })).status, 400);
   const late = await post("/api/scans/cancel", { scanId: "finished-scan" });
   assert.equal(late.status, 400);
-  assert.match((await late.json()).error, /already finished/);
+  assert.match(/** @type {{ error: string }} */ (await late.json()).error, /already finished/);
   assert.equal((await post("/api/scans", { target: "failed" })).status, 202);
   assert.equal((await post("/api/scans", { target: "failed", projectId: "any" })).status, 400);
 });
@@ -1209,7 +1250,14 @@ test("POST /api/scans/cancel answers 200 accepted for the running scan and rejec
     // Held, and deaf to its signal: the Cancel takes effect when the scan reaches its commit.
     dependencyLookup: async (dependencies) => {
       await gate;
-      return { dependencies, advisories: new Map(), coverage: [], errors: [] };
+      return {
+        dependencies: /** @type {import("@versionstead/contracts/monitoring").Dependency[]} */ (
+          dependencies
+        ),
+        advisories: new Map(),
+        coverage: [],
+        errors: [],
+      };
     },
   });
   coordinator.changeSettings({ paused: true });

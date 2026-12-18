@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, rm, readFile, mkdir, rename, writeFile } from "node:fs/promises";
@@ -32,6 +33,17 @@ import {
 import { runTool, toolExecutable, inspectGit } from "../dist/adapters/development-tools.js";
 import { runKeychain } from "../dist/adapters/keychain.js";
 import { fakeKeyring, fakeSecurity, keyringSkip, testCredentials } from "./credentials.mjs";
+
+/**
+ * The saved application state that `readApplication()` returns (StoredApplication in src/application.ts).
+ *
+ * @typedef {{
+ *   providers: import("@versionstead/contracts/application").ApplicationSnapshot["providers"];
+ *   computers: (import("@versionstead/contracts/application").ConnectedComputer & { snapshot: import("@versionstead/contracts/monitoring").MonitoringSnapshot | null })[];
+ *   sharing: import("@versionstead/contracts/application").ApplicationSnapshot["sharing"];
+ *   secrets: { key: string; encrypted: string }[];
+ * }} StoredApplication
+ */
 
 const sha = "a".repeat(40);
 const files = {
@@ -134,6 +146,10 @@ function providerFixture() {
     },
   };
 }
+/**
+ * @param {"github" | "gitlab"} [provider]
+ * @returns {import("@versionstead/contracts/monitoring").Project}
+ */
 const project = (provider = "github") => ({
   id: randomUUID(),
   name: "fixture/repo-1",
@@ -181,14 +197,14 @@ async function waitFor(predicate) {
 }
 async function freePort() {
   const server = createHttpServer();
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = server.address().port;
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const port = /** @type {import("node:net").AddressInfo} */ (server.address()).port;
   await new Promise((resolve) => server.close(resolve));
   return port;
 }
 
 test("GitHub and GitLab use the shared read-only parser with immutable commit provenance", async () => {
-  for (const kind of ["github", "gitlab"]) {
+  for (const kind of /** @type {const} */ (["github", "gitlab"])) {
     const fixture = providerFixture();
     assert.equal(await providerAccount(kind, "read-token", fixture.fetcher), "fixture-owner");
     const list = await listRepositories(kind, "read-token", fixture.fetcher);
@@ -283,7 +299,11 @@ test("application settings routes require local authentication and validate muta
   const state = decodeApplicationSnapshot(await (await call("/api/application")).json());
   const status = await call("/api/status");
   assert.equal(status.status, 200);
-  assert.equal((await status.json()).capabilities.remoteAgents, true);
+  assert.equal(
+    /** @type {import("@versionstead/contracts/status").Status} */ (await status.json())
+      .capabilities.remoteAgents,
+    true,
+  );
   assert.equal(state.preferences.automaticRepositoryScans, true);
   assert(!JSON.stringify(state).includes("secrets"));
   const result = await fetch(server.origin + "/api/application/preferences", {
@@ -292,7 +312,12 @@ test("application settings routes require local authentication and validate muta
     body: JSON.stringify({ automaticRepositoryScans: false }),
   });
   assert.equal(result.status, 200);
-  assert.equal((await result.json()).preferences.automaticRepositoryScans, false);
+  assert.equal(
+    /** @type {import("@versionstead/contracts/application").ApplicationSnapshot} */ (
+      await result.json()
+    ).preferences.automaticRepositoryScans,
+    false,
+  );
   assert.equal((await app.checkUpdate()).update.status, "unpublished");
   fixture.setRelease({
     tag_name: "v0.2.0",
@@ -339,7 +364,7 @@ test("a host without supported credential storage says why in its snapshot and r
     body: JSON.stringify({ kind: "github", token: "read-token" }),
   });
   assert.equal(refused.status, 400);
-  assert.equal((await refused.json()).error, unsupported);
+  assert.equal(/** @type {{ error: string }} */ (await refused.json()).error, unsupported);
   await assert.rejects(app.changeSharing(true, "127.0.0.1", await freePort()), {
     message: unsupported,
   });
@@ -363,7 +388,9 @@ test("reconnecting deletes the previous keychain item and disconnecting deletes 
     await cleanupTemporary(t);
   });
   await app.connectProvider("github", "fixture-token-one");
-  const stored = core.readApplication().secrets.find((secret) => secret.key === "provider:github");
+  const stored = /** @type {StoredApplication} */ (core.readApplication()).secrets.find(
+    (secret) => secret.key === "provider:github",
+  );
   assert.match(stored.encrypted, new RegExp(`^keychain:v1:${core.device.id}\\.[A-Za-z0-9_-]{22}$`));
   assert(!JSON.stringify(core.readApplication()).includes("fixture-token-one"));
   assert.deepEqual(
@@ -378,7 +405,7 @@ test("reconnecting deletes the previous keychain item and disconnecting deletes 
   );
   await app.changeProvider("github", false, true);
   assert.equal(keyring.items.size, 0, "Disconnect deletes the keychain item");
-  assert.equal(core.readApplication().secrets.length, 0);
+  assert.equal(/** @type {StoredApplication} */ (core.readApplication()).secrets.length, 0);
 });
 
 test("selected repositories scan automatically; protected credentials and retained evidence survive restart", async (t) => {
@@ -435,7 +462,7 @@ test("selected repositories scan automatically; protected credentials and retain
   assert.equal((await app.repositories("github")).length, 2);
   assert.equal(app.snapshot().preferences.automaticRepositoryScans, false);
   await app.changeProvider("github", false, true);
-  assert.equal(core.readApplication().secrets.length, 0);
+  assert.equal(/** @type {StoredApplication} */ (core.readApplication()).secrets.length, 0);
   assert.equal(core.snapshot().projects.length, 2);
 });
 
@@ -496,7 +523,7 @@ test("source control refresh rechecks authentication, retains errors and pause s
   const state = await pending;
   assert.equal(state.providers.find((p) => p.kind === "github").account, null);
   assert.equal(state.providers.find((p) => p.kind === "github").enabled, false);
-  assert.equal(core.readApplication().secrets.length, 1);
+  assert.equal(/** @type {StoredApplication} */ (core.readApplication()).secrets.length, 1);
 });
 
 test("two HTTPS coordinators pair once, retain remote evidence offline, and revoke access", async (t) => {
@@ -597,7 +624,11 @@ test("two HTTPS coordinators pair once, retain remote evidence offline, and revo
   await client.removeComputer(remote.id);
   assert.equal(client.snapshot().computers.length, 0);
   assert(
-    !clientCore.readApplication().secrets.some((secret) => secret.key.startsWith("computer:")),
+    !(
+      /** @type {StoredApplication} */ (clientCore.readApplication()).secrets.some((secret) =>
+        secret.key.startsWith("computer:"),
+      )
+    ),
   );
 });
 
@@ -608,9 +639,9 @@ test("certificate pins are checked before sending credentials and peer endpoints
     requests++;
     res.end("{}");
   });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  const origin = `https://127.0.0.1:${server.address().port}`;
+  const origin = `https://127.0.0.1:${/** @type {import("node:net").AddressInfo} */ (server.address()).port}`;
   await assert.rejects(
     peerRequest(origin, "b".repeat(64), "/evidence", {
       token: randomBytes(32).toString("base64url"),
@@ -658,7 +689,8 @@ test("certificate pins are checked before sending credentials and peer endpoints
     origin: "git",
     requested: "git+https://owner:fixture-secret@example.invalid/repository",
   };
-  local.projects = [
+  // The snapshot is changed on purpose to stand for private local evidence.
+  /** @type {any} */ (local).projects = [
     {
       ...project(),
       repository: undefined,
@@ -790,7 +822,7 @@ test("a PC removed or disabled while a poll awaits another never rejects the pol
     return refresh(id);
   };
   t.mock.timers.tick(30000);
-  const polling = app.polling;
+  const polling = /** @type {any} */ (app).polling;
   assert.deepEqual(refreshed, [first.id], "The poll is awaiting the first PC");
   await app.removeComputer(removed.id);
   await app.changeComputer(disabled.id, false);
@@ -834,7 +866,7 @@ test("a failing app update check never rejects the poll", async (t) => {
     throw new Error("unexpected update failure");
   };
   t.mock.timers.tick(30000);
-  await app.polling;
+  await /** @type {any} */ (app).polling;
   assert.equal(checks, 1);
 });
 
@@ -916,16 +948,16 @@ test("a sharing listener that could not start for a locked keyring starts from t
   assert.match(app.snapshot().sharing.error, /^Unlock your login keyring/);
   keyring.unlock();
   t.mock.timers.tick(30_000);
-  await app.polling;
+  await /** @type {any} */ (app).polling;
   assert.match(app.snapshot().sharing.error, /^Unlock your login keyring/, "Reused for a minute");
   t.mock.timers.tick(30_000);
-  await app.polling;
+  await /** @type {any} */ (app).polling;
   assert.equal(app.snapshot().sharing.error, null);
   assert.equal(app.snapshot().sharing.fingerprint, certificate.fingerprint);
   await new Promise((resolve, reject) => {
     const socket = connectTcp(port, "127.0.0.1", () => {
       socket.destroy();
-      resolve();
+      resolve(undefined);
     });
     socket.once("error", reject);
   });
@@ -957,6 +989,17 @@ const servedFingerprint = (port) =>
 // A coordinator that restarts with a saved HTTPS certificate pinned as `pin` and Network access on (or
 // off). `item` is what the keyring holds for it (null: the keychain item is gone), as after a reset login
 // keychain or a data folder copied to another PC. `options` replaces the keyring's own credential options.
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {ReturnType<typeof fakeKeyring>} keyring
+ * @param {{
+ *   pin: string;
+ *   item: string | null;
+ *   notice?: string;
+ *   enabled?: boolean;
+ *   options?: import("../dist/adapters/keychain.js").CredentialOptions;
+ * }} sharing
+ */
 async function restartedSharing(
   t,
   keyring,
@@ -992,17 +1035,19 @@ async function renewedByOwner(t, { pin, item, error, notice }) {
   assert.equal(app.snapshot().sharing.error, error, "Start-up");
   assert.throws(() => app.createInvitation(), noListener);
   t.mock.timers.tick(30_000);
-  await app.polling;
+  await /** @type {any} */ (app).polling;
   assert.equal(app.snapshot().sharing.error, error, "The poll retry");
   assert.throws(() => app.createInvitation(), noListener);
-  assert.deepEqual(core.readApplication().secrets, [{ key: "certificate", encrypted: reference }]);
+  assert.deepEqual(/** @type {StoredApplication} */ (core.readApplication()).secrets, [
+    { key: "certificate", encrypted: reference },
+  ]);
   assert.deepEqual([...keyring.items.keys()], kept, "Nothing was replaced");
 
   const renewed = decodeApplicationSnapshot(await app.changeSharing(true, "127.0.0.1", port));
   assert.notEqual(renewed.sharing.fingerprint, pin);
   assert.equal(renewed.sharing.error, null);
   assert.equal(renewed.sharing.notice, notice);
-  const [saved] = core.readApplication().secrets;
+  const [saved] = /** @type {StoredApplication} */ (core.readApplication()).secrets;
   assert.match(saved.encrypted, /^keychain:v1:/);
   assert.notEqual(saved.encrypted, reference, "The old reference is replaced");
   assert.equal(keyring.items.size, 1, "The old item is deleted, the new one kept");
@@ -1063,12 +1108,12 @@ test("a renewal whose listener could not start keeps its notice until the new ce
   // then cannot serve it. The PCs that pinned the old one are cut off already.
   const blocker = createHttpServer();
   t.after(() => blocker.close());
-  await new Promise((resolve) => blocker.listen(port, "127.0.0.1", resolve));
+  await new Promise((resolve) => blocker.listen(port, "127.0.0.1", () => resolve(undefined)));
   await assert.rejects(app.changeSharing(true, "127.0.0.1", port), {
     message: /^Could not start HTTPS sharing/,
   });
   assert.equal(app.snapshot().sharing.notice, unreadableNotice);
-  const failed = core.readApplication();
+  const failed = /** @type {StoredApplication} */ (core.readApplication());
   assert.equal(failed.sharing.enabled, false);
   assert.equal(failed.sharing.notice, unreadableNotice, "Saved with the failure");
   assert.equal(failed.sharing.fingerprint, lost.fingerprint, "The pin is still the old one");
@@ -1086,9 +1131,16 @@ test("a renewal whose listener could not start keeps its notice until the new ce
     unreadableNotice,
     "Told still: this certificate just went live",
   );
-  assert.equal(core.readApplication().sharing.notice, unreadableNotice);
+  assert.equal(
+    /** @type {StoredApplication} */ (core.readApplication()).sharing.notice,
+    unreadableNotice,
+  );
   assert.equal(await servedFingerprint(port), live.sharing.fingerprint);
-  assert.equal(core.readApplication().secrets[0].encrypted, stored.encrypted, "Not replaced again");
+  assert.equal(
+    /** @type {StoredApplication} */ (core.readApplication()).secrets[0].encrypted,
+    stored.encrypted,
+    "Not replaced again",
+  );
 
   // The served certificate is the stored pin now, so turning sharing off and on clears the notice.
   assert.equal((await app.changeSharing(false)).sharing.notice, null);
@@ -1109,21 +1161,23 @@ test("a locked store never causes a new certificate: both paths report the store
   const locked = /^Unlock your login keyring/;
   assert.match(app.snapshot().sharing.error, locked, "Start-up");
   t.mock.timers.tick(30_000);
-  await app.polling;
+  await /** @type {any} */ (app).polling;
   assert.match(app.snapshot().sharing.error, locked, "The poll retry");
   await assert.rejects(app.changeSharing(true, "127.0.0.1", port), { message: locked });
   assert.match(app.snapshot().sharing.error, locked, "The owner's switch");
-  assert.deepEqual(core.readApplication().secrets, [{ key: "certificate", encrypted: reference }]);
+  assert.deepEqual(/** @type {StoredApplication} */ (core.readApplication()).secrets, [
+    { key: "certificate", encrypted: reference },
+  ]);
   assert.deepEqual([...keyring.items.keys()], [handle], "No new item");
   assert.equal(
-    core.readApplication().sharing.notice,
+    /** @type {StoredApplication} */ (core.readApplication()).sharing.notice,
     unreadableNotice,
     "Neither renewed nor cleared",
   );
   // Unlocked, the saved certificate is served as it was; this enable did not renew, so it clears the notice.
   keyring.unlock();
   t.mock.timers.tick(61_000);
-  await app.polling;
+  await /** @type {any} */ (app).polling;
   const unlocked = await app.changeSharing(true, "127.0.0.1", port);
   assert.equal(unlocked.sharing.fingerprint, saved.fingerprint);
   assert.equal(unlocked.sharing.notice, null);
@@ -1153,7 +1207,9 @@ test("a keychain read that never answers is a storage failure, so the owner's sw
   await assert.rejects(app.changeSharing(true, "127.0.0.1", port), { message: keychainSilent });
   assert.equal(app.snapshot().sharing.error, keychainSilent, "The storage's own message");
   assert.equal(app.snapshot().sharing.notice ?? null, null);
-  assert.deepEqual(core.readApplication().secrets, [{ key: "certificate", encrypted: reference }]);
+  assert.deepEqual(/** @type {StoredApplication} */ (core.readApplication()).secrets, [
+    { key: "certificate", encrypted: reference },
+  ]);
   assert.deepEqual([...keyring.items.keys()], [handle], "Nothing was stored in its place");
   // It was not remembered as an unreadable credential: once the keychain answers and the storage is
   // checked again, the same certificate is served at once.
@@ -1338,7 +1394,7 @@ test("a credential missing from the keychain is read again at most once a minute
     const checked = store.calls.length;
     for (let poll = 0; poll < 6; poll++) {
       t.mock.timers.tick(30_000);
-      await app.polling;
+      await /** @type {any} */ (app).polling;
     }
     const calls = store.calls.slice(checked);
     const linux = store.options.platform === "linux";
@@ -1355,7 +1411,7 @@ test("a credential missing from the keychain is read again at most once a minute
     // A store locked since then is still reported as locked once the minute is up.
     store.lock();
     t.mock.timers.tick(30_000);
-    await app.polling;
+    await /** @type {any} */ (app).polling;
     assert.match(
       app.snapshot().computers[0].error,
       linux ? /^Unlock your login keyring/ : /^Unlock your macOS login keychain/,
@@ -1389,7 +1445,10 @@ test("provider refresh and repository lists on a locked keyring say to unlock it
   const unlock = /^Unlock your login keyring/;
   assert.match((await app.discover(true)).providers[0].error, unlock);
   await assert.rejects(app.repositories("github"), { message: unlock });
-  assert.match(core.readApplication().providers[0].error, unlock);
+  assert.match(
+    /** @type {StoredApplication} */ (core.readApplication()).providers[0].error,
+    unlock,
+  );
 });
 
 // A paired PC whose evidence comes from a second coordinator through an injected peer, so a refresh
@@ -1423,7 +1482,7 @@ async function pairedApplication(t) {
       credentials,
     );
     // Pairing stores this token protected; the injected peer only needs the service to find one.
-    app.plainSecrets.set(`computer:${computer.id}`, "fixture-token");
+    /** @type {any} */ (app).plainSecrets.set(`computer:${computer.id}`, "fixture-token");
     opened.push(app);
     return app;
   };
@@ -1433,7 +1492,7 @@ async function pairedApplication(t) {
 test("a refresh that brings the evidence already held is not saved, and a changed one is", async (t) => {
   const { app, core, remote, computer } = await pairedApplication(t);
   const writes = t.mock.method(core, "writeApplication");
-  const saved = () => core.readApplication().computers[0];
+  const saved = () => /** @type {StoredApplication} */ (core.readApplication()).computers[0];
 
   await app.refreshComputer(computer.id);
   assert.equal(writes.mock.callCount(), 1, "The first evidence is a durable change");
@@ -1470,19 +1529,22 @@ test("a failure that repeats is saved once, and so is the recovery that follows 
   peer.offline = true;
   for (let attempt = 0; attempt < 3; attempt++) await app.refreshComputer(computer.id);
   assert.equal(writes.mock.callCount(), 1, "Only the first failure changes what is saved");
-  assert.match(core.readApplication().computers[0].error, /unreachable.*retained/);
+  assert.match(
+    /** @type {StoredApplication} */ (core.readApplication()).computers[0].error,
+    /unreachable.*retained/,
+  );
   const failed = app.computerSnapshot(computer.id);
   assert.deepEqual(failed.snapshot, received.snapshot, "Evidence is retained through the outage");
   assert.equal(failed.checkedAt, received.checkedAt, "so is the time it was received");
   assert.deepEqual(
-    core.readApplication().computers[0].snapshot,
+    /** @type {StoredApplication} */ (core.readApplication()).computers[0].snapshot,
     JSON.parse(JSON.stringify(received.snapshot)),
     "and the saved copy is untouched by the failure",
   );
   peer.offline = false;
   await app.refreshComputer(computer.id);
   assert.equal(writes.mock.callCount(), 2, "Recovery clears the saved error");
-  assert.equal(core.readApplication().computers[0].error, null);
+  assert.equal(/** @type {StoredApplication} */ (core.readApplication()).computers[0].error, null);
   await app.refreshComputer(computer.id);
   assert.equal(writes.mock.callCount(), 2);
 });
@@ -1490,12 +1552,18 @@ test("a failure that repeats is saved once, and so is the recovery that follows 
 test("pausing a paired PC is saved and survives a restart", async (t) => {
   const { app, core, computer, open } = await pairedApplication(t);
   await app.changeComputer(computer.id, false);
-  assert.equal(core.readApplication().computers[0].enabled, false);
+  assert.equal(
+    /** @type {StoredApplication} */ (core.readApplication()).computers[0].enabled,
+    false,
+  );
   await app.close();
   const reopened = await open();
   assert.equal(reopened.snapshot().computers[0].enabled, false);
   await reopened.changeComputer(computer.id, true);
-  assert.equal(core.readApplication().computers[0].enabled, true);
+  assert.equal(
+    /** @type {StoredApplication} */ (core.readApplication()).computers[0].enabled,
+    true,
+  );
 });
 
 test("the evidence digest is the same after a restart, so only the cleared error is saved", async (t) => {
@@ -1509,7 +1577,7 @@ test("the evidence digest is the same after a restart, so only the cleared error
   const writes = t.mock.method(core, "writeApplication");
   await reopened.refreshComputer(computer.id);
   assert.equal(writes.mock.callCount(), 1, "The error that restart set is cleared and saved");
-  assert.equal(core.readApplication().computers[0].error, null);
+  assert.equal(/** @type {StoredApplication} */ (core.readApplication()).computers[0].error, null);
   await reopened.refreshComputer(computer.id);
   assert.equal(writes.mock.callCount(), 1, "Evidence unchanged by the restart is not rewritten");
 });

@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chmod, mkdtemp, rm, readFile, realpath, writeFile } from "node:fs/promises";
@@ -20,7 +21,8 @@ async function fixture(t, timeout, grace) {
     assert(root.startsWith(join(tmpdir(), "versionstead-manual-action-")));
     await rm(root, { recursive: true, force: true });
   });
-  const project = {
+  // A partial Project: the runner reads only these fields, and tests rewrite the action command.
+  const project = /** @type {any} */ ({
     id: "local-project",
     name: "Local",
     path,
@@ -34,7 +36,7 @@ async function fixture(t, timeout, grace) {
           "'Versionstead λ'; (Get-Location).Path; Set-Content -LiteralPath result.txt -Value 'manual-only'; exit 7",
       },
     ],
-  };
+  });
   return { runner, project, path };
 }
 async function waitRun(runner, id, rounds = 200) {

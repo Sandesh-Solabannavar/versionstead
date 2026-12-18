@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -36,6 +37,9 @@ after(() =>
 
 const now = Date.parse("2026-10-08T12:00:00.000Z");
 const day = 86_400_000;
+/** @typedef {import("@versionstead/contracts/monitoring").Finding} Finding */
+/** @typedef {import("@versionstead/contracts/monitoring").FindingRule} FindingRule */
+/** @type {Finding} */
 const base = {
   id: "f",
   kind: "update",
@@ -52,6 +56,7 @@ const base = {
   detectedAt: "2026-10-08T00:00:00.000Z",
   lastSeenAt: "2026-10-08T00:00:00.000Z",
 };
+/** @returns {Finding} */
 const finding = (changes = {}) => ({ ...base, ...changes });
 const hidden = (rules, item, at = now) => matchingRule(ruleIndex(rules), item, at)?.id ?? null;
 
@@ -78,7 +83,7 @@ test("a snooze covers its subject, package and kind until its date, across new c
   );
   assert.equal(hidden([rule], finding(), now + 7 * day - 1), "r1");
   assert.equal(hidden([rule], finding(), now + 7 * day), null, "The snooze ends at its date");
-  for (const days of [30, 90])
+  for (const days of /** @type {const} */ ([30, 90]))
     assert.equal(
       Date.parse(createRule({ findingId: "f", mode: "snooze", days }, finding(), now, "r").until),
       now + days * day,
@@ -192,14 +197,14 @@ test("an advisory hidden at one rating shows again when it is rated higher, and 
     "r9",
   );
   assert.equal(rule.scope.severity, "moderate", "The rule records the rating it was made at");
-  for (const [severity, shown] of [
+  for (const [severity, shown] of /** @type {const} */ ([
     ["moderate", false],
     ["low", false],
     ["info", false],
     ["unknown", false],
     ["high", true],
     ["critical", true],
-  ])
+  ]))
     assert.equal(hidden([rule], { ...advisory, severity }), shown ? null : "r9", severity);
   // Once the raised rating shows the advisory, the rule hides nothing and is removed.
   const subjects = new Set(["project"]);
@@ -209,7 +214,7 @@ test("an advisory hidden at one rating shows again when it is rated higher, and 
     ["r9"],
   );
   // An advisory whose rating could not be read when it was hidden shows once the rating is known.
-  const unrated = { ...advisory, severity: "unknown" };
+  const unrated = /** @type {Finding} */ ({ ...advisory, severity: "unknown" });
   const blind = createRule({ findingId: "f", mode: "snooze", days: 30 }, unrated, now, "r10");
   assert.equal(hidden([blind], unrated), "r10");
   assert.equal(hidden([blind], { ...advisory, severity: "low" }), null);
@@ -244,14 +249,16 @@ test("a rule for a finding of an unknown kind covers that finding only", () => {
 });
 
 test("rule requests need a reason to ignore, exactly one end to snooze, and never ignore incomplete checks", () => {
-  for (const [request, message] of [
+  /** @type {[import("@versionstead/contracts/monitoring").CreateFindingRule, RegExp][]} */
+  const requests = [
     [{ findingId: "f", mode: "ignore" }, /at least 3 characters/],
     [{ findingId: "f", mode: "ignore", reason: "  ok " }, /at least 3 characters/],
     [{ findingId: "f", mode: "ignore", reason: "x".repeat(201) }, /200 characters/],
     [{ findingId: "f", mode: "ignore", reason: "Pinned", days: 7 }, /no end date/],
     [{ findingId: "f", mode: "snooze" }, /7, 30, or 90 days/],
     [{ findingId: "f", mode: "snooze", days: 7, untilNewerVersion: true }, /7, 30, or 90 days/],
-  ])
+  ];
+  for (const [request, message] of requests)
     assert.throws(() => createRule(request, finding(), now, "x"), message);
   assert.throws(
     () =>
@@ -682,7 +689,7 @@ test("rule routes validate requests, change nothing on rejection, and require th
     reason: "Pinned for compatibility",
   });
   assert.equal(created.status, 201);
-  const rule = await created.json();
+  const rule = /** @type {FindingRule} */ (await created.json());
   assert.equal(rule.reason, "Pinned for compatibility");
   // A snoozed gap leaves the attention list, but its project keeps the status of the incomplete check.
   assert.equal(coordinator.snapshot().projects[0].evidence.status, "partial");
@@ -693,7 +700,7 @@ test("rule routes validate requests, change nothing on rejection, and require th
   });
   assert.equal(snoozed.status, 201);
   const hiddenGap = coordinator.snapshot().findings.find((f) => f.id === gap.id);
-  assert.equal(hiddenGap.ruleId, (await snoozed.json()).id);
+  assert.equal(hiddenGap.ruleId, /** @type {FindingRule} */ (await snoozed.json()).id);
   const evidence = coordinator.snapshot().projects[0].evidence;
   assert.equal(evidence.status, "partial", "Snoozing a gap never turns it into clean");
   assert.deepEqual(evidence.errors, ["Injected incomplete check."]);
@@ -718,7 +725,8 @@ test("at most 500 rules are kept", async (t) => {
   const storage = new MonitoringStorage(options.dataDir);
   try {
     const stored = storage.read();
-    stored.snapshot.findingRules = Array.from({ length: 500 }, (_, index) => ({
+    // The fixture rewrites stored state that the type marks read-only.
+    /** @type {any} */ (stored.snapshot).findingRules = Array.from({ length: 500 }, (_, index) => ({
       id: `rule-${index}`,
       scope: { subjectId: project.id, kind: "update", packageName: `package-${index}` },
       mode: "ignore",
@@ -770,6 +778,7 @@ test("an ignore reason is real text: control, zero-width and bidirectional chara
 });
 
 test("a snooze with neither a date nor a version hides nothing and is expired, while an ignore needs neither", () => {
+  /** @type {FindingRule} */
   const open = {
     id: "open",
     scope: ruleScope(finding()),
@@ -785,7 +794,8 @@ test("a snooze with neither a date nor a version hides nothing and is expired, w
 });
 
 test("createRule re-checks the snooze length for a caller that bypasses the request schema", () => {
-  for (const days of [0, 1, 8, -7, 1e9, Number.NaN, "7"])
+  // Deliberately invalid lengths, including a string, that the request type would reject.
+  for (const days of /** @type {any[]} */ ([0, 1, 8, -7, 1e9, Number.NaN, "7"]))
     assert.throws(
       () => createRule({ findingId: "f", mode: "snooze", days }, finding(), now, "x"),
       /7, 30, or 90 days/,

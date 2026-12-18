@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
@@ -13,6 +14,11 @@ import {
   readLoginItem,
 } from "../dist/login-item.js";
 
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {NodeJS.Platform} platform
+ * @returns {Promise<{ calls: any[]; value: import("../dist/login-item.js").LoginItemContext }>}
+ */
 async function context(t, platform, env = {}) {
   const home = await mkdtemp(join(tmpdir(), "vs-login-home-"));
   t.after(() => rm(home, { recursive: true, force: true }));
@@ -42,7 +48,7 @@ async function context(t, platform, env = {}) {
       env,
       executable: "/opt/electron/Electron.app/Contents/MacOS/Electron",
       appPath: "/Users/me/versionstead/apps/desktop",
-      app,
+      app: /** @type {any} */ (app), // a fake standing in for Electron's App
     },
   };
 }
@@ -76,10 +82,10 @@ test("Windows reads Off for an entry that starts another checkout or another Ele
 });
 
 test("macOS writes an Aqua-only LaunchAgent and Linux an XDG autostart entry, each read back exactly", async (t) => {
-  for (const [platform, relative] of [
+  for (const [platform, relative] of /** @type {const} */ ([
     ["darwin", join("Library", "LaunchAgents", `${UI_AGENT_LABEL}.plist`)],
     ["linux", join(".config", "autostart", AUTOSTART_FILE)],
-  ]) {
+  ])) {
     const { value } = await context(t, platform);
     const file = join(value.home, relative);
     assert.deepEqual(await readLoginItem(value), { openAtLogin: false });
@@ -132,21 +138,21 @@ test("Linux honors XDG_CONFIG_HOME and refuses paths an Exec line cannot carry",
 });
 
 test("a failure to save or remove the entry says so without the path or the system error", async (t) => {
-  for (const [platform, top, relative] of [
+  for (const [platform, top, relative] of /** @type {const} */ ([
     ["darwin", "Library", join("Library", "LaunchAgents", `${UI_AGENT_LABEL}.plist`)],
     ["linux", ".config", join(".config", "autostart", AUTOSTART_FILE)],
-  ]) {
+  ])) {
     // A file where the entry's folder belongs stops it being created.
     const blocked = (await context(t, platform)).value;
     await writeFile(join(blocked.home, top), "not a folder");
     // A folder where the entry belongs stops it being removed.
     const occupied = (await context(t, platform)).value;
     await mkdir(join(occupied.home, relative), { recursive: true });
-    for (const [value, enable, message] of [
+    for (const [value, enable, message] of /** @type {const} */ ([
       [blocked, true, "Could not save the login entry."],
       [occupied, false, "Could not remove the login entry."],
-    ])
-      await assert.rejects(changeLoginItem(value, enable), (error) => {
+    ]))
+      await assert.rejects(changeLoginItem(value, enable), (/** @type {Error} */ error) => {
         assert.equal(error.message, message, platform);
         assert.equal(error.cause, undefined, "No system error rides along");
         assert(!error.stack.includes(value.home), "No path in the stack either");

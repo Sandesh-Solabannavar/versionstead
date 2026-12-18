@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
@@ -97,10 +98,18 @@ test("a definition names its data directory again, whatever the path holds", () 
 });
 
 test("refuses to run as root, before it touches anything", async () => {
-  for (const platform of ["darwin", "linux"])
-    for (const action of ["install", "start", "stop", "restart", "status", "uninstall"])
+  for (const platform of /** @type {const} */ (["darwin", "linux"]))
+    for (const action of /** @type {const} */ ([
+      "install",
+      "start",
+      "stop",
+      "restart",
+      "status",
+      "uninstall",
+    ]))
       await assert.rejects(
-        runBackgroundHost(action, { platform, uid: 0 }),
+        // Deliberately incomplete: the root check runs before anything else is read.
+        runBackgroundHost(action, /** @type {any} */ ({ platform, uid: 0 })),
         /own user, not with sudo/,
         `${platform} ${action}`,
       );
@@ -189,6 +198,10 @@ const user = (...args) => ["systemctl --user", ...args].join(" ");
  * A temporary home and built checkout, a recording command runner, and a recording coordinator.
  * `dataDirs` collects every data directory the coordinator was asked about; `ready` answers "host"
  * until `notReady()` ("none") or `occupied()` ("other": another coordinator serves the directory).
+ *
+ * @param {import("node:test").TestContext} t
+ * @param {NodeJS.Platform} platform
+ * @param {Record<string, import("../dist/adapters/background-host.js").CommandResult>} [results]
  */
 async function hostFixture(t, platform, results = {}) {
   const home = await mkdtemp(join(tmpdir(), "vs-host-home-"));
@@ -201,7 +214,9 @@ async function hostFixture(t, platform, results = {}) {
   const calls = [];
   const lines = [];
   const dataDirs = new Set();
+  /** @type {import("../dist/adapters/background-host.js").Serving} */
   let serving = "host";
+  /** @type {import("../dist/adapters/background-host.js").HostContext & import("../dist/adapters/background-host.js").HostPaths} */
   const context = {
     platform,
     home,
@@ -294,10 +309,10 @@ test(
     );
     // The unit is enabled by the time readiness is awaited, so a host that never answers, or loses the
     // data directory to the desktop's coordinator, still gets the lingering that was asked for.
-    for (const [state, failure] of [
+    for (const [state, failure] of /** @type {const} */ ([
       ["notReady", /did not become ready/],
       ["occupied", /desktop's own coordinator serves this data directory/],
-    ]) {
+    ])) {
       const failing = await hostFixture(t, "linux");
       failing.context.linger = true;
       failing[state]();
@@ -438,7 +453,7 @@ test(
     await runBackgroundHost("install", fixture.context);
     fixture.calls.length = 0;
     const elsewhere = { ...fixture.context, dataDir: join(fixture.context.home, "elsewhere") };
-    for (const action of ["start", "stop", "restart", "status", "uninstall"])
+    for (const action of /** @type {const} */ (["start", "stop", "restart", "status", "uninstall"]))
       await assert.rejects(
         runBackgroundHost(action, elsewhere),
         (error) =>
@@ -460,14 +475,14 @@ test(
     await runBackgroundHost("install", fixture.context);
     const later = { ...fixture.context, dataDir: undefined };
     fixture.dataDirs.clear();
-    for (const action of ["start", "status", "stop", "restart", "uninstall"])
+    for (const action of /** @type {const} */ (["start", "status", "stop", "restart", "uninstall"]))
       await runBackgroundHost(action, later);
     assert.deepEqual([...fixture.dataDirs], [pinned]);
     assert.equal(existsSync(hostFile("darwin", fixture.context.home)), false);
     await runBackgroundHost("install", fixture.context);
     fixture.calls.length = 0;
     const elsewhere = { ...fixture.context, dataDir: join(fixture.context.home, "elsewhere") };
-    for (const action of ["start", "stop", "restart", "status", "uninstall"])
+    for (const action of /** @type {const} */ (["start", "stop", "restart", "status", "uninstall"]))
       await assert.rejects(
         runBackgroundHost(action, elsewhere),
         (error) =>
@@ -679,7 +694,14 @@ test(
         stderr: "",
       },
     });
-    for (const action of ["install", "start", "stop", "restart", "status", "uninstall"])
+    for (const action of /** @type {const} */ ([
+      "install",
+      "start",
+      "stop",
+      "restart",
+      "status",
+      "uninstall",
+    ]))
       await assert.rejects(runBackgroundHost(action, fixture.context), /XDG_CONFIG_HOME/, action);
     // Only the read-only look at the manager ran: nothing stopped, nothing written.
     assert.deepEqual(fixture.calls, Array(6).fill(user("show-environment")));
@@ -724,7 +746,7 @@ test(
     });
     await runBackgroundHost("install", stuck.context);
     refusing(stuck);
-    for (const action of ["stop", "restart", "uninstall"])
+    for (const action of /** @type {const} */ (["stop", "restart", "uninstall"]))
       await assert.rejects(runBackgroundHost(action, stuck.context), /refused to stop/, action);
     assert.equal(existsSync(hostFile("linux", stuck.context.home)), true);
 
@@ -767,11 +789,11 @@ test(
   "install, start and restart say so at once when the desktop's own coordinator serves the data directory",
   { skip: process.platform === "win32" },
   async (t) => {
-    for (const platform of ["linux", "darwin"]) {
+    for (const platform of /** @type {const} */ (["linux", "darwin"])) {
       const fixture = await hostFixture(t, platform);
       await runBackgroundHost("install", fixture.context);
       fixture.occupied();
-      for (const action of ["start", "restart", "install"])
+      for (const action of /** @type {const} */ (["start", "restart", "install"]))
         await assert.rejects(
           runBackgroundHost(action, fixture.context),
           /desktop's own coordinator serves this data directory.*Run restart/,
@@ -815,7 +837,7 @@ test(
   "install for a different data directory also stops the host of the one it replaces",
   { skip: process.platform === "win32" },
   async (t) => {
-    for (const platform of ["linux", "darwin"]) {
+    for (const platform of /** @type {const} */ (["linux", "darwin"])) {
       const fixture = await hostFixture(t, platform);
       const first = fixture.context.dataDir;
       const second = join(fixture.context.home, "second data");
@@ -845,7 +867,7 @@ test(
     const file = hostFile("linux", fixture.context.home);
     await mkdir(dirname(file), { recursive: true });
     await writeFile(file, "[Service]\nExecStart=/usr/bin/true\n");
-    for (const action of ["start", "stop", "restart", "status", "uninstall"])
+    for (const action of /** @type {const} */ (["start", "stop", "restart", "status", "uninstall"]))
       await assert.rejects(runBackgroundHost(action, fixture.context), /Run install again/, action);
     assert(!fixture.calls.some((call) => call.startsWith("coordinator")));
     await runBackgroundHost("install", fixture.context);
@@ -855,7 +877,8 @@ test(
 
 test("Windows is pointed at its own boot-task script", async () => {
   await assert.rejects(
-    runBackgroundHost("install", { platform: "win32" }),
+    // Deliberately incomplete: Windows refuses before reading anything else.
+    runBackgroundHost("install", /** @type {any} */ ({ platform: "win32" })),
     /scripts\/windows-background\.ps1/,
   );
 });
@@ -872,6 +895,7 @@ test(
   async (t) => {
     const dataDir = await mkdtemp(join(tmpdir(), "vs-systemd-"));
     const lines = [];
+    /** @type {import("../dist/adapters/background-host.js").HostContext} */
     const context = {
       platform: "linux",
       home: homedir(),

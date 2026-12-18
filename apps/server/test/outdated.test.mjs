@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -18,6 +19,7 @@ async function temporary(t) {
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return root;
 }
+/** @returns {import("@versionstead/contracts/monitoring").Dependency} */
 function dependency(id, importer = ".", resolved = "1.0.0", extra = {}) {
   return {
     id,
@@ -134,6 +136,7 @@ test("npm duplicate workspace rows stay scoped to their actual package locations
         calls.push(args);
         assert.ok(args.includes("--ignore-scripts"));
         assert.ok(!args.includes("--workspaces=false"));
+        /** @type {Record<string, unknown>} */
         const json = Object.fromEntries(
           deps
             .filter((dep) => dep.importer === "." && args.includes(dep.name))
@@ -206,7 +209,7 @@ test("a native stage that outlasts its time budget stops and leaves later record
   const queried = [];
   const lookedUp = await lookupDependencies(
     deps,
-    async (url) => {
+    async (/** @type {string} */ url) => {
       if (url.endsWith("querybatch")) return Response.json({ results: [{}, {}] });
       queried.push(url);
       return Response.json({
@@ -591,11 +594,11 @@ test("coordinator supplies native CLI context only to owner-session local projec
       },
     }),
   );
-  for (const [mode, host] of [
+  for (const [mode, host] of /** @type {const} */ ([
     ["interactive", "session"],
     ["background", "boot-task"],
     ["background", "session"],
-  ]) {
+  ])) {
     const contexts = [];
     const core = new MonitoringCoordinator({
       dataDir: join(root, `${mode}-${host}`),

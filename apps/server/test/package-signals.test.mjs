@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import {
 import { selectDirectory } from "../dist/adapters/projects.js";
 import { MonitoringCoordinator } from "../dist/monitoring.js";
 
+/** @returns {import("@versionstead/contracts/monitoring").Dependency} */
 function dependency(id, extra = {}) {
   return {
     id,
@@ -179,7 +181,7 @@ test("direct dependencies the package manager checked still read npm metadata, o
 test("unavailable metadata on the native path is an incomplete check, never a clean result", async () => {
   const result = await lookupDependencies(
     [dependency("native")],
-    async (url) =>
+    async (/** @type {string} */ url) =>
       url.endsWith("/querybatch")
         ? Response.json({ results: [{}] })
         : new Response("unavailable", { status: 503 }),
@@ -212,7 +214,7 @@ test("a failed registry read leaves no signals for a name and keeps the other na
       dependency("bad", { name: "bad", packageName: "bad" }),
       dependency("fallback", { name: "fallback", packageName: "fallback" }),
     ],
-    async (url) => {
+    async (/** @type {string} */ url) => {
       if (url.endsWith("/querybatch")) return Response.json({ results: [{}, {}, {}] });
       const name = registryName(url);
       if (name === "bad") return new Response("unavailable", { status: 500 });
@@ -281,7 +283,7 @@ test("an installed version the metadata does not list is recorded as unchecked, 
   const requests = [];
   const result = await lookupDependencies(
     ["listed", "none", "ahead"].map((id) => dependency(id, { resolved: "0.9.0" })),
-    async (url) => {
+    async (/** @type {string} */ url) => {
       if (url.endsWith("/querybatch")) return Response.json({ results: [{}] });
       requests.push(registryName(url));
       return Response.json({
@@ -330,7 +332,7 @@ test("an installed version the metadata does not list is recorded as unchecked, 
 test("an install script is added only when the installed version lacks it", async () => {
   const result = await lookupDependencies(
     [dependency("had"), dependency("lacked", { name: "other", packageName: "other" })],
-    async (url) => {
+    async (/** @type {string} */ url) => {
       if (url.endsWith("/querybatch")) return Response.json({ results: [{}, {}] });
       const name = registryName(url);
       return Response.json({
@@ -427,6 +429,7 @@ async function aliasFixture(root, version = "1.0.0") {
   );
 }
 // A global npm tool with an update available.
+/** @returns {import("@versionstead/contracts/monitoring").Installation} */
 const globalTool = (extra = {}) => ({
   id: "tool-npm",
   name: "tool",
@@ -443,6 +446,7 @@ const globalTool = (extra = {}) => ({
   updateCheckedAt: new Date().toISOString(),
   ...extra,
 });
+/** @returns {import("@versionstead/contracts/monitoring").GlobalToolSource} */
 const npmSource = (nodeVersion) => ({
   manager: "npm",
   status: "detected",
@@ -454,6 +458,7 @@ const npmSource = (nodeVersion) => ({
   error: null,
   nodeVersion,
 });
+/** @returns {import("../dist/adapters/inventory.js").InventoryResult} */
 const inventoryOf = (installations, extra = {}) => ({
   installations,
   managers: [],
@@ -1010,6 +1015,7 @@ test("a notice kept for one version of a package is not dropped by a fresh notic
   const projectRoot = join(root, "project");
   await mkdir(projectRoot, { recursive: true });
   // Two workspaces depend on one package, under one name, at two versions.
+  /** @returns {import("@versionstead/contracts/monitoring").Dependency} */
   const workspace = (importer, resolved) => ({
     id: `${importer}/alias`,
     name: "alias",

@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -35,7 +36,9 @@ test("lifecycle findings with an effective date survive storage, and the coordin
   const storage = new MonitoringStorage(dataDir);
   try {
     const stored = storage.read();
-    stored.snapshot.findings.push({
+    /** @type {import("@versionstead/contracts/monitoring").Finding[]} */ (
+      stored.snapshot.findings
+    ).push({
       id: "lifecycle-fixture",
       kind: "lifecycle",
       subjectId: device.id,
@@ -116,7 +119,10 @@ test("the public-source store is created on first use in an existing database wi
     storage.pruneSources("deps.dev:", 2);
     assert.deepEqual(
       [0, 1, 2, 3, 4].map(
-        (index) => storage.readSource(`deps.dev:npm:fixture@1.0.${index}`)?.value.index ?? null,
+        (index) =>
+          /** @type {{ index: number }} */ (
+            storage.readSource(`deps.dev:npm:fixture@1.0.${index}`)?.value
+          )?.index ?? null,
       ),
       [null, null, null, 3, 4],
       "Only the newest entries of one source are kept",
@@ -321,6 +327,7 @@ test("endoflife.date outages, rejected redirects, HTML pages and schema drift ke
 });
 
 test("lifecycle verdicts follow end of life, the 90-day window, and active support", () => {
+  /** @type {import("../dist/adapters/lifecycle.js").LifecycleData} */
   const data = {
     product: "nodejs",
     fetchedAt: "2026-10-08T09:00:00.000Z",
@@ -335,11 +342,14 @@ test("lifecycle verdicts follow end of life, the 90-day window, and active suppo
       { cycle: "26", isEol: false, eolFrom: "2029-04-30", isEoas: false, eoasFrom: "2027-10-27" },
     ],
   };
+  // Every cycle the test reads a severity from is a finding.
   const verdict = (cycle) =>
-    lifecycleVerdict(
-      { product: "nodejs", cycle, version: `${cycle}.1.0`, sources: ["engines.node"] },
-      data,
-      fixedNow,
+    /** @type {Extract<import("../dist/adapters/lifecycle.js").LifecycleVerdict, { kind: "finding" }>} */ (
+      lifecycleVerdict(
+        { product: "nodejs", cycle, version: `${cycle}.1.0`, sources: ["engines.node"] },
+        data,
+        fixedNow,
+      )
     );
   assert.deepEqual(verdict("24"), {
     kind: "finding",
@@ -599,6 +609,7 @@ function pcSources(root, nodeVersion, bunVersion = null) {
         },
   ];
 }
+/** @returns {() => Promise<import("../dist/adapters/inventory.js").InventoryResult>} */
 const inventoryOf = (managers) => async () => ({
   installations: [],
   managers: managers(),
@@ -1010,7 +1021,8 @@ test("a finding kind from a newer Versionstead decodes as other, while malformed
   // What a newer build left in the database before the owner went back to this one.
   const storage = new MonitoringStorage(dataDir);
   try {
-    const stored = storage.read();
+    // An unknown kind from a newer build, which the Finding type does not allow.
+    const stored = /** @type {any} */ (storage.read());
     stored.snapshot.findings.push(drift);
     storage.write(stored);
   } finally {

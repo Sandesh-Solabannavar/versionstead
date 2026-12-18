@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,6 +9,10 @@ import { inspectProject, selectDirectory } from "../dist/adapters/projects.js";
 import { inspectRepository } from "../dist/adapters/repositories.js";
 
 const none = { nvmrc: null, nodeVersion: null };
+/**
+ * @param {import("@versionstead/contracts/monitoring").Dependency["origin"]} [origin]
+ * @returns {import("@versionstead/contracts/monitoring").Dependency}
+ */
 const locked = (packageName, resolved, origin = "registry") => ({
   id: `${packageName}@${resolved}`,
   name: packageName,
@@ -32,6 +37,7 @@ const lockfile = JSON.stringify({
     },
   },
 });
+/** @type {import("@versionstead/contracts/monitoring").Project} */
 const repositoryProject = {
   id: "project",
   name: "fixture/repo",
@@ -92,6 +98,7 @@ test("declared runtimes use the lowest engines major, numeric version files, pnp
 });
 
 test("unusual runtime declarations become notes, never guesses", () => {
+  /** @type {[Record<string, unknown>, Record<string, string>, RegExp][]} */
   const cases = [
     [{ engines: { node: "*" } }, {}, /does not set a minimum Node\.js major version/],
     [{ engines: { node: ">=0.10" } }, {}, /does not set a minimum Node\.js major version/],
@@ -143,6 +150,7 @@ test("unusual runtime declarations become notes, never guesses", () => {
 });
 
 test("This PC's runtimes are the captured PATH Node.js and Bun; a missing capture is a note", () => {
+  /** @type {import("@versionstead/contracts/monitoring").GlobalToolSource} */
   const npm = {
     manager: "npm",
     status: "detected",
@@ -154,6 +162,7 @@ test("This PC's runtimes are the captured PATH Node.js and Bun; a missing captur
     error: null,
     nodeVersion: "24.13.1",
   };
+  /** @type {import("@versionstead/contracts/monitoring").GlobalToolSource} */
   const bun = {
     manager: "bun",
     status: "detected",
@@ -194,11 +203,11 @@ test("This PC's runtimes are the captured PATH Node.js and Bun; a missing captur
   assert.deepEqual(pcRuntimes([{ ...npm, nodeVersion: "latest" }]), uncaptured);
   // A Bun that is installed but whose version was not read is unknown, not absent: a note, and the
   // check is incomplete. One that is not installed adds nothing.
-  for (const unread of [
+  for (const unread of /** @type {import("@versionstead/contracts/monitoring").GlobalToolSource[]} */ ([
     { ...bun, status: "unavailable", version: null, root: null },
     { ...bun, version: "not-a-version" },
     { ...bun, version: "" },
-  ])
+  ]))
     assert.deepEqual(pcRuntimes([npm, unread]), {
       runtimes: [node],
       notes: ["Bun's version could not be read; its end of life was not checked."],

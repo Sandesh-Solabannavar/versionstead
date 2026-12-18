@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chmod, mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
@@ -58,6 +59,8 @@ test("unsupported Bun routing syntax fails closed even beside a supported public
   );
   assert.equal(decodeBunConfiguration('install.globalDir = "~/custom"').globalDirUnsupported, true);
 });
+/** @typedef {import("@versionstead/contracts/monitoring").GlobalToolSource} GlobalToolSource */
+/** @returns {GlobalToolSource} */
 const absent = (manager) => ({
   manager,
   status: "not-installed",
@@ -68,6 +71,7 @@ const absent = (manager) => ({
   checkedAt,
   error: null,
 });
+/** @returns {GlobalToolSource} */
 const source = (manager, root, changes = {}) => ({
   ...absent(manager),
   status: "detected",
