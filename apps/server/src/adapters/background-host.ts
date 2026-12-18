@@ -192,9 +192,9 @@ export function windowsTaskName(domain: string, user: string) {
 /** Task Scheduler runs headless as the user, and starts again within a minute of any exit. */
 export function windowsTask(
   paths: HostPaths,
-  options: { userId: string; conhost: string; cmd?: string },
+  options: { userId: string; conhost: string; cmd: string },
 ) {
-  for (const value of [paths.node, paths.workspace, paths.dataDir, options.cmd ?? "C:\\"])
+  for (const value of [paths.node, paths.workspace, paths.dataDir, options.cmd])
     if (!win32.isAbsolute(value) || /["%]/.test(value) || hasControlCharacter(value))
       throw new HostError(
         "Windows paths must be absolute and contain no quotes, % or control characters. Choose another location or --data-dir.",
@@ -211,8 +211,9 @@ export function windowsTask(
     .map((part) => (part.includes(" ") ? `"${part}"` : part))
     .join(" ");
   // Task Scheduler cannot set environment variables, so cmd runs the trampoline that sets one.
+  const trampoline = win32.join(trim(paths.workspace), "scripts", RUN_AS_NODE);
   const command = paths.electron
-    ? `${options.cmd ?? ""} /d /s /c "${`"${win32.join(trim(paths.workspace), "scripts", RUN_AS_NODE)}" `}${coordinator}"`
+    ? `${options.cmd} /d /s /c ""${trampoline}" ${coordinator}"`
     : coordinator;
   const user = xml(options.userId);
   // conhost reports exit code 0 whatever it hosted, so restart-on-failure never fires; the
