@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { posix, win32 } from "node:path";
-import { runPowerShell } from "../runtime.ts";
+import { runPowerShell, type PowerShellRunner } from "../runtime.ts";
 import { HostError } from "./background-host.ts";
 
 export const LAUNCHER_MARK = "versionstead launcher";
@@ -85,7 +85,7 @@ $value = if ($key) { $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames') } 
 `;
 const WRITE_SCRIPT = `
 $ErrorActionPreference = 'Stop'
-$value = [Console]::In.ReadToEnd()
+$value = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
 $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
 $kind = [Microsoft.Win32.RegistryValueKind]::String
 if (($value.Contains('%')) -or (($key.GetValueNames() -contains 'Path') -and ($key.GetValueKind('Path') -eq 'ExpandString'))) {
@@ -97,17 +97,18 @@ $result = [System.UIntPtr]::Zero
 [void][Versionstead.Env]::SendMessageTimeout([System.IntPtr]0xffff, 0x1A, [System.UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
 `;
 
-const registryUserPath: UserPath = {
+// The value crosses stdin as base64: PowerShell 5.1 would decode raw UTF-8 with the OEM code page.
+export const registryUserPath = (run: PowerShellRunner = runPowerShell): UserPath => ({
   async read() {
-    const { code, stdout } = await runPowerShell(READ_SCRIPT, "");
+    const { code, stdout } = await run(READ_SCRIPT, "");
     if (code !== 0) throw new HostError("Windows would not let versionstead read the user PATH.");
     return Buffer.from(stdout.trim(), "base64").toString("utf8");
   },
   async write(value) {
-    const { code } = await runPowerShell(WRITE_SCRIPT, value);
+    const { code } = await run(WRITE_SCRIPT, Buffer.from(value, "utf8").toString("base64"));
     if (code !== 0) throw new HostError("Windows would not let versionstead update the user PATH.");
   },
-};
+});
 
 async function ownership(file: string): Promise<"absent" | "ours" | "foreign"> {
   const text = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
@@ -136,7 +137,7 @@ export async function installCommand(context: LauncherContext): Promise<void> {
   await mkdir(folder, { recursive: true });
   if (windows) {
     await writeFile(file, windowsLauncher(context.node, context.entry));
-    const userPath = context.userPath ?? registryUserPath;
+    const userPath = context.userPath ?? registryUserPath();
     const current = await userPath.read();
     const next = withPathEntry(current, folder);
     if (next !== current) await userPath.write(next);
@@ -156,7 +157,7 @@ export async function uninstallCommand(context: LauncherContext): Promise<void> 
   if ((await ownership(file)) === "foreign") return context.out(foreignLine(folder));
   await rm(file, { force: true });
   if (windows) {
-    const userPath = context.userPath ?? registryUserPath;
+    const userPath = context.userPath ?? registryUserPath();
     const current = await userPath.read();
     const next = withoutPathEntry(current, folder);
     if (next !== current) await userPath.write(next);

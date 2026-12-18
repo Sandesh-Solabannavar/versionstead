@@ -10,6 +10,7 @@ import {
   installCommand,
   launcherFolder,
   posixLauncher,
+  registryUserPath,
   uninstallCommand,
   windowsLauncher,
   withPathEntry,
@@ -140,4 +141,22 @@ test("Windows install and uninstall edit only the user PATH through userPath", a
     process.chdir(cwd);
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test("the registry PATH write sends the value as base64 UTF-8 so non-ASCII entries survive", async () => {
+  const value = "C:\\Users\\Zoë\\tools;%USERPROFILE%\\b";
+  const calls = /** @type {{ script: string; input: string }[]} */ ([]);
+  const store = registryUserPath(async (script, input) => {
+    calls.push({ script, input });
+    return { code: 0, stdout: Buffer.from(value, "utf8").toString("base64") };
+  });
+  assert.equal(await store.read(), value);
+  await store.write(value);
+  const write = calls[1];
+  assert.equal(Buffer.from(write?.input ?? "", "base64").toString("utf8"), value);
+  assert.match(
+    write?.script ?? "",
+    /UTF8\.GetString\(\[Convert\]::FromBase64String\(\[Console\]::In\.ReadToEnd/,
+  );
+  assert.ok(!(write?.script ?? "").includes("Zoë"));
 });
