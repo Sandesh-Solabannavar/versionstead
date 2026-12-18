@@ -4,7 +4,7 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HostError } from "../dist/adapters/background-host.js";
+import { HostError, ServiceUnavailable } from "../dist/adapters/background-host.js";
 import {
   USAGE,
   pairCommand,
@@ -139,50 +139,51 @@ test("pair and status give a generic line for an unreadable answer", async () =>
   }
 });
 
+const tool = { available: true, version: null };
+const applicationBody = {
+  preferences: {
+    gitEnabled: true,
+    automaticRepositoryScans: true,
+    automaticAppUpdateChecks: true,
+  },
+  providers: [],
+  tools: { git: tool, github: tool, gitlab: tool, tailscale: tool },
+  networkAddresses: [],
+  credentialStorageAvailable: true,
+  sharing: {
+    enabled: true,
+    address: "192.168.1.5",
+    port: 4319,
+    fingerprint: "f",
+    error: null,
+    clients: [
+      {
+        id: "1",
+        label: "a",
+        deviceId: "d1",
+        createdAt: "t",
+        canUpdate: true,
+      },
+      { id: "2", label: "b", deviceId: "d2", createdAt: "t" },
+    ],
+  },
+  computers: [],
+  update: {
+    status: "idle",
+    currentVersion: "1",
+    latestVersion: null,
+    releaseUrl: null,
+    notes: null,
+    checkedAt: null,
+    error: null,
+  },
+};
+
 test("status summarizes sharing, clients and PCs without the token", async () => {
   const h = await harness(null);
   try {
     await writeRuntime(h.dir, runtime);
-    const tool = { available: true, version: null };
-    const body = {
-      preferences: {
-        gitEnabled: true,
-        automaticRepositoryScans: true,
-        automaticAppUpdateChecks: true,
-      },
-      providers: [],
-      tools: { git: tool, github: tool, gitlab: tool, tailscale: tool },
-      networkAddresses: [],
-      credentialStorageAvailable: true,
-      sharing: {
-        enabled: true,
-        address: "192.168.1.5",
-        port: 4319,
-        fingerprint: "f",
-        error: null,
-        clients: [
-          {
-            id: "1",
-            label: "a",
-            deviceId: "d1",
-            createdAt: "t",
-            canUpdate: true,
-          },
-          { id: "2", label: "b", deviceId: "d2", createdAt: "t" },
-        ],
-      },
-      computers: [],
-      update: {
-        status: "idle",
-        currentVersion: "1",
-        latestVersion: null,
-        releaseUrl: null,
-        notes: null,
-        checkedAt: null,
-        error: null,
-      },
-    };
-    h.context.fetch = async () => json(body);
+    h.context.fetch = async () => json(applicationBody);
     assert.equal(await statusCommand(h.context), 0);
     assert.deepEqual(h.lines, [
       "Network access: on at 192.168.1.5:4319",
@@ -196,10 +197,46 @@ test("status summarizes sharing, clients and PCs without the token", async () =>
   }
 });
 
+test("status reports a service it cannot read as a line, without failing", async () => {
+  const h = await harness(null);
+  try {
+    await writeRuntime(h.dir, runtime);
+    h.context.fetch = async () => json(applicationBody);
+    for (const [failure, line] of [
+      [
+        new ServiceUnavailable("systemctl is not installed; this system does not run systemd."),
+        "Background service: systemctl is not installed; this system does not run systemd.",
+      ],
+      [new Error("EACCES /home/owner/x"), "Background service: its state could not be read."],
+    ]) {
+      h.lines.length = 0;
+      h.context.service = async () => {
+        throw failure;
+      };
+      assert.equal(await statusCommand(h.context), 0);
+      assert.equal(h.lines.at(-1), line);
+    }
+  } finally {
+    await rm(h.dir, { recursive: true });
+  }
+});
+
 test("uninstall removes the launcher even when the service step fails", async () => {
   for (const [failure, code, lines] of [
     [null, 0, []],
-    [new HostError("systemctl is not installed."), 1, ["systemctl is not installed."]],
+    [
+      new HostError("Task Scheduler could not remove the sign-in task."),
+      1,
+      ["Task Scheduler could not remove the sign-in task."],
+    ],
+    // No service manager to ask (WSL, containers): nothing was installed there, so nothing failed.
+    [
+      new ServiceUnavailable("systemctl is not installed; this system does not run systemd."),
+      0,
+      [
+        "No background service was removed: systemctl is not installed; this system does not run systemd.",
+      ],
+    ],
   ]) {
     const seen = [];
     const err = [];

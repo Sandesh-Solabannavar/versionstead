@@ -1,5 +1,10 @@
 import { decodeApplicationSnapshot, decodeInvitation } from "@versionstead/contracts/application";
-import { HostError, hostActions, type HostAction } from "./adapters/background-host.ts";
+import {
+  HostError,
+  ServiceUnavailable,
+  hostActions,
+  type HostAction,
+} from "./adapters/background-host.ts";
 import { readRuntime } from "./runtime.ts";
 
 export const USAGE = `Usage: versionstead <command>
@@ -134,11 +139,21 @@ export async function statusCommand(context: CliContext): Promise<number> {
       code = 1;
     }
   }
-  await context.service?.();
+  // The service is one line of the report; reading it failing does not fail the command.
+  try {
+    await context.service?.();
+  } catch (error) {
+    context.out(
+      `Background service: ${error instanceof HostError ? error.message : "its state could not be read."}`,
+    );
+  }
   return code;
 }
 
-/** Removes the service, then the launcher even when the service step fails; 1 if either failed. */
+/**
+ * Removes the service, then the launcher even when the service step fails; 1 if either failed. With no
+ * service manager to ask (WSL, containers) there is no service to remove, so that is not a failure.
+ */
 export async function uninstallEverything(steps: {
   service(): Promise<void>;
   launcher(): Promise<void>;
@@ -148,10 +163,14 @@ export async function uninstallEverything(steps: {
   try {
     await steps.service();
   } catch (error) {
-    steps.err(
-      error instanceof HostError ? error.message : "The background service could not be removed.",
-    );
-    code = 1;
+    if (error instanceof ServiceUnavailable)
+      steps.err(`No background service was removed: ${error.message}`);
+    else {
+      steps.err(
+        error instanceof HostError ? error.message : "The background service could not be removed.",
+      );
+      code = 1;
+    }
   }
   await steps.launcher();
   return code;

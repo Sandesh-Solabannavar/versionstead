@@ -11,6 +11,7 @@ import {
   COORDINATOR_LABEL,
   HostError,
   SYSTEMD_UNIT,
+  ServiceUnavailable,
   agentDataDir,
   coordinatorAgent,
   coordinatorArguments,
@@ -336,9 +337,19 @@ test(
     });
     await assert.rejects(
       runBackgroundHost("install", missing.context),
-      /systemd --user is unavailable/,
+      (error) =>
+        error instanceof ServiceUnavailable && /systemd --user is unavailable/.test(error.message),
     );
     assert.deepEqual(missing.calls, ["systemctl --user show-environment"]);
+    // A systemctl that cannot run at all (WSL, containers) is the same answer: no service manager to ask.
+    const noSystemd = await hostFixture(t, "linux");
+    noSystemd.context.run = async () => {
+      throw new HostError("systemctl did not finish.");
+    };
+    await assert.rejects(
+      runBackgroundHost("status", noSystemd.context),
+      (error) => error instanceof ServiceUnavailable,
+    );
     assert.equal(existsSync(hostFile("linux", missing.context.home)), false);
   },
 );

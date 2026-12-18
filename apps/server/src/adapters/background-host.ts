@@ -17,6 +17,8 @@ const LAUNCHCTL = "/bin/launchctl";
 
 /** A message for the owner's terminal; anything else is reported generically. */
 export class HostError extends Error {}
+/** No service manager answers here (no systemd, or no user manager in this session), so no host can be installed. */
+export class ServiceUnavailable extends HostError {}
 
 export type CommandResult = { code: number; stdout: string; stderr: string };
 export type CommandRunner = (file: string, args: string[]) => Promise<CommandResult>;
@@ -617,11 +619,11 @@ async function systemd(action: HostAction, context: HostContext, control: Coordi
   const systemctl =
     context.tools?.systemctl ?? (await firstExisting(["/usr/bin/systemctl", "/bin/systemctl"]));
   if (!systemctl)
-    throw new HostError("systemctl is not installed; this system does not run systemd.");
+    throw new ServiceUnavailable("systemctl is not installed; this system does not run systemd.");
   const user = (...args: string[]) => context.run(systemctl, ["--user", ...args]);
   const environment = await user("show-environment").catch(() => null);
   if (!environment || environment.code !== 0)
-    throw new HostError(
+    throw new ServiceUnavailable(
       "systemd --user is unavailable in this session. Log in to a systemd-based desktop or SSH session (XDG_RUNTIME_DIR must be set), then retry.",
     );
   // The manager, not this shell, decides where user units live.
