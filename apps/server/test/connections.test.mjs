@@ -203,6 +203,71 @@ test("real HTTPS pairing links persist enable switches and keep last evidence wh
   assert.deepEqual(reopened.computerSnapshot(computer.id).snapshot, evidence);
 });
 
+test("an allowed paired PC's updates start from the requesting PC and its progress comes back", async (t) => {
+  const { credentials, available } = await testCredentials(t);
+  if (!available) return t.skip(keyringSkip);
+  const host = await fixture(t, credentials);
+  const client = await fixture(t, credentials);
+  await host.app.changeSharing(true, "127.0.0.1", await freePort());
+  const link = parsePairingInvitation(host.app.createInvitation().invitation).url;
+  const computer = (await client.app.pairComputer(link)).computers[0];
+  const item = { installationId: "a".repeat(32), expectedVersion: "1.0.0", targetVersion: "1.1.0" };
+  const label = host.core.snapshot().device.label;
+  await assert.rejects(
+    client.app.startComputerUpdates(computer.id, [item]),
+    new RegExp(`${label} has not allowed updates from this PC`),
+  );
+  host.app.changeClientUpdates(host.app.snapshot().sharing.clients[0].id, true);
+  await assert.rejects(
+    client.app.startComputerUpdates(computer.id, [item]),
+    /desktop app isn't running/,
+  );
+  /** @type {import("@versionstead/contracts/global-tool-updates").GlobalToolUpdateBatch} */
+  const batch = {
+    id: randomUUID(),
+    status: "running",
+    stopped: false,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    note: null,
+    items: [
+      {
+        installationId: item.installationId,
+        rootId: "b".repeat(32),
+        manager: "npm",
+        name: "tool",
+        packageId: "tool",
+        previousVersion: item.expectedVersion,
+        targetVersion: item.targetVersion,
+        status: "updating",
+        message: "",
+      },
+    ],
+  };
+  const delivery = host.app.remoteUpdates.next().then((delivered) => {
+    assert(delivered?.start);
+    host.app.remoteUpdates.result({ requestId: delivered.start.requestId, ok: true, message: "" });
+    host.app.remoteUpdates.progress(batch);
+  });
+  await client.app.startComputerUpdates(computer.id, [item]);
+  await delivery;
+  assert.deepEqual(await client.app.computerUpdates(computer.id), {
+    allowed: true,
+    appRunning: true,
+    batch,
+  });
+  await client.app.stopComputerUpdates(computer.id);
+  await client.app.changeComputer(computer.id, false);
+  await assert.rejects(
+    client.app.computerUpdates(computer.id),
+    /Enable this environment before updating it\./,
+  );
+  await assert.rejects(
+    client.app.stopComputerUpdates("missing"),
+    /This PC is no longer connected\./,
+  );
+});
+
 test("forwarded HTTPS preserves peer authority and validates the pin before credentials cross the tunnel", async (t) => {
   const { credentials, available } = await testCredentials(t);
   if (!available) return t.skip(keyringSkip);

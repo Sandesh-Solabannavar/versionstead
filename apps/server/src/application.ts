@@ -22,6 +22,11 @@ import {
   MonitoringSnapshot,
   type Project,
 } from "@versionstead/contracts/monitoring";
+import {
+  decodeRemoteUpdateStatus,
+  type GlobalToolUpdateRequest,
+  type RemoteUpdateStatus,
+} from "@versionstead/contracts/global-tool-updates";
 import { RemoteUpdateBroker, RemoteUpdateRefused } from "./remote-updates.ts";
 import { features, type MonitoringCoordinator } from "./monitoring.ts";
 import { InputError, inspectProject, object } from "./adapters/projects.ts";
@@ -1043,6 +1048,38 @@ export class ApplicationService {
       }),
     );
     return this.refreshComputer(id);
+  }
+  /** A paired PC's update route: the same lookup and transport as a scan, and a malformed answer is a refusal. */
+  async #updates<T>(
+    id: string,
+    path: "/updates" | "/updates/stop",
+    decode: (value: unknown) => T,
+    body?: unknown,
+  ): Promise<T> {
+    const c = this.state.computers.find((computer) => computer.id === id);
+    if (!c) throw new InputError("This PC is no longer connected.");
+    if (c.enabled === false) throw new InputError("Enable this environment before updating it.");
+    const answer = await this.peer(c.origin, c.fingerprint, path, {
+      ...(await this.transport(c)),
+      token: await this.secret(`computer:${id}`),
+      ...(body === undefined ? {} : { body }),
+      notFound: `Update Versionstead on ${c.label} to start updates from here.`,
+      signal: this.shutdown.signal,
+    });
+    try {
+      return decode(answer);
+    } catch {
+      throw new InputError(`${c.label} sent an answer Versionstead could not read.`);
+    }
+  }
+  async startComputerUpdates(id: string, items: readonly GlobalToolUpdateRequest[]) {
+    await this.#updates(id, "/updates", decodeAcceptedResponse, { items });
+  }
+  computerUpdates(id: string): Promise<RemoteUpdateStatus> {
+    return this.#updates(id, "/updates", decodeRemoteUpdateStatus);
+  }
+  async stopComputerUpdates(id: string) {
+    await this.#updates(id, "/updates/stop", decodeAcceptedResponse, {});
   }
   async removeComputer(id: string) {
     const c = this.state.computers.find((computer) => computer.id === id);

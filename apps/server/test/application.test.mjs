@@ -287,6 +287,10 @@ test("application settings routes require local authentication and validate muta
     });
   assert.equal((await call("/api/application", undefined, { Authorization: "" })).status, 401);
   assert.equal((await call("/api/application/computers/refresh", { id: "bad-id" })).status, 400);
+  const unknown = `/api/application/computers/${randomUUID()}/updates`;
+  assert.equal((await call(unknown, { items: [] })).status, 400, "A malformed body is refused");
+  assert.equal((await call(unknown, undefined)).status, 400, "An unknown PC is refused");
+  assert.equal((await call(`${unknown}/stop`, { extra: 1 })).status, 400);
   const patch = (body) =>
     fetch(`${server.origin}/api/application/clients/updates`, {
       method: "PATCH",

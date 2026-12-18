@@ -41,6 +41,7 @@ import {
 } from "@versionstead/contracts/application";
 import {
   GlobalToolUpdateBatch,
+  GlobalToolUpdateBatchRequest,
   RemoteUpdateResult,
   decodeRemoteUpdateDelivery,
 } from "@versionstead/contracts/global-tool-updates";
@@ -284,6 +285,27 @@ export async function startServer(
             const evidence = application.computerSnapshot(evidenceOf);
             if (!evidence) throw new HttpError(404, "This PC is no longer connected.");
             json(decodeComputerSnapshot(evidence));
+            return;
+          }
+          const updates = /^\/api\/application\/computers\/([a-f0-9-]{36})\/updates(\/stop)?$/.exec(
+            path,
+          );
+          if (updates && request.method === "GET" && !updates[2]) {
+            json(await application.computerUpdates(updates[1]!));
+            return;
+          }
+          if (updates && request.method === "POST") {
+            if (updates[2]) {
+              decode(Schema.Struct({}), await readJson(request));
+              await application.stopComputerUpdates(updates[1]!);
+            } else {
+              const input = decode(
+                GlobalToolUpdateBatchRequest,
+                await readJson(request, 512 * 1024),
+              );
+              await application.startComputerUpdates(updates[1]!, input.items);
+            }
+            json({ accepted: true });
             return;
           }
           const action = /^\/api\/application\/computers\/(refresh|scan|remove|revoke)$/.exec(
