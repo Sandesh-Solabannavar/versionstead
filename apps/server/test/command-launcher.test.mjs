@@ -162,6 +162,20 @@ test("the registry PATH write sends the value as base64 UTF-8 so non-ASCII entri
   assert.ok(!(write?.script ?? "").includes("Zoë"));
 });
 
+test("a PATH read that is not base64 is refused, so no PATH is written from it", async () => {
+  const writes = [];
+  for (const stdout of ["Exception calling GetValue: access denied", "QzpcYQ==\r\n<garbled>"]) {
+    const store = registryUserPath(async (_script, input) => {
+      if (input) writes.push(input);
+      return { code: 0, stdout };
+    });
+    await assert.rejects(store.read(), HostError);
+  }
+  assert.deepEqual(writes, []);
+  const empty = registryUserPath(async () => ({ code: 0, stdout: "\r\n" }));
+  assert.equal(await empty.read(), "");
+});
+
 test(
   "launcher: install and uninstall round-trip on a real user PATH",
   {

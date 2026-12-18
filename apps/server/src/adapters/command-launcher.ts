@@ -101,7 +101,9 @@ $result = [System.UIntPtr]::Zero
 export const registryUserPath = (run: PowerShellRunner = runPowerShell): UserPath => ({
   async read() {
     const { code, stdout } = await run(READ_SCRIPT, "");
-    if (code !== 0) throw new HostError("Windows would not let versionstead read the user PATH.");
+    // Buffer.from skips characters that are not base64, so garbled output would decode to a wrong PATH.
+    if (code !== 0 || !/^[A-Za-z0-9+/=\s]*$/.test(stdout))
+      throw new HostError("Windows would not let versionstead read the user PATH.");
     return Buffer.from(stdout.trim(), "base64").toString("utf8");
   },
   async write(value) {
