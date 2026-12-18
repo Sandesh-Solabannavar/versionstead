@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { runPowerShell } from "../dist/runtime.js";
 import { HostError } from "../dist/adapters/background-host.js";
 import {
@@ -78,8 +78,9 @@ test("install twice keeps one launcher and one PATH entry; a foreign versionstea
       entry: "/vs/scripts/versionstead.mjs",
       out: (/** @type {string} */ line) => lines.push(line),
     };
-    const folder = join(home, ".local", "bin");
-    const file = join(folder, "versionstead");
+    // The module joins a "linux" home with POSIX separators, also on a Windows test host.
+    const folder = posix.join(home, ".local", "bin");
+    const file = posix.join(folder, "versionstead");
     await installCommand(context);
     await installCommand(context);
     assert.equal(await readFile(file, "utf8"), posixLauncher(context.node, context.entry));
