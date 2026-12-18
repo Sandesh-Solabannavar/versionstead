@@ -187,12 +187,16 @@ export function useRemoteGlobalToolUpdates(
   computer: ConnectedComputer | undefined,
   snapshot: MonitoringSnapshot | null,
 ): Updater {
+  const ownLabel = useMonitoring().snapshot?.device.label ?? null;
   const path = computer && `/api/application/computers/${encodeURIComponent(computer.id)}/updates`;
   // Each is kept with the PC it came from, so another PC's page, or a late answer, never shows it.
   const [read, setRead] = useState<{ path: string; status: RemoteUpdateStatus } | null>(null);
-  const [failure, setFailure] = useState<{ path: string | undefined; message: string } | null>(
-    null,
-  );
+  // `polled`: a status read's refusal, which the next successful read clears.
+  const [failure, setFailure] = useState<{
+    path: string | undefined;
+    message: string;
+    polled?: boolean;
+  } | null>(null);
   const status = read && read.path === path ? read.status : null;
   const error = failure && failure.path === path ? failure.message : null;
   const [pendingItem, setPendingItem] = useState<Installation | null>(null);
@@ -207,8 +211,12 @@ export function useRemoteGlobalToolUpdates(
       try {
         const next = await request(path, decodeRemoteUpdateStatus, { signal: controller.signal });
         setRead({ path, status: next });
-      } catch {
-        // The last status stays; before the first read the buttons wait for one.
+        setFailure((held) => (held?.path === path && held.polled ? null : held));
+      } catch (cause) {
+        // The last status stays. A refusal (such as an older paired PC) is shown, or the page
+        // would only ever say to wait for the status.
+        if (cause instanceof RequestError && cause.status === 400)
+          setFailure({ path, message: cause.message, polled: true });
       }
       if (!controller.signal.aborted) timer = setTimeout(() => void poll(), polling ? 2000 : 30000);
     };
@@ -226,8 +234,9 @@ export function useRemoteGlobalToolUpdates(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      // Accepted: read the status now, so a run that started shows without waiting for the next poll.
-      void request(path, decodeRemoteUpdateStatus).then(
+      // Accepted: read the status before returning, so the started run shows before the pending
+      // button is released and a second press cannot meet the cooldown.
+      await request(path, decodeRemoteUpdateStatus).then(
         (next) => setRead({ path, status: next }),
         () => {},
       );
@@ -236,6 +245,7 @@ export function useRemoteGlobalToolUpdates(
   );
   const startAll = useCallback(
     async (items: readonly Installation[], onError: (message: string) => void) => {
+      setFailure(null);
       try {
         await post("", { items: items.map(updateRequest) });
         return true;
@@ -251,7 +261,6 @@ export function useRemoteGlobalToolUpdates(
       if (starting.current) return;
       starting.current = true;
       setPendingItem(item);
-      setFailure(null);
       await startAll([item], (message) => setFailure({ path, message }));
       starting.current = false;
       setPendingItem(null);
@@ -285,7 +294,9 @@ export function useRemoteGlobalToolUpdates(
     startAll,
     stopAll,
     warnings,
-    blocked: computer ? remoteUpdateHold(computer, status, snapshot) : "Reconnect to this PC",
+    blocked: computer
+      ? remoteUpdateHold(computer, status, snapshot, ownLabel)
+      : "Reconnect to this PC",
     pendingItem,
     error,
     desktop: true,

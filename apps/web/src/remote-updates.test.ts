@@ -35,18 +35,28 @@ test("a paired PC's update button says why it is inactive, in order", () => {
   const cases: [string | null, Parameters<typeof remoteUpdateHold>][] = [
     [
       "Turn this environment on",
-      [{ ...computer, enabled: false, error: "Unreachable" }, null, pc("scanning")],
+      [{ ...computer, enabled: false, error: "Unreachable" }, null, pc("scanning"), "Desk PC"],
     ],
-    ["Reconnect to this PC", [{ ...computer, error: "Unreachable" }, null, pc("scanning")]],
-    ["Wait for this PC's update status", [computer, null, pc("scanning")]],
     [
-      "Allow updates from this PC in Connections on Studio PC",
-      [computer, { allowed: false, appRunning: false, batch: null }, pc("scanning")],
+      "Reconnect to this PC",
+      [{ ...computer, error: "Unreachable" }, null, pc("scanning"), "Desk PC"],
     ],
-    ["Open Versionstead on Studio PC", [computer, { ...ready, appRunning: false }, pc("scanning")]],
-    ["Finish a successful PC scan", [computer, ready, pc("scanning")]],
-    [null, [computer, ready, pc("complete")]],
-    [null, [{ ...computer, enabled: true }, ready, null]],
+    ["Wait for this PC's update status", [computer, null, pc("scanning"), "Desk PC"]],
+    [
+      "On Studio PC, allow updates from Desk PC in Connections",
+      [computer, { allowed: false, appRunning: false, batch: null }, pc("scanning"), "Desk PC"],
+    ],
+    [
+      "On Studio PC, allow updates from this computer in Connections",
+      [computer, { ...ready, allowed: false }, pc("complete"), null],
+    ],
+    [
+      "Open Versionstead on Studio PC",
+      [computer, { ...ready, appRunning: false }, pc("scanning"), "Desk PC"],
+    ],
+    ["Finish a successful PC scan", [computer, ready, pc("scanning"), "Desk PC"]],
+    [null, [computer, ready, pc("complete"), "Desk PC"]],
+    [null, [{ ...computer, enabled: true }, ready, null, null]],
   ];
   for (const [reason, args] of cases) assert.equal(remoteUpdateHold(...args), reason);
 });
