@@ -68,6 +68,12 @@ test("only release.yml's release job may write contents", () => {
     ]).length,
     1,
   );
+  assert.equal(writeGrantViolations("release.yml", ["permissions: write-all"]).length, 1);
+  assert.equal(
+    writeGrantViolations("release.yml", ["jobs:", "  release:", "    permissions: write-all"])
+      .length,
+    1,
+  );
 });
 
 for (const { name, lines } of workflows) {

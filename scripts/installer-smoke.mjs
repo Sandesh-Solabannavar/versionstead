@@ -11,7 +11,13 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import { join, resolve, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const dist = (path) => pathToFileURL(resolve(import.meta.dirname, "..", path)).href;
+const repo = resolve(import.meta.dirname, "..");
+const dist = (path) => pathToFileURL(resolve(repo, path)).href;
+const redact = (text) =>
+  [repo, process.env.LOCALAPPDATA, tmpdir(), homedir()]
+    .filter(Boolean)
+    .reduce((out, path) => out.replaceAll(path, "<dir>"), text);
+const reasonOf = (error) => redact(error instanceof Error ? error.message : String(error));
 const fail = (message) => {
   console.error(`installer smoke: ${message}`);
   process.exit(1);
@@ -29,7 +35,7 @@ const [{ readRuntime, resolveDataDir, runPowerShell }, host, { decodeStatus }] =
   import(dist("apps/server/dist/runtime.js")),
   import(dist("apps/server/dist/adapters/background-host.js")),
   import(dist("packages/contracts/dist/status.js")),
-]).catch(() => fail("build the repository first with pnpm build."));
+]).catch((error) => fail(`the built modules did not load (pnpm build first): ${reasonOf(error)}`));
 
 const localAppData = process.env.LOCALAPPDATA;
 const domain = process.env.USERDOMAIN;
@@ -47,15 +53,12 @@ const same = (a, b) => win32.resolve(a).toLowerCase() === win32.resolve(b).toLow
 const check = (ok, message) => {
   if (!ok) throw new Error(message);
 };
-const redact = (text) =>
-  [localAppData, tmpdir(), homedir()].reduce((out, path) => out.replaceAll(path, "<dir>"), text);
 async function step(name, work) {
   try {
     await work();
     console.log(`ok - ${name}`);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`the ${name} step failed: ${redact(reason)}`, { cause: error });
+    throw new Error(`the ${name} step failed: ${reasonOf(error)}`, { cause: error });
   }
 }
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
