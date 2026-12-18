@@ -291,6 +291,11 @@ test("the evidence endpoint reads the client's declared marker; an undeclared cl
     authenticate: (token) => (token === "fixture-token" ? "fixture-client" : null),
     scan: () => {},
     revoke: () => {},
+    updates: {
+      start: async () => {},
+      read: () => ({ allowed: false, appRunning: false, batch: null }),
+      stop: () => {},
+    },
   });
   t.after(() => peer.close());
   const evidence = async (marker) =>

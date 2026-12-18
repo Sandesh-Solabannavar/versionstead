@@ -22,7 +22,7 @@ import {
   MonitoringSnapshot,
   type Project,
 } from "@versionstead/contracts/monitoring";
-import { RemoteUpdateBroker } from "./remote-updates.ts";
+import { RemoteUpdateBroker, RemoteUpdateRefused } from "./remote-updates.ts";
 import { features, type MonitoringCoordinator } from "./monitoring.ts";
 import { InputError, inspectProject, object } from "./adapters/projects.ts";
 import { discoverTools, inspectGit, runTool } from "./adapters/development-tools.ts";
@@ -747,6 +747,21 @@ export class ApplicationService {
       authenticate: (token) => this.authenticateClient(token),
       scan: () => this.coordinator.requestScan({ target: "all" }),
       revoke: (id) => this.revokeClient(id),
+      // The client record is read on every request, so switching the permission off applies at once.
+      updates: {
+        start: async (id, items) => {
+          const client = this.state.sharing.clients.find((c) => c.id === id);
+          const host = this.coordinator.device.label;
+          if (client?.canUpdate !== true)
+            throw new RemoteUpdateRefused(403, `${host} has not allowed updates from this PC.`);
+          await this.remoteUpdates.start(client, host, items);
+        },
+        read: (id) => ({
+          allowed: this.state.sharing.clients.find((c) => c.id === id)?.canUpdate === true,
+          ...this.remoteUpdates.read(id, this.coordinator.device.label),
+        }),
+        stop: (id) => this.remoteUpdates.stop(id),
+      },
     });
     this.state.sharing = {
       ...this.state.sharing,

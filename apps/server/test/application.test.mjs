@@ -668,6 +668,52 @@ test("a paired client may start updates only after the owner allows it, and the 
   assert.throws(() => app.changeClientUpdates("unknown", true), /no longer paired/);
 });
 
+test("a paired client's update request reaches the host's desktop app only while the owner allows it", async (t) => {
+  const { credentials, available } = await testCredentials(t);
+  if (!available) return t.skip(keyringSkip);
+  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  core.changeSettings({ paused: true });
+  const host = await ApplicationService.create(core, undefined, undefined, undefined, credentials);
+  t.after(async () => {
+    await host.close();
+    await core.close();
+    await cleanupTemporary(t);
+  });
+  await host.changeSharing(true, "127.0.0.1", await freePort());
+  const invitation = JSON.parse(
+    Buffer.from(host.createInvitation().invitation, "base64url").toString("utf8"),
+  );
+  const { token } = /** @type {{ token: string }} */ (
+    await peerRequest(invitation.origin, invitation.fingerprint, "/pair", {
+      body: { code: invitation.code, label: "Laptop", deviceId: randomUUID() },
+    })
+  );
+  /** @param {{ body?: unknown }} [options] */
+  const updates = (options = {}) =>
+    peerRequest(invitation.origin, invitation.fingerprint, "/updates", { token, ...options });
+  const start = () =>
+    updates({
+      body: {
+        items: [
+          { installationId: "a".repeat(32), expectedVersion: "1.0.0", targetVersion: "1.1.0" },
+        ],
+      },
+    });
+  const label = core.snapshot().device.label;
+  const refused = { message: `${label} has not allowed updates from this PC.` };
+  await assert.rejects(start(), refused);
+  assert.deepEqual(await updates(), { allowed: false, appRunning: false, batch: null });
+  const { id } = host.snapshot().sharing.clients[0];
+  host.changeClientUpdates(id, true);
+  // Allowed, so the request reaches the broker, which finds no desktop app waiting for it.
+  await assert.rejects(start(), {
+    message: `Versionstead's desktop app isn't running on ${label}, or nobody is signed in.`,
+  });
+  assert.deepEqual(await updates(), { allowed: true, appRunning: false, batch: null });
+  host.changeClientUpdates(id, false);
+  await assert.rejects(start(), refused);
+});
+
 test("certificate pins are checked before sending credentials and peer endpoints reject browser/admin access", async (t) => {
   const certificate = await createPeerCertificate();
   let requests = 0;
