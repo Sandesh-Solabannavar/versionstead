@@ -266,7 +266,7 @@ export function lifecycleRows(
       title: "Windows sign-in",
       text: boot
         ? "Connected to the Windows sign-in task. It starts when you sign in, runs without a window and restarts within a minute."
-        : "The Windows sign-in task is not installed. This coordinator currently belongs to the signed-in session.",
+        : "No Windows sign-in task is connected. This coordinator belongs to the app session.",
       badge: boot
         ? { label: bootHostBadge(platform), tone: "info" }
         : { label: "Setup required", tone: "warning" },

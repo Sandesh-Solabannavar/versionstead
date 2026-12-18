@@ -1010,6 +1010,11 @@ test("Background service describes startup and sign-out for the host's own platf
   assert.deepEqual(boot[1]?.badge, { label: "Signed-in only", tone: "neutral" });
   const session = lifecycleRows("win32", "session", false);
   assert.deepEqual(session[0]?.badge, { label: "Setup required", tone: "warning" });
+  // The page cannot tell a stopped task from a missing one, so it names only what it sees.
+  assert.equal(
+    session[0]?.text,
+    "No Windows sign-in task is connected. This coordinator belongs to the app session.",
+  );
   assert.deepEqual(session[1]?.badge, { label: "Not configured", tone: "warning" });
   for (const host of lifecycleHosts) {
     assert.deepEqual(titles("darwin", host, true), [
