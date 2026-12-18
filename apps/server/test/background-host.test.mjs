@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   COORDINATOR_LABEL,
@@ -14,12 +14,16 @@ import {
   agentDataDir,
   coordinatorAgent,
   coordinatorArguments,
+  encodeTaskXml,
   hostFile,
   launchAgentPlist,
   runBackgroundHost,
   runCommand,
   systemdUnit,
+  taskDataDir,
   unitDataDir,
+  windowsTask,
+  windowsTaskName,
 } from "../dist/adapters/background-host.js";
 import { readRuntime } from "../dist/runtime.js";
 
@@ -931,3 +935,57 @@ test(
     assert.equal(existsSync(hostFile("linux", homedir())), false);
   },
 );
+
+const winPaths = {
+  node: "C:\\Program Files\\nodejs\\node.exe",
+  workspace: "D:\\My Code\\versionstead",
+  dataDir: "C:\\Users\\Zoë Ann\\AppData\\Local\\Versionstead",
+};
+test("Windows coordinator command uses backslash paths", () => {
+  assert.deepEqual(coordinatorArguments(winPaths, win32).slice(1, 4), [
+    "D:\\My Code\\versionstead\\apps\\server\\dist\\bin.js",
+    "--data-dir",
+    winPaths.dataDir,
+  ]);
+  assert.equal(
+    coordinatorArguments(paths)[1],
+    "/home/owner/My Projects/versionstead/apps/server/dist/bin.js",
+  );
+});
+test("the Windows task runs headless as the user, restarts every minute, and reads back its data directory", () => {
+  const xml = windowsTask(winPaths, {
+    userId: "DESK\\Zoë Ann",
+    conhost: "C:\\Windows\\System32\\conhost.exe",
+  });
+  for (const part of [
+    "<LogonTrigger>",
+    "<Interval>PT1M</Interval>",
+    "<LogonType>InteractiveToken</LogonType>",
+    "<RunLevel>LeastPrivilege</RunLevel>",
+    "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+    "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+    "<Priority>5</Priority>",
+    "<Command>C:\\Windows\\System32\\conhost.exe</Command>",
+    "<UserId>DESK\\Zoë Ann</UserId>",
+  ])
+    assert.ok(xml.includes(part), part);
+  assert.match(
+    xml,
+    /<Arguments>--headless "C:\\Program Files\\nodejs\\node.exe" "D:\\My Code\\versionstead\\apps\\server\\dist\\bin.js" --data-dir /,
+  );
+  assert.equal(taskDataDir(xml), winPaths.dataDir);
+  assert.equal(
+    taskDataDir(windowsTask({ ...winPaths, dataDir: "C:\\a&b<c>" }, { userId: "u", conhost: "c" })),
+    "C:\\a&b<c>",
+  );
+  assert.deepEqual([...encodeTaskXml("<T/>").subarray(0, 4)], [0xff, 0xfe, 0x3c, 0x00]);
+});
+test("the Windows task refuses paths it cannot quote", () => {
+  for (const dataDir of ['C:\\a"b', "C:\\100%", "C:\\a\nb", "relative"])
+    assert.throws(
+      () => windowsTask({ ...winPaths, dataDir }, { userId: "u", conhost: "c" }),
+      HostError,
+    );
+  assert.equal(windowsTaskName("DESK", "Zoë Ann"), "Versionstead coordinator (DESK-Zoë Ann)");
+  assert.throws(() => windowsTaskName("DESK", "a/b"), HostError);
+});

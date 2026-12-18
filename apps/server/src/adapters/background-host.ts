@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { posix } from "node:path";
+import { posix, win32 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { decodeMonitoringProgress } from "@versionstead/contracts/monitoring";
 import { readRuntime } from "../runtime.ts";
@@ -37,10 +37,10 @@ export const runCommand: CommandRunner = (file, args) =>
 export type HostPaths = { node: string; workspace: string; dataDir: string };
 
 /** The coordinator command both service managers run: the boot-task host with a pinned data directory. */
-export function coordinatorArguments(paths: HostPaths) {
+export function coordinatorArguments(paths: HostPaths, path: typeof posix | typeof win32 = posix) {
   return [
     paths.node,
-    posix.join(paths.workspace, "apps", "server", "dist", "bin.js"),
+    path.join(paths.workspace, "apps", "server", "dist", "bin.js"),
     "--data-dir",
     paths.dataDir,
     "--port",
@@ -50,7 +50,7 @@ export function coordinatorArguments(paths: HostPaths) {
     "--host",
     "boot-task",
     "--web-root",
-    posix.join(paths.workspace, "apps", "web", "dist"),
+    path.join(paths.workspace, "apps", "web", "dist"),
   ];
 }
 
@@ -127,6 +127,85 @@ export function agentDataDir(plist: string) {
     ? null
     : written.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
 }
+
+export const WINDOWS_TASK_PREFIX = "Versionstead coordinator";
+export const OLD_WINDOWS_TASK_PREFIX = "Versionstead Monitoring (";
+
+/** The per-user Task Scheduler name; Task Scheduler cannot name a task with these characters. */
+export function windowsTaskName(domain: string, user: string) {
+  const name = `${domain}-${user}`;
+  if (/[\\/:*?"<>|]/.test(name) || hasControlCharacter(name))
+    throw new HostError("The Windows account name cannot be used in a task name.");
+  return `${WINDOWS_TASK_PREFIX} (${name})`;
+}
+
+/** Task Scheduler runs headless as the user, and starts again within a minute of any exit. */
+export function windowsTask(paths: HostPaths, options: { userId: string; conhost: string }) {
+  for (const value of [paths.node, paths.workspace, paths.dataDir])
+    if (!win32.isAbsolute(value) || /["%]/.test(value) || hasControlCharacter(value))
+      throw new HostError(
+        "Windows paths must be absolute and contain no quotes, % or control characters. Choose another location or --data-dir.",
+      );
+  const command = coordinatorArguments(paths, win32)
+    .map((part) => (part.includes(" ") ? `"${part}"` : part))
+    .join(" ");
+  const user = xml(options.userId);
+  // conhost reports exit code 0 whatever it hosted, so restart-on-failure never fires; the
+  // repeating trigger with IgnoreNew starts the task again within a minute instead.
+  return [
+    '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
+    "  <RegistrationInfo>",
+    "    <Description>Versionstead monitoring coordinator</Description>",
+    "  </RegistrationInfo>",
+    "  <Triggers>",
+    "    <LogonTrigger>",
+    `      <UserId>${user}</UserId>`,
+    "    </LogonTrigger>",
+    "    <TimeTrigger>",
+    "      <StartBoundary>2000-01-01T00:00:00</StartBoundary>",
+    "      <Repetition>",
+    "        <Interval>PT1M</Interval>",
+    "      </Repetition>",
+    "    </TimeTrigger>",
+    "  </Triggers>",
+    "  <Principals>",
+    '    <Principal id="Author">',
+    `      <UserId>${user}</UserId>`,
+    "      <LogonType>InteractiveToken</LogonType>",
+    "      <RunLevel>LeastPrivilege</RunLevel>",
+    "    </Principal>",
+    "  </Principals>",
+    "  <Settings>",
+    "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+    "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+    "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+    "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+    "    <Priority>5</Priority>",
+    "  </Settings>",
+    '  <Actions Context="Author">',
+    "    <Exec>",
+    `      <Command>${xml(options.conhost)}</Command>`,
+    `      <Arguments>--headless ${xml(command)}</Arguments>`,
+    "    </Exec>",
+    "  </Actions>",
+    "</Task>",
+    "",
+  ].join("\n");
+}
+
+/** The data directory a task from windowsTask pins, undoing exactly the entities xml() wrote. */
+export function taskDataDir(taskXml: string) {
+  const args = /<Arguments>([^<]*)<\/Arguments>/.exec(taskXml)?.[1];
+  if (args === undefined) return null;
+  // &amp; last, so text that merely looks like an entity comes back as it was.
+  const plain = args.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+  const found = /--data-dir (?:"([^"]*)"|(\S+))/.exec(plain);
+  return found ? (found[1] ?? found[2] ?? null) : null;
+}
+
+/** Task Scheduler reads UTF-16LE with a byte order mark. */
+export const encodeTaskXml = (taskXml: string) =>
+  Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(taskXml, "utf16le")]);
 
 // systemd expands % specifiers and $ variables in ExecStart, treats quotes and backslashes as syntax, and
 // strips trailing whitespace from assignment values such as WorkingDirectory.
