@@ -274,3 +274,69 @@ test(
     }
   },
 );
+
+const install = "C:\\Users\\José Smith\\AppData\\Local\\Programs\\Versionstead";
+const installed = {
+  node: `${install}\\Versionstead.exe`,
+  entry: `${install}\\resources\\app\\scripts\\versionstead.mjs`,
+};
+
+test("an installed app's launcher names its exe and script from its own folder, in ASCII", () => {
+  const relative =
+    '@echo off\r\nsetlocal\r\nrem versionstead launcher\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"%~dp0..\\Versionstead.exe" "%~dp0..\\resources\\app\\scripts\\versionstead.mjs" %*\r\n';
+  for (const folder of [`${install}\\bin`, `${install.toLowerCase()}\\BIN\\`])
+    assert.equal(windowsLauncher(installed.node, installed.entry, true, folder), relative, folder);
+  // Elsewhere an Electron launcher must name absolute paths, which cmd reads in the OEM code page.
+  assert.throws(
+    () => windowsLauncher(installed.node, installed.entry, true, "C:\\Users\\o\\bin"),
+    (error) => error instanceof HostError && !error.message.includes("José"),
+  );
+  assert.throws(() => windowsLauncher(installed.node, installed.entry, true), HostError);
+  // The plain-Node launcher is unchanged, whatever its folder.
+  assert.equal(
+    windowsLauncher("C:\\José\\node.exe", "C:\\José\\v.mjs", false, `${install}\\bin`),
+    '@echo off\r\nrem versionstead launcher\r\n"C:\\José\\node.exe" "C:\\José\\v.mjs" %*\r\n',
+  );
+});
+
+test("the installed app's relative launcher is this install's; a checkout's is another copy's", async () => {
+  const home = await mkdtemp(join(tmpdir(), "vs-launcher-"));
+  // win32 paths on Linux are relative file names; run inside the temp home so nothing lands elsewhere.
+  const cwd = process.cwd();
+  process.chdir(home);
+  try {
+    let stored = "";
+    const base = {
+      platform: /** @type {NodeJS.Platform} */ ("win32"),
+      home,
+      env: { LOCALAPPDATA: "C:\\Users\\José Smith\\AppData\\Local" },
+      out: () => {},
+      userPath: {
+        read: async () => stored,
+        write: async (/** @type {string} */ value) => {
+          stored = value;
+        },
+      },
+    };
+    const app = { ...base, ...installed, electron: true };
+    const checkout = {
+      ...base,
+      node: "C:\\node\\node.exe",
+      entry: "C:\\src\\versionstead\\scripts\\versionstead.mjs",
+    };
+    const file = `${install}\\bin\\versionstead.cmd`;
+    await installCommand(app);
+    assert.equal(
+      await readFile(file, "utf8"),
+      windowsLauncher(installed.node, installed.entry, true, `${install}\\bin`),
+    );
+    assert.equal(await launcherStatus(app), "this");
+    assert.equal(await launcherStatus(checkout), "other");
+    await installCommand(checkout);
+    assert.equal(await launcherStatus(checkout), "this");
+    assert.equal(await launcherStatus(app), "other");
+  } finally {
+    process.chdir(cwd);
+    await rm(home, { recursive: true, force: true });
+  }
+});

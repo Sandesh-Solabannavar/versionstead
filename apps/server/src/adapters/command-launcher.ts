@@ -29,16 +29,44 @@ export function posixLauncher(node: string, entry: string): string {
   return `#!/bin/sh\n# ${LAUNCHER_MARK}\nexec '${node}' '${entry}' "$@"\n`;
 }
 
+const ascii = /^[\x20-\x7e]*$/;
+const key = (entry: string) => entry.replace(/[\\/]+$/, "").toLowerCase();
+
+/** The exe and script as `%~dp0..\<tail>` when the launcher folder sits in the exe's folder and holds both. */
+function besideInstall(
+  node: string,
+  entry: string,
+  folder: string | undefined,
+): [string, string] | null {
+  const install = win32.dirname(node);
+  if (folder === undefined || key(win32.dirname(folder)) !== key(install)) return null;
+  const [exe, script] = [node, entry].map((path) => win32.relative(install, path));
+  const inside = (tail?: string): tail is string =>
+    !!tail && !tail.startsWith("..") && !win32.isAbsolute(tail);
+  return inside(exe) && inside(script) ? [`%~dp0..\\${exe}`, `%~dp0..\\${script}`] : null;
+}
+
 /** The cmd launcher; `%` would expand in cmd and `"` would end the quoted path. */
-export function windowsLauncher(node: string, entry: string, electron = false): string {
+export function windowsLauncher(
+  node: string,
+  entry: string,
+  electron = false,
+  folder?: string,
+): string {
   if ([node, entry].some((v) => /["%]/.test(v) || control.test(v)))
     throw new HostError(
       "The launcher cannot hold a quote, percent or control character in a path.",
     );
+  if (!electron) return `@echo off\r\nrem ${LAUNCHER_MARK}\r\n"${node}" "${entry}" %*\r\n`;
+  // cmd reads a batch file in the OEM code page, so the installed app's launcher names its exe and
+  // script from its own location; any other Electron launcher must hold ASCII paths only.
+  const paths = besideInstall(node, entry, folder) ?? [node, entry];
+  if (!paths.every((path) => ascii.test(path)))
+    throw new HostError(
+      "The launcher cannot run Versionstead from a folder with non-ASCII letters.",
+    );
   // setlocal keeps the variable out of the caller's shell.
-  const scope = electron ? "setlocal\r\n" : "";
-  const env = electron ? 'set "ELECTRON_RUN_AS_NODE=1"\r\n' : "";
-  return `@echo off\r\n${scope}rem ${LAUNCHER_MARK}\r\n${env}"${node}" "${entry}" %*\r\n`;
+  return `@echo off\r\nsetlocal\r\nrem ${LAUNCHER_MARK}\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"${paths[0]}" "${paths[1]}" %*\r\n`;
 }
 
 /** Windows: under the local app data; elsewhere `~/.local/bin`, or `~/bin` when only that exists. */
@@ -59,8 +87,6 @@ export function launcherFolder(
   const bin = posix.join(home, "bin");
   return !exists(local) && exists(bin) ? bin : local;
 }
-
-const key = (entry: string) => entry.replace(/[\\/]+$/, "").toLowerCase();
 
 function checkFolder(folder: string): void {
   if (folder.includes(";")) throw new HostError("The launcher folder cannot contain a semicolon.");
@@ -138,17 +164,17 @@ function where(context: LauncherContext) {
 
 export type LauncherStatus = "absent" | "this" | "other" | "foreign";
 
-/** Whether the command here is this install's (it names context.entry), another copy's, or not ours. */
+/** Whether the command here is this install's (it names context.entry, or its own folder's script
+ * for the installed app), another copy's, or not ours. */
 export async function launcherStatus(context: LauncherContext): Promise<LauncherStatus> {
-  const { windows, file } = where(context);
+  const { windows, folder, file } = where(context);
   const owner = await ownership(file);
   if (owner !== "ours") return owner;
   const text = await readFile(file, "utf8");
-  return (
-    windows
-      ? text.toLowerCase().includes(context.entry.toLowerCase())
-      : text.includes(context.entry)
-  )
+  if (!windows) return text.includes(context.entry) ? "this" : "other";
+  const relative = context.electron ? besideInstall(context.node, context.entry, folder) : null;
+  const names = [context.entry, ...(relative ? [relative[1]] : [])];
+  return names.some((name) => text.toLowerCase().includes(`"${name.toLowerCase()}"`))
     ? "this"
     : "other";
 }
@@ -161,7 +187,7 @@ export async function installCommand(context: LauncherContext): Promise<void> {
   if ((await ownership(file)) === "foreign") return context.out(foreignLine(folder));
   await mkdir(folder, { recursive: true });
   if (windows) {
-    await writeFile(file, windowsLauncher(context.node, context.entry, context.electron));
+    await writeFile(file, windowsLauncher(context.node, context.entry, context.electron, folder));
     const userPath = context.userPath ?? registryUserPath();
     const current = await userPath.read();
     const next = withPathEntry(current, folder);
