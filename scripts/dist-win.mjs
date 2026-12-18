@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import nodePath, { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -24,6 +24,12 @@ export function releaseVersion(versions, tag) {
   if (tag !== undefined && tag !== `v${versions.root}`)
     throw new Error(`The tag ${tag} does not match version v${versions.root}.`);
   return versions.root;
+}
+
+/** Whether `child` lies outside `parent`; on Windows another drive makes `relative` return an absolute path. */
+export function outsideFolder(parent, child, path = nodePath) {
+  const rel = path.relative(parent, child);
+  return rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
 }
 
 /** `sha256sum` format: `<hex>  <basename>` per file, in the order given. */
@@ -146,6 +152,8 @@ async function stage(temp, version) {
           private: true,
           type: "module",
           main: "apps/desktop/dist/main.js",
+          // The NSIS publisher and the exe's CompanyName.
+          author: "Versionstead",
           dependencies,
         },
         null,
@@ -158,7 +166,7 @@ async function stage(temp, version) {
 
 async function checkStage(temp, app) {
   await step("stage check", async () => {
-    check(relative(repo, app).startsWith(".."), "the stage is inside the repository.");
+    check(outsideFolder(repo, app), "the stage is inside the repository.");
     for (let dir = dirname(app); ; dir = dirname(dir)) {
       check(
         !existsSync(join(dir, "node_modules")),
@@ -262,7 +270,7 @@ async function main() {
       check(existsSync(join(repo, path)), `${path} is missing; run pnpm build first.`);
     return checked;
   });
-  const temp = await mkdtemp(join(tmpdir(), "versionstead-stage-"));
+  const temp = await step("stage", () => mkdtemp(join(tmpdir(), "versionstead-stage-")));
   try {
     const app = await stage(temp, version);
     await checkStage(temp, app);

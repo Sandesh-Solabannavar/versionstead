@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { test } from "node:test";
 
-import { releaseVersion, sha256sums } from "./dist-win.mjs";
+import { outsideFolder, releaseVersion, sha256sums } from "./dist-win.mjs";
 
 test("the release version must agree everywhere and with the tag", () => {
   assert.equal(
@@ -40,4 +40,17 @@ test("SHA256SUMS lists each file's hash and name", async (t) => {
     "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a.txt\n" +
       "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  b.txt\n",
   );
+});
+
+test("the stage counts as outside the repository on another drive, a sibling path or another folder", () => {
+  const repo = "D:\\a\\vs\\vs";
+  const stage = "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\versionstead-stage-ab\\app";
+  assert.equal(outsideFolder(repo, stage, win32), true);
+  assert.equal(outsideFolder(repo, "D:\\Temp\\versionstead-stage-ab\\app", win32), true);
+  assert.equal(outsideFolder(repo, "D:\\a\\vs\\vs-stage\\app", win32), true);
+  assert.equal(outsideFolder(repo, "D:\\a\\vs\\vs\\..stage\\app", win32), false);
+  assert.equal(outsideFolder(repo, "d:\\A\\VS\\vs\\stage\\app", win32), false);
+  assert.equal(outsideFolder(repo, repo, win32), false);
+  assert.equal(outsideFolder("/repo", "/tmp/versionstead-stage-ab/app", posix), true);
+  assert.equal(outsideFolder("/repo", "/repo/stage/app", posix), false);
 });
