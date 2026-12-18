@@ -63,7 +63,7 @@ When the desktop app started its own coordinator first (for example when both op
 
 ## The installed Windows app
 
-The installer ([development](development.md#windows-installer-and-releases)) installs the app into `%LOCALAPPDATA%\Programs\versionstead` and no separate Node. Everything that elsewhere runs `node` runs the app's own `Versionstead.exe` with `ELECTRON_RUN_AS_NODE=1` instead. Task Scheduler cannot set an environment variable, so the sign-in task's action is `conhost.exe --headless cmd.exe /d /s /c ""...\scripts\run-as-node.cmd" "<exe>" "<bin.js>" --data-dir ..."`; the committed `run-as-node.cmd` sets the variable and runs the rest. The coordinator records its `executable` in `runtime.json`. Settings › Desktop app shows `versionstead service install` for an installed app; the first launch installs the command (a launcher in `%LOCALAPPDATA%\Programs\Versionstead\bin`, inside the same folder as the app because Windows ignores case), and removing it there is remembered. A checkout keeps `node scripts/versionstead.mjs install`.
+The installer ([development](development.md#windows-installer-and-releases)) installs the app into `%LOCALAPPDATA%\Programs\versionstead` and no separate Node. Everything that elsewhere runs `node` runs the app's own `Versionstead.exe` with `ELECTRON_RUN_AS_NODE=1` instead. Task Scheduler cannot set an environment variable, so the sign-in task's action is `conhost.exe --headless cmd.exe /d /s /c ""...\scripts\run-as-node.cmd" "<exe>" "<bin.js>" --data-dir ..."`; the committed `run-as-node.cmd` sets the variable and runs the rest. The coordinator records its `executable` in `runtime.json`. Settings › Desktop app shows `versionstead service install` for an installed app; the first launch installs the command (a launcher in `%LOCALAPPDATA%\Programs\Versionstead\bin`, inside the same folder as the app because Windows ignores case), and removing it there is remembered. That launcher names `Versionstead.exe` and its script relative to its own folder (`%~dp0..\`), because `cmd.exe` reads a batch file in the console's code page and an absolute path with letters such as `é` would break; an Electron launcher anywhere else must have an ASCII path. A checkout keeps `node scripts/versionstead.mjs install`.
 
 The installer runs the hidden `versionstead __installer before|after|uninstall` steps from its upgrade and uninstall hooks. They act only on what belongs to this install, because a checkout or another copy may own the same data directory:
 
@@ -73,6 +73,8 @@ The installer runs the hidden `versionstead __installer before|after|uninstall` 
 - the `Versionstead.Desktop` open-at-login entry, only if it names this exe.
 
 Uninstall removes the task, the command, its PATH entry and the login entry, and keeps the data directory. An upgrade stops the running app and coordinator, then restarts the background host only if this install owned it and you had not stopped it since this boot, and restores the command if it was this install's. A failing step is reported and never stops the install or uninstall.
+
+The launcher folder lies inside the install folder, which the uninstaller deletes. An upgrade saves a checkout's launcher there and writes it back afterwards (its PATH entry stays), but uninstalling the app removes it: run `node scripts/versionstead.mjs install` in the checkout again. The installer asks a running tray app to quit with `Versionstead.exe --quit`; a checkout's tray (`pnpm desktop`) shares the app name and single-instance lock, so it quits too.
 
 ## Verification
 

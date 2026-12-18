@@ -9,10 +9,10 @@ The name combines **version** with **stead**: a home for the software you look a
 Download `Versionstead-Setup-<version>.exe` from the GitHub Releases page and run it. The installer is not code-signed, so Windows SmartScreen shows "Windows protected your PC": choose **More info**, then **Run anyway**. It installs for your user only into `%LOCALAPPDATA%\Programs\versionstead` and needs no administrator rights.
 
 - The tray app starts when you run the installer normally; a silent (`/S`) install does not start it.
-- The first launch puts a `versionstead` command on your user PATH; open a new terminal to use it. Settings › Desktop app can install or remove the command, and a removal is kept across launches.
+- The first launch puts a `versionstead` command on your user PATH; open a new terminal to use it. It does so only when the app has no saved desktop settings yet: a PC that ran a checkout's desktop app shares them, so use Settings › Desktop app › Install there. Settings › Desktop app can install or remove the command, and a removal is kept across launches.
 - Background monitoring stays opt-in: run `versionstead service install` ([background service](docs/background-host.md)).
 - Updating means running a newer installer; there is no in-app update yet. The upgrade restores the `versionstead` command if it was this install's, and restarts the background host only if this install owned it and you had not stopped it since the PC started. It does not relaunch the tray app itself: a normal update starts the app as a fresh install does, and a silent one leaves it closed.
-- Removing Versionstead from Apps & features removes the sign-in task, the `versionstead` command, its PATH entry and the open-at-login entry that belong to that install. Your data directory is kept.
+- Removing Versionstead from Apps & features removes the sign-in task, the `versionstead` command, its PATH entry and the open-at-login entry that belong to that install. Your data directory is kept. It also deletes a checkout's `versionstead` launcher, which lives in the same folder: run `node scripts/versionstead.mjs install` in the checkout again.
 
 CI is configured to build and smoke-test the installer on a Windows runner, but that workflow has not run yet, and the installer has **not yet been verified on a real PC**: nothing here claims it works on one. Only Windows x64 is built.
 
