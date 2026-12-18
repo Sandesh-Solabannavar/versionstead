@@ -77,3 +77,48 @@ test(
     assert(gone(pid), "the grandchild is gone");
   },
 );
+
+// The grandchild's parent exits at once, so neither a process group nor taskkill /T reaches it, and it
+// keeps the child's output pipes open: the stop must still return instead of waiting for them.
+test(
+  "a stop returns even when an escaped grandchild holds the output pipes",
+  { timeout: 15_000 },
+  async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "versionstead-tree-"));
+    const pidFile = join(dir, "escaped.pid");
+    let pid;
+    t.after(async () => {
+      if (pid) {
+        try {
+          process.kill(pid);
+        } catch {
+          // Already gone.
+        }
+      }
+      await rm(dir, { recursive: true, force: true });
+    });
+    const escaped = `setInterval(()=>{},1000); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`;
+    const middle = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(escaped)}], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }).unref()`;
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(middle)}], { stdio: ['ignore', 'inherit', 'inherit'] }); setInterval(()=>{},1000)`,
+      ],
+      {
+        detached: process.platform !== "win32",
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    const exited = new Promise((resolve) => child.once("close", resolve));
+    while (!pid) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      pid = Number(await readFile(pidFile, "utf8").catch(() => "")) || undefined;
+    }
+    const started = performance.now();
+    await stopProcessTree(child, exited, 200);
+    assert(performance.now() - started < 5000, "the stop did not wait on the held pipes");
+    assert(!gone(pid), "the escaped grandchild was out of reach, so the pipes were really held");
+  },
+);
