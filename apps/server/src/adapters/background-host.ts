@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { decodeMonitoringProgress } from "@versionstead/contracts/monitoring";
-import { readRuntime } from "../runtime.ts";
+import { readRuntime, runPowerShell, type PowerShellRunner } from "../runtime.ts";
 import { bootTime, clearStop, recordStop } from "../stop-marker.ts";
 import { discoverGlobalToolSources } from "./inventory.ts";
 
@@ -134,6 +134,22 @@ export function agentDataDir(plist: string) {
 
 export const WINDOWS_TASK_PREFIX = "Versionstead coordinator";
 export const OLD_WINDOWS_TASK_PREFIX = "Versionstead Monitoring (";
+
+// The path arrives on stdin as base64, never inside the script.
+const ACL_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+$path = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
+[Console]::Out.Write((Get-Acl -LiteralPath $path).Sddl)
+`;
+
+/**
+ * True when an SDDL string grants LocalService (alias LS, S-1-5-19) access explicitly, as the old
+ * boot-task installer always did on the data directory; inherited entries (flag ID) do not count.
+ */
+const grantsLocalService = (sddl: string) =>
+  [...sddl.matchAll(/\(A;([A-Z]*);[^;()]*;[^;()]*;[^;()]*;(?:LS|S-1-5-19)\)/g)].some(
+    (ace) => !(ace[1]?.match(/../g) ?? ([] as string[])).includes("ID"),
+  );
 
 /** The per-user Task Scheduler name; Task Scheduler cannot name a task with these characters. */
 export function windowsTaskName(domain: string, user: string) {
@@ -373,6 +389,8 @@ export type HostContext = Omit<HostPaths, "dataDir"> & {
    */
   dataDir?: string;
   run: CommandRunner;
+  /** Windows PowerShell, which reads the data directory's access list; tests stand in for it. */
+  powershell?: PowerShellRunner;
   out: (line: string) => void;
   coordinator?: CoordinatorControl;
   /** Fixed tool locations; tests name them, real runs look in /usr/bin and /bin, or System32 on Windows. */
@@ -492,7 +510,9 @@ async function afterStart(
   dataDir: string,
   capture: boolean,
 ) {
-  const serving = await control.ready(dataDir, 45_000);
+  // The Windows task's trigger repeats every minute, so the wait outlasts one repeat: a /Run that Task
+  // Scheduler dropped is then covered by the next trigger.
+  const serving = await control.ready(dataDir, context.platform === "win32" ? 65_000 : 45_000);
   if (serving === "other")
     throw new HostError(
       `The desktop's own coordinator serves this data directory, so the background host stayed stopped. ${handBack}`,
@@ -764,12 +784,25 @@ async function schtasks(action: HostAction, context: HostContext, control: Coord
         `An older Versionstead boot task is installed. Remove it once from an administrator PowerShell with: schtasks /Delete /TN "${oldName}" /F. Then run versionstead service install again.`,
       );
     const paths = installPaths(context);
+    // A standard user usually cannot see a task an administrator registered, but can read the explicit
+    // LocalService grant the old installer always put on the data directory. A list that cannot be read
+    // (a new directory, PowerShell blocked) does not block install.
+    const acl = await (context.powershell ?? runPowerShell)(
+      ACL_SCRIPT,
+      Buffer.from(paths.dataDir, "utf8").toString("base64"),
+    );
+    if (acl.code === 0 && grantsLocalService(acl.stdout))
+      throw new HostError(
+        `The data directory still grants access to the LocalService account, so the older Versionstead boot task is probably still installed. From an administrator PowerShell, remove it with: schtasks /Delete /TN "${oldName}" /F, and remove the grant with: icacls "<the data directory>" /remove:g *S-1-5-19 /T. Then run versionstead service install again.`,
+      );
     await requireBuild(context);
     const contents = windowsTask(paths, {
       userId: `${context.domain}\\${context.user}`,
       conhost: context.tools?.conhost ?? win32.join(system32, "conhost.exe"),
     });
     await stopForInstall(control, paths.dataDir, await installedTask().catch(() => null));
+    // An old instance that hangs or is still exiting would make /Run a no-op under IgnoreNew. Not running is fine.
+    await task("/End", "/TN", name);
     const folder = await mkdtemp(join(tmpdir(), "versionstead-task-"));
     try {
       const file = join(folder, "task.xml");

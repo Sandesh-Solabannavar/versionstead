@@ -219,6 +219,8 @@ async function hostFixture(t, platform, results = {}) {
   const calls = [];
   const lines = [];
   const dataDirs = new Set();
+  /** How long each readiness wait was allowed to take. */
+  const waits = /** @type {number[]} */ ([]);
   /** @type {import("../dist/adapters/background-host.js").Serving} */
   let serving = "host";
   /** @type {import("../dist/adapters/background-host.js").HostContext & import("../dist/adapters/background-host.js").HostPaths} */
@@ -245,7 +247,12 @@ async function hostFixture(t, platform, results = {}) {
     },
     coordinator: {
       stop: async (dataDir) => (dataDirs.add(dataDir), void calls.push("coordinator stop")),
-      ready: async (dataDir) => (dataDirs.add(dataDir), calls.push("coordinator ready"), serving),
+      ready: async (dataDir, timeoutMs) => (
+        dataDirs.add(dataDir),
+        calls.push("coordinator ready"),
+        waits.push(timeoutMs),
+        serving
+      ),
       captureSources: async (dataDir) => (
         dataDirs.add(dataDir),
         calls.push("coordinator sources"),
@@ -258,6 +265,7 @@ async function hostFixture(t, platform, results = {}) {
     calls,
     lines,
     dataDirs,
+    waits,
     notReady: () => {
       serving = "none";
     },
@@ -297,6 +305,7 @@ test(
       "coordinator ready",
       "coordinator sources",
     ]);
+    assert.deepEqual(fixture.waits, [45_000]);
     assert(fixture.lines.some((line) => /Lingering: off/.test(line)));
   },
 );
@@ -911,6 +920,17 @@ async function windowsFixture(t) {
   let registered = /** @type {string | null} */ (null);
   let state = "Ready";
   let old = false;
+  /** What the stand-in PowerShell answers for the data directory's access list. */
+  let acl = {
+    code: /** @type {number | null} */ (0),
+    stdout: "O:S-1-5-21-1D:PAI(A;OICI;FA;;;S-1-5-21-1)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+  };
+  const scripts = /** @type {{ script: string; input: string }[]} */ ([]);
+  fixture.context.powershell = async (script, input) => {
+    fixture.calls.push("powershell Get-Acl");
+    scripts.push({ script, input });
+    return acl;
+  };
   const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
   const missing = {
     code: 1,
@@ -960,8 +980,13 @@ async function windowsFixture(t) {
     files,
     tempFiles,
     registered: () => registered,
+    scripts,
     oldTaskExists: () => {
       old = true;
+    },
+    /** @param {{ code: number | null; stdout: string }} answer */
+    aclAnswers: (answer) => {
+      acl = answer;
     },
   };
 }
@@ -974,13 +999,22 @@ test("schtasks: install registers the task for this user, clears a stop and wait
   assert.deepEqual(fixture.calls, [
     "whoami.exe /user /fo csv /nh",
     schtasks("/Query", "/TN", oldTask),
+    "powershell Get-Acl",
     schtasks("/Query", "/XML", "/TN", winTask),
     "coordinator stop",
+    // An old instance that hangs or is still exiting would make /Run a no-op under IgnoreNew.
+    schtasks("/End", "/TN", winTask),
     schtasks("/Create", "/XML", "<tmp>", "/TN", winTask, "/F"),
     schtasks("/Run", "/TN", winTask),
     "coordinator ready",
     "coordinator sources",
   ]);
+  // A minute-repeat trigger covers a /Run that Task Scheduler dropped, so the wait outlasts one repeat.
+  assert.deepEqual(fixture.waits, [65_000]);
+  // The data directory reaches PowerShell on stdin, never inside the script.
+  const [read] = fixture.scripts;
+  assert.equal(Buffer.from(read?.input ?? "", "base64").toString("utf8"), dataDir);
+  assert(!(read?.script ?? "").includes(dataDir));
   // Fixed System32 locations; PATH is never searched.
   assert.deepEqual([...fixture.files].sort(), [
     "C:\\Windows\\System32\\schtasks.exe",
@@ -1012,6 +1046,44 @@ test("schtasks: install refuses while the old boot task exists", async (t) => {
   );
   assert(!fixture.calls.some((call) => call.startsWith(schtasks("/Create"))));
   assert(!fixture.calls.includes("coordinator stop"));
+});
+
+test("schtasks: install refuses while the old task's LocalService grant is on the data directory", async (t) => {
+  // A standard user usually cannot see a task an administrator registered, but can read this grant.
+  const fixture = await windowsFixture(t);
+  fixture.aclAnswers({
+    code: 0,
+    stdout: "O:S-1-5-21-1D:PAI(A;OICI;FA;;;S-1-5-21-1)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;LS)",
+  });
+  await assert.rejects(
+    runBackgroundHost("install", fixture.context),
+    (error) =>
+      error instanceof HostError &&
+      error.message.includes('schtasks /Delete /TN "Versionstead Monitoring (S-1-5-21-1)" /F') &&
+      error.message.includes("/remove:g *S-1-5-19 /T") &&
+      !error.message.includes(fixture.context.home),
+  );
+  assert(!fixture.calls.some((call) => call.startsWith(schtasks("/Create"))));
+  assert(!fixture.calls.includes("coordinator stop"));
+});
+
+test("schtasks: install goes ahead when the data directory has no LocalService grant, or its list cannot be read", async (t) => {
+  for (const answer of [
+    // Only inherited LocalService access, which the old installer never wrote.
+    { code: 0, stdout: "O:S-1-5-21-1D:AI(A;OICIID;FA;;;S-1-5-21-1)(A;OICIID;0x1200a9;;;LS)" },
+    { code: 1, stdout: "" },
+    { code: null, stdout: "" },
+  ]) {
+    const fixture = await windowsFixture(t);
+    fixture.aclAnswers(answer);
+    await runBackgroundHost("install", fixture.context);
+    assert.match(fixture.lines.at(-1) ?? "", /sign-in task installed/, JSON.stringify(answer));
+  }
+  // A failed read still leaves the visible-task check in force.
+  const fixture = await windowsFixture(t);
+  fixture.aclAnswers({ code: 1, stdout: "" });
+  fixture.oldTaskExists();
+  await assert.rejects(runBackgroundHost("install", fixture.context), /schtasks \/Delete/);
 });
 
 test("schtasks: running install twice replaces the task", async (t) => {
@@ -1260,10 +1332,12 @@ test(
   "schtasks: install, status, stop, start and uninstall manage a real sign-in task",
   {
     skip: process.platform !== "win32" || process.env.VERSIONSTEAD_SCHTASKS_SMOKE !== "1",
-    // Under the CI step's 5-minute kill, so finally still runs.
+    // Under the CI step's 5-minute kill, so finally still runs. A host that never answers spends two
+    // 65-second readiness waits (install, start); one that answers is ready in seconds, and install then
+    // saves owner sources in at most about 105 seconds.
     timeout: 270_000,
   },
-  async () => {
+  async (t) => {
     // A space and a non-ASCII letter check the XML read-back and entity handling of the data directory.
     const dataDir = await mkdtemp(join(tmpdir(), "vs smoke ü-"));
     const system32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
@@ -1288,6 +1362,12 @@ test(
     };
     const query = (/** @type {string[]} */ ...args) =>
       runCommand(join(system32, "schtasks.exe"), ["/Query", ...args, "/TN", name]);
+    // The test uses the owner's real task name and deletes it at the end.
+    if ((await query()).code === 0) {
+      await rm(dataDir, { recursive: true, force: true });
+      t.skip("Never on a machine with an installed sign-in task.");
+      return;
+    }
     // A runner that gives InteractiveToken tasks no session registers the task but never serves it.
     const notReady = /did not become ready/;
     const tolerant = async (
