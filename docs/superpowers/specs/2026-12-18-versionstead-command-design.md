@@ -42,13 +42,23 @@ sign-in task.
      built web root (`coordinatorArguments`).
 4. `versionstead uninstall` removes the service (if installed) and the command; evidence in the data
    directory is kept.
-5. The Windows boot task, its script, its test and its document are removed, and everything that
+5. t3code's everyday commands that Versionstead can already back (added by the owner after the first
+   draft):
+   - `versionstead pair` prints a one-time pairing link for another PC, like `t3 pair`;
+   - `versionstead status` shows how other PCs reach this one and whether the service runs, like
+     `t3 status`;
+   - `versionstead access` prints the browser access code (today's `pnpm run access`).
+6. The Windows boot task, its script, its test and its document are removed, and everything that
    points at them says the new thing.
 
 ## Non-goals
 
-- t3code's other commands (`update`, `pair`, `doctor`, `status`, `serve`, `connect`, …). Versionstead has
-  nothing behind them yet.
+- `versionstead update`. The owner chose to add it **with the release work**, so it downloads published
+  releases and moves the service to them the way `t3 update` does, instead of updating a source
+  checkout now.
+- t3code's other commands (`doctor`, `serve`, `connect`, `thread`, `workflow`, `theme`, `policy`, …).
+  Versionstead has nothing behind them yet. Turning on Network access from the command line (like
+  `t3 up --lan`) also stays in the app: it involves address, port and firewall choices.
 - Monitoring on Windows after sign-out. Like t3code, the Windows task runs only while the user is signed
   in; the documented advice is to lock the screen instead of signing out.
 - Packaging/installers/releases (parked by the owner).
@@ -98,6 +108,7 @@ sign-in task.
 - `scripts/versionstead.mjs` is the entry point and replaces `scripts/background-host.mjs`. It parses:
   - `versionstead install` / `versionstead uninstall`
   - `versionstead service <install|start|stop|restart|status|uninstall> [--linger] [--data-dir ABSOLUTE]`
+  - `versionstead pair`, `versionstead status`, `versionstead access` (below)
   - `versionstead help` (and usage on bad input, exit code 2).
 - Before the command is on PATH it is run as `node scripts/versionstead.mjs …` from the checkout. The
   Settings › Background service setup command shows that form (it works whether or not
@@ -114,6 +125,31 @@ sign-in task.
 - `versionstead uninstall` runs `service uninstall` when a service is installed, then removes the
   launcher and the PATH entry it added.
 - Rebuilding needs no reinstall; moving the checkout or the Node executable does (say so in the docs).
+
+### `pair`, `status` and `access`
+
+All three talk to the running coordinator found through `readRuntime(resolveDataDir())`, over its
+loopback admin API with the runtime's bearer token, exactly as the desktop and `apps/server/src/access.ts`
+do. If no coordinator is running they say to start Versionstead (or `versionstead service start`) and
+exit 1. Responses are decoded with the existing contracts schemas.
+
+- **`pair`**: `POST /api/application/invitation` with `{}`. On success print the pairing link
+  (`parsePairingInvitation(invitation).url`, the same `https://<address>:<port>/#pair=<code>` link the
+  app's Create pairing link shows), when it expires (five minutes), and one line saying to paste it into
+  Add environment → Remote link on the other PC. If sharing is off, the server's existing message
+  ("Enable HTTPS sharing on this PC first.") is shown with how to turn on Network access in the app.
+  This explicit owner command, like `access`, is an allowed place to print a one-time secret; it is
+  never logged.
+- **`status`**: `GET /api/application`. Print:
+  - Network access: on with `address:port`, or off;
+  - paired clients (count), and how many may start updates;
+  - paired PCs this one reads (count);
+  - the background service lines from `versionstead service status`.
+    No tokens, codes or full paths are printed.
+- **`access`**: the behavior of `apps/server/src/access.ts` (origin, or `devOrigin` under `pnpm dev`,
+  plus the session access code). `pnpm run access` keeps working by running the same code, so the
+  development docs stay valid; it must work under `pnpm dev`, where `apps/server/dist` may not be
+  built.
 
 ### The Windows service
 
@@ -183,7 +219,10 @@ install` stops before changing anything and prints the one-time administrator co
     `versionstead`;
   - the PATH edit as a pure function (append once, idempotent, removal removes only our entry, `;`
     refused);
-  - CLI parsing and usage errors.
+  - CLI parsing and usage errors;
+  - `pair`, `status` and `access` against a stand-in coordinator (or a real one on a temporary data
+    directory, as `apps/server/test` does): output lines, the "not running" and "sharing off" messages,
+    and that no token appears in `status` output.
 - CI: a Windows step on `windows-latest`, like the existing Linux systemd smoke, that runs the real
   `versionstead service install`, `status`, `stop`, `start`, `uninstall` against an isolated data
   directory, plus `versionstead install`/`uninstall` for the launcher, with step time limits.
