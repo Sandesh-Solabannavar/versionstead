@@ -1249,6 +1249,8 @@ test(
   "schtasks: install, status, stop, start and uninstall manage a real sign-in task",
   {
     skip: process.platform !== "win32" || process.env.VERSIONSTEAD_SCHTASKS_SMOKE !== "1",
+    // Under the CI step's 5-minute kill, so finally still runs.
+    timeout: 270_000,
   },
   async () => {
     // A space and a non-ASCII letter check the XML read-back and entity handling of the data directory.
@@ -1305,7 +1307,11 @@ test(
       assert.notEqual((await query()).code, 0);
     } finally {
       await runBackgroundHost("uninstall", context).catch(() => null);
-      await rm(dataDir, { recursive: true, force: true });
+      // Directly, because the uninstall above depends on the read-back this test checks.
+      const schtasks = join(system32, "schtasks.exe");
+      await runCommand(schtasks, ["/End", "/TN", name]).catch(() => null);
+      await runCommand(schtasks, ["/Delete", "/TN", name, "/F"]).catch(() => null);
+      await rm(dataDir, { recursive: true, force: true }).catch(() => {});
     }
   },
 );
