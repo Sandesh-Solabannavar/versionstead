@@ -20,6 +20,7 @@ import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
 import {
   coordinatorRequest,
+  dataDir,
   ensureCoordinator,
   forwardRequest,
   pollCoordinator,
@@ -35,6 +36,7 @@ import {
   type CoordinatorRuntime,
 } from "./coordinator.js";
 import { readWebFile, responseHeaders } from "@versionstead/server/web-files";
+import { readRuntime } from "@versionstead/server/runtime";
 import { externalApplicationUrl } from "./navigation.js";
 import { decodeAcceptedResponse } from "@versionstead/contracts/monitoring";
 import {
@@ -773,9 +775,10 @@ if (!app.requestSingleInstanceLock()) {
         }, 30_000);
         void runRemoteUpdates({
           request: async (path, init) => {
-            const connected = await readyCoordinator();
-            if (!connected) throw new Error("Monitoring is unavailable.");
-            return coordinatorRequest(connected.runtime, path, init);
+            // Only the runtime: a full snapshot read on every poll and progress report is wasted work.
+            const current = await readRuntime(dataDir);
+            if (!current) throw new Error("Monitoring is unavailable.");
+            return coordinatorRequest(current, path, init);
           },
           runner: globalToolUpdateRunner,
           snapshot: async () => (await readyCoordinator())?.snapshot ?? null,

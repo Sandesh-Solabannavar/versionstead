@@ -23,8 +23,13 @@ export async function runRemoteUpdates(options: {
   const sleep =
     options.sleep ?? ((ms: number) => delay(ms, undefined, { signal }).catch(() => undefined));
   const post = async (path: string, body: unknown) => {
-    const response = await request(path, { method: "POST", body: JSON.stringify(body) });
-    await response.body?.cancel();
+    try {
+      const response = await request(path, { method: "POST", body: JSON.stringify(body) });
+      await response.body?.cancel();
+      return response.ok;
+    } catch {
+      return false;
+    }
   };
   // The batch this loop started: only it may be stopped or reported from here.
   let remoteBatch: string | null = null;
@@ -36,12 +41,10 @@ export async function runRemoteUpdates(options: {
       // A newer remote start, or a batch started on this PC, ends this watch.
       if (signal.aborted || remoteBatch !== id || batch?.id !== id) return;
       const state = JSON.stringify(batch);
-      if (state !== posted) {
-        posted = state;
-        // A failed report is retried by the next change.
-        await post("/api/remote-updates/progress", batch).catch(() => undefined);
-      }
-      if (batch.status === "finished") return;
+      // A failed report is retried on the next check.
+      if (state !== posted && (await post("/api/remote-updates/progress", batch))) posted = state;
+      // Until the coordinator has the finished state, it keeps this PC busy for remote requests.
+      if (batch.status === "finished" && posted === state) return;
       await sleep(500);
     }
   };
@@ -77,12 +80,12 @@ export async function runRemoteUpdates(options: {
               error instanceof Error ? error.message.slice(0, 500) : "Update all could not start.",
           };
         }
-        await post("/api/remote-updates/result", result).catch(() => undefined);
+        await post("/api/remote-updates/result", result);
         if (result.ok) {
           notify(clientLabel);
           const id = remoteBatch!;
           // Chained so one watcher reports at a time and its posts stay in order.
-          watcher = watcher.then(() => watch(id));
+          watcher = watcher.then(() => watch(id)).catch(() => undefined);
         }
       }
       if (delivery?.stop && remoteBatch !== null && runner.readBatch()?.id === remoteBatch)

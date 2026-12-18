@@ -1,6 +1,7 @@
 // @ts-check
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { runRemoteUpdates } from "../dist/remote-updates.js";
 import { GlobalToolUpdateRunner } from "../dist/global-tool-updates.js";
 import { decodeGlobalToolUpdateBatch } from "@versionstead/contracts/global-tool-updates";
@@ -132,6 +133,44 @@ test("a delivered start runs through the runner, is acknowledged, notifies, and 
     io.delays.every((ms) => ms === 500),
     "Progress is checked every 500 ms",
   );
+});
+
+test("a finished state the coordinator did not accept is posted again", async () => {
+  const runner = new GlobalToolUpdateRunner({
+    resolve: async () => /** @type {any} */ ({ command: "fixture" }),
+    execute: async () => {},
+    verify: async () => {},
+    refresh: async () => {},
+  });
+  /** @type {string[]} */
+  const finished = [];
+  /** @type {() => void} */
+  let retried = () => {};
+  const twice = new Promise((resolve) => {
+    retried = () => resolve(undefined);
+  });
+  const io = harness([
+    start(),
+    async () => {
+      // Bounded, so a missing retry fails the assertion below instead of hanging the test.
+      await Promise.race([twice, delay(2000)]);
+      return new Response(null, { status: 204 });
+    },
+  ]);
+  const request = async (
+    /** @type {string} */ path,
+    /** @type {RequestInit | undefined} */ init,
+  ) => {
+    const batch = path === "/api/remote-updates/progress" && JSON.parse(String(init?.body));
+    if (batch?.status !== "finished") return io.request(path, init);
+    finished.push(batch.id);
+    if (finished.length === 1) return new Response("unavailable", { status: 503 });
+    retried();
+    return accepted();
+  };
+  await runRemoteUpdates({ ...io, request, runner, snapshot });
+  assert.equal(finished.length, 2, "The finished state is posted again, then the watch ends");
+  assert.equal(finished[1], runner.readBatch()?.id);
 });
 
 test("a stale item is refused back to the coordinator with the runner's message and nothing starts", async () => {
