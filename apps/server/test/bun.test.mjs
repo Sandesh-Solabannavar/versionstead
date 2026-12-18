@@ -1,3 +1,4 @@
+// @ts-check
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
@@ -56,32 +57,33 @@ function fixture() {
 }
 const read = (files) => async (name) => files[name] ?? null;
 const sha = "a".repeat(40);
-const project = (provider) => ({
-  id: "fixture-project",
-  name: "fixture/repo",
-  path: `https://${provider}.com/fixture/repo`,
-  mode: "maintained",
-  packageManager: "unknown",
-  manifestPath: null,
-  lockfilePath: null,
-  dependencies: [],
-  createdAt: new Date().toISOString(),
-  evidence: {
-    status: "not-scanned",
-    lastAttempt: null,
-    lastSuccess: null,
-    coverage: [],
-    errors: [],
-  },
-  repository: {
-    provider,
-    repositoryId: "1",
+const project = (provider) =>
+  /** @type {const} */ ({
+    id: "fixture-project",
     name: "fixture/repo",
-    ref: "main",
-    commit: null,
-    url: `https://${provider}.com/fixture/repo`,
-  },
-});
+    path: `https://${provider}.com/fixture/repo`,
+    mode: "maintained",
+    packageManager: "unknown",
+    manifestPath: null,
+    lockfilePath: null,
+    dependencies: [],
+    createdAt: new Date().toISOString(),
+    evidence: {
+      status: "not-scanned",
+      lastAttempt: null,
+      lastSuccess: null,
+      coverage: [],
+      errors: [],
+    },
+    repository: {
+      provider,
+      repositoryId: "1",
+      name: "fixture/repo",
+      ref: "main",
+      commit: null,
+      url: `https://${provider}.com/fixture/repo`,
+    },
+  });
 
 test("Bun JSONC projects preserve workspace, alias, catalog, nested and transitive identities without executing scripts", async (t) => {
   const root = await selectDirectory(await mkdtemp(join(tmpdir(), "versionstead-bun-")));

@@ -9,10 +9,11 @@ const buttonVariants = cva(
     defaultVariants: { size: "default", variant: "default" },
     variants: {
       size: {
-        default: "h-8 px-3 text-sm",
-        sm: "h-7 gap-1.5 px-2.5 text-xs",
-        compact: "h-7 gap-1 px-2 text-xs",
-        icon: "size-8 p-0",
+        // Touch screens get 40 px targets; mouse density is unchanged.
+        default: "h-8 px-3 text-sm pointer-coarse:h-10",
+        sm: "h-7 gap-1.5 px-2.5 text-xs pointer-coarse:h-10",
+        compact: "h-7 gap-1 px-2 text-xs pointer-coarse:h-10",
+        icon: "size-8 p-0 pointer-coarse:size-10",
       },
       variant: {
         default: "border-primary bg-primary text-primary-foreground shadow-xs hover:bg-primary/90",

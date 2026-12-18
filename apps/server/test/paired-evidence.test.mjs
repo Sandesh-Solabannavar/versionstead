@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { request as httpsRequest } from "node:https";
@@ -293,12 +294,12 @@ test("the evidence endpoint reads the client's declared marker; an undeclared cl
   });
   t.after(() => peer.close());
   const evidence = async (marker) =>
-    (
-      await peerRequest(`https://127.0.0.1:${peer.port}`, certificate.fingerprint, "/evidence", {
-        token: "fixture-token",
-        nonce: "n".repeat(43),
-        ...(marker ? { features: marker } : {}),
-      })
+    /** @type {{ snapshot: any }} */ (
+        await peerRequest(`https://127.0.0.1:${peer.port}`, certificate.fingerprint, "/evidence", {
+          token: "fixture-token",
+          nonce: "n".repeat(43),
+          ...(marker ? { features: marker } : {}),
+        })
     ).snapshot;
   for (const declared of [undefined, "not-a-marker", `${v10}x`, "x".repeat(5000)]) {
     const older = await evidence(declared);

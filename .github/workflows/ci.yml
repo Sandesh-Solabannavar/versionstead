@@ -32,6 +32,12 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      # Rendered component tests need a real Chromium, so they run outside pnpm check.
+      - name: Linux browser component tests
+        if: runner.os == 'Linux'
+        run: |
+          pnpm --filter @versionstead/web exec playwright install --with-deps chromium
+          pnpm test:browser
       # Credential tests that need an unlocked Secret Service skip inside pnpm check; run them under a
       # throwaway GNOME Keyring. macOS needs no step: its tests create and delete their own keychain.
       - name: Linux keyring credential tests

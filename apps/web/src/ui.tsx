@@ -96,13 +96,7 @@ export function Button({
 }: Omit<ButtonProps, "variant"> & {
   variant?: "primary" | "danger" | ButtonVariant;
 }) {
-  return (
-    <ShadcnButton
-      className={cn("button", variant, className)}
-      variant={buttonAliases[variant]}
-      {...props}
-    />
-  );
+  return <ShadcnButton className={className} variant={buttonAliases[variant]} {...props} />;
 }
 
 export function Badge({
@@ -114,10 +108,11 @@ export function Badge({
   tone?: "neutral" | "success" | "warning" | "error" | "info";
 }) {
   const resolvedTone = tone ?? (variant ? badgeTones[variant] : "neutral");
+  // Neutral badges keep a border: the secondary fill is too close to the cards they sit on.
   return (
     <ShadcnBadge
-      className={cn("badge", resolvedTone, className)}
-      variant={variant ?? (resolvedTone === "neutral" ? "secondary" : resolvedTone)}
+      className={className}
+      variant={variant ?? (resolvedTone === "neutral" ? "outline" : resolvedTone)}
       {...props}
     />
   );

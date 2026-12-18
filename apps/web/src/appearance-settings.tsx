@@ -20,6 +20,7 @@ import {
 } from "./appearance-previews";
 import { Choice, SettingGroup, SettingRow } from "./components/settings-controls";
 import { Switch } from "./components/ui/switch";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "./components/ui/tooltip";
 import { Button, Dialog, Input } from "./ui";
 
 function Range({
@@ -68,15 +69,21 @@ function Range({
 }
 function Reset({ label, onClick }: { label: string; onClick: () => void }) {
   return (
-    <Button
-      variant="ghost"
-      className="appearance-reset"
-      aria-label={`Reset ${label}`}
-      title={`Reset ${label}`}
-      onClick={onClick}
-    >
-      <RotateCcw size={12} aria-hidden />
-    </Button>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant="ghost"
+            className="appearance-reset"
+            aria-label={`Reset ${label}`}
+            onClick={onClick}
+          />
+        }
+      >
+        <RotateCcw size={12} aria-hidden />
+      </TooltipTrigger>
+      <TooltipPopup>Reset {label}</TooltipPopup>
+    </Tooltip>
   );
 }
 function hexColor(color: string): string {
@@ -420,22 +427,27 @@ export function AppearanceSettings() {
                     colors.messageAction = mode === "light" ? "#4f46e5" : "#8b9cff";
                   }
                   return (
-                    <button
-                      key={mode}
-                      type="button"
-                      aria-label={`Use ${palette.label} ${mode} mode`}
-                      title={`Use for ${mode} mode only`}
-                      aria-pressed={selected}
-                      className="theme-orb-button"
-                      onClick={() => setThemeHalf(mode, palette.id)}
-                    >
-                      <ThemePreviewCircle colors={colors} mode={mode} />
-                      {selected && (
-                        <span className="theme-orb-badge" aria-hidden>
-                          {mode === "light" ? <Sun size={12} /> : <Moon size={12} />}
-                        </span>
-                      )}
-                    </button>
+                    <Tooltip key={mode}>
+                      <TooltipTrigger
+                        render={
+                          <button
+                            type="button"
+                            aria-label={`Use ${palette.label} ${mode} mode`}
+                            aria-pressed={selected}
+                            className="theme-orb-button"
+                            onClick={() => setThemeHalf(mode, palette.id)}
+                          />
+                        }
+                      >
+                        <ThemePreviewCircle colors={colors} mode={mode} />
+                        {selected && (
+                          <span className="theme-orb-badge" aria-hidden>
+                            {mode === "light" ? <Sun size={12} /> : <Moon size={12} />}
+                          </span>
+                        )}
+                      </TooltipTrigger>
+                      <TooltipPopup>Use for {mode} mode only</TooltipPopup>
+                    </Tooltip>
                   );
                 })}
               </div>
@@ -454,32 +466,50 @@ export function AppearanceSettings() {
                 <div className="theme-card-actions">
                   {customThemes.some((value) => value.id === palette.id) && (
                     <>
-                      <Button
-                        variant="ghost"
-                        aria-label={`Edit ${palette.label}`}
-                        title="Edit theme"
-                        onClick={() => setEditor(palette)}
-                      >
-                        <Pencil size={13} aria-hidden />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        aria-label={`Remove ${palette.label}`}
-                        title="Remove theme"
-                        onClick={() => setRemoving(palette)}
-                      >
-                        <Trash2 size={13} aria-hidden />
-                      </Button>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              variant="ghost"
+                              aria-label={`Edit ${palette.label}`}
+                              onClick={() => setEditor(palette)}
+                            />
+                          }
+                        >
+                          <Pencil size={13} aria-hidden />
+                        </TooltipTrigger>
+                        <TooltipPopup>Edit theme</TooltipPopup>
+                      </Tooltip>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              variant="ghost"
+                              aria-label={`Remove ${palette.label}`}
+                              onClick={() => setRemoving(palette)}
+                            />
+                          }
+                        >
+                          <Trash2 size={13} aria-hidden />
+                        </TooltipTrigger>
+                        <TooltipPopup>Remove theme</TooltipPopup>
+                      </Tooltip>
                     </>
                   )}
-                  <Button
-                    variant="ghost"
-                    aria-label={`Duplicate ${palette.label}`}
-                    title="Duplicate theme"
-                    onClick={() => newDraft(palette)}
-                  >
-                    <Copy size={13} aria-hidden />
-                  </Button>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          aria-label={`Duplicate ${palette.label}`}
+                          onClick={() => newDraft(palette)}
+                        />
+                      }
+                    >
+                      <Copy size={13} aria-hidden />
+                    </TooltipTrigger>
+                    <TooltipPopup>Duplicate theme</TooltipPopup>
+                  </Tooltip>
                 </div>
               </div>
             </div>

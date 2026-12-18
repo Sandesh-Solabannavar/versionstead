@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";

@@ -93,6 +93,35 @@ const declarations = (source: string, selector: string) => {
   );
 };
 const surfaces = ["--background", "--surface", "--surface-raised", "--sidebar", "--overlay"];
+// Tailwind's color tokens (`bg-success`, `text-info-foreground`) are the @theme block's --color-*.
+const themeBlock = must(/@theme inline \{([\s\S]*?)\n\}/.exec(css), "@theme block")[1]!;
+const tokens: Record<string, string> = {};
+for (const [, name, value] of themeBlock.matchAll(/--color-([\w-]+):\s*([^;]+);/g))
+  tokens[name!] = value!.trim();
+const token = (name: string) => must(tokens[name], `--color-${name}`);
+// A variant's classes, read from the component so the test follows what it renders.
+const variant = (file: string, name: string) =>
+  must(
+    new RegExp(`\\n\\s*${name}:\\s*\\n?\\s*"([^"]+)"`).exec(read(file)),
+    `${name} variant in ${file}`,
+  )[1]!;
+// A tone badge: its tone's text on its background, which is opaque (`bg-x`) or the tone at N% over
+// the surface beneath (`bg-x/N`, with `dark:bg-x/M` in dark mode).
+const badge = (tone: string, mode: Mode, surface: string) => {
+  const classes = variant("./components/ui/badge.tsx", tone);
+  const [, color, light] = must(
+    /(?:^| )bg-([\w-]+?)(?:\/(\d+))?(?= |$)/.exec(classes),
+    `${tone} bg`,
+  );
+  const dark = /dark:bg-[\w-]+\/(\d+)/.exec(classes)?.[1] ?? light;
+  const text = must(/(?:^| )text-([\w-]+)/.exec(classes), `${tone} text`)[1]!;
+  const evaluate = colors(mode);
+  const share = Number((mode === "light" ? light : dark) ?? 100) / 100;
+  return {
+    text: evaluate(token(text)),
+    background: mix(evaluate(token(color!)), share, evaluate(`var(${surface})`)),
+  };
+};
 // Dialogs and drawers are glass: the overlay color at --glass-opacity over a page the scrim has
 // darkened. The scrim is black at the alpha of a four-digit hex such as #0006.
 const scrimDigit = must(
@@ -168,12 +197,14 @@ test("link and badge text reach 4.5:1 on their backgrounds in both themes", () =
     const link = evaluate(declarations(css, ".text-link")["color"]!);
     for (const surface of [...surfaces, "--accent-soft"])
       assert.ok(ratio(link, evaluate(`var(${surface})`)) >= 4.5, `link on ${surface} (${mode})`);
-    for (const tone of ["success", "warning", "error", "info"]) {
-      const rule = declarations(css, `.badge.${tone}`);
-      const text = evaluate(must(rule["color"], `${tone} color`));
-      const background = evaluate(must(rule["background"], `${tone} background`));
-      assert.ok(ratio(text, background) >= 4.5, `${tone} badge (${mode})`);
-    }
+    for (const tone of ["success", "warning", "error", "info"])
+      for (const surface of surfaces) {
+        const { text, background } = badge(tone, mode, surface);
+        assert.ok(
+          ratio(text, background) >= 4.5,
+          `${tone} badge on ${surface} (${mode}) is ${ratio(text, background).toFixed(2)}:1`,
+        );
+      }
     // Status dots are graphics, so 3:1 on the surface they sit on.
     assert.ok(ratio(evaluate("var(--success)"), evaluate("var(--surface)")) >= 3, `dot (${mode})`);
   }
@@ -181,20 +212,18 @@ test("link and badge text reach 4.5:1 on their backgrounds in both themes", () =
 
 test("a success badge is green and an update or info badge is blue, never the same color", () => {
   for (const mode of modes) {
-    const evaluate = colors(mode);
-    const [r, g, b] = evaluate(declarations(css, ".badge.success")["color"]!);
-    const [infoR, infoG, infoB] = evaluate(declarations(css, ".badge.info")["color"]!);
+    const success = badge("success", mode, "--surface");
+    const info = badge("info", mode, "--surface");
+    const [r, g, b] = success.text;
+    const [infoR, infoG, infoB] = info.text;
     assert.ok(g > r && g > b, `success is green (${mode})`);
     assert.ok(infoB > infoR && infoB > infoG, `info is blue (${mode})`);
-    assert.notEqual(
-      toHex(evaluate(declarations(css, ".badge.success")["background"]!)),
-      toHex(evaluate(declarations(css, ".badge.info")["background"]!)),
-    );
+    assert.notEqual(toHex(success.background), toHex(info.background));
   }
 });
 
 test("every project monogram color keeps 4.5:1 text on its tint", () => {
-  const badge = declarations(projectCss, ".project-badge");
+  const monogram = declarations(projectCss, ".project-badge");
   const palette = [
     ...projectCss.matchAll(/\.project-color-([a-z]+) \{\s*--project-color:\s*(#[\da-f]{6});/g),
   ];
@@ -203,8 +232,8 @@ test("every project monogram color keeps 4.5:1 text on its tint", () => {
     for (const [, name, color] of palette) {
       const evaluate = colors(mode, { "--project-color": color! });
       const ratioFor = ratio(
-        evaluate(must(badge["color"], "badge color")),
-        evaluate(must(badge["background"], "badge background")),
+        evaluate(must(monogram["color"], "badge color")),
+        evaluate(must(monogram["background"], "badge background")),
       );
       assert.ok(ratioFor >= 4.5, `${name} (${mode}) is ${ratioFor.toFixed(2)}:1`);
     }
@@ -238,21 +267,20 @@ test("link text on the selected control tint reaches 4.5:1", () => {
   }
 });
 
-test("a quiet button on a warning tint takes the notice's own color, which reaches 4.5:1", () => {
-  // Muted text there is only 4.4:1 in the light default and 4.0:1 in the dark one.
-  const ghost = declarations(
-    css,
-    ".notice.warning .button.ghost,\n.connection-banner.warning .button.ghost",
-  );
-  assert.equal(ghost["color"], "inherit");
+test("a quiet button on a warning notice reaches 4.5:1", () => {
+  // Its text is the foreground: muted text there would be only 4.4:1 (light) and 4.0:1 (dark).
+  const text = must(
+    /(?:^| )text-([\w-]+)/.exec(variant("./components/ui/button.tsx", "ghost")),
+    "ghost text",
+  )[1]!;
   const notice = declarations(css, ".notice.warning,\n.connection-banner.warning");
   for (const mode of modes) {
     const evaluate = colors(mode);
-    const text = evaluate(must(notice["color"], "notice color"));
     const tint = evaluate(must(notice["background"], "notice background"));
+    const contrast = ratio(evaluate(token(text)), tint);
     assert.ok(
-      ratio(text, tint) >= 4.5,
-      `warning notice (${mode}) is ${ratio(text, tint).toFixed(2)}:1`,
+      contrast >= 4.5,
+      `ghost button on a warning notice (${mode}) is ${contrast.toFixed(2)}:1`,
     );
   }
 });

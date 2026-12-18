@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createPrivateKey, createPublicKey, X509Certificate } from "node:crypto";
@@ -92,13 +93,13 @@ test("TLS 1.2 and 1.3 handshakes serve the generated certificate and its pin mat
     { key: generated.key, cert: generated.cert, minVersion: "TLSv1.2" },
     (_request, response) => response.end("ok"),
   );
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(undefined)));
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  for (const maxVersion of ["TLSv1.2", "TLSv1.3"]) {
+  for (const maxVersion of /** @type {const} */ (["TLSv1.2", "TLSv1.3"])) {
     const fingerprint = await new Promise((resolve, reject) => {
       const socket = connect({
         host: "127.0.0.1",
-        port: server.address().port,
+        port: /** @type {import("node:net").AddressInfo} */ (server.address()).port,
         rejectUnauthorized: false,
         minVersion: "TLSv1.2",
         maxVersion,

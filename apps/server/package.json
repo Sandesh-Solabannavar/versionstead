@@ -45,7 +45,7 @@
     "dev": "node --watch src/bin.ts --dev-origin http://127.0.0.1:4317",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/bin.js",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p test/tsconfig.json",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {

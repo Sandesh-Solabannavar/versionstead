@@ -22,3 +22,4 @@ Thumbs.db
 .e2e/coordinator-data/
 .recall/
 .superpowers/
+.vitest/

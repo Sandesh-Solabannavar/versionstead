@@ -16,7 +16,8 @@ const badgeVariants = cva(
         error: "bg-destructive/8 text-destructive-foreground dark:bg-destructive/16",
         info: "bg-info/8 text-info-foreground dark:bg-info/16",
         success: "bg-success/8 text-success-foreground dark:bg-success/16",
-        warning: "bg-warning/8 text-warning-foreground dark:bg-warning/16",
+        // Opaque: a translucent warning tint drops orange text below 4.5:1 on the lighter surfaces.
+        warning: "bg-warning-surface text-warning-foreground",
       },
     },
   },

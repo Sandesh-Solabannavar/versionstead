@@ -46,6 +46,7 @@ import {
 import { CommandBlock, Button, Dialog, hasOpenModal, timestamp } from "./ui";
 import { actionKeys } from "./monitoring-actions";
 import { Input } from "./components/ui/input";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "./components/ui/tooltip";
 import {
   attentionGroups,
   attentionSearch,
@@ -724,33 +725,41 @@ function UtilityControls() {
   return (
     <>
       <div className="sidebar-utilities">
-        <Link
-          to="/settings/general"
-          className="utility-button"
-          aria-label="Settings"
-          title="Settings"
-        >
-          <Settings2 size={17} aria-hidden />
-        </Link>
-        <Button
-          variant="ghost"
-          className={`utility-button ${available ? "update-available" : ""}`}
-          aria-label={available ? "Versionstead update available" : "Versionstead updates"}
-          title={
-            available ? `Versionstead ${update.latestVersion} available` : "Versionstead updates"
-          }
-          onClick={() => {
-            setOpen(true);
-            if (update?.status === "idle") checkForUpdate();
-          }}
-        >
-          {update?.status === "checking" ? (
-            <RefreshCw size={17} className="update-checking" aria-hidden />
-          ) : (
-            <Download size={17} aria-hidden />
-          )}
-          {available && <span className="update-indicator" />}
-        </Button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Link to="/settings/general" className="utility-button" aria-label="Settings" />
+            }
+          >
+            <Settings2 size={17} aria-hidden />
+          </TooltipTrigger>
+          <TooltipPopup>Settings</TooltipPopup>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                className={`utility-button ${available ? "update-available" : ""}`}
+                aria-label={available ? "Versionstead update available" : "Versionstead updates"}
+                onClick={() => {
+                  setOpen(true);
+                  if (update?.status === "idle") checkForUpdate();
+                }}
+              />
+            }
+          >
+            {update?.status === "checking" ? (
+              <RefreshCw size={17} className="update-checking" aria-hidden />
+            ) : (
+              <Download size={17} aria-hidden />
+            )}
+            {available && <span className="update-indicator" />}
+          </TooltipTrigger>
+          <TooltipPopup>
+            {available ? `Versionstead ${update.latestVersion} available` : "Versionstead updates"}
+          </TooltipPopup>
+        </Tooltip>
         <span className="muted small">v{update?.currentVersion ?? "0.1.0"}</span>
       </div>
       {open && (
@@ -791,14 +800,12 @@ function UtilityControls() {
               Check for updates
             </Button>
             {update?.releaseUrl && (
-              <a
-                className="button outline"
-                href={update.releaseUrl}
-                target="_blank"
-                rel="noreferrer"
+              <Button
+                variant="outline"
+                render={<a href={update.releaseUrl} target="_blank" rel="noreferrer" />}
               >
                 View release <ExternalLink size={14} />
-              </a>
+              </Button>
             )}
           </div>
           <p className="muted">

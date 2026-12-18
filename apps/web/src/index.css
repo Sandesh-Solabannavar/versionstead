@@ -515,8 +515,8 @@
 .source-control-controls svg {
   transition: transform var(--panel-duration, 0ms);
 }
-.source-control-controls .button,
-.source-control-settings .section-title-row .button {
+.source-control-controls [data-slot="button"],
+.source-control-settings .section-title-row [data-slot="button"] {
   width: 24px;
   height: 24px;
   min-height: 24px;
@@ -623,7 +623,7 @@
   min-width: 0;
   border-radius: 8px;
 }
-.project-source-option > .button:first-child {
+.project-source-option > [data-slot="button"]:first-child {
   flex: 1;
   justify-content: flex-start;
   height: auto;
@@ -633,16 +633,16 @@
   padding: 10px;
   min-width: 0;
 }
-.project-source-option > .button:first-child > svg {
+.project-source-option > [data-slot="button"]:first-child > svg {
   width: 20px;
   height: 20px;
   flex-shrink: 0;
 }
-.project-source-option .button > span {
+.project-source-option [data-slot="button"] > span {
   flex: 1;
   min-width: 0;
 }
-.project-source-option .button strong {
+.project-source-option [data-slot="button"] strong {
   display: block;
   font-weight: 500;
   color: var(--foreground);
@@ -651,10 +651,10 @@
   font-size: calc(11px * var(--interface-scale, 1));
   white-space: normal;
 }
-.project-source-option > .button:first-child:focus-visible {
+.project-source-option > [data-slot="button"]:first-child:focus-visible {
   background: var(--hover);
 }
-.project-source-option > .button:not(:first-child) {
+.project-source-option > [data-slot="button"]:not(:first-child) {
   color: var(--warning);
   border-color: color-mix(in srgb, var(--warning) 30%, var(--border));
   background: var(--warning-soft);
@@ -672,7 +672,7 @@
   padding-top: 12px;
   border-top: 1px solid var(--border);
 }
-.local-project-form > .button {
+.local-project-form > [data-slot="button"] {
   margin-bottom: 14px;
 }
 .repository-selection .repository-list {
@@ -735,7 +735,7 @@
   margin-left: auto;
 }
 .utility-button,
-.utility-button.button {
+.utility-button[data-slot="button"] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -754,7 +754,7 @@
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.update-available.button {
+.update-available[data-slot="button"] {
   color: var(--accent);
 }
 .update-indicator {
@@ -1002,58 +1002,61 @@
   --radius-md: 6px;
   --radius-lg: 8px;
 }
-* {
-  box-sizing: border-box;
-  border-color: var(--border);
-}
-body {
-  margin: 0;
-  min-width: 320px;
-  background: var(--background);
-  color: var(--foreground);
-  font-size: calc(13px * var(--interface-scale, 1));
-  line-height: 1.5;
-}
-button,
-input {
-  font: inherit;
-  color: inherit;
-}
-button {
-  cursor: pointer;
-}
-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-a {
-  color: inherit;
-  text-decoration: none;
-}
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
-h1,
-h2,
-h3,
-p {
-  margin: 0;
-}
-h1 {
-  font-size: calc(24px * var(--interface-scale, 1));
-  font-weight: 600;
-  letter-spacing: -0.75px;
-  line-height: 1.3;
-}
-h2 {
-  font-size: calc(14px * var(--interface-scale, 1));
-  font-weight: 600;
-}
-h3,
-h4 {
-  font-size: calc(13px * var(--interface-scale, 1));
-  font-weight: 600;
+/* Element defaults sit in the base layer, under Tailwind utilities, so a component's classes win. */
+@layer base {
+  * {
+    box-sizing: border-box;
+    border-color: var(--border);
+  }
+  body {
+    margin: 0;
+    min-width: 320px;
+    background: var(--background);
+    color: var(--foreground);
+    font-size: calc(13px * var(--interface-scale, 1));
+    line-height: 1.5;
+  }
+  button,
+  input {
+    font: inherit;
+    color: inherit;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+  }
+  h1,
+  h2,
+  h3,
+  p {
+    margin: 0;
+  }
+  h1 {
+    font-size: calc(24px * var(--interface-scale, 1));
+    font-weight: 600;
+    letter-spacing: -0.75px;
+    line-height: 1.3;
+  }
+  h2 {
+    font-size: calc(14px * var(--interface-scale, 1));
+    font-weight: 600;
+  }
+  h3,
+  h4 {
+    font-size: calc(13px * var(--interface-scale, 1));
+    font-weight: 600;
+  }
 }
 .muted {
   color: var(--muted);
@@ -1130,7 +1133,7 @@ h4 {
 .titlebar-trailing {
   flex-shrink: 0;
 }
-.app-titlebar .button {
+.app-titlebar [data-slot="button"] {
   height: 28px;
   min-height: 28px;
 }
@@ -1364,94 +1367,6 @@ nav a[aria-current="page"] > svg {
 .head-actions {
   padding-top: 7px;
   flex-shrink: 0;
-}
-.button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  min-height: 32px;
-  padding: 5px 11px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--foreground);
-  font-size: calc(11px * var(--interface-scale, 1));
-  font-weight: 500;
-  white-space: nowrap;
-}
-.button:hover:not(:disabled) {
-  background: var(--hover);
-}
-.button.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-text);
-}
-.button.primary:hover:not(:disabled) {
-  background: var(--accent);
-  filter: brightness(0.94);
-}
-.button.ghost {
-  border-color: transparent;
-  background: transparent;
-  color: var(--muted);
-}
-/* Muted text is only 4.4:1 on a warning tint, so a quiet button there takes the notice's own color. */
-.notice.warning .button.ghost,
-.connection-banner.warning .button.ghost {
-  color: inherit;
-}
-.button.danger {
-  color: var(--error);
-}
-.button[data-size="sm"],
-.button[data-size="compact"] {
-  min-height: 28px;
-  height: 28px;
-  font-size: calc(11px * var(--interface-scale, 1));
-}
-.button[data-size="compact"] {
-  padding: 4px 8px;
-}
-.button[data-size="icon"] {
-  width: 32px;
-  min-height: 32px;
-  height: 32px;
-  padding: 0;
-}
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 6px;
-  white-space: nowrap;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--surface-raised);
-  color: var(--muted);
-  font-size: calc(10px * var(--interface-scale, 1));
-  font-weight: 500;
-}
-.badge.success {
-  color: var(--success);
-  background: var(--success-soft);
-  border-color: transparent;
-}
-.badge.warning {
-  color: var(--warning);
-  background: var(--warning-soft);
-  border-color: transparent;
-}
-.badge.error {
-  color: var(--error);
-  background: var(--error-soft);
-  border-color: transparent;
-}
-.badge.info {
-  color: var(--info);
-  background: var(--info-soft);
-  border-color: transparent;
 }
 .settings-grid > * {
   min-width: 0;
@@ -1819,7 +1734,7 @@ tbody tr:hover {
 .group-evidence .input-summary {
   padding-top: 14px;
 }
-.tabs .button[aria-pressed="true"] {
+.tabs [data-slot="button"][aria-pressed="true"] {
   background: var(--surface);
   color: var(--foreground);
   box-shadow: 0 1px 3px #0000000d;
@@ -2352,7 +2267,7 @@ dialog::backdrop {
 .field input {
   width: 100%;
 }
-.field + .button {
+.field + [data-slot="button"] {
   margin: -6px 0 18px;
 }
 .form-actions {
@@ -2512,7 +2427,7 @@ dialog::backdrop {
   .target-group-body {
     padding-inline: 10px;
   }
-  .target-group-header > .target-group-actions .button {
+  .target-group-header > .target-group-actions [data-slot="button"] {
     padding-inline: 8px;
   }
 }
@@ -2622,15 +2537,15 @@ dialog::backdrop {
   display: flex;
   gap: 2px;
 }
-.theme-card-actions .button,
-.appearance-reset.button {
+.theme-card-actions [data-slot="button"],
+.appearance-reset[data-slot="button"] {
   width: 26px;
   height: 26px;
   min-height: 26px;
   padding: 0;
   color: var(--muted);
 }
-.appearance-settings .section-title-row .row-actions .button {
+.appearance-settings .section-title-row .row-actions [data-slot="button"] {
   min-height: 26px;
   padding: 3px 8px;
   font-size: calc(11px * var(--interface-scale, 1));

@@ -1,3 +1,4 @@
+// @ts-check
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
@@ -150,7 +151,7 @@ test("authenticated project updates accept partial settings and reject malformed
   );
   const updated = await patch({ name: "HTTP name" });
   assert.equal(updated.status, 200);
-  assert.equal((await updated.json()).name, "HTTP name");
+  assert.equal(/** @type {{ name: string }} */ (await updated.json()).name, "HTTP name");
   assert.equal((await patch({ actions: [{ ...action, command: "a".repeat(4097) }] })).status, 400);
   assert.equal(f.core.snapshot().projects[0].name, "HTTP name");
   assert.equal(f.core.snapshot().projects[0].actions, undefined);
