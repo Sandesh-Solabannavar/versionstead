@@ -64,7 +64,8 @@ function checkFolder(folder: string): void {
 export function withPathEntry(value: string, folder: string): string {
   checkFolder(folder);
   if (value.split(";").some((entry) => key(entry) === key(folder))) return value;
-  return !value ? folder : `${value.endsWith(";") ? value : `${value};`}${folder}`;
+  // A trailing ";" stays last, so uninstall gives back exactly the value install found.
+  return !value ? folder : value.endsWith(";") ? `${value}${folder};` : `${value};${folder}`;
 }
 
 export function withoutPathEntry(value: string, folder: string): string {
