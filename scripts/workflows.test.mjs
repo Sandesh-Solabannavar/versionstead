@@ -16,7 +16,59 @@ function block(lines, start, depth = indent(lines[start])) {
   return lines.slice(start, end);
 }
 
+/** Lines granting a write permission; only `contents: write` in release.yml's `release` job is allowed. */
+function writeGrantViolations(name, lines) {
+  const allowed = new Set();
+  const jobs = lines.findIndex((line) => /^jobs:\s*$/.test(line));
+  const release = lines.findIndex((line, index) => index > jobs && /^ {2}release:\s*$/.test(line));
+  if (name === "release.yml" && jobs >= 0 && release >= 0) {
+    const job = block(lines, release);
+    const permissions = job.findIndex((line) => /^ {4}permissions:\s*$/.test(line));
+    if (permissions >= 0)
+      block(job, permissions).forEach((line, offset) => {
+        if (/^ {6}contents:\s*write\s*$/.test(line)) allowed.add(release + permissions + offset);
+      });
+  }
+  return lines.filter((line, index) => /:\s*write\b|write-all/.test(line) && !allowed.has(index));
+}
+
 test("there are workflows to check", () => assert.ok(workflows.length > 0));
+
+test("only release.yml's release job may write contents", () => {
+  const release = [
+    "permissions:",
+    "  contents: read",
+    "jobs:",
+    "  build:",
+    "    timeout-minutes: 5",
+    "  release:",
+    "    permissions:",
+    "      contents: write",
+    "    timeout-minutes: 5",
+  ];
+  assert.deepEqual(writeGrantViolations("release.yml", release), []);
+  assert.equal(writeGrantViolations("ci.yml", release).length, 1);
+  assert.equal(
+    writeGrantViolations("release.yml", ["permissions:", "  contents: write"]).length,
+    1,
+  );
+  assert.equal(
+    writeGrantViolations(
+      "release.yml",
+      release.map((l) => l.replace("contents: write", "packages: write")),
+    ).length,
+    1,
+  );
+  assert.equal(
+    writeGrantViolations("release.yml", [
+      "jobs:",
+      "  build:",
+      "    permissions:",
+      "      contents: write",
+    ]).length,
+    1,
+  );
+});
 
 for (const { name, lines } of workflows) {
   test(`${name}: every action is pinned to a full commit`, () => {
@@ -53,12 +105,8 @@ for (const { name, lines } of workflows) {
         /pull_request_target/,
         `${name}: pull_request_target is not allowed`,
       );
-      assert.doesNotMatch(
-        line,
-        /:\s*write\b|write-all/,
-        `${name}: write permission: ${line.trim()}`,
-      );
     }
+    assert.deepEqual(writeGrantViolations(name, lines), [], `${name}: write permission`);
   });
 
   test(`${name}: every job has a time limit`, () => {
