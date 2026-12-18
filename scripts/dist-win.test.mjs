@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { test } from "node:test";
 
-import { outsideFolder, releaseVersion, sha256sums } from "./dist-win.mjs";
+import { githubRepository, outsideFolder, releaseVersion, sha256sums } from "./dist-win.mjs";
 
 test("the release version must agree everywhere and with the tag", () => {
   assert.equal(
@@ -53,4 +53,37 @@ test("the stage counts as outside the repository on another drive, a sibling pat
   assert.equal(outsideFolder(repo, repo, win32), false);
   assert.equal(outsideFolder("/repo", "/tmp/versionstead-stage-ab/app", posix), true);
   assert.equal(outsideFolder("/repo", "/repo/stage/app", posix), false);
+});
+
+test("the GitHub repository comes from an owner/repo slug or a github.com remote, else a fixed error", () => {
+  const expected = { owner: "Sandesh-Solabannavar", repo: "versionstead" };
+  for (const value of [
+    "Sandesh-Solabannavar/versionstead",
+    "https://github.com/Sandesh-Solabannavar/versionstead.git",
+    "https://github.com/Sandesh-Solabannavar/versionstead",
+    "git@github.com:Sandesh-Solabannavar/versionstead.git",
+    "ssh://git@github.com/Sandesh-Solabannavar/versionstead.git",
+  ])
+    assert.deepEqual(githubRepository(value), expected, value);
+  assert.deepEqual(githubRepository("o/my.repo_1"), { owner: "o", repo: "my.repo_1" });
+  for (const value of [
+    undefined,
+    "",
+    "versionstead",
+    "o/..",
+    "-o/r",
+    "o/r/extra",
+    "o/r;rm -rf",
+    "https://gitlab.com/o/r.git",
+    "https://token@github.com/o/r.git",
+    "o/r\n",
+  ])
+    assert.throws(
+      () => githubRepository(value),
+      (error) =>
+        error instanceof Error &&
+        !error.message.includes("token") &&
+        /GITHUB_REPOSITORY/.test(error.message),
+      String(value),
+    );
 });

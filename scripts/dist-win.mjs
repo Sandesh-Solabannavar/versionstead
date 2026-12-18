@@ -32,6 +32,22 @@ export function outsideFolder(parent, child, path = nodePath) {
   return rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
 }
 
+// `owner/repo`, or an https, ssh or scp-style github.com remote; nothing else (no credentials in the URL).
+const githubSlug =
+  /^(?:(?:https:\/\/|ssh:\/\/git@|git@)github\.com[/:])?([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?$/;
+
+/** The release's GitHub repository, from GITHUB_REPOSITORY or the origin remote's URL. */
+export function githubRepository(value) {
+  const match = githubSlug.exec(value ?? "");
+  const [owner, repo] = match ? [match[1], match[2]] : [];
+  // The value is never echoed: a remote URL can hold a credential.
+  check(
+    owner && repo && repo !== "." && repo !== "..",
+    "the GitHub repository is unknown: set GITHUB_REPOSITORY to owner/repo or add a github.com origin remote.",
+  );
+  return { owner, repo };
+}
+
 /** `sha256sum` format: `<hex>  <basename>` per file, in the order given. */
 export async function sha256sums(files) {
   let out = "";
@@ -207,10 +223,26 @@ async function checkStage(temp, app) {
   });
 }
 
+// The origin remote's URL, or "" when git or the remote is missing. Never through a shell.
+function originUrl() {
+  const result = spawnSync("git", ["remote", "get-url", "origin"], {
+    cwd: repo,
+    encoding: "utf8",
+    timeout: 10_000,
+    maxBuffer: 64 * 1024,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  return result.status === 0 ? result.stdout.trim() : "";
+}
+
 async function buildInstaller(app, version) {
   const output = join(repo, "release");
   const resources = join(repo, "apps/desktop/build");
   const { devDependencies } = await readJson("apps/desktop/package.json");
+  // electron-builder writes latest.yml (and the app's app-update.yml) only from a publish config.
+  const github = await step("repository", async () =>
+    githubRepository(process.env.GITHUB_REPOSITORY || originUrl()),
+  );
   await step("electron-builder", async () => {
     const { Arch, Platform, build } = await import("electron-builder");
     await build({
@@ -223,6 +255,8 @@ async function buildInstaller(app, version) {
         electronVersion: devDependencies.electron,
         asar: false,
         npmRebuild: false,
+        // Names the repository for latest.yml; `publish: "never"` above still uploads nothing.
+        publish: { provider: "github", ...github },
         directories: { output, buildResources: resources },
         icon: join(resources, "icon.png"),
         nsis: {
