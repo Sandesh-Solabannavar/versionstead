@@ -40,10 +40,15 @@ const parse = (value: unknown, record: string): unknown => {
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 // SQLITE_CORRUPT and SQLITE_NOTADB, extended codes included: the owner's next step is a fixed one.
-const damaged = (error: unknown) =>
+export const isDamaged = (error: unknown) =>
   isObject(error) &&
   typeof error.errcode === "number" &&
-  ((error.errcode & 0xff) === 11 || (error.errcode & 0xff) === 26)
+  ((error.errcode & 0xff) === 11 || (error.errcode & 0xff) === 26);
+/** Damage found while running: the app keeps its state in memory but saves nothing until restarted. */
+export const damagedWhileRunning =
+  "The monitoring database is damaged, so changes are not being saved. Quit Versionstead, then restore it from a backup or move it aside to start fresh.";
+const damaged = (error: unknown) =>
+  isDamaged(error)
     ? new StartupFailure(
         "The monitoring database is damaged. Restore it from a backup or move it aside to start fresh.",
         { cause: error },

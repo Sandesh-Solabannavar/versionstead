@@ -21,7 +21,12 @@ import {
   type ScanRecord,
   type ScanTarget,
 } from "@versionstead/contracts/monitoring";
-import { MonitoringStorage, type StoredMonitoring } from "./storage.ts";
+import {
+  damagedWhileRunning,
+  isDamaged,
+  MonitoringStorage,
+  type StoredMonitoring,
+} from "./storage.ts";
 import { createRule, expiredRuleIds, matchingRule, ruleIndex, scopeKey } from "./finding-rules.ts";
 import { inQuietHours, latestDailyTime, notificationEligible } from "./notification-policy.ts";
 import { keepResolved, newlyResolved, resolvedDays } from "./resolved-findings.ts";
@@ -62,6 +67,7 @@ type Mutable<T> = T extends readonly (infer U)[]
 const timestamp = () => new Date().toISOString();
 export const features = "settings-repositories-connections-v10" as const;
 const evidenceNotSaved = "Evidence could not be saved; the previous saved evidence is retained.";
+const notSaved = (error: unknown) => (isDamaged(error) ? damagedWhileRunning : evidenceNotSaved);
 const cancelledByOwner = "Cancelled by you";
 // What Retry failed checks rescans: a target whose last attempt failed or left gaps.
 const retryable = (evidence: ScanEvidence | undefined) =>
@@ -897,11 +903,11 @@ export class MonitoringCoordinator {
     // A storage failure fails this attempt instead of throwing out of the worker.
     // ponytail: due is advanced before this write, so a transient failure costs one automatic
     // cycle; restore the previous due on start failure if that matters.
-    let saved = true;
+    let unsaved: string | null = null;
     try {
       this.persist();
-    } catch {
-      saved = false;
+    } catch (error) {
+      unsaved = notSaved(error);
     }
     let findings: Finding[] = [];
     // The update findings of public npm registry packages: the only ones deps.dev is asked about.
@@ -912,7 +918,7 @@ export class MonitoringCoordinator {
     let retainedFindingIds: Set<string> | null = null;
     let inventoryStatus: "complete" | "partial" | "failed" | null = null;
     try {
-      if (!saved) throw new InputError(evidenceNotSaved);
+      if (unsaved) throw new InputError(unsaved);
       if (project) {
         const inputs = await this.projectInspection(project, signal);
         attempt.inputFingerprint = inputs.inputFingerprint;
@@ -1353,10 +1359,10 @@ export class MonitoringCoordinator {
       }
       try {
         this.persist();
-      } catch {
+      } catch (error) {
         // Memory stays current, but a restart reloads the last successful write.
-        if (!attempt.errors.includes(evidenceNotSaved))
-          attempt.errors = [...attempt.errors, evidenceNotSaved];
+        const reason = notSaved(error);
+        if (!attempt.errors.includes(reason)) attempt.errors = [...attempt.errors, reason];
         if (attempt.status === "complete") attempt.status = "partial";
         // A cancelled scan changed no evidence: what it restored stays, not Failed, and out of Retry.
         if (!cancelled) {
@@ -1366,8 +1372,7 @@ export class MonitoringCoordinator {
             // PC update checks are unsaved too; a failed check stays failed.
             const updates = this.state.inventory.updateEvidence!;
             if (updates.status === "complete") updates.status = "partial";
-            if (!updates.errors.includes(evidenceNotSaved))
-              updates.errors = [...updates.errors, evidenceNotSaved];
+            if (!updates.errors.includes(reason)) updates.errors = [...updates.errors, reason];
           }
         }
       }
