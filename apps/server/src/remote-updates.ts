@@ -49,8 +49,12 @@ export class RemoteUpdateBroker {
   next(signal?: AbortSignal): Promise<RemoteUpdateDelivery | null> {
     this.#noteAbsence();
     this.#held?.(null);
+    if (signal?.aborted) {
+      this.#lastPollEnd = this.#now();
+      return Promise.resolve(null);
+    }
     const pending = this.#pending;
-    if (pending !== null || signal?.aborted) {
+    if (pending !== null) {
       this.#pending = null;
       this.#lastPollEnd = this.#now();
       return Promise.resolve(pending);
@@ -136,6 +140,7 @@ export class RemoteUpdateBroker {
   progress(batch: GlobalToolUpdateBatch): void {
     // The first report after an accepted start names the remote batch; later ones must match it.
     if (!this.#accepted && this.#batch?.id !== batch.id) return;
+    if (this.#batch?.id === batch.id && this.#batch.status === "finished") return;
     this.#accepted = false;
     this.#batch = batch;
     this.#closedAt = null;
@@ -179,7 +184,10 @@ export class RemoteUpdateBroker {
     );
   }
 
-  /** An app that stopped polling mid-run took its batch with it; a relaunched app will not report it. */
+  /**
+   * An app that stopped polling mid-run took its batch with it; a relaunched app will not report it.
+   * ponytail: an app that relaunches within presenceMs mid-run, or before its first progress, leaves the host busy until the coordinator restarts; bound the accepted state's lifetime if that is ever seen.
+   */
   #noteAbsence() {
     if (this.present() || !this.#active()) return;
     this.#accepted = false;

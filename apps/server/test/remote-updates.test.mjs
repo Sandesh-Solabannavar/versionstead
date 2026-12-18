@@ -189,3 +189,32 @@ test("a second poll ends the first, and an aborted poll ends at once", async () 
   clock.now += 1;
   assert.equal(broker.present(), false);
 });
+
+test("an already-aborted poll leaves a pending start for the next live poll", async () => {
+  const { broker } = setup();
+  const first = new AbortController();
+  const ended = broker.next(first.signal);
+  first.abort();
+  await ended; // the app was just seen, so a start is accepted and queued
+  const started = broker.start(alice, host, items);
+  const dead = new AbortController();
+  dead.abort();
+  assert.equal(await broker.next(dead.signal), null);
+  const delivery = await broker.next();
+  assert.equal(delivery?.start?.clientLabel, alice.label);
+  broker.result({ requestId: delivery.start.requestId, ok: true, message: "" });
+  await started;
+});
+
+test("an older running report does not reopen a finished batch", async () => {
+  const { broker } = setup();
+  await accepted(broker, alice);
+  broker.progress(batch("finished"));
+  broker.progress(batch("running"));
+  assert.equal(broker.read(alice.id, host).batch?.status, "finished");
+  const poll = broker.next();
+  const started = broker.start(bob, host, items);
+  const delivery = await poll;
+  broker.result({ requestId: delivery.start.requestId, ok: true, message: "" });
+  await started;
+});
