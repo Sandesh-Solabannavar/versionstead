@@ -14,7 +14,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
+  os:
+    name: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -31,17 +32,33 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
+        timeout-minutes: 5
       - run: pnpm check
+        timeout-minutes: 12
       # Rendered component tests need a real Chromium, so they run outside pnpm check.
       - name: Linux browser component tests
+        id: browser
         if: runner.os == 'Linux'
+        timeout-minutes: 5
         run: |
           pnpm --filter @versionstead/web exec playwright install --with-deps chromium
           pnpm test:browser
+      # Vitest saves a screenshot of the page for each failed browser test.
+      - name: Browser test screenshots after a failure
+        if: failure() && steps.browser.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-test-failures
+          path: |
+            apps/web/src/**/__screenshots__/
+            apps/web/.vitest/
+          if-no-files-found: ignore
+          retention-days: 7
       # Credential tests that need an unlocked Secret Service skip inside pnpm check; run them under a
       # throwaway GNOME Keyring. macOS needs no step: its tests create and delete their own keychain.
       - name: Linux keyring credential tests
         if: runner.os == 'Linux'
+        timeout-minutes: 5
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends dbus gnome-keyring libsecret-tools
@@ -49,6 +66,7 @@ jobs:
       - name: Linux systemd user-service smoke
         id: systemd
         if: runner.os == 'Linux'
+        timeout-minutes: 3
         run: |
           sudo loginctl enable-linger "$(id -un)"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -68,4 +86,24 @@ jobs:
           dbus-run-session -- sh -c 'printf versionstead | gnome-keyring-daemon --unlock >/dev/null && xvfb-run -a pnpm desktop:smoke'
       - name: systemd journal after a failed systemd smoke
         if: failure() && steps.systemd.outcome == 'failure'
+        timeout-minutes: 1
         run: XDG_RUNTIME_DIR="/run/user/$(id -u)" journalctl --user -u versionstead.service --no-pager -n 100 || true
+
+  # Branch protection requires only this job, by its name `Check`, so platform jobs can be added or
+  # renamed without changing the rule. `always()` makes a cancelled or skipped platform job fail it,
+  # where a skipped required check would otherwise count as passing.
+  check:
+    name: Check
+    if: ${{ always() }}
+    needs: [os]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Every platform passed
+        env:
+          RESULT: ${{ needs.os.result }}
+        run: |
+          if [ "$RESULT" != success ]; then
+            echo "Platform checks ended with: $RESULT"
+            exit 1
+          fi
