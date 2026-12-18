@@ -43,6 +43,32 @@ test("parseCommand knows every command and rejects bad input", () => {
   assert.match(USAGE, /service <install\|start\|stop\|restart\|status\|uninstall>/);
 });
 
+test("parseCommand reads the hidden installer actions and USAGE does not mention them", () => {
+  assert.deepEqual(parseCommand(["__installer", "before", "C:\\t\\s.json"]), {
+    kind: "installer",
+    action: "before",
+    stateFile: "C:\\t\\s.json",
+  });
+  assert.deepEqual(parseCommand(["__installer", "after", "C:\\t\\s.json"]), {
+    kind: "installer",
+    action: "after",
+    stateFile: "C:\\t\\s.json",
+  });
+  assert.deepEqual(parseCommand(["__installer", "uninstall"]), {
+    kind: "installer",
+    action: "uninstall",
+  });
+  for (const bad of [
+    ["__installer"],
+    ["__installer", "after"],
+    ["__installer", "before", "a", "b"],
+    ["__installer", "uninstall", "a"],
+    ["__installer", "nope", "a"],
+  ])
+    assert.equal(parseCommand(bad).kind, "usage", bad.join(" "));
+  assert.doesNotMatch(USAGE, /__installer/);
+});
+
 /** @param {Response | null} reply */
 async function harness(reply) {
   const dir = await mkdtemp(join(tmpdir(), "vs-cli-"));
