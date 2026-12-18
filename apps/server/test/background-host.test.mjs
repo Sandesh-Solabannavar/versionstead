@@ -5,21 +5,27 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   COORDINATOR_LABEL,
   HostError,
   SYSTEMD_UNIT,
+  ServiceUnavailable,
   agentDataDir,
   coordinatorAgent,
   coordinatorArguments,
+  encodeTaskXml,
   hostFile,
   launchAgentPlist,
   runBackgroundHost,
   runCommand,
   systemdUnit,
+  taskDataDir,
+  exportTaskXml,
   unitDataDir,
+  windowsTask,
+  windowsTaskName,
 } from "../dist/adapters/background-host.js";
 import { readRuntime } from "../dist/runtime.js";
 
@@ -214,6 +220,8 @@ async function hostFixture(t, platform, results = {}) {
   const calls = [];
   const lines = [];
   const dataDirs = new Set();
+  /** How long each readiness wait was allowed to take. */
+  const waits = /** @type {number[]} */ ([]);
   /** @type {import("../dist/adapters/background-host.js").Serving} */
   let serving = "host";
   /** @type {import("../dist/adapters/background-host.js").HostContext & import("../dist/adapters/background-host.js").HostPaths} */
@@ -240,7 +248,12 @@ async function hostFixture(t, platform, results = {}) {
     },
     coordinator: {
       stop: async (dataDir) => (dataDirs.add(dataDir), void calls.push("coordinator stop")),
-      ready: async (dataDir) => (dataDirs.add(dataDir), calls.push("coordinator ready"), serving),
+      ready: async (dataDir, timeoutMs) => (
+        dataDirs.add(dataDir),
+        calls.push("coordinator ready"),
+        waits.push(timeoutMs),
+        serving
+      ),
       captureSources: async (dataDir) => (
         dataDirs.add(dataDir),
         calls.push("coordinator sources"),
@@ -253,6 +266,7 @@ async function hostFixture(t, platform, results = {}) {
     calls,
     lines,
     dataDirs,
+    waits,
     notReady: () => {
       serving = "none";
     },
@@ -292,6 +306,7 @@ test(
       "coordinator ready",
       "coordinator sources",
     ]);
+    assert.deepEqual(fixture.waits, [45_000]);
     assert(fixture.lines.some((line) => /Lingering: off/.test(line)));
   },
 );
@@ -332,9 +347,19 @@ test(
     });
     await assert.rejects(
       runBackgroundHost("install", missing.context),
-      /systemd --user is unavailable/,
+      (error) =>
+        error instanceof ServiceUnavailable && /systemd --user is unavailable/.test(error.message),
     );
     assert.deepEqual(missing.calls, ["systemctl --user show-environment"]);
+    // A systemctl that cannot run at all (WSL, containers) is the same answer: no service manager to ask.
+    const noSystemd = await hostFixture(t, "linux");
+    noSystemd.context.run = async () => {
+      throw new HostError("systemctl did not finish.");
+    };
+    await assert.rejects(
+      runBackgroundHost("status", noSystemd.context),
+      (error) => error instanceof ServiceUnavailable,
+    );
     assert.equal(existsSync(hostFile("linux", missing.context.home)), false);
   },
 );
@@ -875,11 +900,336 @@ test(
   },
 );
 
-test("Windows is pointed at its own boot-task script", async () => {
+const winTask = "Versionstead coordinator (DESK-owner)";
+const oldTask = "Versionstead Monitoring (S-1-5-21-1)";
+/** How a schtasks call appears in a fixture's recorded calls. */
+const schtasks = (...args) => ["schtasks.exe", ...args].join(" ");
+
+/**
+ * hostFixture for Windows: a stand-in Task Scheduler that keeps the registered task XML and its state,
+ * and a whoami that names the owner's SID. `oldTaskExists()` makes the old boot task answer.
+ *
+ * @param {import("node:test").TestContext} t
+ */
+async function windowsFixture(t) {
+  const fixture = await hostFixture(t, "win32");
+  fixture.context.domain = "DESK";
+  delete fixture.context.tools; // The fixed System32 locations, which the stand-in never runs.
+  await mkdir(fixture.context.dataDir, { recursive: true });
+  const files = new Set();
+  const tempFiles = [];
+  let registered = /** @type {string | null} */ (null);
+  let state = "Ready";
+  let old = false;
+  /** What the stand-in PowerShell answers for the data directory's access list. */
+  let acl = {
+    code: /** @type {number | null} */ (0),
+    stdout: "O:S-1-5-21-1D:PAI(A;OICI;FA;;;S-1-5-21-1)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+  };
+  const scripts = /** @type {{ script: string; input: string }[]} */ ([]);
+  fixture.context.powershell = async (script, input) => {
+    scripts.push({ script, input });
+    if (script.includes("Export-ScheduledTask")) {
+      fixture.calls.push("powershell Export-ScheduledTask");
+      assert.equal(Buffer.from(input, "base64").toString("utf8"), winTask);
+      // Task Scheduler's own export may lead with a byte order mark.
+      return registered
+        ? {
+            code: 0,
+            stdout: `${Buffer.from(`\uFEFF${registered}`, "utf8").toString("base64")}\r\n`,
+          }
+        : { code: 1, stdout: "" };
+    }
+    fixture.calls.push("powershell Get-Acl");
+    return acl;
+  };
+  const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+  const missing = {
+    code: 1,
+    stdout: "",
+    stderr: "ERROR: The system cannot find the file specified.",
+  };
+  fixture.context.run = async (file, args) => {
+    files.add(file);
+    const name = win32.basename(file);
+    if (name === "whoami.exe") {
+      fixture.calls.push(["whoami.exe", ...args].join(" "));
+      return ok('"desk\\owner","S-1-5-21-1"\r\n');
+    }
+    // The temporary task file is named by its own path, which differs on every run.
+    const key = args[0] === "/Create" ? [args[0], args[1], "<tmp>", ...args.slice(3)] : args;
+    fixture.calls.push(schtasks(...key));
+    switch (args[0]) {
+      case "/Query":
+        if (args.at(-1) === oldTask) return old ? ok() : missing;
+        if (!registered) return missing;
+        // /XML would come back in the console code page; versionstead reads XML through PowerShell.
+        assert.notEqual(args[1], "/XML");
+        return ok(`"\\${winTask}","N/A","${state}"\r\n`);
+      case "/Create": {
+        tempFiles.push(args[2]);
+        const bytes = await readFile(args[2]);
+        assert.deepEqual([...bytes.subarray(0, 2)], [0xff, 0xfe]);
+        registered = bytes.subarray(2).toString("utf16le");
+        return ok();
+      }
+      case "/Run":
+        state = "Running";
+        return ok();
+      case "/End":
+        state = "Ready";
+        return ok();
+      case "/Delete":
+        registered = null;
+        return ok();
+      default:
+        return missing;
+    }
+  };
+  return {
+    ...fixture,
+    files,
+    tempFiles,
+    registered: () => registered,
+    scripts,
+    oldTaskExists: () => {
+      old = true;
+    },
+    /** @param {{ code: number | null; stdout: string }} answer */
+    aclAnswers: (answer) => {
+      acl = answer;
+    },
+  };
+}
+
+test("schtasks: install registers the task for this user, clears a stop and waits for the host", async (t) => {
+  const fixture = await windowsFixture(t);
+  const { dataDir } = fixture.context;
+  await writeFile(join(dataDir, "stopped.json"), JSON.stringify({ boot: 1 }));
+  await runBackgroundHost("install", fixture.context);
+  assert.deepEqual(fixture.calls, [
+    "whoami.exe /user /fo csv /nh",
+    schtasks("/Query", "/TN", oldTask),
+    "powershell Get-Acl",
+    schtasks("/Query", "/TN", winTask),
+    "coordinator stop",
+    // An old instance that hangs or is still exiting would make /Run a no-op under IgnoreNew.
+    schtasks("/End", "/TN", winTask),
+    schtasks("/Create", "/XML", "<tmp>", "/TN", winTask, "/F"),
+    schtasks("/Run", "/TN", winTask),
+    "coordinator ready",
+    "coordinator sources",
+  ]);
+  // A minute-repeat trigger covers a /Run that Task Scheduler dropped, so the wait outlasts one repeat.
+  assert.deepEqual(fixture.waits, [65_000]);
+  // The data directory reaches PowerShell on stdin, never inside the script.
+  const [read] = fixture.scripts;
+  assert.equal(Buffer.from(read?.input ?? "", "base64").toString("utf8"), dataDir);
+  assert(!(read?.script ?? "").includes(dataDir));
+  // Fixed System32 locations; PATH is never searched.
+  assert.deepEqual([...fixture.files].sort(), [
+    "C:\\Windows\\System32\\schtasks.exe",
+    "C:\\Windows\\System32\\whoami.exe",
+  ]);
+  assert.equal(
+    fixture.registered(),
+    windowsTask(fixture.context, {
+      userId: "DESK\\owner",
+      conhost: "C:\\Windows\\System32\\conhost.exe",
+    }),
+  );
+  assert.equal(fixture.tempFiles.length, 1);
+  assert.equal(existsSync(fixture.tempFiles[0]), false);
+  assert.equal(existsSync(dirname(fixture.tempFiles[0])), false);
+  assert.equal(existsSync(join(dataDir, "stopped.json")), false);
+  assert.equal(
+    fixture.lines.at(-1),
+    "Versionstead sign-in task installed. It starts when you sign in and stops when you sign out.",
+  );
+});
+
+test("schtasks: install refuses while the old boot task exists", async (t) => {
+  const fixture = await windowsFixture(t);
+  fixture.oldTaskExists();
   await assert.rejects(
-    // Deliberately incomplete: Windows refuses before reading anything else.
-    runBackgroundHost("install", /** @type {any} */ ({ platform: "win32" })),
-    /scripts\/windows-background\.ps1/,
+    runBackgroundHost("install", fixture.context),
+    /schtasks \/Delete \/TN "Versionstead Monitoring \(S-1-5-21-1\)" \/F/,
+  );
+  assert(!fixture.calls.some((call) => call.startsWith(schtasks("/Create"))));
+  assert(!fixture.calls.includes("coordinator stop"));
+});
+
+test("schtasks: install refuses while the old task's LocalService grant is on the data directory", async (t) => {
+  // A standard user usually cannot see a task an administrator registered, but can read this grant.
+  const fixture = await windowsFixture(t);
+  fixture.aclAnswers({
+    code: 0,
+    stdout: "O:S-1-5-21-1D:PAI(A;OICI;FA;;;S-1-5-21-1)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;LS)",
+  });
+  await assert.rejects(
+    runBackgroundHost("install", fixture.context),
+    (error) =>
+      error instanceof HostError &&
+      error.message.includes('schtasks /Delete /TN "Versionstead Monitoring (S-1-5-21-1)" /F') &&
+      error.message.includes("/remove:g *S-1-5-19 /T") &&
+      !error.message.includes(fixture.context.home),
+  );
+  assert(!fixture.calls.some((call) => call.startsWith(schtasks("/Create"))));
+  assert(!fixture.calls.includes("coordinator stop"));
+});
+
+test("schtasks: install goes ahead when the data directory has no LocalService grant, or its list cannot be read", async (t) => {
+  for (const answer of [
+    // Only inherited LocalService access, which the old installer never wrote.
+    { code: 0, stdout: "O:S-1-5-21-1D:AI(A;OICIID;FA;;;S-1-5-21-1)(A;OICIID;0x1200a9;;;LS)" },
+    { code: 1, stdout: "" },
+    { code: null, stdout: "" },
+  ]) {
+    const fixture = await windowsFixture(t);
+    fixture.aclAnswers(answer);
+    await runBackgroundHost("install", fixture.context);
+    assert.match(fixture.lines.at(-1) ?? "", /sign-in task installed/, JSON.stringify(answer));
+  }
+  // A failed read still leaves the visible-task check in force.
+  const fixture = await windowsFixture(t);
+  fixture.aclAnswers({ code: 1, stdout: "" });
+  fixture.oldTaskExists();
+  await assert.rejects(runBackgroundHost("install", fixture.context), /schtasks \/Delete/);
+});
+
+test("schtasks: running install twice replaces the task", async (t) => {
+  const fixture = await windowsFixture(t);
+  await runBackgroundHost("install", fixture.context);
+  fixture.calls.length = 0;
+  await runBackgroundHost("install", fixture.context);
+  assert(fixture.calls.includes(schtasks("/Create", "/XML", "<tmp>", "/TN", winTask, "/F")));
+  assert.equal(fixture.tempFiles.length, 2);
+  assert(fixture.tempFiles.every((file) => !existsSync(file)));
+  assert.match(fixture.lines.at(-1) ?? "", /sign-in task installed/);
+});
+
+test("schtasks: stop ends the task and leaves it installed; start clears the stop and runs it", async (t) => {
+  const fixture = await windowsFixture(t);
+  await assert.rejects(runBackgroundHost("start", fixture.context), /Run install first/);
+  await runBackgroundHost("install", fixture.context);
+  const later = { ...fixture.context, dataDir: undefined };
+  fixture.calls.length = 0;
+  fixture.lines.length = 0;
+  await runBackgroundHost("stop", later);
+  assert.deepEqual(fixture.calls, [
+    schtasks("/Query", "/TN", winTask),
+    "powershell Export-ScheduledTask",
+    "coordinator stop",
+    schtasks("/End", "/TN", winTask),
+  ]);
+  assert.deepEqual(fixture.lines, [
+    "Stopped. The sign-in task stays installed and starts again after Windows restarts, or with versionstead service start.",
+  ]);
+  assert.notEqual(fixture.registered(), null);
+  // The stand-in coordinator records nothing, as when none answers: stop itself records the stop for
+  // the repeating trigger, and start clears it before running the task.
+  const marker = join(fixture.context.dataDir, "stopped.json");
+  assert.equal(typeof JSON.parse(await readFile(marker, "utf8")).boot, "number");
+  fixture.calls.length = 0;
+  fixture.lines.length = 0;
+  await runBackgroundHost("start", later);
+  assert.equal(existsSync(marker), false);
+  assert.deepEqual(fixture.calls, [
+    schtasks("/Query", "/TN", winTask),
+    "powershell Export-ScheduledTask",
+    schtasks("/Run", "/TN", winTask),
+    "coordinator ready",
+  ]);
+  assert.deepEqual(fixture.lines, ["The sign-in task is running."]);
+  await writeFile(marker, JSON.stringify({ boot: 1 }));
+  fixture.calls.length = 0;
+  await runBackgroundHost("restart", later);
+  assert.equal(existsSync(marker), false);
+  assert.deepEqual(fixture.calls, [
+    schtasks("/Query", "/TN", winTask),
+    "powershell Export-ScheduledTask",
+    "coordinator stop",
+    schtasks("/End", "/TN", winTask),
+    schtasks("/Run", "/TN", winTask),
+    "coordinator ready",
+  ]);
+});
+
+test("schtasks: status and uninstall read the pinned data directory back from Task Scheduler", async (t) => {
+  const fixture = await windowsFixture(t);
+  const pinned = fixture.context.dataDir;
+  const status = async (context) => {
+    fixture.lines.length = 0;
+    await runBackgroundHost("status", context);
+    return [...fixture.lines];
+  };
+  assert.deepEqual(await status(fixture.context), [
+    "Sign-in task: not installed",
+    "Task Scheduler: not registered",
+    "Coordinator: ready (background host)",
+  ]);
+  await runBackgroundHost("install", fixture.context);
+  const later = { ...fixture.context, dataDir: undefined };
+  fixture.dataDirs.clear();
+  assert.deepEqual(await status(later), [
+    "Sign-in task: installed",
+    "Task Scheduler: Running",
+    "Coordinator: ready (background host)",
+  ]);
+  // The same directory, written with a trailing separator, is accepted.
+  await status({ ...fixture.context, dataDir: `${pinned}/` });
+  const elsewhere = { ...fixture.context, dataDir: join(fixture.context.home, "elsewhere") };
+  fixture.calls.length = 0;
+  for (const action of /** @type {const} */ (["start", "stop", "restart", "status", "uninstall"]))
+    await assert.rejects(
+      runBackgroundHost(action, elsewhere),
+      (error) =>
+        error instanceof HostError &&
+        /installed for a different data directory/.test(error.message) &&
+        !error.message.includes(fixture.context.home),
+      action,
+    );
+  assert.deepEqual(
+    fixture.calls,
+    Array(5)
+      .fill([schtasks("/Query", "/TN", winTask), "powershell Export-ScheduledTask"])
+      .flat(),
+  );
+  await writeFile(join(pinned, "stopped.json"), JSON.stringify({ boot: 1 }));
+  fixture.calls.length = 0;
+  fixture.lines.length = 0;
+  await runBackgroundHost("uninstall", later);
+  assert.deepEqual(fixture.calls, [
+    schtasks("/Query", "/TN", winTask),
+    "powershell Export-ScheduledTask",
+    "coordinator stop",
+    schtasks("/End", "/TN", winTask),
+    schtasks("/Delete", "/TN", winTask, "/F"),
+  ]);
+  assert.deepEqual(fixture.lines, [
+    "Sign-in task removed. Evidence in the data directory is kept.",
+  ]);
+  assert.equal(existsSync(join(pinned, "stopped.json")), false);
+  assert.deepEqual([...fixture.dataDirs], [pinned]);
+  fixture.lines.length = 0;
+  await runBackgroundHost("uninstall", later);
+  assert.deepEqual(fixture.lines, ["The background host is not installed."]);
+});
+
+test("schtasks: the desktop's own coordinator owning the data directory is reported", async (t) => {
+  const fixture = await windowsFixture(t);
+  fixture.occupied();
+  await assert.rejects(runBackgroundHost("install", fixture.context), /desktop's own coordinator/);
+  fixture.lines.length = 0;
+  await runBackgroundHost("status", { ...fixture.context, dataDir: undefined });
+  assert.match(fixture.lines.at(-1) ?? "", /served by the desktop's own coordinator/);
+});
+
+test("other platforms are refused", async () => {
+  await assert.rejects(
+    // Deliberately incomplete: unsupported platforms are refused before anything else is read.
+    runBackgroundHost("install", /** @type {any} */ ({ platform: "freebsd" })),
+    /versionstead service supports Windows, macOS and Linux\./,
   );
 });
 
@@ -931,3 +1281,174 @@ test(
     assert.equal(existsSync(hostFile("linux", homedir())), false);
   },
 );
+
+const winPaths = {
+  node: "C:\\Program Files\\nodejs\\node.exe",
+  workspace: "D:\\My Code\\versionstead",
+  dataDir: "C:\\Users\\Zoë Ann\\AppData\\Local\\Versionstead",
+};
+test("Windows coordinator command uses backslash paths", () => {
+  assert.deepEqual(coordinatorArguments(winPaths, win32).slice(1, 4), [
+    "D:\\My Code\\versionstead\\apps\\server\\dist\\bin.js",
+    "--data-dir",
+    winPaths.dataDir,
+  ]);
+  assert.equal(
+    coordinatorArguments(paths)[1],
+    "/home/owner/My Projects/versionstead/apps/server/dist/bin.js",
+  );
+});
+test("the Windows task runs headless as the user, restarts every minute, and reads back its data directory", () => {
+  const xml = windowsTask(winPaths, {
+    userId: "DESK\\Zoë Ann",
+    conhost: "C:\\Windows\\System32\\conhost.exe",
+  });
+  for (const part of [
+    "<LogonTrigger>",
+    "<Interval>PT1M</Interval>",
+    "<LogonType>InteractiveToken</LogonType>",
+    "<RunLevel>LeastPrivilege</RunLevel>",
+    "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+    "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+    "<Priority>5</Priority>",
+    "<Command>C:\\Windows\\System32\\conhost.exe</Command>",
+    "<UserId>DESK\\Zoë Ann</UserId>",
+  ])
+    assert.ok(xml.includes(part), part);
+  assert.match(
+    xml,
+    /<Arguments>--headless "C:\\Program Files\\nodejs\\node.exe" "D:\\My Code\\versionstead\\apps\\server\\dist\\bin.js" --data-dir /,
+  );
+  assert.equal(taskDataDir(xml), winPaths.dataDir);
+  assert.equal(
+    taskDataDir(windowsTask({ ...winPaths, dataDir: "C:\\a&b<c>" }, { userId: "u", conhost: "c" })),
+    "C:\\a&b<c>",
+  );
+  assert.deepEqual([...encodeTaskXml("<T/>").subarray(0, 4)], [0xff, 0xfe, 0x3c, 0x00]);
+});
+test("the Windows task refuses paths it cannot quote", () => {
+  for (const dataDir of ['C:\\a"b', "C:\\100%", "C:\\a\nb", "relative"])
+    assert.throws(
+      () => windowsTask({ ...winPaths, dataDir }, { userId: "u", conhost: "c" }),
+      HostError,
+    );
+  assert.equal(windowsTaskName("DESK", "Zoë Ann"), "Versionstead coordinator (DESK-Zoë Ann)");
+  assert.throws(() => windowsTaskName("DESK", "a/b"), HostError);
+});
+test("a Windows directory with a trailing backslash is normalized so no quote is escaped", () => {
+  const xml = windowsTask(
+    { ...winPaths, dataDir: "D:\\My Data\\", workspace: "D:\\My Code\\versionstead\\" },
+    { userId: "u", conhost: "c" },
+  );
+  assert.ok(!xml.includes('\\"'));
+  assert.equal(taskDataDir(xml), "D:\\My Data");
+  assert.equal(
+    taskDataDir(windowsTask({ ...winPaths, dataDir: "C:\\" }, { userId: "u", conhost: "c" })),
+    "C:\\",
+  );
+});
+
+test(
+  "schtasks: install, status, stop, start and uninstall manage a real sign-in task",
+  {
+    skip: process.platform !== "win32" || process.env.VERSIONSTEAD_SCHTASKS_SMOKE !== "1",
+    // Under the CI step's 5-minute kill, so finally still runs. A host that never answers spends two
+    // 65-second readiness waits (install, start); one that answers is ready in seconds, and install then
+    // saves owner sources in at most about 105 seconds.
+    timeout: 270_000,
+  },
+  async (t) => {
+    // A space and a non-ASCII letter check the XML read-back and entity handling of the data directory.
+    const dataDir = await mkdtemp(join(tmpdir(), "vs smoke ü-"));
+    const system32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
+    const user = userInfo().username;
+    const domain = process.env.USERDOMAIN;
+    assert.ok(domain, "USERDOMAIN is set on a Windows runner");
+    const name = windowsTaskName(domain, user);
+    const lines = /** @type {string[]} */ ([]);
+    const context = {
+      platform: /** @type {NodeJS.Platform} */ ("win32"),
+      home: homedir(),
+      uid: 1000,
+      user,
+      domain,
+      systemRoot: process.env.SystemRoot,
+      linger: false,
+      node: process.execPath,
+      workspace: join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."),
+      dataDir,
+      run: runCommand,
+      out: (/** @type {string} */ line) => lines.push(line),
+    };
+    const query = (/** @type {string[]} */ ...args) =>
+      runCommand(join(system32, "schtasks.exe"), ["/Query", ...args, "/TN", name]);
+    // The test uses the owner's real task name and deletes it at the end.
+    if ((await query()).code === 0) {
+      await rm(dataDir, { recursive: true, force: true });
+      t.skip("Never on a machine with an installed sign-in task.");
+      return;
+    }
+    // A runner that gives InteractiveToken tasks no session registers the task but never serves it.
+    const notReady = /did not become ready/;
+    const tolerant = async (
+      /** @type {import("../dist/adapters/background-host.js").HostAction} */ action,
+    ) => {
+      try {
+        await runBackgroundHost(action, context);
+        return true;
+      } catch (error) {
+        if (!(error instanceof HostError) || !notReady.test(error.message)) throw error;
+        console.log(
+          "Task registered; this runner gives InteractiveToken tasks no session, so start was not proven.",
+        );
+        return false;
+      }
+    };
+    try {
+      await tolerant("install");
+      assert.equal(taskDataDir(await exportTaskXml(name)), dataDir);
+      lines.length = 0;
+      await runBackgroundHost("status", context);
+      assert.ok(lines.includes("Sign-in task: installed"), lines.join("\n"));
+      await runBackgroundHost("stop", context);
+      await tolerant("start");
+      await runBackgroundHost("uninstall", context);
+      assert.notEqual((await query()).code, 0);
+    } finally {
+      await runBackgroundHost("uninstall", context).catch(() => null);
+      // Directly, because the uninstall above depends on the read-back this test checks.
+      const schtasks = join(system32, "schtasks.exe");
+      await runCommand(schtasks, ["/End", "/TN", name]).catch(() => null);
+      await runCommand(schtasks, ["/Delete", "/TN", name, "/F"]).catch(() => null);
+      await rm(dataDir, { recursive: true, force: true }).catch(() => {});
+    }
+  },
+);
+
+test("the task XML is read through PowerShell as base64 UTF-8, so a non-ASCII data directory survives", async () => {
+  const xml = windowsTask(
+    { node: "C:\\node.exe", workspace: "C:\\vs", dataDir: "C:\\Users\\Zoë\\vs data" },
+    { userId: "DESK\\Zoë", conhost: "C:\\Windows\\System32\\conhost.exe" },
+  );
+  const answer = (/** @type {{ code: number | null; stdout: string }} */ result) => async () =>
+    result;
+  const encoded = Buffer.from(`\uFEFF${xml}`, "utf8").toString("base64");
+  assert.equal(
+    taskDataDir(await exportTaskXml(winTask, answer({ code: 0, stdout: `${encoded}\r\n` }))),
+    "C:\\Users\\Zoë\\vs data",
+  );
+  /** @type {string[]} */
+  const seen = [];
+  await exportTaskXml(winTask, async (script, input) => {
+    seen.push(script, Buffer.from(input, "base64").toString("utf8"));
+    return { code: 0, stdout: encoded };
+  });
+  assert.equal(seen[1], winTask);
+  assert.ok(!seen[0]?.includes(winTask), "the task name never enters the script");
+  await assert.rejects(exportTaskXml(winTask, answer({ code: 1, stdout: "" })), HostError);
+  await assert.rejects(exportTaskXml(winTask, answer({ code: 0, stdout: "<Task>" })), HostError);
+  await assert.rejects(
+    exportTaskXml(winTask, answer({ code: 3, stdout: "versionstead-constrained-language" })),
+    /Constrained Language Mode/,
+  );
+});

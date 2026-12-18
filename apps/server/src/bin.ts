@@ -14,6 +14,7 @@ import {
   writeRuntime,
 } from "./runtime.ts";
 import { startServer } from "./server.ts";
+import { bootTime, recordStop, stickyStop, stoppedThisBoot } from "./stop-marker.ts";
 
 const { values } = parseArgs({
   options: {
@@ -69,6 +70,14 @@ if (values.help) {
     if (values["dev-origin"] && values["dev-origin"] !== DEV_ORIGIN)
       throw new StartupFailure("Invalid development origin");
     dataDir = values["data-dir"] ? resolve(values["data-dir"]) : resolveDataDir();
+    const sticky = stickyStop({ platform: process.platform, mode: values.mode, host: values.host });
+    if (sticky && (await stoppedThisBoot(dataDir, bootTime()))) {
+      // Exit before the lock and the runtime descriptor: nothing of this process is left to clean up.
+      console.error(
+        "This background host was stopped; it starts again with versionstead service start or after Windows restarts.",
+      );
+      process.exit(0);
+    }
     release = acquireCoordinatorLock(dataDir);
     coordinator = new MonitoringCoordinator({
       dataDir,
@@ -84,7 +93,11 @@ if (values.help) {
       authToken: token,
       ...(values["dev-origin"] ? { devOrigin: values["dev-origin"] } : {}),
       onShutdown: () => {
-        void stop().catch(() => {
+        // The marker lands before the process can exit, or the next one-minute trigger restarts the host.
+        const recorded = sticky
+          ? recordStop(dataDir as string, bootTime()).catch(() => undefined)
+          : Promise.resolve();
+        void recorded.then(stop).catch(() => {
           process.exitCode = 1;
         });
       },
@@ -111,7 +124,7 @@ if (values.help) {
     if (conflict && values.host === "boot-task") {
       // A desktop session that started first (both open at login) serves this data directory; a clean
       // exit keeps launchd's KeepAlive and systemd's Restart=on-failure from retrying every ten seconds.
-      // ponytail: monitoring stays with that session coordinator until `background-host.mjs restart`;
+      // ponytail: monitoring stays with that session coordinator until `versionstead service restart`;
       // let the desktop hand over to an installed host if owners hit this often.
       console.error(
         "Another Versionstead coordinator already serves this data directory; this background host stays stopped.",

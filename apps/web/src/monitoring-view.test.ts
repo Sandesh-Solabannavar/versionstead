@@ -994,22 +994,27 @@ test("Background service describes startup and sign-out for the host's own platf
   const titles = (platform: string, host: (typeof lifecycleHosts)[number], desktop: boolean) =>
     lifecycleRows(platform, host, desktop).map((row) => row.title);
   assert.deepEqual(titles("win32", "session", true), [
-    "Windows boot",
+    "Windows sign-in",
     "When the window closes",
     "After Windows sign-out",
     "Account and folder coverage",
   ]);
   // A browser has no tray, so the sentence about it goes.
   assert.deepEqual(titles("win32", "boot-task", false), [
-    "Windows boot",
+    "Windows sign-in",
     "After Windows sign-out",
     "Account and folder coverage",
   ]);
   const boot = lifecycleRows("win32", "boot-task", false);
-  assert.deepEqual(boot[0]?.badge, { label: "Boot host", tone: "info" });
-  assert.deepEqual(boot[1]?.badge, { label: "Verify access", tone: "info" });
+  assert.deepEqual(boot[0]?.badge, { label: "Sign-in task", tone: "info" });
+  assert.deepEqual(boot[1]?.badge, { label: "Signed-in only", tone: "neutral" });
   const session = lifecycleRows("win32", "session", false);
   assert.deepEqual(session[0]?.badge, { label: "Setup required", tone: "warning" });
+  // The page cannot tell a stopped task from a missing one, so it names only what it sees.
+  assert.equal(
+    session[0]?.text,
+    "No Windows sign-in task is connected. This coordinator belongs to the app session.",
+  );
   assert.deepEqual(session[1]?.badge, { label: "Not configured", tone: "warning" });
   for (const host of lifecycleHosts) {
     assert.deepEqual(titles("darwin", host, true), [
@@ -1072,7 +1077,11 @@ test("macOS and Linux name their own background host and never Windows or PowerS
         const where = `${platform} ${host} ${desktop}`;
         assert.doesNotMatch(text, /Windows|PowerShell/, where);
         assert.match(text, /sleeping or powered-off PC cannot scan/, where);
-        assert.match(lifecycleNote(platform), /node scripts\/background-host\.mjs/, where);
+        assert.match(
+          lifecycleNote(platform),
+          /node scripts\/versionstead\.mjs service install/,
+          where,
+        );
         // A Mac host starts at login, so nothing on a Mac may call it a boot host.
         if (platform === "darwin") assert.doesNotMatch(text, /boot/i, where);
       }
@@ -1083,7 +1092,7 @@ test("macOS and Linux name their own background host and never Windows or PowerS
   // The "Verify lingering" row says how to verify it.
   assert.match(
     lifecycleRows("linux", "boot-task", false).at(-1)?.text ?? "",
-    /lingering.*node scripts\/background-host\.mjs status.*keyring until you log in/s,
+    /lingering.*node scripts\/versionstead\.mjs service status.*keyring until you log in/s,
   );
   for (const host of lifecycleHosts)
     assert.match(
@@ -1092,7 +1101,7 @@ test("macOS and Linux name their own background host and never Windows or PowerS
         .join("\n"),
       /not available yet on this platform/,
     );
-  assert.match(lifecycleNote("win32"), /Windows setup command/);
+  assert.match(lifecycleNote("win32"), /node scripts\/versionstead\.mjs service install/);
   for (const platform of ["win32", "freebsd"])
     assert.match(lifecycleNote(platform), /sleeping or powered-off PC cannot scan/, platform);
 });
@@ -1101,11 +1110,11 @@ test("the Connections summary names each platform's own background host", () => 
   const session = { host: "session", mode: "interactive" } as const;
   assert.match(
     backgroundSummary({ ...session, platform: "win32" }),
-    /Install the Windows boot host/,
+    /Install the Windows sign-in task to start monitoring when you sign in\./,
   );
   assert.match(
     backgroundSummary({ host: "boot-task", mode: "background", platform: "win32" }),
-    /Windows boot host is configured/,
+    /^Windows sign-in task is configured\. It runs while you are signed in\.$/,
   );
   assert.match(
     backgroundSummary({ ...session, platform: "darwin" }),
@@ -1131,17 +1140,20 @@ test("the Connections summary names each platform's own background host", () => 
 });
 
 test("the startup setup command and host label follow the coordinator's platform", () => {
-  assert.equal(
-    backgroundSetup("win32")?.command,
-    ".\\scripts\\windows-background.ps1 -Action Install",
-  );
-  assert.equal(backgroundSetup("darwin")?.command, "node scripts/background-host.mjs install");
+  assert.deepEqual(backgroundSetup("win32"), {
+    summary: "Windows sign-in task setup",
+    intro: "From the Versionstead project folder, after pnpm build, run this with Node.js 24:",
+    command: "node scripts/versionstead.mjs service install",
+    label: "Copy Windows sign-in task setup command",
+    note: "The task runs while you are signed in, without a window. Lock the screen instead of signing out to keep monitoring.",
+  });
+  assert.equal(backgroundSetup("darwin")?.command, "node scripts/versionstead.mjs service install");
   assert.equal(
     backgroundSetup("linux")?.command,
-    "node scripts/background-host.mjs install --linger",
+    "node scripts/versionstead.mjs service install --linger",
   );
   assert.equal(backgroundSetup("freebsd"), null);
-  assert.equal(hostLabel("boot-task", "win32"), "Windows boot task");
+  assert.equal(hostLabel("boot-task", "win32"), "Windows sign-in task");
   assert.equal(hostLabel("boot-task", "darwin"), "macOS LaunchAgent");
   assert.equal(hostLabel("boot-task", "linux"), "systemd user service");
   assert.equal(hostLabel("boot-task", "freebsd"), "Background host");
@@ -1150,7 +1162,7 @@ test("the startup setup command and host label follow the coordinator's platform
 });
 
 test("a connected background host has one badge per platform, shared by every place that labels it", () => {
-  assert.equal(bootHostBadge("win32"), "Boot host");
+  assert.equal(bootHostBadge("win32"), "Sign-in task");
   assert.equal(bootHostBadge("darwin"), "LaunchAgent");
   assert.equal(bootHostBadge("linux"), "User service");
   assert.equal(bootHostBadge("freebsd"), "Background host");
@@ -1190,7 +1202,7 @@ test("a platform with no background host of its own gets no other platform's wor
       ].join("\n");
       assert.doesNotMatch(
         text,
-        /Windows|PowerShell|boot|LaunchAgent|systemd|background-host\.mjs/i,
+        /Windows|PowerShell|boot|LaunchAgent|systemd|versionstead\.mjs/i,
         `freebsd ${host} ${desktop}`,
       );
     }
@@ -1239,12 +1251,10 @@ test("the older-build advice names the tray only in the desktop app, and the men
   }
   // A boot host is restarted with its own script, whoever is looking.
   for (const desktop of [true, false]) {
-    assert.match(restartAdvice("boot-task", desktop, "win32"), /-Action Restart/);
-    assert.doesNotMatch(restartAdvice("boot-task", desktop, "win32"), /tray/i);
-    for (const platform of ["darwin", "linux"])
+    for (const platform of ["win32", "darwin", "linux"])
       assert.equal(
         restartAdvice("boot-task", desktop, platform),
-        "Run node scripts/background-host.mjs restart from the Versionstead project folder.",
+        "Run versionstead service restart.",
       );
   }
   // A browser still gets a step it can follow.

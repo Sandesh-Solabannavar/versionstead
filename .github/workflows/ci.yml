@@ -54,6 +54,11 @@ jobs:
             apps/web/.vitest/
           if-no-files-found: ignore
           retention-days: 7
+      - name: Windows sign-in task smoke
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: bash
+        run: VERSIONSTEAD_SCHTASKS_SMOKE=1 node --test apps/server/test/background-host.test.mjs apps/server/test/command-launcher.test.mjs
       # Credential tests that need an unlocked Secret Service skip inside pnpm check; run them under a
       # throwaway GNOME Keyring. macOS needs no step: its tests create and delete their own keychain.
       - name: Linux keyring credential tests

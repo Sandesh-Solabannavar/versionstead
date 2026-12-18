@@ -212,8 +212,7 @@ test("desktop upgrades a legacy session without losing evidence and preserves ba
 
     // Both refusals name the platform's own restart tool: a reachable background host that restart
     // would replace, and a boot descriptor whose host is unreachable.
-    const restartTool =
-      process.platform === "win32" ? /Windows background host/ : /background-host\.mjs restart/;
+    const restartTool = /versionstead service restart/;
     for (const [mode, host] of [
       ["background", "boot-task"],
       ["background", "session"],

@@ -1,10 +1,18 @@
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { posix } from "node:path";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, posix, win32 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { decodeMonitoringProgress } from "@versionstead/contracts/monitoring";
-import { readRuntime } from "../runtime.ts";
+import {
+  languageGuard,
+  readRuntime,
+  runPowerShell,
+  windowsPolicyBlocked,
+  type PowerShellRunner,
+} from "../runtime.ts";
+import { bootTime, clearStop, recordStop } from "../stop-marker.ts";
 import { discoverGlobalToolSources } from "./inventory.ts";
 
 export const COORDINATOR_LABEL = "dev.versionstead.coordinator";
@@ -15,6 +23,8 @@ const LAUNCHCTL = "/bin/launchctl";
 
 /** A message for the owner's terminal; anything else is reported generically. */
 export class HostError extends Error {}
+/** No service manager answers here (no systemd, or no user manager in this session), so no host can be installed. */
+export class ServiceUnavailable extends HostError {}
 
 export type CommandResult = { code: number; stdout: string; stderr: string };
 export type CommandRunner = (file: string, args: string[]) => Promise<CommandResult>;
@@ -37,10 +47,10 @@ export const runCommand: CommandRunner = (file, args) =>
 export type HostPaths = { node: string; workspace: string; dataDir: string };
 
 /** The coordinator command both service managers run: the boot-task host with a pinned data directory. */
-export function coordinatorArguments(paths: HostPaths) {
+export function coordinatorArguments(paths: HostPaths, path: typeof posix | typeof win32 = posix) {
   return [
     paths.node,
-    posix.join(paths.workspace, "apps", "server", "dist", "bin.js"),
+    path.join(paths.workspace, "apps", "server", "dist", "bin.js"),
     "--data-dir",
     paths.dataDir,
     "--port",
@@ -50,7 +60,7 @@ export function coordinatorArguments(paths: HostPaths) {
     "--host",
     "boot-task",
     "--web-root",
-    posix.join(paths.workspace, "apps", "web", "dist"),
+    path.join(paths.workspace, "apps", "web", "dist"),
   ];
 }
 
@@ -127,6 +137,129 @@ export function agentDataDir(plist: string) {
     ? null
     : written.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
 }
+
+export const WINDOWS_TASK_PREFIX = "Versionstead coordinator";
+export const OLD_WINDOWS_TASK_PREFIX = "Versionstead Monitoring (";
+
+// The path arrives on stdin as base64, never inside the script.
+const ACL_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+$path = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
+[Console]::Out.Write((Get-Acl -LiteralPath $path).Sddl)
+`;
+
+// schtasks /Query /XML writes in the console code page, which garbles a non-ASCII data directory;
+// PowerShell hands the export back as base64 UTF-8. The task name arrives on stdin the same way.
+const EXPORT_SCRIPT = `${languageGuard}
+$ErrorActionPreference = 'Stop'
+$name = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
+$xml = Export-ScheduledTask -TaskPath '\\' -TaskName $name
+[Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($xml)))
+`;
+
+/** The registered XML of a task that exists, read without the console code page. */
+export async function exportTaskXml(name: string, powershell: PowerShellRunner = runPowerShell) {
+  const result = await powershell(EXPORT_SCRIPT, Buffer.from(name, "utf8").toString("base64"));
+  if (result.stdout.includes("versionstead-constrained-language"))
+    throw new HostError(windowsPolicyBlocked);
+  const encoded = result.stdout.trim();
+  if (result.code !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded))
+    throw new HostError("Windows would not let versionstead read its sign-in task.");
+  return Buffer.from(encoded, "base64").toString("utf8");
+}
+
+/**
+ * True when an SDDL string grants LocalService (alias LS, S-1-5-19) access explicitly, as the old
+ * boot-task installer always did on the data directory; inherited entries (flag ID) do not count.
+ */
+const grantsLocalService = (sddl: string) =>
+  [...sddl.matchAll(/\(A;([A-Z]*);[^;()]*;[^;()]*;[^;()]*;(?:LS|S-1-5-19)\)/g)].some(
+    (ace) => !(ace[1]?.match(/../g) ?? ([] as string[])).includes("ID"),
+  );
+
+/** The per-user Task Scheduler name; Task Scheduler cannot name a task with these characters. */
+export function windowsTaskName(domain: string, user: string) {
+  const name = `${domain}-${user}`;
+  if (/[\\/:*?"<>|]/.test(name) || hasControlCharacter(name))
+    throw new HostError("The Windows account name cannot be used in a task name.");
+  return `${WINDOWS_TASK_PREFIX} (${name})`;
+}
+
+/** Task Scheduler runs headless as the user, and starts again within a minute of any exit. */
+export function windowsTask(paths: HostPaths, options: { userId: string; conhost: string }) {
+  for (const value of [paths.node, paths.workspace, paths.dataDir])
+    if (!win32.isAbsolute(value) || /["%]/.test(value) || hasControlCharacter(value))
+      throw new HostError(
+        "Windows paths must be absolute and contain no quotes, % or control characters. Choose another location or --data-dir.",
+      );
+  // A trailing backslash before the closing quote would escape it; a bare drive root has no space to quote.
+  const trim = (value: string) => {
+    const trimmed = value.replace(/[\\/]+$/, "");
+    return /^[A-Za-z]:$/.test(trimmed) || trimmed === "" ? value : trimmed;
+  };
+  const command = coordinatorArguments(
+    { node: trim(paths.node), workspace: trim(paths.workspace), dataDir: trim(paths.dataDir) },
+    win32,
+  )
+    .map((part) => (part.includes(" ") ? `"${part}"` : part))
+    .join(" ");
+  const user = xml(options.userId);
+  // conhost reports exit code 0 whatever it hosted, so restart-on-failure never fires; the
+  // repeating trigger with IgnoreNew starts the task again within a minute instead.
+  return [
+    '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
+    "  <RegistrationInfo>",
+    "    <Description>Versionstead monitoring coordinator</Description>",
+    "  </RegistrationInfo>",
+    "  <Triggers>",
+    "    <LogonTrigger>",
+    `      <UserId>${user}</UserId>`,
+    "    </LogonTrigger>",
+    "    <TimeTrigger>",
+    "      <StartBoundary>2000-01-01T00:00:00</StartBoundary>",
+    "      <Repetition>",
+    "        <Interval>PT1M</Interval>",
+    "      </Repetition>",
+    "    </TimeTrigger>",
+    "  </Triggers>",
+    "  <Principals>",
+    '    <Principal id="Author">',
+    `      <UserId>${user}</UserId>`,
+    "      <LogonType>InteractiveToken</LogonType>",
+    "      <RunLevel>LeastPrivilege</RunLevel>",
+    "    </Principal>",
+    "  </Principals>",
+    "  <Settings>",
+    "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+    "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+    "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+    "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+    "    <Priority>5</Priority>",
+    "  </Settings>",
+    '  <Actions Context="Author">',
+    "    <Exec>",
+    `      <Command>${xml(options.conhost)}</Command>`,
+    `      <Arguments>--headless ${xml(command)}</Arguments>`,
+    "    </Exec>",
+    "  </Actions>",
+    "</Task>",
+    "",
+  ].join("\n");
+}
+
+/** The data directory a task from windowsTask pins, undoing exactly the entities xml() wrote. */
+export function taskDataDir(taskXml: string) {
+  const args = /<Arguments>([^<]*)<\/Arguments>/.exec(taskXml)?.[1];
+  if (args === undefined) return null;
+  // &amp; last, so text that merely looks like an entity comes back as it was.
+  const plain = args.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+  const found = /--data-dir (?:"([^"]*)"|(\S+))/.exec(plain);
+  return found ? (found[1] ?? found[2] ?? null) : null;
+}
+
+/** Task Scheduler reads UTF-16LE with a byte order mark. */
+export const encodeTaskXml = (taskXml: string) =>
+  Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(taskXml, "utf16le")]);
 
 // systemd expands % specifiers and $ variables in ExecStart, treats quotes and backslashes as syntax, and
 // strips trailing whitespace from assignment values such as WorkingDirectory.
@@ -271,6 +404,10 @@ export type HostContext = Omit<HostPaths, "dataDir"> & {
   home: string;
   uid: number;
   user: string;
+  /** The Windows account's domain (USERDOMAIN), which names the per-user task. */
+  domain?: string;
+  /** The Windows folder (SystemRoot) whose System32 holds the fixed tools; default C:\Windows. */
+  systemRoot?: string;
   linger: boolean;
   /**
    * What install pins. Every other action takes its data directory from the installed definition, and
@@ -278,10 +415,19 @@ export type HostContext = Omit<HostPaths, "dataDir"> & {
    */
   dataDir?: string;
   run: CommandRunner;
+  /** Windows PowerShell, which reads the data directory's access list and the task's XML; tests stand in for it. */
+  powershell?: PowerShellRunner;
   out: (line: string) => void;
   coordinator?: CoordinatorControl;
-  /** Fixed tool locations; tests name them, real runs look in /usr/bin and /bin. */
-  tools?: { launchctl?: string; systemctl?: string; loginctl?: string };
+  /** Fixed tool locations; tests name them, real runs look in /usr/bin and /bin, or System32 on Windows. */
+  tools?: {
+    launchctl?: string;
+    systemctl?: string;
+    loginctl?: string;
+    schtasks?: string;
+    conhost?: string;
+    whoami?: string;
+  };
   /** How long macOS stop waits for launchd to report the job gone (default 5000); tests shorten it. */
   settleMs?: number;
 };
@@ -301,11 +447,9 @@ async function firstExisting(candidates: readonly string[]) {
 async function requireBuild(context: HostContext) {
   try {
     await access(context.node, constants.X_OK);
-    await access(posix.join(context.workspace, "apps", "server", "dist", "bin.js"), constants.R_OK);
-    await access(
-      posix.join(context.workspace, "apps", "web", "dist", "index.html"),
-      constants.R_OK,
-    );
+    // The checkout is on this machine, so its paths join the way this platform's file system reads them.
+    await access(join(context.workspace, "apps", "server", "dist", "bin.js"), constants.R_OK);
+    await access(join(context.workspace, "apps", "web", "dist", "index.html"), constants.R_OK);
   } catch {
     throw new HostError(
       "Build Versionstead first with pnpm build, and run this script with Node.js 24.",
@@ -318,7 +462,20 @@ function installPaths(context: HostContext): HostPaths {
   return { node: context.node, workspace: context.workspace, dataDir: context.dataDir };
 }
 
-/** The installed definition: null when there is none, else the data directory it pins (null if it names none). */
+type PathModule = typeof posix | typeof win32;
+
+/** An installed definition's text: the data directory it pins (null if it names none). */
+function installedFrom(
+  definition: string,
+  dataDirOf: (definition: string) => string | null,
+  path: PathModule = posix,
+) {
+  const dataDir = dataDirOf(definition);
+  return { dataDir: dataDir && path.isAbsolute(dataDir) ? dataDir : null };
+}
+type Installed = ReturnType<typeof installedFrom>;
+
+/** The installed definition file: null when there is none, else what installedFrom reads from it. */
 async function installedHost(file: string, dataDirOf: (definition: string) => string | null) {
   let definition: string;
   try {
@@ -328,18 +485,23 @@ async function installedHost(file: string, dataDirOf: (definition: string) => st
     if (code === "ENOENT" || code === "ENOTDIR") return null;
     throw new HostError("The background host definition could not be read. Run install again.");
   }
-  const dataDir = dataDirOf(definition);
-  return { dataDir: dataDir && posix.isAbsolute(dataDir) ? dataDir : null };
+  return installedFrom(definition, dataDirOf);
 }
-type Installed = NonNullable<Awaited<ReturnType<typeof installedHost>>>;
 
 /** Every action but install works on the data directory the host was installed with; an explicit --data-dir must agree. */
-function pinnedDataDir(installed: Installed, explicit: string | undefined) {
+function pinnedDataDir(
+  installed: Installed,
+  explicit: string | undefined,
+  path: PathModule = posix,
+) {
   if (!installed.dataDir)
     throw new HostError(
       "The installed background host does not name its data directory. Run install again.",
     );
-  if (explicit !== undefined && posix.resolve(explicit) !== posix.resolve(installed.dataDir))
+  // Windows paths ignore case, and the task pins its directory without a trailing separator.
+  const key = (dir: string) =>
+    path === win32 ? win32.resolve(dir).toLowerCase() : posix.resolve(dir);
+  if (explicit !== undefined && key(explicit) !== key(installed.dataDir))
     throw new HostError(
       "The background host is installed for a different data directory. Run install with the data directory you want.",
     );
@@ -374,7 +536,9 @@ async function afterStart(
   dataDir: string,
   capture: boolean,
 ) {
-  const serving = await control.ready(dataDir, 45_000);
+  // The Windows task's trigger repeats every minute, so the wait outlasts one repeat: a /Run that Task
+  // Scheduler dropped is then covered by the next trigger.
+  const serving = await control.ready(dataDir, context.platform === "win32" ? 65_000 : 45_000);
   if (serving === "other")
     throw new HostError(
       `The desktop's own coordinator serves this data directory, so the background host stayed stopped. ${handBack}`,
@@ -501,11 +665,11 @@ async function systemd(action: HostAction, context: HostContext, control: Coordi
   const systemctl =
     context.tools?.systemctl ?? (await firstExisting(["/usr/bin/systemctl", "/bin/systemctl"]));
   if (!systemctl)
-    throw new HostError("systemctl is not installed; this system does not run systemd.");
+    throw new ServiceUnavailable("systemctl is not installed; this system does not run systemd.");
   const user = (...args: string[]) => context.run(systemctl, ["--user", ...args]);
   const environment = await user("show-environment").catch(() => null);
   if (!environment || environment.code !== 0)
-    throw new HostError(
+    throw new ServiceUnavailable(
       "systemd --user is unavailable in this session. Log in to a systemd-based desktop or SSH session (XDG_RUNTIME_DIR must be set), then retry.",
     );
   // The manager, not this shell, decides where user units live.
@@ -599,6 +763,137 @@ async function systemd(action: HostAction, context: HostContext, control: Coordi
   }
 }
 
+async function schtasks(action: HostAction, context: HostContext, control: CoordinatorControl) {
+  if (!context.domain) throw new HostError("Windows did not report your account's domain.");
+  const name = windowsTaskName(context.domain, context.user);
+  const system32 = win32.join(context.systemRoot ?? "C:\\Windows", "System32");
+  const schtasksPath = context.tools?.schtasks ?? win32.join(system32, "schtasks.exe");
+  const task = (...args: string[]) => context.run(schtasksPath, args);
+  const required = async (result: Promise<CommandResult>, message: string) => {
+    if ((await result).code !== 0) throw new HostError(message);
+  };
+  const installedTask = async () => {
+    if ((await task("/Query", "/TN", name)).code !== 0) return null;
+    return installedFrom(await exportTaskXml(name, context.powershell), taskDataDir, win32);
+  };
+  const status = async (isInstalled: boolean, dataDir: string | undefined) => {
+    context.out(`Sign-in task: ${isInstalled ? "installed" : "not installed"}`);
+    const query = await task("/Query", "/FO", "CSV", "/NH", "/TN", name);
+    context.out(
+      `Task Scheduler: ${
+        query.code !== 0
+          ? "not registered"
+          : (/"([^"]*)"\s*$/.exec(query.stdout.trim())?.[1] ?? "unknown")
+      }`,
+    );
+    if (dataDir) await readiness(context, control, dataDir);
+  };
+  if (action === "install") {
+    // The old boot task ran as LocalService on the same data directory; only an administrator can remove it.
+    const whoami = await context.run(context.tools?.whoami ?? win32.join(system32, "whoami.exe"), [
+      "/user",
+      "/fo",
+      "csv",
+      "/nh",
+    ]);
+    const sid = /"(S-1-[0-9-]+)"\s*$/.exec(whoami.stdout.trim())?.[1];
+    if (whoami.code !== 0 || !sid)
+      throw new HostError(
+        "Windows did not report your account's security identifier, so an older Versionstead boot task could not be looked for.",
+      );
+    const oldName = `${OLD_WINDOWS_TASK_PREFIX}${sid})`;
+    // Queried by name: listing every task could exceed the output limit.
+    if ((await task("/Query", "/TN", oldName)).code === 0)
+      throw new HostError(
+        `An older Versionstead boot task is installed. Remove it once from an administrator PowerShell with: schtasks /Delete /TN "${oldName}" /F. Then run versionstead service install again.`,
+      );
+    const paths = installPaths(context);
+    // A standard user usually cannot see a task an administrator registered, but can read the explicit
+    // LocalService grant the old installer always put on the data directory. A list that cannot be read
+    // (a new directory, PowerShell blocked) does not block install.
+    const acl = await (context.powershell ?? runPowerShell)(
+      ACL_SCRIPT,
+      Buffer.from(paths.dataDir, "utf8").toString("base64"),
+    );
+    if (acl.code === 0 && grantsLocalService(acl.stdout))
+      throw new HostError(
+        `The data directory still grants access to the LocalService account, so the older Versionstead boot task is probably still installed. From an administrator PowerShell, remove it with: schtasks /Delete /TN "${oldName}" /F, and remove the grant with: icacls "<the data directory>" /remove:g *S-1-5-19 /T. Then run versionstead service install again.`,
+      );
+    await requireBuild(context);
+    const contents = windowsTask(paths, {
+      userId: `${context.domain}\\${context.user}`,
+      conhost: context.tools?.conhost ?? win32.join(system32, "conhost.exe"),
+    });
+    await stopForInstall(control, paths.dataDir, await installedTask().catch(() => null));
+    // An old instance that hangs or is still exiting would make /Run a no-op under IgnoreNew. Not running is fine.
+    await task("/End", "/TN", name);
+    const folder = await mkdtemp(join(tmpdir(), "versionstead-task-"));
+    try {
+      const file = join(folder, "task.xml");
+      await writeFile(file, encodeTaskXml(contents));
+      await required(
+        task("/Create", "/XML", file, "/TN", name, "/F"),
+        "Task Scheduler could not register the sign-in task.",
+      );
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+    await clearStop(paths.dataDir);
+    await required(task("/Run", "/TN", name), "Task Scheduler could not start the sign-in task.");
+    await afterStart(context, control, paths.dataDir, true);
+    context.out(
+      "Versionstead sign-in task installed. It starts when you sign in and stops when you sign out.",
+    );
+    return;
+  }
+  const installed = await installedTask();
+  if (!installed) {
+    if (action === "status") return status(false, context.dataDir);
+    if (action !== "uninstall")
+      throw new HostError("The sign-in task is not installed. Run install first.");
+    context.out("The background host is not installed.");
+    return;
+  }
+  const dataDir = pinnedDataDir(installed, context.dataDir, win32);
+  switch (action) {
+    case "start":
+    case "restart": {
+      // Ending the task as well replaces a host that is hung and would not stop; the task ignores /Run while it runs.
+      const failure = action === "restart" ? await tryStop(control, dataDir) : null;
+      if (action === "restart") await task("/End", "/TN", name);
+      await clearStop(dataDir);
+      if ((await task("/Run", "/TN", name)).code !== 0)
+        throw failure ?? new HostError("Task Scheduler could not start the sign-in task.");
+      await afterStart(context, control, dataDir, false);
+      context.out("The sign-in task is running.");
+      return;
+    }
+    case "stop": {
+      // Recorded here too, not only by a coordinator that answered, so the repeating trigger leaves it stopped.
+      const failure = await tryStop(control, dataDir);
+      await recordStop(dataDir, bootTime());
+      if ((await task("/End", "/TN", name)).code !== 0 && failure) throw failure;
+      context.out(
+        "Stopped. The sign-in task stays installed and starts again after Windows restarts, or with versionstead service start.",
+      );
+      return;
+    }
+    case "status":
+      return status(true, dataDir);
+    case "uninstall": {
+      const failure = await tryStop(control, dataDir);
+      if ((await task("/End", "/TN", name)).code !== 0 && failure) throw failure;
+      await required(
+        task("/Delete", "/TN", name, "/F"),
+        "Task Scheduler could not remove the sign-in task.",
+      );
+      await clearStop(dataDir);
+      context.out("Sign-in task removed. Evidence in the data directory is kept.");
+      return;
+    }
+  }
+}
+
 const keyringNote = "Keyring-backed connection credentials stay locked until you log in.";
 
 async function linger(context: HostContext, install: boolean) {
@@ -626,15 +921,15 @@ async function linger(context: HostContext, install: boolean) {
   );
 }
 
-/** Installs or operates the macOS LaunchAgent or Linux systemd user service that hosts the coordinator. */
+/** Installs or operates the Windows sign-in task, macOS LaunchAgent or Linux systemd user service that hosts the coordinator. */
 export async function runBackgroundHost(action: HostAction, context: HostContext) {
-  if (context.platform !== "darwin" && context.platform !== "linux")
-    throw new HostError(
-      "This script manages macOS LaunchAgents and Linux systemd user services. On Windows use scripts/windows-background.ps1.",
-    );
+  if (context.platform !== "win32" && context.platform !== "darwin" && context.platform !== "linux")
+    throw new HostError("versionstead service supports Windows, macOS and Linux.");
   if (context.uid === 0) throw new HostError("Run this script as your own user, not with sudo.");
   const control = context.coordinator ?? coordinatorControl;
-  return context.platform === "darwin"
-    ? launchd(action, context, control)
-    : systemd(action, context, control);
+  return context.platform === "win32"
+    ? schtasks(action, context, control)
+    : context.platform === "darwin"
+      ? launchd(action, context, control)
+      : systemd(action, context, control);
 }

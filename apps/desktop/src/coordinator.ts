@@ -93,9 +93,8 @@ export function shouldRecoverCoordinator(
  * only on the platform that has it.
  */
 export function backgroundRestartMessage(platform: NodeJS.Platform = process.platform) {
-  if (platform === "win32") return "Restart this coordinator through its Windows background host.";
-  if (platform === "darwin" || platform === "linux")
-    return "Restart this coordinator with node scripts/background-host.mjs restart.";
+  if (platform === "win32" || platform === "darwin" || platform === "linux")
+    return "Restart this coordinator with versionstead service restart.";
   return "Restart this coordinator through its background host.";
 }
 
@@ -106,7 +105,7 @@ export function stopMonitoringDetail(
 ) {
   if (host !== "boot-task") return "Use Start monitoring to resume.";
   if (platform === "win32")
-    return "Windows startup registration stays installed; the task can start again at the next boot.";
+    return "The Windows sign-in task stays installed and starts again after Windows restarts, or with versionstead service start.";
   if (platform === "darwin")
     return "The LaunchAgent stays installed and starts again at your next login.";
   if (platform === "linux")

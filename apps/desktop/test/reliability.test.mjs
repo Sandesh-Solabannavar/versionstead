@@ -59,20 +59,22 @@ test("the tray restarts only a dead interactive session coordinator, at most onc
 });
 
 test("background-host advice names the platform's own tool and never Windows elsewhere", () => {
-  assert.match(backgroundRestartMessage("win32"), /Windows background host/);
-  for (const platform of /** @type {const} */ (["darwin", "linux"]))
+  for (const platform of /** @type {const} */ (["win32", "darwin", "linux"]))
     assert.equal(
       backgroundRestartMessage(platform),
-      "Restart this coordinator with node scripts/background-host.mjs restart.",
+      "Restart this coordinator with versionstead service restart.",
     );
-  assert.match(stopMonitoringDetail("boot-task", "win32"), /Windows startup registration/);
+  assert.equal(
+    stopMonitoringDetail("boot-task", "win32"),
+    "The Windows sign-in task stays installed and starts again after Windows restarts, or with versionstead service start.",
+  );
   assert.match(stopMonitoringDetail("boot-task", "darwin"), /LaunchAgent stays installed/);
   assert.match(stopMonitoringDetail("boot-task", "linux"), /systemd user service stays enabled/);
   for (const platform of /** @type {const} */ (["win32", "darwin", "linux", "freebsd"]))
     assert.equal(stopMonitoringDetail("session", platform), "Use Start monitoring to resume.");
   // A platform with no background host of its own is told neither Windows nor another tool.
   assert.match(backgroundRestartMessage("freebsd"), /background host/);
-  assert.doesNotMatch(backgroundRestartMessage("freebsd"), /Windows|background-host\.mjs/);
+  assert.doesNotMatch(backgroundRestartMessage("freebsd"), /Windows|versionstead service/);
   assert.doesNotMatch(stopMonitoringDetail("boot-task", "freebsd"), /Windows|LaunchAgent|systemd/);
 });
 
