@@ -1244,3 +1244,68 @@ test("a Windows directory with a trailing backslash is normalized so no quote is
     "C:\\",
   );
 });
+
+test(
+  "schtasks: install, status, stop, start and uninstall manage a real sign-in task",
+  {
+    skip: process.platform !== "win32" || process.env.VERSIONSTEAD_SCHTASKS_SMOKE !== "1",
+  },
+  async () => {
+    // A space and a non-ASCII letter check the XML read-back and entity handling of the data directory.
+    const dataDir = await mkdtemp(join(tmpdir(), "vs smoke ü-"));
+    const system32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
+    const user = userInfo().username;
+    const domain = process.env.USERDOMAIN;
+    assert.ok(domain, "USERDOMAIN is set on a Windows runner");
+    const name = windowsTaskName(domain, user);
+    const lines = /** @type {string[]} */ ([]);
+    const context = {
+      platform: /** @type {NodeJS.Platform} */ ("win32"),
+      home: homedir(),
+      uid: 1000,
+      user,
+      domain,
+      systemRoot: process.env.SystemRoot,
+      linger: false,
+      node: process.execPath,
+      workspace: join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."),
+      dataDir,
+      run: runCommand,
+      out: (/** @type {string} */ line) => lines.push(line),
+    };
+    const query = (/** @type {string[]} */ ...args) =>
+      runCommand(join(system32, "schtasks.exe"), ["/Query", ...args, "/TN", name]);
+    // A runner that gives InteractiveToken tasks no session registers the task but never serves it.
+    const notReady = /did not become ready/;
+    const tolerant = async (
+      /** @type {import("../dist/adapters/background-host.js").HostAction} */ action,
+    ) => {
+      try {
+        await runBackgroundHost(action, context);
+        return true;
+      } catch (error) {
+        if (!(error instanceof HostError) || !notReady.test(error.message)) throw error;
+        console.log(
+          "Task registered; this runner gives InteractiveToken tasks no session, so start was not proven.",
+        );
+        return false;
+      }
+    };
+    try {
+      await tolerant("install");
+      const xml = await query("/XML");
+      assert.equal(xml.code, 0);
+      assert.equal(taskDataDir(xml.stdout), dataDir);
+      lines.length = 0;
+      await runBackgroundHost("status", context);
+      assert.ok(lines.includes("Sign-in task: installed"), lines.join("\n"));
+      await runBackgroundHost("stop", context);
+      await tolerant("start");
+      await runBackgroundHost("uninstall", context);
+      assert.notEqual((await query()).code, 0);
+    } finally {
+      await runBackgroundHost("uninstall", context).catch(() => null);
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  },
+);

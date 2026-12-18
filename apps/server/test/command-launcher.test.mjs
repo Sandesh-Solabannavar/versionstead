@@ -4,6 +4,7 @@ import test from "node:test";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runPowerShell } from "../dist/runtime.js";
 import { HostError } from "../dist/adapters/background-host.js";
 import {
   LAUNCHER_MARK,
@@ -160,3 +161,50 @@ test("the registry PATH write sends the value as base64 UTF-8 so non-ASCII entri
   );
   assert.ok(!(write?.script ?? "").includes("Zoë"));
 });
+
+test(
+  "launcher: install and uninstall round-trip on a real user PATH",
+  {
+    skip: process.platform !== "win32" || process.env.VERSIONSTEAD_SCHTASKS_SMOKE !== "1",
+  },
+  async () => {
+    const home = await mkdtemp(join(tmpdir(), "vs-launcher-smoke-"));
+    const localAppData = join(home, "Local");
+    const userPath = registryUserPath();
+    const kind = async () =>
+      (
+        await runPowerShell(
+          "$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment'); if ($k -and ($k.GetValueNames() -contains 'Path')) { [Console]::Out.Write($k.GetValueKind('Path')) } else { [Console]::Out.Write('none') }",
+          "",
+        )
+      ).stdout.trim();
+    const original = await userPath.read();
+    const entry = "C:\\vs-smoke-Zoë";
+    const seeded = original ? `${original};${entry}` : entry;
+    const context = {
+      platform: /** @type {NodeJS.Platform} */ ("win32"),
+      home,
+      env: { LOCALAPPDATA: localAppData },
+      node: process.execPath,
+      entry: join(home, "versionstead.mjs"),
+      out: () => {},
+      userPath,
+    };
+    const folder = join(localAppData, "Programs", "Versionstead", "bin");
+    const entries = async () => (await userPath.read()).split(";");
+    try {
+      await userPath.write(seeded);
+      const seededKind = await kind();
+      await installCommand(context);
+      const added = await entries();
+      assert.ok(added.includes(entry), "the non-ASCII entry survived install");
+      assert.equal(added.filter((item) => item === folder).length, 1);
+      await uninstallCommand(context);
+      assert.equal(await userPath.read(), seeded);
+      assert.equal(await kind(), seededKind);
+    } finally {
+      await userPath.write(original);
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
