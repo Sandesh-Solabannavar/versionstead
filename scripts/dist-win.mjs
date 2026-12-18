@@ -1,0 +1,284 @@
+#!/usr/bin/env node
+// Builds the Windows installer: `pnpm dist:win [--tag vX.Y.Z] [--stage-only]`, after `pnpm build`.
+// Stages a self-contained copy of the app outside the repository (the repository layout with real
+// production node_modules), checks it, then on Windows runs electron-builder (NSIS, per-user).
+// It writes release/Versionstead-Setup-<version>.exe, its .blockmap, latest.yml and SHA256SUMS.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+
+const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
+
+/** The version to release: root, desktop and server must agree, and a tag must be `v` + that version. */
+export function releaseVersion(versions, tag) {
+  for (const name of ["desktop", "server"])
+    if (versions[name] !== versions.root)
+      throw new Error(
+        `The ${name} version ${versions[name]} differs from the root version ${versions.root}.`,
+      );
+  if (tag !== undefined && tag !== `v${versions.root}`)
+    throw new Error(`The tag ${tag} does not match version v${versions.root}.`);
+  return versions.root;
+}
+
+/** `sha256sum` format: `<hex>  <basename>` per file, in the order given. */
+export async function sha256sums(files) {
+  let out = "";
+  for (const file of files)
+    out += `${createHash("sha256")
+      .update(await readFile(file))
+      .digest("hex")}  ${basename(file)}\n`;
+  return out;
+}
+
+const check = (ok, message) => {
+  if (!ok) throw new Error(message);
+};
+// Messages name the step and carry no full paths: the repository, temp and home folders are masked.
+const redact = (text) =>
+  text.replaceAll(repo, "<repo>").replaceAll(tmpdir(), "<tmp>").replaceAll(homedir(), "~");
+async function step(name, work) {
+  try {
+    return await work();
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`dist:win: the ${name} step failed: ${redact(reason)}`, { cause: error });
+  }
+}
+
+// Children inherit no module search paths, so only the stage's own node_modules can satisfy imports.
+const childEnv = () => {
+  const env = { ...process.env };
+  delete env.NODE_PATH;
+  delete env.NODE_OPTIONS;
+  return env;
+};
+function run(command, args, { cwd, timeout, capture = false }) {
+  const result = spawnSync(command, args, {
+    cwd,
+    env: childEnv(),
+    timeout,
+    encoding: "utf8",
+    maxBuffer: 1024 * 1024,
+    // A failing check's own error output stays visible on the build machine.
+    stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",
+  });
+  check(result.error === undefined, `${basename(command)} did not run (${result.error?.code}).`);
+  check(result.status === 0, `${basename(command)} exited with ${result.status ?? result.signal}.`);
+  return result.stdout ?? "";
+}
+// The pnpm running this script (`pnpm dist:win`), else the pnpm on PATH. Never through a shell.
+function pnpm(args, options) {
+  const execPath = process.env.npm_execpath;
+  if (execPath && /pnpm/i.test(basename(execPath)))
+    return /\.[cm]?js$/.test(execPath)
+      ? run(process.execPath, [execPath, ...args], options)
+      : run(execPath, args, options);
+  return run("pnpm", args, options);
+}
+
+const readJson = async (file) => JSON.parse(await readFile(join(repo, file), "utf8"));
+// What the installed app runs, relative to the repository and to the stage (spec §1).
+const copied = [
+  "apps/desktop/dist",
+  "apps/desktop/package.json",
+  "apps/server/dist",
+  "apps/server/package.json",
+  "apps/web/dist",
+  "packages/contracts/dist",
+  "packages/contracts/package.json",
+  "scripts/versionstead.mjs",
+  "scripts/run-as-node.cmd",
+];
+// Workspace packages the deploy put in node_modules, refreshed from the repository's build.
+const workspacePackages = { server: "apps/server", contracts: "packages/contracts" };
+const built = [
+  "apps/desktop/dist/main.js",
+  "apps/server/dist/bin.js",
+  "apps/web/dist/index.html",
+  "packages/contracts/dist/status.js",
+];
+
+async function stage(temp, version) {
+  const deploy = join(temp, "deploy");
+  const app = join(temp, "app");
+  await step("deploy", () =>
+    pnpm(
+      [
+        "--filter",
+        "@versionstead/desktop",
+        "deploy",
+        "--prod",
+        "--legacy",
+        "--config.node-linker=hoisted",
+        deploy,
+      ],
+      { cwd: repo, timeout: 600_000 },
+    ),
+  );
+  await step("stage", async () => {
+    await mkdir(app);
+    await rename(join(deploy, "node_modules"), join(app, "node_modules"));
+    // Command shims (symlinks on Unix); the app never runs them.
+    await rm(join(app, "node_modules", ".bin"), { recursive: true, force: true });
+    const targets = copied.map((path) => [path, path]);
+    for (const [name, path] of Object.entries(workspacePackages))
+      for (const file of ["dist", "package.json"])
+        targets.push([`${path}/${file}`, `node_modules/@versionstead/${name}/${file}`]);
+    for (const [from, to] of targets) {
+      // Remove first: the deploy may have hard-linked these to the repository's own files.
+      await rm(join(app, to), { recursive: true, force: true });
+      await cp(join(repo, from), join(app, to), { recursive: true });
+    }
+    const { dependencies } = JSON.parse(await readFile(join(deploy, "package.json"), "utf8"));
+    await writeFile(
+      join(app, "package.json"),
+      `${JSON.stringify(
+        {
+          name: "versionstead",
+          productName: "Versionstead",
+          version,
+          private: true,
+          type: "module",
+          main: "apps/desktop/dist/main.js",
+          dependencies,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+  });
+  return app;
+}
+
+async function checkStage(temp, app) {
+  await step("stage check", async () => {
+    check(relative(repo, app).startsWith(".."), "the stage is inside the repository.");
+    for (let dir = dirname(app); ; dir = dirname(dir)) {
+      check(
+        !existsSync(join(dir, "node_modules")),
+        "a node_modules folder above the stage could satisfy its imports.",
+      );
+      if (dirname(dir) === dir) break;
+    }
+    const links = (await readdir(app, { recursive: true, withFileTypes: true })).filter((entry) =>
+      entry.isSymbolicLink(),
+    );
+    check(
+      links.length === 0,
+      `the stage holds a symlink: ${relative(app, join(links[0]?.parentPath ?? app, links[0]?.name ?? ""))}.`,
+    );
+    for (const path of [...copied, "package.json", "node_modules/effect/package.json"])
+      check(existsSync(join(app, path)), `the stage lacks ${path}.`);
+    const help = run(process.execPath, [join(app, "scripts/versionstead.mjs"), "help"], {
+      cwd: temp,
+      timeout: 60_000,
+      capture: true,
+    });
+    check(help.includes("Usage: versionstead"), "versionstead help printed no usage.");
+    const modules = [
+      "apps/server/dist/server.js",
+      "apps/desktop/dist/coordinator.js",
+      "node_modules/@versionstead/server/dist/runtime.js",
+    ].map((path) => pathToFileURL(join(app, path)).href);
+    run(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        "for (const url of process.argv.slice(1)) await import(url);",
+        ...modules,
+      ],
+      { cwd: temp, timeout: 60_000, capture: true },
+    );
+  });
+}
+
+async function buildInstaller(app, version) {
+  const output = join(repo, "release");
+  const resources = join(repo, "apps/desktop/build");
+  const { devDependencies } = await readJson("apps/desktop/package.json");
+  await step("electron-builder", async () => {
+    const { Arch, Platform, build } = await import("electron-builder");
+    await build({
+      projectDir: app,
+      targets: Platform.WINDOWS.createTarget("nsis", Arch.x64),
+      publish: "never",
+      config: {
+        appId: "Versionstead.Desktop",
+        productName: "Versionstead",
+        electronVersion: devDependencies.electron,
+        asar: false,
+        npmRebuild: false,
+        directories: { output, buildResources: resources },
+        icon: join(resources, "icon.png"),
+        nsis: {
+          oneClick: true,
+          perMachine: false,
+          artifactName: "Versionstead-Setup-${version}.exe",
+          include: join(resources, "installer.nsh"),
+        },
+      },
+    });
+  });
+  const installer = join(output, `Versionstead-Setup-${version}.exe`);
+  const artifacts = [installer, `${installer}.blockmap`, join(output, "latest.yml")];
+  await step("installer check", async () => {
+    const unpacked = join(output, "win-unpacked", "resources");
+    for (const path of [
+      "apps/server/dist/bin.js",
+      "apps/web/dist/index.html",
+      "scripts/run-as-node.cmd",
+      "node_modules/effect/package.json",
+    ])
+      check(existsSync(join(unpacked, "app", path)), `win-unpacked lacks resources/app/${path}.`);
+    check(!existsSync(join(unpacked, "app.asar")), "win-unpacked holds an app.asar.");
+    for (const file of artifacts) check(existsSync(file), `release lacks ${basename(file)}.`);
+  });
+  await step("checksums", async () =>
+    writeFile(join(output, "SHA256SUMS"), await sha256sums(artifacts)),
+  );
+  return relative(repo, installer);
+}
+
+async function main() {
+  const { values } = parseArgs({
+    options: { tag: { type: "string" }, "stage-only": { type: "boolean", default: false } },
+  });
+  const version = await step("version check", async () => {
+    const [root, desktop, server] = await Promise.all(
+      ["package.json", "apps/desktop/package.json", "apps/server/package.json"].map(readJson),
+    );
+    const checked = releaseVersion(
+      { root: root.version, desktop: desktop.version, server: server.version },
+      values.tag,
+    );
+    for (const path of built)
+      check(existsSync(join(repo, path)), `${path} is missing; run pnpm build first.`);
+    return checked;
+  });
+  const temp = await mkdtemp(join(tmpdir(), "versionstead-stage-"));
+  try {
+    const app = await stage(temp, version);
+    await checkStage(temp, app);
+    if (values["stage-only"]) return "Stage check passed.";
+    check(process.platform === "win32", "dist:win builds the installer only on Windows.");
+    return await buildInstaller(app, version);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}
+
+if (import.meta.main)
+  main().then(
+    (last) => console.log(last),
+    (error) => {
+      console.error(error instanceof Error ? error.message : "dist:win failed.");
+      process.exitCode = 1;
+    },
+  );
