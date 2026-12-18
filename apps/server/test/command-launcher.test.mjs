@@ -83,7 +83,8 @@ test("install twice keeps one launcher and one PATH entry; a foreign versionstea
     await installCommand(context);
     await installCommand(context);
     assert.equal(await readFile(file, "utf8"), posixLauncher(context.node, context.entry));
-    assert.equal((await stat(file)).mode & 0o777, 0o755);
+    // Windows has no execute bit; Node reports 0o666 for any writable file there.
+    if (process.platform !== "win32") assert.equal((await stat(file)).mode & 0o777, 0o755);
     assert.equal(lines[0], `versionstead is installed at ${folder}.`);
     assert.equal(lines[1], `Add it to your PATH: export PATH="${folder}:$PATH"`);
     lines.length = 0;
