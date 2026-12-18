@@ -1,0 +1,75 @@
+// Keeps the GitHub workflows' security settings from being dropped by a later edit.
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { test } from "node:test";
+
+const directory = new URL("../.github/workflows/", import.meta.url);
+const workflows = readdirSync(directory)
+  .filter((name) => /\.ya?ml$/.test(name))
+  .map((name) => ({ name, lines: readFileSync(new URL(name, directory), "utf8").split(/\r?\n/) }));
+
+const indent = (line) => line.length - line.trimStart().length;
+// The lines of the YAML block that starts at `start`: those indented deeper than it, blank lines included.
+function block(lines, start, depth = indent(lines[start])) {
+  let end = start + 1;
+  while (end < lines.length && (!lines[end].trim() || indent(lines[end]) > depth)) end++;
+  return lines.slice(start, end);
+}
+
+test("there are workflows to check", () => assert.ok(workflows.length > 0));
+
+for (const { name, lines } of workflows) {
+  test(`${name}: every action is pinned to a full commit`, () => {
+    for (const line of lines) {
+      const used = /^\s*(?:-\s+)?uses:\s*(\S+)/.exec(line)?.[1];
+      if (!used || used.startsWith("./")) continue;
+      assert.match(used, /^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/, `${name}: ${used} is not pinned`);
+      assert.match(line, /#\s*v\d/, `${name}: ${used} lacks its # vX.Y.Z comment`);
+    }
+  });
+
+  test(`${name}: checkout keeps no GitHub token`, () => {
+    lines.forEach((line, index) => {
+      if (!/uses:\s*actions\/checkout@/.test(line)) return;
+      // The step is the list item that holds this `uses:`, whether `- uses:` or a later key.
+      let start = index;
+      while (start > 0 && !/^\s*-\s/.test(lines[start])) start--;
+      const step = block(lines, start);
+      assert.ok(
+        step.some((entry) => /^\s*persist-credentials:\s*false\s*$/.test(entry)),
+        `${name}:${index + 1} checkout must set persist-credentials: false`,
+      );
+    });
+  });
+
+  test(`${name}: read-only token, no pull_request_target`, () => {
+    assert.ok(
+      lines.some((line) => /^permissions:/.test(line)),
+      `${name}: needs top-level permissions`,
+    );
+    for (const line of lines) {
+      assert.doesNotMatch(
+        line,
+        /pull_request_target/,
+        `${name}: pull_request_target is not allowed`,
+      );
+      assert.doesNotMatch(
+        line,
+        /:\s*write\b|write-all/,
+        `${name}: write permission: ${line.trim()}`,
+      );
+    }
+  });
+
+  test(`${name}: every job has a time limit`, () => {
+    const jobs = lines.findIndex((line) => /^jobs:\s*$/.test(line));
+    assert.ok(jobs >= 0, `${name}: no jobs`);
+    lines.forEach((line, index) => {
+      if (index <= jobs || !/^ {2}[\w-]+:\s*$/.test(line)) return;
+      assert.ok(
+        block(lines, index).some((entry) => /^ {4}timeout-minutes:\s*\d+/.test(entry)),
+        `${name}: job ${line.trim()} needs timeout-minutes`,
+      );
+    });
+  });
+}
