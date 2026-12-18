@@ -146,7 +146,15 @@ export function windowsTask(paths: HostPaths, options: { userId: string; conhost
       throw new HostError(
         "Windows paths must be absolute and contain no quotes, % or control characters. Choose another location or --data-dir.",
       );
-  const command = coordinatorArguments(paths, win32)
+  // A trailing backslash before the closing quote would escape it; a bare drive root has no space to quote.
+  const trim = (value: string) => {
+    const trimmed = value.replace(/[\\/]+$/, "");
+    return /^[A-Za-z]:$/.test(trimmed) || trimmed === "" ? value : trimmed;
+  };
+  const command = coordinatorArguments(
+    { node: trim(paths.node), workspace: trim(paths.workspace), dataDir: trim(paths.dataDir) },
+    win32,
+  )
     .map((part) => (part.includes(" ") ? `"${part}"` : part))
     .join(" ");
   const user = xml(options.userId);

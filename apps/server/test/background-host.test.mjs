@@ -989,3 +989,15 @@ test("the Windows task refuses paths it cannot quote", () => {
   assert.equal(windowsTaskName("DESK", "Zoë Ann"), "Versionstead coordinator (DESK-Zoë Ann)");
   assert.throws(() => windowsTaskName("DESK", "a/b"), HostError);
 });
+test("a Windows directory with a trailing backslash is normalized so no quote is escaped", () => {
+  const xml = windowsTask(
+    { ...winPaths, dataDir: "D:\\My Data\\", workspace: "D:\\My Code\\versionstead\\" },
+    { userId: "u", conhost: "c" },
+  );
+  assert.ok(!xml.includes('\\"'));
+  assert.equal(taskDataDir(xml), "D:\\My Data");
+  assert.equal(
+    taskDataDir(windowsTask({ ...winPaths, dataDir: "C:\\" }, { userId: "u", conhost: "c" })),
+    "C:\\",
+  );
+});
