@@ -94,7 +94,7 @@ GitHub Actions defines workspace checks for Windows, Linux, and macOS on pull re
 
 ## Windows installer and releases
 
-`pnpm dist:win` stages a self-contained copy of the app outside the repository, checks it, and runs electron-builder (per-user one-click NSIS, unsigned). `--stage-only` stops after the check and works on any OS. The installed layout and hook behavior are in the [background service](background-host.md#the-installed-windows-app) document.
+`pnpm dist:win` stages a self-contained copy of the app outside the repository, checks it, and runs electron-builder (per-user one-click NSIS, unsigned). `--stage-only` stops after the check and works on any OS. The installer build names the GitHub repository (from `GITHUB_REPOSITORY`, else the `origin` remote on github.com) so electron-builder writes `latest.yml`; it never uploads anything. The installed layout and hook behavior are in the [background service](background-host.md#the-installed-windows-app) document.
 
 To release:
 
