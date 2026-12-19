@@ -152,8 +152,11 @@ async function stage(temp, version) {
   await step("stage", async () => {
     await mkdir(app);
     await rename(join(deploy, "node_modules"), join(app, "node_modules"));
-    // Command shims (symlinks on Unix); the app never runs them.
-    await rm(join(app, "node_modules", ".bin"), { recursive: true, force: true });
+    // Command shims (symlinks on Unix), including those of nested dependency copies; the app never runs them.
+    const modules = join(app, "node_modules");
+    for (const entry of await readdir(modules, { recursive: true, withFileTypes: true }))
+      if (entry.isDirectory() && entry.name === ".bin")
+        await rm(join(entry.parentPath, entry.name), { recursive: true, force: true });
     const targets = copied.map((path) => [path, path]);
     for (const [name, path] of Object.entries(workspacePackages))
       for (const file of ["dist", "package.json"])
@@ -203,7 +206,12 @@ async function checkStage(temp, app) {
       links.length === 0,
       `the stage holds a symlink: ${relative(app, join(links[0]?.parentPath ?? app, links[0]?.name ?? ""))}.`,
     );
-    for (const path of [...copied, "package.json", "node_modules/effect/package.json"])
+    for (const path of [
+      ...copied,
+      "package.json",
+      "node_modules/effect/package.json",
+      "node_modules/electron-updater/package.json",
+    ])
       check(existsSync(join(app, path)), `the stage lacks ${path}.`);
     const help = run(process.execPath, [join(app, "scripts/versionstead.mjs"), "help"], {
       cwd: temp,

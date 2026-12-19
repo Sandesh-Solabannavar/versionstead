@@ -62,7 +62,10 @@ import {
   globalToolUpdateDependencies,
 } from "./global-tool-updates.js";
 import { runRemoteUpdates } from "./remote-updates.js";
+import { AppUpdateController, createUpdater } from "./app-updater.js";
 import {
+  decodeAppUpdateInstallResult,
+  decodeAppUpdateState,
   decodeCommandItemChange,
   decodeCommandItemState,
   decodeLoginItemChange,
@@ -153,7 +156,9 @@ export const globalToolUpdateRunner = new GlobalToolUpdateRunner({
 });
 // Ends the remote update loop on quit; a start that still arrives is refused by the closing runner.
 const remoteUpdates = new AbortController();
-let closingActions = false;
+// The closing work a quit and an update install share; before-quit holds the quit until it settles.
+let closingActions: Promise<void> | null = null;
+let closingSettled = false;
 let notificationRuntimePid: number | null = null;
 let windowPreferences: WindowPreferences = defaultWindowPreferences;
 let preferencesWrite: Promise<void> = Promise.resolve();
@@ -177,6 +182,25 @@ export function persistWindowPreferences() {
     .catch(() => {})
     .then(() => saveWindowPreferences(app.getPath("userData"), value));
   return preferencesWrite;
+}
+function closeActions(): Promise<void> {
+  closingActions ??= (() => {
+    if (preferencesTimer) clearTimeout(preferencesTimer);
+    captureWindowPreferences();
+    remoteUpdates.abort();
+    return Promise.all([
+      projectActionRunner.close(),
+      globalToolUpdateRunner.close(),
+      persistWindowPreferences().catch(() =>
+        console.error("Window preferences could not be saved."),
+      ),
+    ])
+      .then(() => undefined)
+      .finally(() => {
+        closingSettled = true;
+      });
+  })();
+  return closingActions;
 }
 function scheduleWindowPreferences() {
   if (preferencesTimer) clearTimeout(preferencesTimer);
@@ -554,19 +578,9 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on("window-all-closed", () => {});
   app.on("before-quit", (event) => {
-    if (!closingActions) {
+    if (!closingSettled) {
       event.preventDefault();
-      closingActions = true;
-      if (preferencesTimer) clearTimeout(preferencesTimer);
-      captureWindowPreferences();
-      remoteUpdates.abort();
-      void Promise.all([
-        projectActionRunner.close(),
-        globalToolUpdateRunner.close(),
-        persistWindowPreferences().catch(() =>
-          console.error("Window preferences could not be saved."),
-        ),
-      ])
+      void closeActions()
         .then(() => app.quit())
         .catch(fail);
       return;
@@ -670,6 +684,35 @@ if (!app.requestSingleInstanceLock()) {
           throw new Error("The versionstead command could not be changed.");
         }
         return commandState();
+      });
+      const appUpdates = new AppUpdateController({
+        updater: await createUpdater().catch(() => {
+          console.error("The app updater could not be loaded.");
+          return null;
+        }),
+        toolUpdateActive: () => globalToolUpdateRunner.active,
+        closeActions,
+        // The closing work has already run, so this quit goes straight through before-quit.
+        restart: () => {
+          app.relaunch();
+          app.quit();
+        },
+        publish: (state) => {
+          if (window && !window.isDestroyed() && trustedLocation(window.webContents.getURL()))
+            window.webContents.send(desktopChannels.appUpdateState, state);
+        },
+      });
+      ipcMain.handle(desktopChannels.appUpdate, (event) => {
+        assertActionSender(event);
+        return decodeAppUpdateState(appUpdates.read());
+      });
+      ipcMain.handle(desktopChannels.appUpdateDownload, async (event) => {
+        assertActionSender(event);
+        return decodeAppUpdateState(await appUpdates.download());
+      });
+      ipcMain.handle(desktopChannels.appUpdateInstall, async (event) => {
+        assertActionSender(event);
+        return decodeAppUpdateInstallResult(await appUpdates.install());
       });
       for (const [operation, channel] of [
         ["start", desktopChannels.globalToolUpdateStart],

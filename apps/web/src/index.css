@@ -774,6 +774,10 @@
     transform: rotate(360deg);
   }
 }
+.update-progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
 .release-notes {
   overflow-wrap: anywhere;
   color: var(--muted);

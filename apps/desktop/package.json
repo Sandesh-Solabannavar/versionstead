@@ -13,7 +13,8 @@
   },
   "dependencies": {
     "@versionstead/contracts": "workspace:*",
-    "@versionstead/server": "workspace:*"
+    "@versionstead/server": "workspace:*",
+    "electron-updater": "6.8.11"
   },
   "devDependencies": {
     "electron": "44.5.1"

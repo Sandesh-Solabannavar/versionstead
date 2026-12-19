@@ -6,7 +6,7 @@
 // install or a sign-in task already exists. Messages name the step, never a full path.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join, resolve, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -138,6 +138,16 @@ try {
       existsSync(join(app, "scripts", "versionstead.mjs")),
       "resources\\app\\scripts\\versionstead.mjs is missing.",
     );
+    // electron-updater reads this file to find the release feed; it must name this repository.
+    const updateFile = join(install, "resources", "app-update.yml");
+    check(existsSync(updateFile), "resources\\app-update.yml is missing.");
+    const lines = (await readFile(updateFile, "utf8")).split(/\r?\n/).map((line) => line.trim());
+    const [owner, repoName] = (process.env.GITHUB_REPOSITORY ?? "").split("/");
+    for (const line of [
+      "provider: github",
+      ...(owner && repoName ? [`owner: ${owner}`, `repo: ${repoName}`] : []),
+    ])
+      check(lines.includes(line), `resources\\app-update.yml lacks "${line}".`);
   });
 
   await step("first launch writes the command", async () => {

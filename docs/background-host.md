@@ -19,7 +19,7 @@ First time, from the repository root after `pnpm build`:
 | `versionstead status`                                                                                    | Show network access, paired clients, the PCs this one reads, and the service state.                                |
 | `versionstead access`                                                                                    | Print the browser access code, the same as `pnpm run access`.                                                      |
 
-`versionstead update` does not exist yet ([roadmap](roadmap.md)). Until then, rebuild and run `service restart`, or run a newer Windows installer.
+To update the installed Windows app, use the app's update drawer (Download update, then Restart to install), or run a newer Windows installer. From a source checkout, rebuild and run `service restart`.
 
 `versionstead uninstall` keeps the data directory. Without the launcher, use `node scripts/versionstead.mjs` in place of `versionstead` everywhere below.
 

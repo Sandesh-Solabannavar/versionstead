@@ -103,6 +103,8 @@ To release:
 3. `.github/workflows/release.yml` runs `pnpm check`, builds the installer on a Windows runner, runs `scripts/installer-smoke.mjs` against it, and creates a draft release with the exe, blockmap, `latest.yml` and `SHA256SUMS`.
 4. Check the draft, then publish it by hand.
 
+The installed Windows app updates itself with electron-updater (`apps/desktop/src/app-updater.ts`, state in `app-update-state.ts`), only when packaged on Windows. The update drawer's Download update fetches the release's installer, checked against the SHA-512 in `latest.yml`; Restart to install runs it silently after the app's closing work and relaunches. Verified so far by unit tests and by the installer smoke, which checks that the installed `resources/app-update.yml` names the GitHub provider (and this repository when `GITHUB_REPOSITORY` is set). Pending: running it inside Electron on Windows, and a real 0.4.0 to 0.4.1 update on a PC, checking the app returns as 0.4.1 with the `versionstead` command, background service and settings unchanged. Record that result here.
+
 The same workflow builds and smoke-tests (no release) on pull requests that touch packaging files (see its `paths`) and on `workflow_dispatch`. It first passed on `windows-latest` on December 19, 2026, [run 50429626336](https://github.com/Sandesh-Solabannavar/versionstead/actions/runs/50429626336) (pull request #20, commit `b36203a`): it built `Versionstead-Setup-0.1.0.exe`, its blockmap, `latest.yml` and `SHA256SUMS`, and the smoke passed every step: silent install, first launch writing the command, `versionstead help`, the installed coordinator, the sign-in task (registered and serving on that runner), an upgrade over itself that kept the task, and a silent uninstall. The smoke does not check that the background service serves again after the upgrade. The first release, [v0.1.0](https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.1.0), was published on December 19, 2026; the installer has not been run on a real PC.
 
 ## Credential storage tests
@@ -131,7 +133,7 @@ Future scanner tools must have an explicit installation/version policy; do not s
 - "Windows could not restrict the new data folder to your account. Create the folder yourself on an NTFS drive, or choose a folder inside your user profile." means the data folder does not exist yet and lies outside your profile (for example through `VERSIONSTEAD_DATA_DIR`), and Windows would not let Versionstead give it an access list for you, SYSTEM and Administrators only, typically because the drive is exFAT, FAT or a network share. Versionstead then stops and removes the empty folder it had made, rather than keep monitoring data where other accounts might read it. Create the folder yourself on an NTFS drive (an existing folder is used as it is, so keep its permissions private), or set `VERSIONSTEAD_DATA_DIR` to a folder inside your profile, or unset it for the default location.
 - Native desktop behavior must be checked on each target OS before release. Label an unverified platform as unverified; never state it as supported.
 
-Stable-release checks are implemented; installer download/apply (`versionstead update`), signing, distribution licensing, and publishing a release remain deferred until the core workflow is useful.
+Stable-release checks are implemented; signing, distribution licensing, and publishing a release remain deferred until the core workflow is useful.
 
 ## Settings and connection verification
 

@@ -31,6 +31,43 @@ export type CommandItemState = typeof CommandItemState.Type;
 export const decodeCommandItemState = Schema.decodeUnknownSync(CommandItemState);
 export const decodeCommandItemChange = Schema.decodeUnknownSync(Schema.Boolean);
 
+/** Copy shared by the desktop updater and the update drawer. */
+export const APP_UPDATE_ERROR =
+  "The update could not be downloaded. Try again, or download it from the release page.";
+export const NO_INSTALLER =
+  "No installer for this PC was found in the latest release. Download it from the release page.";
+export const WAIT_FOR_TOOL_UPDATE =
+  "Wait for the This PC update to finish, then restart to install.";
+export const DOWNLOAD_FIRST = "Download the update first.";
+const byteCount = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+);
+/** Where the in-app update of the installed Windows app stands. */
+export const AppUpdateState = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("unsupported") }),
+  Schema.Struct({ status: Schema.Literal("idle") }),
+  Schema.Struct({ status: Schema.Literal("checking") }),
+  Schema.Struct({ status: Schema.Literal("current") }),
+  Schema.Struct({
+    status: Schema.Literal("downloading"),
+    version: Schema.String,
+    percent: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+    transferred: byteCount,
+    total: byteCount,
+  }),
+  Schema.Struct({ status: Schema.Literal("downloaded"), version: Schema.String }),
+  Schema.Struct({ status: Schema.Literal("installing"), version: Schema.String }),
+  Schema.Struct({ status: Schema.Literal("error"), message: Schema.String }),
+]);
+export type AppUpdateState = typeof AppUpdateState.Type;
+export const decodeAppUpdateState = Schema.decodeUnknownSync(AppUpdateState);
+export const AppUpdateInstallResult = Schema.Struct({
+  state: AppUpdateState,
+  refusal: Schema.NullOr(Schema.String),
+});
+export type AppUpdateInstallResult = typeof AppUpdateInstallResult.Type;
+export const decodeAppUpdateInstallResult = Schema.decodeUnknownSync(AppUpdateInstallResult);
+
 /** Every IPC channel between the desktop window and the main process. The sandboxed preload keeps
  * these as literals; a desktop test checks that it uses exactly this set. */
 export const desktopChannels = {
@@ -51,6 +88,10 @@ export const desktopChannels = {
   globalToolUpdateAll: "versionstead:global-tool-update-all",
   globalToolUpdateStop: "versionstead:global-tool-update-stop",
   globalToolUpdateBatch: "versionstead:global-tool-update-batch",
+  appUpdate: "versionstead:app-update",
+  appUpdateDownload: "versionstead:app-update-download",
+  appUpdateInstall: "versionstead:app-update-install",
+  appUpdateState: "versionstead:app-update-state",
 } as const;
 
 /** What the desktop preload exposes as `window.versionstead`; a browser has no bridge. Replies stay
@@ -81,4 +122,9 @@ export interface DesktopBridge {
   updateAllGlobalTools: (input: unknown) => Promise<unknown>;
   stopGlobalToolUpdates: () => Promise<unknown>;
   globalToolUpdateBatch: () => Promise<unknown>;
+  // Only the installed Windows app updates itself; elsewhere these report `unsupported`.
+  appUpdate?: () => Promise<unknown>;
+  downloadAppUpdate?: () => Promise<unknown>;
+  installAppUpdate?: () => Promise<unknown>;
+  onAppUpdate?: (listener: (state: unknown) => void) => () => void;
 }
