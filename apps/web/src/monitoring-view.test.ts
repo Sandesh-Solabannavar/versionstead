@@ -14,6 +14,7 @@ import type {
 import {
   appUpdateProgress,
   appUpdateReadyNote,
+  showsAppUpdater,
   updateInstructions,
   advisoryTone,
   type AttentionFilter,
@@ -2448,4 +2449,13 @@ test("the update drawer's download and ready text", () => {
     appUpdateReadyNote("0.5.0"),
     "Versionstead closes, installs 0.5.0 and opens again. Your settings, data and background service are kept.",
   );
+});
+
+test("showsAppUpdater gates the drawer on a supported bridge and a release or non-idle state", () => {
+  assert.equal(showsAppUpdater(null, true), false);
+  assert.equal(showsAppUpdater("unsupported", true), false);
+  assert.equal(showsAppUpdater("idle", false), false);
+  assert.equal(showsAppUpdater("idle", true), true);
+  assert.equal(showsAppUpdater("downloading", false), true);
+  assert.equal(showsAppUpdater("current", false), true);
 });

@@ -63,6 +63,7 @@ import {
   restartAdvice,
   appUpdateProgress,
   appUpdateReadyNote,
+  showsAppUpdater,
   updateInstructions,
 } from "./monitoring-view";
 import { Toaster, toast } from "./components/ui/toast";
@@ -721,10 +722,10 @@ function RestoreDeviceDefaults() {
   );
 }
 
-/** The desktop updater's state while the drawer is open; `unsupported` or no bridge reads as null. */
 const UPDATE_START_FAILED =
   "Versionstead could not start the update. Try again, or download it from the release page.";
 
+/** The desktop updater's state while the drawer is open; `unsupported` or no bridge reads as null. */
 function useAppUpdateState(open: boolean) {
   const [state, setState] = useState<AppUpdateState | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -831,7 +832,14 @@ function AppUpdateBody({
     case "installing":
       return <Button disabled>Installing {state.version}…</Button>;
     case "current":
-      return <p className="muted">{NO_INSTALLER}</p>;
+      return (
+        <div>
+          <p className="muted">{NO_INSTALLER}</p>
+          <Button disabled={busy} onClick={download}>
+            Try again
+          </Button>
+        </div>
+      );
     case "error":
       return (
         <div>
@@ -866,8 +874,7 @@ function UtilityControls() {
   const available = update?.status === "available";
   const bridge = useAppUpdateState(open);
   // The coordinator's own release check still drives idle; a supported updater replaces the manual steps.
-  const appUpdate =
-    bridge.state && (available || bridge.state.status !== "idle") ? bridge.state : null;
+  const appUpdate = showsAppUpdater(bridge.state?.status ?? null, available) ? bridge.state : null;
   const refusal = bridge.refusal;
   const setRefusal = bridge.setRefusal;
   return (

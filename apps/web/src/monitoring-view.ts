@@ -1107,3 +1107,15 @@ export function scanDuration(startedAt: string, endedAt: string): string {
     ? `${Math.floor(seconds / 60)}m ${seconds % 60}s elapsed`
     : `${seconds}s elapsed`;
 }
+
+/** Whether the sidebar shows the in-app updater: the bridge must be supported, and either the coordinator reports a release or the updater has moved past idle. */
+export function showsAppUpdater(
+  bridgeStatus: AppUpdateState["status"] | null,
+  available: boolean,
+): boolean {
+  return (
+    bridgeStatus !== null &&
+    bridgeStatus !== "unsupported" &&
+    (available || bridgeStatus !== "idle")
+  );
+}
