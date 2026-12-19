@@ -46,6 +46,16 @@ const bridge = {
     ipcRenderer.invoke("versionstead:global-tool-update-stop"),
   globalToolUpdateBatch: (): Promise<unknown> =>
     ipcRenderer.invoke("versionstead:global-tool-update-batch"),
+  appUpdate: (): Promise<unknown> => ipcRenderer.invoke("versionstead:app-update"),
+  downloadAppUpdate: (): Promise<unknown> => ipcRenderer.invoke("versionstead:app-update-download"),
+  installAppUpdate: (): Promise<unknown> => ipcRenderer.invoke("versionstead:app-update-install"),
+  onAppUpdate: (listener: (state: unknown) => void): (() => void) => {
+    const receive = (_event: Electron.IpcRendererEvent, state: unknown) => listener(state);
+    ipcRenderer.on("versionstead:app-update-state", receive);
+    return () => {
+      ipcRenderer.removeListener("versionstead:app-update-state", receive);
+    };
+  },
 } satisfies import("@versionstead/contracts/desktop").DesktopBridge;
 
 contextBridge.exposeInMainWorld("versionstead", bridge);

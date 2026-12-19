@@ -88,6 +88,10 @@ export const desktopChannels = {
   globalToolUpdateAll: "versionstead:global-tool-update-all",
   globalToolUpdateStop: "versionstead:global-tool-update-stop",
   globalToolUpdateBatch: "versionstead:global-tool-update-batch",
+  appUpdate: "versionstead:app-update",
+  appUpdateDownload: "versionstead:app-update-download",
+  appUpdateInstall: "versionstead:app-update-install",
+  appUpdateState: "versionstead:app-update-state",
 } as const;
 
 /** What the desktop preload exposes as `window.versionstead`; a browser has no bridge. Replies stay
@@ -118,4 +122,9 @@ export interface DesktopBridge {
   updateAllGlobalTools: (input: unknown) => Promise<unknown>;
   stopGlobalToolUpdates: () => Promise<unknown>;
   globalToolUpdateBatch: () => Promise<unknown>;
+  // Only the installed Windows app updates itself; elsewhere these report `unsupported`.
+  appUpdate?: () => Promise<unknown>;
+  downloadAppUpdate?: () => Promise<unknown>;
+  installAppUpdate?: () => Promise<unknown>;
+  onAppUpdate?: (listener: (state: unknown) => void) => () => void;
 }
