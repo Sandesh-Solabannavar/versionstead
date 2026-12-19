@@ -45,7 +45,11 @@ export function newlyResolved(
         // ponytail: a deprecation notice reads as resolved when registry metadata omits the newly
         // installed version, or could not be read after the package manager answered; add those
         // packages to `unread` if that misleads
-        !(finding.packageName !== null && unread.has(finding.packageName)),
+        // A vendor CLI's update has no package name, so its name stands in for one.
+        !(
+          unread.has(finding.packageName ?? "") ||
+          (finding.kind === "update" && finding.packageName === null && unread.has(finding.name))
+        ),
     )
     .map((finding) => ({ ...finding, resolvedAt }));
 }

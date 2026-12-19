@@ -1356,6 +1356,11 @@ export class MonitoringCoordinator {
         // Findings carry over only under an unchanged id, so a changed one looks like a resolution.
         // ponytail: an nvm root switch reads as the old root's tools gone, resolved though not
         // updated; name the root in the entry if that misleads
+        const checkedVendors = new Set(
+          this.state.inventory.installations
+            .filter((i) => i.vendor && !i.origin && i.updateStatus !== "unknown")
+            .map((i) => i.vendor),
+        );
         const unresolved = new Set(
           project
             ? project.dependencies
@@ -1367,7 +1372,11 @@ export class MonitoringCoordinator {
                 )
                 .map((d) => d.packageName)
             : this.state.inventory.installations
-                .filter((i) => i.updateStatus === "unknown")
+                // Another copy of a vendor CLI is always unknown, and cannot hold what a checked install resolved.
+                .filter(
+                  (i) =>
+                    i.updateStatus === "unknown" && !(i.vendor && checkedVendors.has(i.vendor)),
+                )
                 .map((i) => i.packageId ?? i.name),
         );
         this.mergeFindings(subjectId, [...retained, ...findings], unresolved);

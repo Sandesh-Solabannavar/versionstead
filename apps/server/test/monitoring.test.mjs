@@ -1231,7 +1231,8 @@ test("first-use PC evidence stays empty until a manual scan starts its normal sc
   assert.ok(Date.parse(coordinator.snapshot().runtime.nextScanAt) > Date.now());
 });
 
-test("vendor-installed CLI rows keep their finding until their location is read again", async (t) => {
+/** A coordinator whose PC scans return what `set` was last given, with one vendor row builder. */
+async function vendorScans(t) {
   let coordinator;
   t.after(() => coordinator?.close());
   const root = await temporary(t);
@@ -1250,7 +1251,7 @@ test("vendor-installed CLI rows keep their finding until their location is read 
     updateCheckedAt: checkedAt,
     ...changes,
   });
-  let result;
+  const state = {};
   const fetched = [];
   coordinator = new MonitoringCoordinator({
     dataDir: join(root, "state"),
@@ -1268,7 +1269,7 @@ test("vendor-installed CLI rows keep their finding until their location is read 
       updateChecks: "complete",
       checkedRoots: [],
       unreadVendorRoots: [],
-      ...result,
+      ...state.result,
     }),
   });
   coordinator.changeSettings({ paused: true });
@@ -1285,7 +1286,19 @@ test("vendor-installed CLI rows keep their finding until their location is read 
       updates: snapshot.findings.filter((f) => f.kind === "update"),
     };
   };
-  result = { installations: [vendorRow()] };
+  return {
+    checkedAt,
+    fetched,
+    pcScan,
+    state,
+    vendorRow,
+    fetchedResolved: () => coordinator.snapshot().resolvedFindings,
+  };
+}
+
+test("vendor-installed CLI rows keep their finding until their location is read again", async (t) => {
+  const { checkedAt, fetched, pcScan, state, vendorRow } = await vendorScans(t);
+  state.result = { installations: [vendorRow()] };
   let scan = await pcScan();
   assert.equal(scan.updates.length, 1);
   assert.deepEqual(
@@ -1307,7 +1320,7 @@ test("vendor-installed CLI rows keep their finding until their location is read 
   assert.deepEqual(fetched, [], "No release-facts request is made for a vendor row");
   const seen = scan.updates[0].lastSeenAt;
 
-  result = { unreadVendorRoots: ["claude-root"], updateChecks: "partial" };
+  state.result = { unreadVendorRoots: ["claude-root"], updateChecks: "partial" };
   scan = await pcScan();
   assert.equal(scan.rows.length, 1);
   assert.equal(scan.rows[0].updateStatus, "unknown");
@@ -1315,13 +1328,13 @@ test("vendor-installed CLI rows keep their finding until their location is read 
   assert.equal(scan.updates.length, 1);
   assert.equal(scan.updates[0].lastSeenAt, seen, "An unread row is not fresh evidence");
 
-  result = { installations: [] };
+  state.result = { installations: [] };
   scan = await pcScan();
   assert.deepEqual([scan.rows.length, scan.updates.length], [0, 0]);
 
-  result = { installations: [vendorRow()] };
+  state.result = { installations: [vendorRow()] };
   await pcScan();
-  result = {
+  state.result = {
     installations: [
       vendorRow({ availableVersion: null, updateStatus: "unknown", updateCheckedAt: null }),
     ],
@@ -1338,13 +1351,59 @@ test("vendor-installed CLI rows keep their finding until their location is read 
     updateStatus: "unknown",
     updateCheckedAt: null,
   });
-  result = { installations: [other] };
+  state.result = { installations: [other] };
   scan = await pcScan();
   assert.equal(scan.rows[0].origin, "unknown");
   assert.equal(scan.rows[0].availableVersion, null);
   assert.equal(scan.rows[0].updateCheckedAt, null);
   assert.equal(scan.updates.length, 0);
   assert.deepEqual(fetched, []);
+});
+
+test("an update whose check did not run is held, not resolved, and a checked install still resolves", async (t) => {
+  const { pcScan, state, vendorRow, fetchedResolved } = await vendorScans(t);
+  const unchecked = { availableVersion: null, updateStatus: "unknown", updateCheckedAt: null };
+  const moved = vendorRow({ id: "claude-2.0.5", version: "2.0.5", ...unchecked });
+  const resolved = () => fetchedResolved();
+  state.result = { installations: [vendorRow()] };
+  await pcScan();
+  // The CLI moved to a new version and the feed failed: the same root, a new id, status unknown.
+  state.result = { installations: [moved] };
+  await pcScan();
+  assert.deepEqual(resolved(), [], "A version change with a failed feed is unknown");
+  // Unread, then back at another version with the feed still down.
+  state.result = { unreadVendorRoots: ["claude-root"], updateChecks: "partial" };
+  await pcScan();
+  state.result = {
+    installations: [vendorRow({ id: "claude-2.0.6", version: "2.0.6", ...unchecked })],
+  };
+  await pcScan();
+  assert.deepEqual(resolved(), []);
+  // The proven install becomes another copy.
+  const other = { ...moved, source: "Other install", origin: "unknown" };
+  state.result = { installations: [other] };
+  await pcScan();
+  assert.deepEqual(resolved(), [], "Another copy proves nothing about the vendor's install");
+  state.result = { installations: [vendorRow()] };
+  await pcScan();
+  // The vendor's install is checked and current; another copy beside it must not hold the resolution.
+  const current = vendorRow({
+    id: "claude-2.1.0",
+    version: "2.1.0",
+    availableVersion: null,
+    updateStatus: "current",
+  });
+  state.result = {
+    installations: [
+      current,
+      { ...other, id: "other-1.0.0", rootId: "other-root", version: "1.0.0" },
+    ],
+  };
+  await pcScan();
+  assert.deepEqual(
+    resolved().map((f) => [f.name, f.installedVersion, f.availableVersion]),
+    [["Claude Code", "2.0.0", "2.1.0"]],
+  );
 });
 
 test("global tool findings preserve failed roots and distinguish npm/Bun installations", async (t) => {
