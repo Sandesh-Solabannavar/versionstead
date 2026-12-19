@@ -1,6 +1,6 @@
 # AI coding CLIs on This PC: detect, check, update
 
-Status: draft for the owner's approval, 2026-12-19.
+Status: approved by the owner, 2026-12-19. Two details were corrected while planning: what `origin` holds, and that an unverified row's update cell stays blank.
 
 ## Intent
 
@@ -65,7 +65,7 @@ A failed check is never shown as "up to date". If a CLI is there but its version
 - Older paired PCs can still read the evidence. They do not know the field and offer no update.
 - No npm, deps.dev or advisory lookup is made under a package name that may not match the vendor's build.
 
-`origin` is `registry` for a proven vendor install and `unknown` for any other copy. A vendor install that is behind gets the normal update finding, so Needs attention, notifications, snooze and ignore work as they do for other tools. Its release date is unknown, so the release cooldown does not hold it back.
+`origin` is absent for a proven vendor install and `unknown` for any other copy. It is not `registry`, because paired PCs on older builds offer Update now for any `registry` row. Only a proven install is ever checked, so only it can read `available`. A vendor install that is behind gets the normal update finding, so Needs attention, notifications, snooze and ignore work as they do for other tools. Its release date is unknown, so the release cooldown does not hold it back.
 
 ### Updating (desktop app only)
 
@@ -86,7 +86,7 @@ This PC gets the rows in the existing table and an **AI tools** choice in the ma
 Global tool    Installed   Available   Manager / channel        Update check
 Claude Code    2.1.340     2.1.353     Claude installer         Update available   [Update now]
 Codex          0.179.0                 Codex installer          Current at source
-Antigravity    1.6.1                   Other install            Unverified
+Antigravity    1.6.1                   Other install
 ```
 
 - The Update now tooltip says it runs `claude update` and installs the newest release.
