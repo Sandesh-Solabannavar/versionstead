@@ -213,6 +213,79 @@ test("Bun missing and stale manifest/catalog evidence remains partial instead of
   );
 });
 
+test("Bun v2 lockfiles resolve like v1", async () => {
+  const v1 = await inspectProjectFiles(read(fixture()));
+  const files = fixture();
+  files["bun.lock"] = files["bun.lock"].replace('"lockfileVersion": 1', '"lockfileVersion": 2');
+  const v2 = await inspectProjectFiles(read(files));
+  assert.deepEqual(v2.dependencies, v1.dependencies);
+  assert.deepEqual(v2.errors, v1.errors);
+  assert.match(v2.coverage[0], /lockfile v2/);
+});
+
+test("Bun v3 scoped overrides keep the overridden nested resolutions", async () => {
+  // Trimmed from a lockfile written by Bun 1.4.5 (`bun install --lockfile-only`).
+  const manifest = {
+    name: "v3-fixture",
+    workspaces: { packages: ["packages/*"], catalog: { ms: "^2.1.0" } },
+    dependencies: { debug: "4.3.4", ms: "catalog:", send: "0.18.0" },
+    overrides: { send: { ms: "2.1.2" } },
+  };
+  const lib = { name: "@fixture/lib", version: "1.0.0", dependencies: { ms: "2.0.0" } };
+  const inputs = await inspectProjectFiles(
+    read({
+      "package.json": JSON.stringify(manifest),
+      "packages/lib/package.json": JSON.stringify(lib),
+      "bun.lock": `{
+  "lockfileVersion": 3,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "v3-fixture",
+      "dependencies": { "debug": "4.3.4", "ms": "catalog:", "send": "0.18.0", },
+    },
+    "packages/lib": {
+      "name": "@fixture/lib",
+      "version": "1.0.0",
+      "dependencies": { "ms": "2.0.0", },
+    },
+  },
+  "overrides": {
+    "send": {
+      "ms": "2.1.2",
+    },
+  },
+  "catalog": {
+    "ms": "^2.1.0",
+  },
+  "packages": {
+    "@fixture/lib": ["@fixture/lib@workspace:packages/lib"],
+    "debug": ["debug@4.3.4", "", { "dependencies": { "ms": "2.1.2" } }, "sha512-example"],
+    "ms": ["ms@2.1.3", "", {}, "sha512-example"],
+    "send": ["send@0.18.0", "", { "dependencies": { "debug": "2.6.9", "ms": "2.1.3" } }, "sha512-example"],
+    "@fixture/lib/ms": ["ms@2.0.0", "", {}, "sha512-example"],
+    "debug/ms": ["ms@2.1.2", "", {}, "sha512-example"],
+    "send/debug": ["debug@2.6.9", "", { "dependencies": { "ms": "2.0.0" } }, "sha512-example"],
+    "send/ms": ["ms@2.1.2", "", {}, "sha512-example"],
+    "send/debug/ms": ["ms@2.0.0", "", {}, "sha512-example"],
+  }
+}`,
+    }),
+  );
+  assert.deepEqual(inputs.errors, []);
+  assert.match(inputs.coverage[0], /lockfile v3/);
+  assert.deepEqual(
+    inputs.dependencies.filter((d) => d.name === "ms").map((d) => [d.importer, d.resolved]),
+    [
+      [".", "2.1.3"],
+      ["packages/lib", "2.0.0"],
+      ["bun:debug/ms", "2.1.2"],
+      ["bun:send/ms", "2.1.2"],
+      ["bun:send/debug/ms", "2.0.0"],
+    ],
+  );
+});
+
 test("Bun malformed, ambiguous, newer and escaping lock inputs fail explicitly", async () => {
   const malformed = { ...fixture(), "bun.lock": '{"lockfileVersion":1,"packages":{' };
   await assert.rejects(inspectProjectFiles(read(malformed)), /malformed/);
@@ -222,7 +295,7 @@ test("Bun malformed, ambiguous, newer and escaping lock inputs fail explicitly",
   );
   await assert.rejects(
     inspectProjectFiles(
-      read({ ...fixture(), "bun.lock": '{"lockfileVersion":99,"workspaces":{},"packages":{}}' }),
+      read({ ...fixture(), "bun.lock": '{"lockfileVersion":4,"workspaces":{},"packages":{}}' }),
     ),
     /supported/,
   );

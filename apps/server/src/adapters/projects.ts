@@ -586,8 +586,10 @@ async function bunInputs(
   } catch {
     throw new InputError("The Bun text lockfile is malformed.");
   }
-  if (lock.lockfileVersion !== 0 && lock.lockfileVersion !== 1)
-    throw new InputError("Only Bun text lockfile versions 0 and 1 are supported.", "unsupported");
+  // Bun 1.4 writes v2 (stricter checks when Bun loads it) and v3 (scoped `overrides` rules);
+  // workspaces, catalogs and package entries keep the v1 layout.
+  if (![0, 1, 2, 3].includes(lock.lockfileVersion as number))
+    throw new InputError("Only Bun text lockfile versions 0 to 3 are supported.", "unsupported");
   const workspaces = object(lock.workspaces);
   const packages = object(lock.packages);
   const workspaceEntries = Object.entries(workspaces);
