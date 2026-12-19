@@ -13,7 +13,7 @@
     "desktop:smoke": "pnpm --filter @versionstead/desktop smoke",
     "dist:win": "node scripts/dist-win.mjs",
     "typecheck": "pnpm --filter @versionstead/desktop... build && pnpm -r typecheck",
-    "test:run": "node --test scripts/workflows.test.ts scripts/dist-win.test.ts && pnpm --filter @versionstead/server test && pnpm --filter @versionstead/desktop test && node --test \"apps/web/src/**/*.test.ts\"",
+    "test:run": "node --test scripts/workflows.test.ts scripts/dist-win.test.ts scripts/mock-update-server.test.ts && pnpm --filter @versionstead/server test && pnpm --filter @versionstead/desktop test && node --test \"apps/web/src/**/*.test.ts\"",
     "test": "pnpm --filter @versionstead/desktop... build && pnpm run test:run",
     "test:browser": "pnpm --filter @versionstead/web test:browser",
     "lint": "vp lint",

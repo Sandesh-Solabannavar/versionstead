@@ -1,10 +1,18 @@
 import { existsSync } from "node:fs";
+import { mkdir, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
 import {
   DOWNLOAD_FIRST,
   type AppUpdateInstallResult,
   type AppUpdateState,
 } from "@versionstead/contracts/desktop";
-import { installRefusal, nextAppUpdateState, type UpdaterEvent } from "./app-update-state.js";
+import { writeFileAtomically } from "@versionstead/server/atomic-write";
+import {
+  installRefusal,
+  nextAppUpdateState,
+  notAppliedMessage,
+  type UpdaterEvent,
+} from "./app-update-state.js";
 
 type UpdaterEventName =
   | "checking-for-update"
@@ -20,6 +28,17 @@ export interface Updater {
   checkForUpdates(): Promise<{ isUpdateAvailable: boolean } | null>;
   downloadUpdate(): Promise<unknown>;
   quitAndInstall(isSilent: boolean, isForceRunAfter: boolean): void;
+}
+
+export const INSTALL_RECORD_FILE = "desktop-update-install.json";
+// Windows Defender can scan the NSIS payload for over a minute before replacing the app, so an
+// old-version launch inside this window is still treated as pending rather than failed.
+export const INSTALL_APPLY_GRACE_MS = 5 * 60_000;
+
+interface InstallRecord {
+  fromVersion: string;
+  targetVersion: string;
+  startedAt: number;
 }
 
 const field = (info: unknown, key: string): unknown =>
@@ -45,6 +64,85 @@ const events: [UpdaterEventName, (info: unknown) => UpdaterEvent][] = [
   // The library's error argument carries messages and paths, so it is dropped.
   ["error", () => ({ type: "error" })],
 ];
+
+function parseInstallRecord(raw: string): InstallRecord | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const record = parsed as Record<string, unknown>;
+    if (
+      typeof record.fromVersion !== "string" ||
+      !record.fromVersion ||
+      typeof record.targetVersion !== "string" ||
+      !record.targetVersion ||
+      typeof record.startedAt !== "number" ||
+      !Number.isFinite(record.startedAt)
+    ) {
+      return null;
+    }
+    return {
+      fromVersion: record.fromVersion,
+      targetVersion: record.targetVersion,
+      startedAt: record.startedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const SAFE_ERRNO = new Set([
+  "ENOENT",
+  "EACCES",
+  "EPERM",
+  "EEXIST",
+  "EBUSY",
+  "EAGAIN",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EPIPE",
+  "ENOSPC",
+  "EROFS",
+  "EISDIR",
+  "ENOTDIR",
+  "EMFILE",
+  "ENFILE",
+  "EIO",
+  "EINVAL",
+]);
+const UPDATER_LOG_TOKEN = new RegExp(
+  `\\b(ERR_[A-Z0-9_]+|${[...SAFE_ERRNO].join("|")})\\b|\\b(?:HttpError:\\s*|HTTP\\s+)(\\d{3})\\b`,
+);
+
+/** Extracts only a safe error code or HTTP status from electron-updater diagnostics, never paths or usernames. */
+export function summarizeUpdaterLog(input: unknown): string | null {
+  if (typeof input === "object" && input !== null) {
+    const code = field(input, "code");
+    if (typeof code === "string" && (code.startsWith("ERR_") || SAFE_ERRNO.has(code))) return code;
+    const statusCode = field(input, "statusCode");
+    if (typeof statusCode === "number" && Number.isInteger(statusCode)) return `HTTP_${statusCode}`;
+    const message = field(input, "message");
+    if (typeof message === "string") {
+      const fromMessage = summarizeUpdaterLog(message);
+      if (fromMessage) return fromMessage;
+    }
+    const name = field(input, "name");
+    if (typeof name === "string" && /^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(name)) return name;
+  }
+  if (typeof input === "string") {
+    const match = UPDATER_LOG_TOKEN.exec(input);
+    if (match) {
+      if (match[1]) return match[1];
+      if (match[2]) return `HTTP_${match[2]}`;
+    }
+  }
+  return null;
+}
+
 export interface AppUpdateDeps {
   updater: Updater | null;
   toolUpdateActive: () => boolean;
@@ -54,6 +152,14 @@ export interface AppUpdateDeps {
   restart: () => void;
   /** Checks whether a downloaded installer path still exists before tearing down active work. */
   fileExists?: (path: string) => boolean;
+  /** Directory for persisting `desktop-update-install.json` across restarts. */
+  userDataDir?: string;
+  /** Current app version used to detect when a previous install did not apply. */
+  currentVersion?: string;
+  /** Clock override for tests. */
+  now?: () => number;
+  /** Grace window override for tests (defaults to INSTALL_APPLY_GRACE_MS). */
+  installGraceMs?: number;
 }
 const busy = new Set<AppUpdateState["status"]>([
   "checking",
@@ -68,6 +174,7 @@ export class AppUpdateController {
   #state: AppUpdateState;
   #downloadedFile: string | null = null;
   #restarted = false;
+  #graceTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(deps: AppUpdateDeps) {
     this.#deps = deps;
@@ -87,11 +194,55 @@ export class AppUpdateController {
     return this.#state;
   }
 
+  dispose(): void {
+    this.#clearGraceTimer();
+  }
+
+  /** Checks whether a prior silent install failed to replace the running app version. */
+  async checkInstallRecord(): Promise<void> {
+    if (!this.#deps.updater || !this.#deps.userDataDir || !this.#deps.currentVersion) return;
+    const recordPath = join(this.#deps.userDataDir, INSTALL_RECORD_FILE);
+    let raw: string;
+    try {
+      raw = await readFile(recordPath, "utf8");
+    } catch {
+      return;
+    }
+    const record = parseInstallRecord(raw);
+    if (!record || record.fromVersion !== this.#deps.currentVersion) {
+      await rm(recordPath, { force: true }).catch(() => {});
+      return;
+    }
+    const now = this.#deps.now ?? Date.now;
+    const graceMs = this.#deps.installGraceMs ?? INSTALL_APPLY_GRACE_MS;
+    const elapsed = now() - record.startedAt;
+    const remaining = Math.min(graceMs, Math.max(0, graceMs - elapsed));
+    const reportNotApplied = async () => {
+      await rm(recordPath, { force: true }).catch(() => {});
+      if (this.#state.status === "idle") {
+        this.#apply({ type: "error", message: notAppliedMessage(record.targetVersion) });
+      }
+    };
+    if (remaining <= 0) {
+      await reportNotApplied();
+      return;
+    }
+    this.#clearGraceTimer();
+    this.#graceTimer = setTimeout(() => {
+      this.#graceTimer = null;
+      void reportNotApplied();
+    }, remaining);
+    this.#graceTimer.unref?.();
+  }
+
   async download(): Promise<AppUpdateState> {
     const { updater } = this.#deps;
     if (!updater || busy.has(this.#state.status)) return this.#state;
+    // Switch to `checking` synchronously before any await so concurrent clicks cannot race.
+    this.#clearGraceTimer();
     this.#downloadedFile = null;
     this.#apply({ type: "checking" });
+    await this.#removeInstallRecord();
     try {
       const result = await updater.checkForUpdates();
       // electron-updater can emit "error" and still resolve null; never overwrite that with "current".
@@ -116,15 +267,50 @@ export class AppUpdateController {
       this.#apply({ type: "error" });
       return { state: this.#state, refusal: null };
     }
+    const targetVersion = this.#state.status === "downloaded" ? this.#state.version : "";
+    this.#clearGraceTimer();
     this.#apply({ type: "installing" });
     try {
       // The closing work runs first so the quit the installer triggers is near-instant.
       await this.#deps.closeActions();
+      await this.#writeInstallRecord(targetVersion);
       updater.quitAndInstall(true, true);
     } catch {
+      await this.#removeInstallRecord();
       this.#apply({ type: "error" });
     }
     return { state: this.#state, refusal: null };
+  }
+
+  #clearGraceTimer(): void {
+    if (this.#graceTimer !== null) {
+      clearTimeout(this.#graceTimer);
+      this.#graceTimer = null;
+    }
+  }
+
+  async #writeInstallRecord(targetVersion: string): Promise<void> {
+    if (!this.#deps.userDataDir || !this.#deps.currentVersion || !targetVersion) return;
+    const record: InstallRecord = {
+      fromVersion: this.#deps.currentVersion,
+      targetVersion,
+      startedAt: (this.#deps.now ?? Date.now)(),
+    };
+    try {
+      await mkdir(this.#deps.userDataDir, { recursive: true });
+      await writeFileAtomically(
+        join(this.#deps.userDataDir, INSTALL_RECORD_FILE),
+        JSON.stringify(record),
+        { mode: 0o600 },
+      );
+    } catch {
+      // Never block an update install if the diagnostic record cannot be written.
+    }
+  }
+
+  async #removeInstallRecord(): Promise<void> {
+    if (!this.#deps.userDataDir) return;
+    await rm(join(this.#deps.userDataDir, INSTALL_RECORD_FILE), { force: true }).catch(() => {});
   }
 
   #apply(event: UpdaterEvent) {
@@ -136,6 +322,7 @@ export class AppUpdateController {
     this.#state = next;
     this.#deps.publish(next);
     if (installFailed && !this.#restarted) {
+      void this.#removeInstallRecord();
       this.#restarted = true;
       this.#deps.restart();
     }
@@ -154,6 +341,18 @@ export async function createUpdater(): Promise<Updater | null> {
   autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.allowPrerelease = false;
   autoUpdater.allowDowngrade = false;
-  autoUpdater.logger = null;
+  // Differential blockmap updates can fail under ARM64 x64-emulation; fall back to full installer.
+  autoUpdater.disableDifferentialDownload = app.runningUnderARM64Translation === true;
+  // Keep only redacted error/status codes so local paths and feed URLs never reach stderr.
+  const log = (level: "warn" | "error") => (message?: unknown) => {
+    const code = summarizeUpdaterLog(message);
+    if (code) console.error(`App updater ${level}: ${code}`);
+  };
+  autoUpdater.logger = {
+    info: () => {},
+    warn: log("warn"),
+    error: log("error"),
+    debug: () => {},
+  };
   return autoUpdater;
 }

@@ -6,9 +6,12 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   applicationMenu,
+  buildContextMenuTemplate,
   defaultWindowPreferences,
   initialWindowBounds,
+  keypadZoomAction,
   loadWindowPreferences,
+  makeAltMenuTap,
   maximizedToSave,
   rendererRecovery,
   restoreMaximized,
@@ -16,7 +19,9 @@ import {
   saveWindowPreferences,
   secondInstanceAction,
   titleBarOptions,
+  traySignature,
   windowBoundsFit,
+  wireWindowReveal,
 } from "../dist/window.js";
 import { decodeWindowPreferences, decodeWindowTheme } from "@versionstead/contracts/desktop";
 
@@ -189,4 +194,147 @@ test("a second launch with --quit quits the tray app", () => {
   assert.equal(secondInstanceAction(["exe", "--quit"]), "quit");
   assert.equal(secondInstanceAction(["exe", "--hidden"]), "none");
   assert.equal(secondInstanceAction(["exe"]), "show");
+});
+
+test("AltMenuTap opens the menu on a lone Alt tap and ignores Alt chords", () => {
+  let opens = 0;
+  const tap = makeAltMenuTap(() => {
+    opens++;
+  });
+  const base = { control: false, shift: false, meta: false, isAutoRepeat: false };
+  // Lone Alt press + release opens menu.
+  tap.onKey({ ...base, type: "keyDown", key: "Alt", code: "AltLeft" });
+  tap.onKey({ ...base, type: "keyUp", key: "Alt", code: "AltLeft" });
+  assert.equal(opens, 1);
+  // Alt + F chord does not open menu.
+  tap.onKey({ ...base, type: "keyDown", key: "Alt", code: "AltLeft" });
+  tap.onKey({ ...base, type: "keyDown", key: "f", code: "KeyF" });
+  tap.onKey({ ...base, type: "keyUp", key: "f", code: "KeyF" });
+  tap.onKey({ ...base, type: "keyUp", key: "Alt", code: "AltLeft" });
+  assert.equal(opens, 1);
+  // Disarm / reset cancels an armed Alt press.
+  tap.onKey({ ...base, type: "keyDown", key: "Alt", code: "AltLeft" });
+  tap.disarm();
+  tap.onKey({ ...base, type: "keyUp", key: "Alt", code: "AltLeft" });
+  assert.equal(opens, 1);
+});
+
+test("keypadZoomAction maps primary modifier + numpad zoom keys per platform", () => {
+  const base = { type: "keyDown", key: "+", shift: false, alt: false, isAutoRepeat: false };
+  assert.equal(
+    keypadZoomAction({ ...base, code: "NumpadAdd", control: true, meta: false }, "win32"),
+    "zoomIn",
+  );
+  assert.equal(
+    keypadZoomAction(
+      { ...base, key: "-", code: "NumpadSubtract", control: true, meta: false },
+      "linux",
+    ),
+    "zoomOut",
+  );
+  assert.equal(
+    keypadZoomAction({ ...base, key: "0", code: "Numpad0", control: false, meta: true }, "darwin"),
+    "resetZoom",
+  );
+  // NumLock off turns Numpad0 into Insert (Ctrl+Insert = Copy on Windows/Linux) and must not reset zoom.
+  assert.equal(
+    keypadZoomAction(
+      { ...base, key: "Insert", code: "Numpad0", control: true, meta: false },
+      "win32",
+    ),
+    null,
+  );
+  assert.equal(
+    keypadZoomAction({ ...base, code: "NumpadAdd", control: true, meta: false }, "darwin"),
+    null,
+  );
+});
+
+test("buildContextMenuTemplate includes spellcheck suggestions, safe Copy Link, and Edit roles", () => {
+  const replaced: string[] = [];
+  const copied: string[] = [];
+  const menu = buildContextMenuTemplate(
+    {
+      misspelledWord: "versoin",
+      dictionarySuggestions: ["version", "versions", "a", "b", "c", "d"],
+      linkURL: "https://github.com/owner/repo",
+      editFlags: { canCut: true, canCopy: true, canPaste: false, canSelectAll: true },
+    },
+    {
+      replaceMisspelling: (s) => replaced.push(s),
+      copyText: (t) => copied.push(t),
+    },
+  );
+  assert.equal(menu[0]?.label, "version");
+  // Suggestions are capped at 5.
+  assert.equal(menu.filter((item) => item.label === "d").length, 0);
+  (menu[0]?.click as (() => void) | undefined)?.();
+  assert.deepEqual(replaced, ["version"]);
+  const copyLink = menu.find((item) => item.label === "Copy Link");
+  assert.ok(copyLink);
+  (copyLink.click as (() => void) | undefined)?.();
+  assert.deepEqual(copied, ["https://github.com/owner/repo"]);
+  // Unsafe javascript: links are omitted.
+  const unsafe = buildContextMenuTemplate(
+    {
+      misspelledWord: "",
+      dictionarySuggestions: [],
+      linkURL: "javascript:alert(1)",
+      editFlags: { canCut: false, canCopy: false, canPaste: false, canSelectAll: false },
+    },
+    { replaceMisspelling: () => {}, copyText: () => {} },
+  );
+  assert.equal(
+    unsafe.some((item) => item.label === "Copy Link"),
+    false,
+  );
+});
+
+test("traySignature changes only when tray-visible coordinator state changes", () => {
+  assert.equal(traySignature(null, false), "disconnected");
+  assert.equal(
+    traySignature({ host: "session", mode: "interactive" }, false),
+    "connected:active:session:interactive",
+  );
+  assert.equal(
+    traySignature({ host: "session", mode: "interactive" }, true),
+    "connected:paused:session:interactive",
+  );
+});
+
+test("wireWindowReveal reveals once on ready-to-show, did-finish-load fallback, and respects show=false", () => {
+  const makeWindow = () => {
+    const calls: string[] = [];
+    const win = Object.assign(new EventEmitter(), {
+      show: () => calls.push("show"),
+      maximize: () => calls.push("maximize"),
+      isDestroyed: () => false,
+      webContents: new EventEmitter(),
+    });
+    return { win, calls };
+  };
+
+  // Case 1: ready-to-show fires first; later did-finish-load is ignored.
+  const first = makeWindow();
+  wireWindowReveal(first.win as any, true, true, () => first.calls.push("ready"));
+  assert.deepEqual(first.calls, []);
+  first.win.emit("ready-to-show");
+  first.win.webContents.emit("did-finish-load");
+  assert.deepEqual(first.calls, ["maximize", "show", "ready"]);
+
+  // Case 2: did-finish-load fires first (Linux/headless fallback); later ready-to-show is ignored.
+  const fallback = makeWindow();
+  wireWindowReveal(fallback.win as any, false, true, () => fallback.calls.push("ready"));
+  fallback.win.webContents.emit("did-finish-load");
+  fallback.win.emit("ready-to-show");
+  assert.deepEqual(fallback.calls, ["show", "ready"]);
+
+  // Case 3: show=false (hidden login start) never shows immediately and maximizes only on first show.
+  const hidden = makeWindow();
+  wireWindowReveal(hidden.win as any, true, false, () => hidden.calls.push("ready"));
+  hidden.win.emit("ready-to-show");
+  hidden.win.webContents.emit("did-finish-load");
+  assert.deepEqual(hidden.calls, ["ready"]);
+  hidden.win.emit("show");
+  assert.deepEqual(hidden.calls, ["ready", "maximize"]);
 });

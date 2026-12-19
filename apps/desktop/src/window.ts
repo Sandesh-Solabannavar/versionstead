@@ -11,6 +11,7 @@ import {
   type WindowPreferences,
 } from "@versionstead/contracts/desktop";
 import { writeFileAtomically } from "@versionstead/server/atomic-write";
+import { externalApplicationUrl } from "./navigation.js";
 
 export const defaultWindowPreferences: WindowPreferences = {
   theme: "system",
@@ -140,4 +141,158 @@ export function rendererRecovery(
 ): "ignore" | "reload" | "recreate" {
   if (reason === "clean-exit") return "ignore";
   return recentCrashes.filter((time) => now - time < 60_000).length < 3 ? "reload" : "recreate";
+}
+
+export interface KeyInputLike {
+  readonly type: string;
+  readonly key: string;
+  readonly code: string;
+  readonly control: boolean;
+  readonly shift: boolean;
+  readonly meta: boolean;
+  readonly alt?: boolean;
+  readonly isAutoRepeat: boolean;
+}
+
+/** A hidden title bar also hides the menu bar Alt would reveal off macOS, so a lone Alt tap opens
+ * the application menu instead. Any other key held with Alt, before or during, is a chord. */
+export function makeAltMenuTap(open: () => void) {
+  const held = new Set<string>();
+  let armedCode: string | null = null;
+  return {
+    onKey(input: KeyInputLike) {
+      if (input.type === "keyDown") {
+        if (input.isAutoRepeat) {
+          held.add(input.code);
+          if (input.code !== armedCode) armedCode = null;
+          return;
+        }
+        const loneAlt =
+          input.key === "Alt" && held.size === 0 && !input.control && !input.shift && !input.meta;
+        armedCode = loneAlt ? input.code : null;
+        held.add(input.code);
+        return;
+      }
+      if (input.type !== "keyUp") return;
+      held.delete(input.code);
+      if (input.code === armedCode) {
+        armedCode = null;
+        open();
+      }
+    },
+    disarm() {
+      armedCode = null;
+    },
+    reset() {
+      armedCode = null;
+      held.clear();
+    },
+  };
+}
+
+/** Maps numeric-keypad zoom shortcuts (Ctrl/Cmd + NumpadAdd/Subtract/0) that Electron's built-in
+ * View role accelerators omit on some platforms. */
+export function keypadZoomAction(
+  input: KeyInputLike,
+  platform: NodeJS.Platform = process.platform,
+): "zoomIn" | "zoomOut" | "resetZoom" | null {
+  if (input.type !== "keyDown") return null;
+  const primary =
+    platform === "darwin" ? input.meta && !input.control : input.control && !input.meta;
+  if (!primary || input.alt || input.shift) return null;
+  if (input.code === "NumpadAdd") return "zoomIn";
+  if (input.code === "NumpadSubtract") return "zoomOut";
+  // With NumLock off, Numpad0 reports key "Insert" (Windows Ctrl+Insert Copy) — never hijack it.
+  if (input.code === "Numpad0" && input.key === "0") return "resetZoom";
+  return null;
+}
+
+export interface ContextMenuParamsLike {
+  readonly misspelledWord: string;
+  readonly dictionarySuggestions: readonly string[];
+  readonly linkURL: string;
+  readonly editFlags: {
+    readonly canCut: boolean;
+    readonly canCopy: boolean;
+    readonly canPaste: boolean;
+    readonly canSelectAll: boolean;
+  };
+}
+
+/** Builds a native context menu template with spellcheck suggestions, safe Copy Link, and Edit roles. */
+export function buildContextMenuTemplate(
+  params: ContextMenuParamsLike,
+  actions: {
+    replaceMisspelling: (suggestion: string) => void;
+    copyText: (text: string) => void;
+  },
+): MenuItemConstructorOptions[] {
+  const template: MenuItemConstructorOptions[] = [];
+  if (params.misspelledWord) {
+    const suggestions = params.dictionarySuggestions.slice(0, 5);
+    if (suggestions.length === 0) {
+      template.push({ label: "No suggestions", enabled: false });
+    } else {
+      for (const suggestion of suggestions) {
+        template.push({
+          label: suggestion,
+          click: () => actions.replaceMisspelling(suggestion),
+        });
+      }
+    }
+    template.push({ type: "separator" });
+  }
+  const safeLink = params.linkURL ? externalApplicationUrl(params.linkURL) : null;
+  if (safeLink) {
+    template.push(
+      {
+        label: "Copy Link",
+        click: () => actions.copyText(safeLink),
+      },
+      { type: "separator" },
+    );
+  }
+  template.push(
+    { role: "cut", enabled: params.editFlags.canCut },
+    { role: "copy", enabled: params.editFlags.canCopy },
+    { role: "paste", enabled: params.editFlags.canPaste },
+    { role: "selectAll", enabled: params.editFlags.canSelectAll },
+  );
+  return template;
+}
+
+/** Compact signature for the tray tooltip & menu so periodic polls skip rebuilding native menus when unchanged. */
+export function traySignature(
+  runtime: { host: string; mode: string } | null,
+  paused: boolean,
+): string {
+  if (!runtime) return "disconnected";
+  return `connected:${paused ? "paused" : "active"}:${runtime.host}:${runtime.mode}`;
+}
+
+/** Reveals a `show: false` window on `ready-to-show` (with `did-finish-load` fallback so Linux/headless
+ * never stays hidden), restoring maximized state once without an initial blank flash. */
+export function wireWindowReveal(
+  window: Pick<BrowserWindow, "show" | "maximize" | "once" | "isDestroyed"> & {
+    webContents: { once(event: "did-finish-load", listener: () => void): unknown };
+  },
+  maximized: boolean,
+  show: boolean,
+  onReady?: () => void,
+): void {
+  if (!show) {
+    restoreMaximized(window, maximized, false);
+    if (onReady) window.webContents.once("did-finish-load", onReady);
+    return;
+  }
+  let revealed = false;
+  const reveal = () => {
+    if (revealed || window.isDestroyed()) return;
+    revealed = true;
+    restoreMaximized(window, maximized, true);
+    window.show();
+    onReady?.();
+  };
+  window.once("ready-to-show", reveal);
+  window.webContents.once("did-finish-load", reveal);
 }

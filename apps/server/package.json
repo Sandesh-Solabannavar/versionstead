@@ -16,6 +16,10 @@
       "types": "./dist/atomic-write.d.ts",
       "default": "./dist/atomic-write.js"
     },
+    "./process-bootstrap": {
+      "types": "./dist/process-bootstrap.d.ts",
+      "default": "./dist/process-bootstrap.js"
+    },
     "./adapters/inventory": {
       "types": "./dist/adapters/inventory.d.ts",
       "default": "./dist/adapters/inventory.js"

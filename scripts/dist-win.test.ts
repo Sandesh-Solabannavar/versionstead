@@ -5,11 +5,14 @@ import { join, posix, win32 } from "node:path";
 import { test } from "node:test";
 
 import {
+  DEFAULT_MOCK_UPDATE_PORT,
   githubRepository,
   outsideFolder,
   releaseVersion,
+  resolvePublishConfig,
   sha256sums,
   stageParent,
+  validateMockUpdateOptions,
 } from "./dist-win.mjs";
 
 test("the release version must agree everywhere and with the tag", () => {
@@ -93,4 +96,45 @@ test("the stage sits on the repository's drive, since pnpm deploy cannot target 
   assert.equal(stageParent("D:\\a\\vs\\vs", temp, win32), "D:\\a\\vs");
   assert.equal(stageParent("c:\\src\\vs", temp, win32), temp);
   assert.equal(stageParent("/home/me/vs", "/tmp", posix), "/tmp");
+});
+
+test("resolvePublishConfig chooses GitHub for releases and loopback generic feed for --mock-updates", () => {
+  assert.deepEqual(
+    resolvePublishConfig({
+      mockUpdates: false,
+      repository: "Sandesh-Solabannavar/versionstead",
+    }),
+    {
+      outputDir: "release",
+      publish: { provider: "github", owner: "Sandesh-Solabannavar", repo: "versionstead" },
+    },
+  );
+  assert.deepEqual(resolvePublishConfig({ mockUpdates: true }), {
+    outputDir: "release-mock",
+    publish: {
+      provider: "generic",
+      url: `http://127.0.0.1:${DEFAULT_MOCK_UPDATE_PORT}`,
+      useMultipleRangeRequest: false,
+    },
+  });
+  assert.deepEqual(resolvePublishConfig({ mockUpdates: true, mockUpdatePort: "5555" }), {
+    outputDir: "release-mock",
+    publish: {
+      provider: "generic",
+      url: "http://127.0.0.1:5555",
+      useMultipleRangeRequest: false,
+    },
+  });
+  assert.throws(
+    () => validateMockUpdateOptions({ mockUpdates: false, mockUpdatePort: "5555" }),
+    /--mock-update-port requires --mock-updates/,
+  );
+  assert.throws(
+    () => resolvePublishConfig({ mockUpdates: true, tag: "v0.4.0" }),
+    /--mock-updates cannot be combined with --tag/,
+  );
+  assert.throws(
+    () => resolvePublishConfig({ mockUpdates: true, mockUpdatePort: "0" }),
+    /port must be an integer/,
+  );
 });

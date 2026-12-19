@@ -1,12 +1,20 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
   APP_UPDATE_ERROR,
   DOWNLOAD_FIRST,
   WAIT_FOR_TOOL_UPDATE,
 } from "@versionstead/contracts/desktop";
-import { AppUpdateController } from "../dist/app-updater.js";
+import {
+  AppUpdateController,
+  INSTALL_RECORD_FILE,
+  summarizeUpdaterLog,
+} from "../dist/app-updater.js";
 
 const leak = () => new Error("ENOENT C:\\Users\\x\\AppData\\Local\\versionstead-updater");
 
@@ -288,4 +296,98 @@ test("install refuses cleanly without closing runners when the cached installer 
   await controller.install();
   assert.ok(updater.calls.includes("closeActions"));
   assert.ok(updater.calls.includes("quitAndInstall"));
+});
+
+test("install writes desktop-update-install.json and flags unapplied updates after the grace window", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vs-updater-record-"));
+  try {
+    let now = 1_000_000;
+    const updater = fakeUpdater();
+    const { controller } = controllerFor(updater, {
+      userDataDir: dir,
+      currentVersion: "0.4.0",
+      now: () => now,
+      installGraceMs: 50,
+    });
+    await controller.download();
+    await controller.install();
+    const recordPath = join(dir, INSTALL_RECORD_FILE);
+    const saved = JSON.parse(await readFile(recordPath, "utf8"));
+    assert.deepEqual(saved, {
+      fromVersion: "0.4.0",
+      targetVersion: "0.5.0",
+      startedAt: 1_000_000,
+    });
+
+    // Launching on the new version clears the record silently.
+    const upgraded = controllerFor(fakeUpdater(), {
+      userDataDir: dir,
+      currentVersion: "0.5.0",
+      now: () => now + 10_000,
+    });
+    await upgraded.controller.checkInstallRecord();
+    assert.equal(existsSync(recordPath), false);
+    assert.deepEqual(upgraded.controller.read(), { status: "idle" });
+
+    // Launching on the old version past the grace window reports the unapplied update and cleans up.
+    await writeFile(recordPath, JSON.stringify(saved));
+    const stalled = controllerFor(fakeUpdater(), {
+      userDataDir: dir,
+      currentVersion: "0.4.0",
+      now: () => now + 60,
+      installGraceMs: 50,
+    });
+    await stalled.controller.checkInstallRecord();
+    assert.equal(existsSync(recordPath), false);
+    assert.equal(stalled.controller.read().status, "error");
+    assert.match((stalled.controller.read() as { message: string }).message, /0\.5\.0/);
+
+    // Launching on the old version inside the grace window waits before reporting failure.
+    await writeFile(recordPath, JSON.stringify({ ...saved, startedAt: 2_000_000 }));
+    const pending = controllerFor(fakeUpdater(), {
+      userDataDir: dir,
+      currentVersion: "0.4.0",
+      now: () => 2_000_010,
+      installGraceMs: 40,
+    });
+    await pending.controller.checkInstallRecord();
+    assert.deepEqual(pending.controller.read(), { status: "idle" });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(pending.controller.read().status, "error");
+    assert.equal(existsSync(recordPath), false);
+    pending.controller.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("concurrent download() calls while an install record is being removed run only once", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vs-updater-race-"));
+  try {
+    const updater = fakeUpdater();
+    const { controller } = controllerFor(updater, {
+      userDataDir: dir,
+      currentVersion: "0.4.0",
+    });
+    const [first, second] = await Promise.all([controller.download(), controller.download()]);
+    assert.deepEqual(first, { status: "downloaded", version: "0.5.0" });
+    assert.equal(second.status, "checking");
+    assert.deepEqual(updater.calls, ["checkForUpdates", "downloadUpdate"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("summarizeUpdaterLog extracts only safe error codes and drops paths, usernames, and URLs", () => {
+  assert.equal(
+    summarizeUpdaterLog({ code: "ERR_UPDATER_ZIP_FILE_NOT_FOUND" }),
+    "ERR_UPDATER_ZIP_FILE_NOT_FOUND",
+  );
+  assert.equal(summarizeUpdaterLog({ statusCode: 503 }), "HTTP_503");
+  assert.equal(summarizeUpdaterLog("Error: ENOENT C:\\Users\\owner\\secret\\setup.exe"), "ENOENT");
+  assert.equal(summarizeUpdaterLog("HttpError: 404 Not Found\n  at ..."), "HTTP_404");
+  assert.equal(summarizeUpdaterLog(new Error("HttpError: 502 Bad Gateway")), "HTTP_502");
+  // Capitalized words starting with E (like usernames) must never be echoed.
+  assert.equal(summarizeUpdaterLog("cannot open C:\\Users\\EMILY\\AppData\\x"), null);
+  assert.equal(summarizeUpdaterLog("Failed https://user:pw@example.com/latest.yml"), null);
 });

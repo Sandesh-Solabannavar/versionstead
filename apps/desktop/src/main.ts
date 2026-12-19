@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -8,6 +9,7 @@ import {
   nativeTheme,
   net,
   Notification,
+  powerMonitor,
   protocol,
   session,
   screen,
@@ -85,18 +87,29 @@ import { commandOnLaunch, readCommandWanted, saveCommandWanted } from "./command
 import { changeLoginItem, readLoginItem, type LoginItemContext } from "./login-item.js";
 import {
   applicationMenu,
+  buildContextMenuTemplate,
   defaultWindowPreferences,
   initialWindowBounds,
+  keypadZoomAction,
   loadWindowPreferences,
+  makeAltMenuTap,
   maximizedToSave,
   rendererRecovery,
-  restoreMaximized,
   roundWindowBounds,
   saveWindowPreferences,
   secondInstanceAction,
+  titleBarHeight,
   titleBarOptions,
+  traySignature,
   windowBoundsFit,
+  wireWindowReveal,
 } from "./window.js";
+import {
+  clearStaleGpuCachesSync,
+  ShutdownStallGuard,
+  ThemeSourceController,
+  watchLinuxColorScheme,
+} from "./startup.js";
 
 const smoke = !app.isPackaged && process.argv.includes("--smoke-test");
 // A login entry starts the tray app without a window; launching it by hand still shows one.
@@ -163,9 +176,22 @@ let closingActions: Promise<void> | null = null;
 let closingSettled = false;
 let notificationRuntimePid: number | null = null;
 let windowPreferences: WindowPreferences = defaultWindowPreferences;
+let windowPreferencesLoaded = false;
 let persistWindowBounds = true;
 let preferencesWrite: Promise<void> = Promise.resolve();
 let preferencesTimer: ReturnType<typeof setTimeout> | undefined;
+let lastTraySignature: string | null = null;
+let pendingSecondInstance: "show" | null = null;
+let linuxThemeWatcher: { stop: () => void } | null = null;
+const stopLinuxThemeWatcher = () => {
+  linuxThemeWatcher?.stop();
+  linuxThemeWatcher = null;
+};
+const shutdownStall = new ShutdownStallGuard();
+const themeController = new ThemeSourceController("system", (effective) => {
+  nativeTheme.themeSource = effective;
+  syncWindowAppearance();
+});
 
 export function captureWindowPreferences() {
   if (!window || window.isDestroyed()) return;
@@ -191,14 +217,16 @@ export function persistWindowPreferences() {
 function closeActions(): Promise<void> {
   closingActions ??= (() => {
     if (preferencesTimer) clearTimeout(preferencesTimer);
-    captureWindowPreferences();
+    if (windowPreferencesLoaded) captureWindowPreferences();
     remoteUpdates.abort();
     return Promise.all([
       projectActionRunner.close(),
       globalToolUpdateRunner.close(),
-      persistWindowPreferences().catch(() =>
-        console.error("Window preferences could not be saved."),
-      ),
+      windowPreferencesLoaded
+        ? persistWindowPreferences().catch(() =>
+            console.error("Window preferences could not be saved."),
+          )
+        : Promise.resolve(),
     ])
       .then(() => undefined)
       .finally(() => {
@@ -231,7 +259,12 @@ app.enableSandbox();
 protocol.registerSchemesAsPrivileged([
   {
     scheme: "versionstead",
-    privileges: { standard: true, secure: true, supportFetchAPI: true },
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      codeCache: true,
+    },
   },
 ]);
 
@@ -247,16 +280,18 @@ function trustedLocation(value: string) {
 export async function showWindow(path = "/") {
   // During startup the first window is about to appear; never load early or create a second one.
   if (!started) return;
-  if (!window || window.isDestroyed()) await createWindow();
+  const created = !window || window.isDestroyed();
+  if (created) await createWindow(!smoke, path);
   if (!window) return;
-  if (path !== "/") await window.loadURL(`versionstead://app${path}`);
+  if (!created && path !== "/") await window.loadURL(`versionstead://app${path}`);
   if (window.isMinimized()) window.restore();
   window.show();
+  if (process.platform === "darwin") app.focus({ steal: true });
   window.focus();
 }
 
 let rendererCrashes: number[] = [];
-async function createWindow(show = !smoke) {
+async function createWindow(show = !smoke, initialPath = "/") {
   const displays = screen.getAllDisplays().map((display) => display.workArea);
   // If saved bounds belong to an unplugged display, keep them until the owner moves or resizes.
   persistWindowBounds =
@@ -269,17 +304,57 @@ async function createWindow(show = !smoke) {
     minHeight: 520,
     title: "Versionstead",
     icon: trayIcon(),
-    show,
+    show: false,
     autoHideMenuBar: true,
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
-      backgroundThrottling: !smoke,
+      backgroundThrottling: false,
       preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)),
     },
   });
-  restoreMaximized(window, windowPreferences.maximized, show);
+  const currentWindow = window;
+  wireWindowReveal(currentWindow, windowPreferences.maximized, show, () => {
+    if (!currentWindow.isDestroyed() && !smoke) {
+      currentWindow.webContents.setBackgroundThrottling(true);
+    }
+  });
+  const altMenuTap = makeAltMenuTap(() => {
+    if (!currentWindow.isDestroyed()) {
+      Menu.getApplicationMenu()?.popup({ window: currentWindow, x: 12, y: titleBarHeight });
+    }
+  });
+  currentWindow.on("blur", () => altMenuTap.reset());
+  currentWindow.webContents.on("before-input-event", (event, input) => {
+    const zoom = keypadZoomAction(input);
+    if (zoom) {
+      event.preventDefault();
+      altMenuTap.disarm();
+      const level = currentWindow.webContents.getZoomLevel();
+      const next =
+        zoom === "resetZoom"
+          ? 0
+          : Math.max(-5, Math.min(5, level + (zoom === "zoomIn" ? 0.5 : -0.5)));
+      currentWindow.webContents.setZoomLevel(next);
+      return;
+    }
+    if (process.platform !== "darwin") {
+      altMenuTap.onKey(input);
+    }
+  });
+  currentWindow.webContents.on("context-menu", (event, params) => {
+    event.preventDefault();
+    altMenuTap.disarm();
+    if (currentWindow.isDestroyed()) return;
+    const template = buildContextMenuTemplate(params, {
+      replaceMisspelling: (suggestion) => {
+        if (!currentWindow.isDestroyed()) currentWindow.webContents.replaceMisspelling(suggestion);
+      },
+      copyText: (text) => clipboard.writeText(text),
+    });
+    Menu.buildFromTemplate(template).popup({ window: currentWindow });
+  });
   const noteBoundsChange = () => {
     if (window && !window.isDestroyed() && !window.isMaximized() && !window.isMinimized())
       persistWindowBounds = true;
@@ -334,7 +409,7 @@ async function createWindow(show = !smoke) {
   window.on("closed", () => {
     window = null;
   });
-  await window.loadURL("versionstead://app/");
+  await window.loadURL(`versionstead://app${initialPath}`);
 }
 
 export function trayIcon() {
@@ -396,62 +471,66 @@ async function updateTray() {
       .catch(() => console.error("Monitoring stopped unexpectedly and could not restart."));
   runtime = connected?.runtime ?? null;
   const paused = connected?.settings.paused ?? false;
-  tray?.setToolTip(
-    `Versionstead — ${connected ? (paused ? "scans paused" : "monitoring") : "coordinator disconnected"}`,
-  );
-  tray?.setContextMenu(
-    Menu.buildFromTemplate([
-      {
-        label: "Open Versionstead",
-        click: () => {
-          void showWindow().catch(reopenFailed);
+  const signature = traySignature(runtime, paused);
+  if (tray && signature !== lastTraySignature) {
+    lastTraySignature = signature;
+    tray.setToolTip(
+      `Versionstead — ${connected ? (paused ? "scans paused" : "monitoring") : "coordinator disconnected"}`,
+    );
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        {
+          label: "Open Versionstead",
+          click: () => {
+            void showWindow().catch(reopenFailed);
+          },
         },
-      },
-      {
-        label: "Scan now",
-        enabled: Boolean(runtime),
-        click: () => {
-          void action("/api/scans", "POST", { target: "all" });
+        {
+          label: "Scan now",
+          enabled: Boolean(runtime),
+          click: () => {
+            void action("/api/scans", "POST", { target: "all" });
+          },
         },
-      },
-      {
-        label: paused ? "Resume scans" : "Pause scans",
-        enabled: Boolean(runtime),
-        click: () => {
-          void action("/api/settings", "PATCH", { paused: !paused });
+        {
+          label: paused ? "Resume scans" : "Pause scans",
+          enabled: Boolean(runtime),
+          click: () => {
+            void action("/api/settings", "PATCH", { paused: !paused });
+          },
         },
-      },
-      { type: "separator" },
-      {
-        label: "Start monitoring",
-        enabled: !runtime,
-        click: () => {
-          monitoringStopped = false;
-          void ensureCoordinator()
-            .then(() => updateTray())
-            .catch(showStartupFailure("start"));
+        { type: "separator" },
+        {
+          label: "Start monitoring",
+          enabled: !runtime,
+          click: () => {
+            monitoringStopped = false;
+            void ensureCoordinator()
+              .then(() => updateTray())
+              .catch(showStartupFailure("start"));
+          },
         },
-      },
-      {
-        label: "Restart monitoring",
-        enabled: runtime?.host === "session" && runtime.mode === "interactive",
-        click: () => {
-          monitoringStopped = false;
-          void restartCoordinator()
-            .then(() => updateTray())
-            .catch(showStartupFailure("restart"));
+        {
+          label: "Restart monitoring",
+          enabled: runtime?.host === "session" && runtime.mode === "interactive",
+          click: () => {
+            monitoringStopped = false;
+            void restartCoordinator()
+              .then(() => updateTray())
+              .catch(showStartupFailure("restart"));
+          },
         },
-      },
-      {
-        label: "Stop monitoring",
-        enabled: Boolean(runtime),
-        click: () => {
-          void stopMonitoring();
+        {
+          label: "Stop monitoring",
+          enabled: Boolean(runtime),
+          click: () => {
+            void stopMonitoring();
+          },
         },
-      },
-      { label: "Quit Versionstead UI", click: () => app.quit() },
-    ]),
-  );
+        { label: "Quit Versionstead UI", click: () => app.quit() },
+      ]),
+    );
+  }
   return connected;
 }
 
@@ -570,6 +649,7 @@ function fail(error: unknown) {
       `Desktop smoke diagnostic: ${error instanceof Error ? error.message : "unknown error"}`,
     );
   else if (!started) dialog.showErrorBox("Versionstead", message);
+  stopLinuxThemeWatcher();
   app.exit(1);
 }
 
@@ -579,18 +659,42 @@ if (!app.requestSingleInstanceLock()) {
   // The installer's --quit with no tray running: nothing to close, so start nothing.
   app.exit(0);
 } else {
+  // Only the lock-holding instance may clear Chromium GPU caches for this userData profile.
+  clearStaleGpuCachesSync(app.getPath("userData"), process.versions.electron);
   app.on("second-instance", (_event, argv) => {
     const launchAction = secondInstanceAction(argv);
     if (launchAction === "quit") app.quit();
-    else if (launchAction === "show") void showWindow().catch(reopenFailed);
+    else if (launchAction === "show") {
+      if (started) void showWindow().catch(reopenFailed);
+      else pendingSecondInstance = "show";
+    }
   });
   app.on("activate", () => {
     void showWindow().catch(reopenFailed);
   });
   app.on("window-all-closed", () => {});
+  if (process.platform !== "win32") {
+    const handleSignal = () => {
+      if (!closingSettled && closingActions && shutdownStall.shouldForceExit()) {
+        console.error("Desktop shutdown stalled; exiting.");
+        stopLinuxThemeWatcher();
+        app.exit(0);
+        return;
+      }
+      app.quit();
+    };
+    process.on("SIGINT", handleSignal);
+    process.on("SIGTERM", handleSignal);
+  }
   app.on("before-quit", (event) => {
     if (!closingSettled) {
       event.preventDefault();
+      if (shutdownStall.shouldForceExit()) {
+        console.error("Desktop shutdown stalled; exiting.");
+        stopLinuxThemeWatcher();
+        app.exit(0);
+        return;
+      }
       void closeActions()
         .then(() => app.quit())
         .catch(fail);
@@ -598,9 +702,12 @@ if (!app.requestSingleInstanceLock()) {
     }
     quitting = true;
     if (notificationTimer) clearInterval(notificationTimer);
+    stopLinuxThemeWatcher();
+    lastTraySignature = null;
     tray?.destroy();
     // The independent coordinator intentionally outlives the user-session client.
   });
+  app.on("quit", stopLinuxThemeWatcher);
   void app
     .whenReady()
     .then(async () => {
@@ -608,6 +715,7 @@ if (!app.requestSingleInstanceLock()) {
       // Read before anything saves window-settings.json: its absence is what marks a fresh install.
       const firstLaunch = !existsSync(join(app.getPath("userData"), "window-settings.json"));
       windowPreferences = await loadWindowPreferences(app.getPath("userData"));
+      windowPreferencesLoaded = true;
       if (commandAvailable())
         void (async () => {
           const directory = app.getPath("userData");
@@ -619,8 +727,13 @@ if (!app.requestSingleInstanceLock()) {
           if (launch.wanted !== null) await saveCommandWanted(directory, launch.wanted);
           if (launch.install) await installCommand(commandContext());
         })().catch(() => console.error("The versionstead command could not be installed."));
-      nativeTheme.themeSource = windowPreferences.theme;
+      themeController.setSource(windowPreferences.theme);
       nativeTheme.on("updated", syncWindowAppearance);
+      if (process.platform === "linux" && !smoke) {
+        linuxThemeWatcher = watchLinuxColorScheme((scheme) => {
+          themeController.setSystemScheme(scheme);
+        });
+      }
       if (smoke) console.log("Desktop smoke: native ready");
       // Copy buttons write plain text from the app's own pages; every other permission stays denied.
       const clipboardWrite = (permission: string, origin: string) =>
@@ -663,9 +776,8 @@ if (!app.requestSingleInstanceLock()) {
       ipcMain.handle(desktopChannels.windowTheme, async (event, input: unknown) => {
         assertActionSender(event);
         const theme = decodeWindowTheme(input);
-        nativeTheme.themeSource = theme;
         windowPreferences = { ...windowPreferences, theme };
-        syncWindowAppearance();
+        themeController.setSource(theme);
         await persistWindowPreferences();
       });
       ipcMain.handle(desktopChannels.loginItem, async (event) => {
@@ -701,6 +813,8 @@ if (!app.requestSingleInstanceLock()) {
           console.error("The app updater could not be loaded.");
           return null;
         }),
+        userDataDir: app.getPath("userData"),
+        currentVersion: app.getVersion(),
         toolUpdateActive: () => globalToolUpdateRunner.active,
         closeActions,
         // The closing work has already run, so this quit goes straight through before-quit.
@@ -713,6 +827,8 @@ if (!app.requestSingleInstanceLock()) {
             window.webContents.send(desktopChannels.appUpdateState, state);
         },
       });
+      void appUpdates.checkInstallRecord();
+      app.once("will-quit", () => appUpdates.dispose());
       ipcMain.handle(desktopChannels.appUpdate, (event) => {
         assertActionSender(event);
         return decodeAppUpdateState(appUpdates.read());
@@ -876,6 +992,7 @@ if (!app.requestSingleInstanceLock()) {
         return response;
       });
       tray = new Tray(trayIcon());
+      lastTraySignature = null;
       tray.on("click", () => {
         void showWindow().catch(reopenFailed);
       });
@@ -885,10 +1002,17 @@ if (!app.requestSingleInstanceLock()) {
       await updateTray();
       await createWindow(!smoke && !startHidden);
       started = true;
+      if (pendingSecondInstance === "show") {
+        pendingSecondInstance = null;
+        void showWindow().catch(reopenFailed);
+      }
       if (smoke) console.log("Desktop smoke: renderer loaded");
       // Loaded only for smoke runs, so a normal launch never parses it.
       if (smoke) await (await import("./smoke.js")).runSmoke();
       else {
+        powerMonitor.on("resume", () => {
+          void pollNotifications();
+        });
         await pollNotifications();
         notificationTimer = setInterval(() => {
           void pollNotifications();

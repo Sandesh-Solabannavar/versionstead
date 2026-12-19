@@ -25,14 +25,22 @@ test("launchers run the pinned Node with this checkout and are recognizably ours
     posixLauncher("/usr/bin/node", "/home/o/vs/scripts/versionstead.mjs"),
     "#!/bin/sh\n# versionstead launcher\nexec '/usr/bin/node' '/home/o/vs/scripts/versionstead.mjs' \"$@\"\n",
   );
-  assert.equal(
-    windowsLauncher(
-      "C:\\Program Files\\nodejs\\node.exe",
-      "D:\\My Code\\vs\\scripts\\versionstead.mjs",
-    ),
-    '@echo off\r\nrem versionstead launcher\r\n"C:\\Program Files\\nodejs\\node.exe" "D:\\My Code\\vs\\scripts\\versionstead.mjs" %*\r\n',
+  const win = windowsLauncher(
+    "C:\\Program Files\\nodejs\\node.exe",
+    "D:\\My Code\\vs\\scripts\\versionstead.mjs",
   );
-  assert.throws(() => windowsLauncher("C:\\100%\\node.exe", "x"), HostError);
+  assert.match(win, /^@echo off\r\nrem versionstead launcher\r\n/);
+  assert.match(win, /setlocal EnableExtensions DisableDelayedExpansion\r\n/);
+  assert.match(win, /if not exist "C:\\Program Files\\nodejs\\node\.exe" goto moved\r\n/);
+  assert.match(win, /if not exist "D:\\My Code\\vs\\scripts\\versionstead\.mjs" goto moved\r\n/);
+  assert.match(
+    win,
+    /:run\r\n"C:\\Program Files\\nodejs\\node\.exe" "D:\\My Code\\vs\\scripts\\versionstead\.mjs" %\*\r\n$/,
+  );
+  assert.ok(!win.includes("chcp"));
+  // Percent signs in paths are doubled so cmd.exe does not expand them as env vars.
+  const percent = windowsLauncher("C:\\100%\\node.exe", "D:\\50%\\vs.mjs");
+  assert.ok(percent.includes('"C:\\100%%\\node.exe" "D:\\50%%\\vs.mjs" %*'));
   assert.throws(() => windowsLauncher('C:\\a"b\\node.exe', "x"), HostError);
   assert.throws(() => posixLauncher("/it's/node", "x"), HostError);
   assert.throws(() => posixLauncher("/n\node", "x"), HostError);
@@ -239,15 +247,22 @@ test("an Electron launcher sets ELECTRON_RUN_AS_NODE only inside its own cmd sco
     "C:\\P\\resources\\app\\scripts\\versionstead.mjs",
     true,
   );
-  assert.equal(
-    text,
-    '@echo off\r\nsetlocal\r\nrem versionstead launcher\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"C:\\P\\Versionstead.exe" "C:\\P\\resources\\app\\scripts\\versionstead.mjs" %*\r\n',
+  assert.ok(text.includes("setlocal EnableExtensions DisableDelayedExpansion\r\n"));
+  assert.ok(text.includes('set "ELECTRON_RUN_AS_NODE=1"\r\n'));
+  assert.ok(text.includes('if not exist "C:\\P\\Versionstead.exe" goto moved\r\n'));
+  assert.ok(
+    text.includes('if not exist "C:\\P\\resources\\app\\scripts\\versionstead.mjs" goto moved\r\n'),
   );
-  // The plain-Node launcher is unchanged.
-  assert.equal(
-    windowsLauncher("C:\\n\\node.exe", "C:\\r\\v.mjs"),
-    '@echo off\r\nrem versionstead launcher\r\n"C:\\n\\node.exe" "C:\\r\\v.mjs" %*\r\n',
+  assert.ok(
+    text.includes(
+      '"C:\\P\\Versionstead.exe" "C:\\P\\resources\\app\\scripts\\versionstead.mjs" %*',
+    ),
   );
+  assert.ok(!text.includes("chcp"));
+  // The plain-Node launcher omits ELECTRON_RUN_AS_NODE.
+  const plain = windowsLauncher("C:\\n\\node.exe", "C:\\r\\v.mjs");
+  assert.ok(!plain.includes("ELECTRON_RUN_AS_NODE"));
+  assert.ok(plain.includes('"C:\\n\\node.exe" "C:\\r\\v.mjs" %*'));
 });
 
 test(
@@ -283,21 +298,66 @@ const installed = {
 };
 
 test("an installed app's launcher names its exe and script from its own folder, in ASCII", () => {
-  const relative =
-    '@echo off\r\nsetlocal\r\nrem versionstead launcher\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"%~dp0..\\Versionstead.exe" "%~dp0..\\resources\\app\\scripts\\versionstead.mjs" %*\r\n';
-  for (const folder of [`${install}\\bin`, `${install.toLowerCase()}\\BIN\\`])
-    assert.equal(windowsLauncher(installed.node, installed.entry, true, folder), relative, folder);
-  // Elsewhere an Electron launcher must name absolute paths, which cmd reads in the OEM code page.
-  assert.throws(
-    () => windowsLauncher(installed.node, installed.entry, true, "C:\\Users\\o\\bin"),
-    (error) => error instanceof HostError && !error.message.includes("José"),
-  );
-  assert.throws(() => windowsLauncher(installed.node, installed.entry, true), HostError);
-  // The plain-Node launcher is unchanged, whatever its folder.
-  assert.equal(
+  for (const folder of [`${install}\\bin`, `${install.toLowerCase()}\\BIN\\`]) {
+    const text = windowsLauncher(installed.node, installed.entry, true, folder);
+    assert.ok(
+      text.includes(
+        '"%~dp0..\\Versionstead.exe" "%~dp0..\\resources\\app\\scripts\\versionstead.mjs" %*',
+      ),
+      folder,
+    );
+    // Relative ASCII %~dp0 paths need no codepage switch.
+    assert.ok(!text.includes("chcp"), folder);
+  }
+  // Absolute non-ASCII paths switch temporarily to UTF-8 (65001) via System32\chcp.com and never call bare chcp.
+  for (const text of [
+    windowsLauncher(installed.node, installed.entry, true, "C:\\Users\\o\\bin"),
+    windowsLauncher(installed.node, installed.entry, true),
     windowsLauncher("C:\\José\\node.exe", "C:\\José\\v.mjs", false, `${install}\\bin`),
-    '@echo off\r\nrem versionstead launcher\r\n"C:\\José\\node.exe" "C:\\José\\v.mjs" %*\r\n',
-  );
+  ]) {
+    assert.ok(text.includes('"%SystemRoot%\\System32\\chcp.com" 65001 >nul\r\n'));
+    assert.ok(text.includes('"%SystemRoot%\\System32\\chcp.com" %vs_codepage% >nul\r\n'));
+    assert.ok(text.includes("('\"%SystemRoot%\\System32\\chcp.com\"')"));
+    // Never invoke bare `chcp` (which cmd.exe would search for in the current directory first).
+    assert.doesNotMatch(text, /(?:^|['\s])chcp(?:\.com)?\b/m);
+    assert.ok(text.includes('set "vs_exit=%ERRORLEVEL%"\r\n'));
+    assert.ok(text.includes("exit /b %vs_exit%\r\n"));
+  }
+});
+
+test("launcherStatus recognizes a Windows launcher whose path contains a percent sign", async () => {
+  const home = await mkdtemp(join(tmpdir(), "vs-launcher-pct-"));
+  const cwd = process.cwd();
+  process.chdir(home);
+  try {
+    let stored = "";
+    const context = {
+      platform: "win32" as NodeJS.Platform,
+      home,
+      env: { LOCALAPPDATA: join(home, "Local") },
+      node: "C:\\100%\\node.exe",
+      entry: "D:\\50%\\versionstead\\scripts\\versionstead.mjs",
+      out: () => {},
+      userPath: {
+        read: async () => stored,
+        write: async (value: string) => {
+          stored = value;
+        },
+      },
+    };
+    await installCommand(context);
+    assert.equal(await launcherStatus(context), "this");
+    assert.equal(
+      await launcherStatus({
+        ...context,
+        entry: "D:\\60%\\versionstead\\scripts\\versionstead.mjs",
+      }),
+      "other",
+    );
+  } finally {
+    process.chdir(cwd);
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 test("the installed app's relative launcher is this install's; a checkout's is another copy's", async () => {
