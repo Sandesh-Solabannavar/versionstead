@@ -46,7 +46,7 @@ See [development](docs/development.md) for the individual commands and process b
 
 See the [background service and `versionstead` command](docs/background-host.md) for Windows, macOS and Linux. The [implementation plan](docs/monitoring-implementation.md) records the accepted workflow and remaining acceptance gates. The mockup design has been absorbed into the real React application.
 
-Verification results and limitations are recorded in [development](docs/development.md). The Windows installer is unsigned and unverified on a real PC, and no release has been published.
+Verification results and limitations are recorded in [development](docs/development.md). The Windows installer is unsigned and unverified on a real PC. The first release, [v0.1.0](https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.1.0), was published on December 19, 2026.
 
 ## Platform support
 

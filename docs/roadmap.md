@@ -92,7 +92,7 @@ Acceptance:
 
 ## 5 — Releases and updates
 
-Stage 1 is built and unverified on hardware: a per-user Windows installer (unsigned NSIS, x64) with upgrade and uninstall hooks, the `versionstead` command from the installed app, and a CI workflow that builds, smoke-tests and drafts a release from a version tag. CI built it and passed its smoke on a Windows runner on December 19, 2026; no real PC has run it, and no release has been published. See [development](development.md#windows-installer-and-releases).
+Stage 1 is built and unverified on hardware: a per-user Windows installer (unsigned NSIS, x64) with upgrade and uninstall hooks, the `versionstead` command from the installed app, and a CI workflow that builds, smoke-tests and drafts a release from a version tag. CI built it and passed its smoke on a Windows runner on December 19, 2026; no real PC has run it. The first release, [v0.1.0](https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.1.0), was published on December 19, 2026. See [development](development.md#windows-installer-and-releases).
 
 Stage 2: `versionstead update` reads `latest.yml` from the release, verifies and applies a newer installer. Not started.
 
