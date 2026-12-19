@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { noteText, releaseNoteBlocks } from "./release-notes.ts";
+import { noteText, releaseNoteBlocks, releaseSummary } from "./release-notes.ts";
 
 test("release notes read as headings, lists and paragraphs, as the v0.2.0 notes are written", () => {
   const notes = [
@@ -72,5 +72,58 @@ test("markup in release notes stays text, and an unclosed marker is left as writ
   assert.deepEqual(releaseNoteBlocks("- one\n- two\ntext"), [
     { kind: "list", items: [[{ kind: "text", text: "one" }], [{ kind: "text", text: "two" }]] },
     { kind: "paragraph", text: [{ kind: "text", text: "text" }] },
+  ]);
+});
+
+const text = (value: string) => [{ kind: "text", text: value }];
+const generated = (...titles: string[]) =>
+  [
+    "## Installing on Windows",
+    "",
+    "Choose **More info → Run anyway**.",
+    "",
+    "## What's Changed",
+    ...titles.map(
+      (title, index) =>
+        `* ${title} by @some-one[bot] in https://github.com/Sandesh-Solabannavar/versionstead/pull/${index}`,
+    ),
+    "",
+    "## New Contributors",
+    "* @some-one made their first contribution in https://github.com/Sandesh-Solabannavar/versionstead/pull/1",
+    "",
+    "**Full Changelog**: https://github.com/Sandesh-Solabannavar/versionstead/compare/v0.4.0...v0.4.1",
+  ].join("\r\n");
+
+test("the release summary says what changed for the user, without prefixes, authors or links", () => {
+  const summary = releaseSummary(
+    generated(
+      "fix(web): keep the close button clear",
+      "feat: find and update vendor-installed AI coding CLIs",
+      "chore(release): 0.4.1",
+      "build(deps): bump vite from 1.0.0 to 1.0.1",
+      "chore!: drop Windows 10",
+      "Update the tray: new menu",
+    ),
+  );
+  assert.deepEqual(summary.groups, [
+    { title: "Breaking changes", items: [text("Drop Windows 10")] },
+    { title: "New", items: [text("Find and update vendor-installed AI coding CLIs")] },
+    { title: "Fixed", items: [text("Keep the close button clear")] },
+    { title: "Other changes", items: [text("Update the tray: new menu")] },
+  ]);
+  assert.deepEqual(summary.written, []);
+  assert.deepEqual(summary.install[0], { kind: "heading", text: text("Installing on Windows") });
+  assert.equal(summary.install.length, 2);
+});
+
+test("the release summary keeps sections written by hand, and a maintenance release has no groups", () => {
+  const summary = releaseSummary(
+    `Intro.\n\n## Highlights\n- One\n\n${generated("ci: pin actions")}`,
+  );
+  assert.deepEqual(summary.groups, []);
+  assert.deepEqual(summary.written, [
+    { kind: "paragraph", text: text("Intro.") },
+    { kind: "heading", text: text("Highlights") },
+    { kind: "list", items: [text("One")] },
   ]);
 });

@@ -1,15 +1,8 @@
-import {
-  decodeAppUpdateInstallResult,
-  decodeAppUpdateState,
-  NO_INSTALLER,
-  type AppUpdateState,
-} from "@versionstead/contracts/desktop";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   CircleAlert,
   Download,
-  ExternalLink,
   Folder,
   FolderCog,
   GitBranch,
@@ -49,8 +42,7 @@ import {
   decodeAcceptedResponse,
   decodeMonitoringSettings,
 } from "@versionstead/contracts/monitoring";
-import { releaseNoteBlocks, type NoteText } from "./release-notes";
-import { CommandBlock, Button, Dialog, hasOpenModal, timestamp } from "./ui";
+import { CommandBlock, Button, Dialog, hasOpenModal } from "./ui";
 import { actionKeys } from "./monitoring-actions";
 import { Input } from "./components/ui/input";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./components/ui/tooltip";
@@ -61,14 +53,11 @@ import {
   platformLabel,
   plural,
   restartAdvice,
-  appUpdateProgress,
-  appUpdateReadyNote,
-  showsAppUpdater,
-  updateInstructions,
 } from "./monitoring-view";
 import { Toaster, toast } from "./components/ui/toast";
 import { InAppNotifications } from "./in-app-notifications";
 import { AppLogo } from "./components/app-logo";
+import { UpdateDrawer } from "./update-drawer";
 
 /** Hides its banner. The focused button is about to go, so keyboard focus moves into the page. */
 function DismissButton({ onDismiss }: { onDismiss: () => void }) {
@@ -722,144 +711,6 @@ function RestoreDeviceDefaults() {
   );
 }
 
-const UPDATE_START_FAILED =
-  "Versionstead could not start the update. Try again, or download it from the release page.";
-
-/** The desktop updater's state while the drawer is open; `unsupported` or no bridge reads as null. */
-function useAppUpdateState(open: boolean) {
-  const [state, setState] = useState<AppUpdateState | null>(null);
-  const [refusal, setRefusal] = useState<string | null>(null);
-  useEffect(() => {
-    const api = window.versionstead;
-    if (!open || !api?.appUpdate) return;
-    let active = true;
-    let pushed = false;
-    const accept = (value: unknown) => {
-      if (!active) return;
-      setRefusal(null);
-      try {
-        const next = decodeAppUpdateState(value);
-        setState(next.status === "unsupported" ? null : next);
-      } catch {
-        setState(null);
-      }
-    };
-    // A pushed state is newer than the opening snapshot, so the snapshot never overwrites it.
-    void api.appUpdate().then(
-      (value) => !pushed && accept(value),
-      () => !pushed && accept(null),
-    );
-    const stop = api.onAppUpdate?.((value) => {
-      pushed = true;
-      accept(value);
-    });
-    return () => {
-      active = false;
-      stop?.();
-    };
-  }, [open]);
-  return { state, refusal, setRefusal };
-}
-
-function AppUpdateSection({
-  state,
-  refusal,
-  onRefusal,
-}: {
-  state: AppUpdateState;
-  refusal: string | null;
-  onRefusal: (message: string | null) => void;
-}) {
-  const api = window.versionstead;
-  const [busy, setBusy] = useState(false);
-  const start = (call: (() => Promise<unknown>) | undefined, isInstall: boolean) => {
-    setBusy(true);
-    onRefusal(null);
-    void (call?.() ?? Promise.reject(new Error("unavailable")))
-      .then((value) => {
-        if (isInstall) onRefusal(decodeAppUpdateInstallResult(value).refusal);
-        else decodeAppUpdateState(value);
-      })
-      // The failure's own message is never shown, only fixed copy.
-      .catch(() => onRefusal(UPDATE_START_FAILED))
-      .finally(() => setBusy(false));
-  };
-  const download = () => start(api?.downloadAppUpdate, false);
-  const install = () => start(api?.installAppUpdate, true);
-  return (
-    <>
-      <AppUpdateBody state={state} busy={busy} download={download} install={install} />
-      {refusal && (
-        <p className="error-text" role="alert">
-          {refusal}
-        </p>
-      )}
-    </>
-  );
-}
-
-function AppUpdateBody({
-  state,
-  busy,
-  download,
-  install,
-}: {
-  state: AppUpdateState;
-  busy: boolean;
-  download: () => void;
-  install: () => void;
-}) {
-  switch (state.status) {
-    case "downloading": {
-      const text = appUpdateProgress(state);
-      return (
-        <div>
-          <p className="muted">{text}</p>
-          <progress className="update-progress" max={100} value={state.percent} aria-label={text} />
-        </div>
-      );
-    }
-    case "downloaded":
-      return (
-        <div>
-          <p>{state.version} is ready to install.</p>
-          <Button variant="primary" disabled={busy} onClick={install}>
-            Restart to install
-          </Button>
-          <p className="muted small">{appUpdateReadyNote(state.version)}</p>
-        </div>
-      );
-    case "installing":
-      return <Button disabled>Installing {state.version}…</Button>;
-    case "current":
-      return (
-        <div>
-          <p className="muted">{NO_INSTALLER}</p>
-          <Button disabled={busy} onClick={download}>
-            Try again
-          </Button>
-        </div>
-      );
-    case "error":
-      return (
-        <div>
-          <p className="error-text" role="alert">
-            {state.message}
-          </p>
-          <Button disabled={busy} onClick={download}>
-            Try again
-          </Button>
-        </div>
-      );
-    default:
-      return (
-        <Button variant="primary" disabled={busy || state.status === "checking"} onClick={download}>
-          Download update
-        </Button>
-      );
-  }
-}
-
 function UtilityControls() {
   const { snapshot, change } = useApplication();
   const { pending, connection, snapshot: monitoring } = useMonitoring();
@@ -872,11 +723,6 @@ function UtilityControls() {
   };
   const update = snapshot?.update;
   const available = update?.status === "available";
-  const bridge = useAppUpdateState(open);
-  // The coordinator's own release check still drives idle; a supported updater replaces the manual steps.
-  const appUpdate = showsAppUpdater(bridge.state?.status ?? null, available) ? bridge.state : null;
-  const refusal = bridge.refusal;
-  const setRefusal = bridge.setRefusal;
   return (
     <>
       <div className="sidebar-utilities">
@@ -918,100 +764,15 @@ function UtilityControls() {
         {update && <span className="muted small">v{update.currentVersion}</span>}
       </div>
       {open && (
-        <Dialog drawer title="Versionstead updates" onClose={() => setOpen(false)}>
-          <div className="app-identity">
-            <AppLogo />
-            <strong>Versionstead</strong>
-          </div>
-          <p className="muted">
-            {packaged ? "Installed version" : "Source build"}: {update?.currentVersion ?? "Unknown"}
-          </p>
-          <h3>
-            {update?.status === "checking"
-              ? "Checking releases…"
-              : available
-                ? `Version ${update.latestVersion} available`
-                : update?.status === "current"
-                  ? "This build matches the latest stable release"
-                  : update?.status === "unpublished"
-                    ? "No stable release has been published"
-                    : update?.status === "failed"
-                      ? "Release check could not be verified"
-                      : "Check for a Versionstead release"}
-          </h3>
-          {update?.error && (
-            <p className="error-text" role="alert">
-              {update.error}
-            </p>
-          )}
-          <p className="muted small">Last checked {timestamp(update?.checkedAt ?? null)}</p>
-          <div className="row-actions">
-            <Button
-              disabled={
-                pending.has(actionKeys.update) ||
-                connection !== "connected" ||
-                update?.status === "checking"
-              }
-              onClick={checkForUpdate}
-            >
-              Check for updates
-            </Button>
-            {update?.releaseUrl && (
-              <Button
-                variant="outline"
-                render={<a href={update.releaseUrl} target="_blank" rel="noreferrer" />}
-              >
-                View release <ExternalLink size={14} />
-              </Button>
-            )}
-          </div>
-          {appUpdate && (
-            <AppUpdateSection state={appUpdate} refusal={refusal} onRefusal={setRefusal} />
-          )}
-          {!appUpdate && (
-            <p className="muted">
-              {updateInstructions(packaged, available ? update.latestVersion : null)}
-            </p>
-          )}
-          {update?.notes && (
-            <section>
-              <h3>Release notes</h3>
-              <ReleaseNotes markdown={update.notes} />
-            </section>
-          )}
-        </Dialog>
+        <UpdateDrawer
+          update={update}
+          packaged={packaged}
+          checkDisabled={pending.has(actionKeys.update) || connection !== "connected"}
+          onCheck={checkForUpdate}
+          onClose={() => setOpen(false)}
+        />
       )}
     </>
-  );
-}
-
-function ReleaseNotes({ markdown }: { markdown: string }) {
-  const line = (parts: NoteText[]) =>
-    parts.map((part, index) =>
-      part.kind === "strong" ? (
-        <strong key={index}>{part.text}</strong>
-      ) : part.kind === "code" ? (
-        <code key={index}>{part.text}</code>
-      ) : (
-        <Fragment key={index}>{part.text}</Fragment>
-      ),
-    );
-  return (
-    <div className="release-notes">
-      {releaseNoteBlocks(markdown).map((block, index) =>
-        block.kind === "heading" ? (
-          <h4 key={index}>{line(block.text)}</h4>
-        ) : block.kind === "list" ? (
-          <ul key={index}>
-            {block.items.map((item, itemIndex) => (
-              <li key={itemIndex}>{line(item)}</li>
-            ))}
-          </ul>
-        ) : (
-          <p key={index}>{line(block.text)}</p>
-        ),
-      )}
-    </div>
   );
 }
 

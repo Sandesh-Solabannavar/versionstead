@@ -167,6 +167,10 @@ export function useNow() {
 function RelativeTime({ value }: { value: string }) {
   const now = useNow();
   const date = new Date(value);
+  // The shared clock ticks every 30 seconds: without this, a check that just finished is "in under a minute".
+  useLayoutEffect(() => {
+    if (Date.parse(value) > clock.now) tick();
+  }, [value]);
   if (Number.isNaN(date.getTime())) return "Unknown time";
   return (
     <time dateTime={date.toISOString()} title={date.toLocaleString()}>
@@ -710,6 +714,7 @@ export function Dialog({
   children,
   onClose,
   drawer = false,
+  footer,
   description,
   className,
   dismissible = true,
@@ -718,6 +723,8 @@ export function Dialog({
   children: ReactNode;
   onClose: () => void;
   drawer?: boolean;
+  /** Stays below a drawer's scrolling body. */
+  footer?: ReactNode;
   description?: string;
   className?: string;
   dismissible?: boolean;
@@ -772,6 +779,7 @@ export function Dialog({
           <div ref={body} tabIndex={-1} className="dialog-body min-h-0 overflow-y-auto">
             {children}
           </div>
+          {footer && <div className="dialog-foot">{footer}</div>}
         </SheetPopup>
       </Sheet>
     );

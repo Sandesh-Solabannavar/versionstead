@@ -1,3 +1,4 @@
+import type { AppUpdate } from "@versionstead/contracts/application";
 import type { AppUpdateState } from "@versionstead/contracts/desktop";
 import {
   vendorTools,
@@ -173,23 +174,54 @@ const serviceCommand = (packaged: boolean) =>
   packaged ? "versionstead service" : "node scripts/versionstead.mjs service";
 const packagedIntro = "In a terminal, run:";
 
-/** How to move to a newer release: its installer for an installed app, a pull and rebuild for a checkout. */
-export function updateInstructions(packaged: boolean, availableVersion: string | null): string {
-  if (!packaged)
-    return "This checkout runs from source: pull the latest commits and rebuild to update it.";
-  const download = availableVersion
-    ? `choose View release, download Versionstead-Setup-${availableVersion}.exe under Assets,`
-    : "download a newer release's Versionstead-Setup installer from GitHub";
-  return `To update, ${download} and run it. It installs over this version and keeps your settings and data.`;
+/** How to move to a newer release by hand: its installer for an installed app, a pull and rebuild for a checkout. */
+export function updateInstructions(packaged: boolean, version: string): string {
+  return packaged
+    ? `Download Versionstead-Setup-${version}.exe under Assets and run it. It installs over this version and keeps your settings and data.`
+    : "This checkout runs from source: pull the latest commits and rebuild to update it.";
 }
 
+/** The update drawer's headline. What the desktop updater is doing outranks the last release check. */
+export function updateHeadline(
+  update: AppUpdate | undefined,
+  app: AppUpdateState | null,
+  packaged: boolean,
+): { title: string; detail: string; verified: boolean } {
+  const version = update?.currentVersion;
+  const detail = !version
+    ? "Installed version unknown"
+    : packaged
+      ? `You have ${version}`
+      : `Source build ${version}`;
+  const say = (title: string) => ({ title, detail, verified: false });
+  if (app?.status === "downloading") return say(`Version ${app.version} is available`);
+  if (app?.status === "downloaded") return say(`Version ${app.version} is ready`);
+  if (app?.status === "installing") return say(`Installing version ${app.version}`);
+  switch (update?.status) {
+    case "checking":
+      return say("Checking for updates");
+    case "available":
+      return say(`Version ${update.latestVersion} is available`);
+    case "current":
+      return packaged
+        ? { title: "Versionstead is up to date", detail: `Version ${version}`, verified: true }
+        : { title: "This build matches the latest release", detail, verified: true };
+    case "unpublished":
+      return say("No stable release yet");
+    case "failed":
+      return say("Could not check for updates");
+    default:
+      return say("Not checked yet");
+  }
+}
+
+/** How much of the update has arrived: megabytes, or a percentage while the size is unknown. */
 export function appUpdateProgress(
   state: Extract<AppUpdateState, { status: "downloading" }>,
 ): string {
-  const head = `Downloading ${state.version} — ${state.percent}%`;
-  if (state.total === 0) return head;
+  if (state.total === 0) return `${state.percent}%`;
   const mb = (bytes: number) => Math.round(bytes / 1_000_000);
-  return `${head} (${mb(state.transferred)} of ${mb(state.total)} MB)`;
+  return `${mb(state.transferred)} of ${mb(state.total)} MB`;
 }
 
 export function appUpdateReadyNote(version: string): string {
