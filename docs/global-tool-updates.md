@@ -37,7 +37,7 @@ There is no time limit, because stopping an updater halfway can leave the CLI br
 
 Update all leaves these tools out, because each update replaces a CLI that may be in use. For the same reason a paired PC cannot start one, even with **Allow updates** on.
 
-If the desktop app and the coordinator see different `CODEX_HOME` or `XDG_DATA_HOME` values, the installation's identity differs and Update now is always refused as changed since the scan. Run the command in a terminal instead. Likewise, a background scan whose environment lacks a `CODEX_HOME`, `XDG_DATA_HOME`, or PATH entry that the desktop session has does not see the copy found through it, and its row goes until the next scan that does.
+If the desktop app and the coordinator see different `CODEX_HOME` or `XDG_DATA_HOME` values, the installation's identity differs and Update now is always refused as changed since the scan. Run the command in a terminal instead. Likewise, a background scan whose environment lacks a `CODEX_HOME`, `XDG_DATA_HOME`, or PATH entry that the desktop session has does not recognise that install: its row goes or becomes **Other install** until the next scan that does.
 
 The scan, feed checks, and `--version` run in the coordinator (`apps/server/src/adapters/vendor-tools.ts`, which only reads). The code that runs an update lives in `global-tool-updates.ts`, which scans do not import.
 

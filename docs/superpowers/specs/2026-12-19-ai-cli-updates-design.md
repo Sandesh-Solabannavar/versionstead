@@ -71,10 +71,10 @@ A failed check is never shown as "up to date". If a CLI is there but its version
 
 Update now uses the existing request, runner and progress messages, with a vendor branch in the resolve, execute and verify steps:
 
-1. **Resolve:** look in the vendor location again, with the same checks. If its location or version changed since the scan, refuse and ask for a new scan. Refuse if the file or its folder is not writable.
+1. **Resolve:** look in the vendor location again, with the same checks. If its location or version changed since the scan, refuse and ask for a new scan. Refuse if the file or the folder its updater writes to is not writable.
 2. **Execute:** run the absolute executable with the fixed arguments above, no shell, no input, output discarded and no time limit. Versionstead never elevates.
 3. **Verify:** read the version again. Success means it is at least the version that was shown. Exit code 0 with the old version is a failure.
-4. **Rescan,** after success or failure, as today.
+4. **Rescan,** after success or failure, as today, but not when Versionstead is quitting, because the scan would read a CLI that is being replaced.
 
 A failure names the command to run in a terminal, since the updater's output is discarded. Only one update per tool runs at a time. While one runs, the app's own **Restart to install** is refused, as it is for npm updates.
 
