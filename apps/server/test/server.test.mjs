@@ -705,6 +705,42 @@ test("runtime descriptor protects the token and an OS database lock prevents dup
   }
 });
 
+test("runtime.json carries the coordinator's executable, and an older descriptor without it still reads", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "versionstead-runtime-"));
+  try {
+    const token = randomBytes(32).toString("base64url");
+    await writeRuntime(dataDir, {
+      origin: "http://127.0.0.1:4318",
+      pid: process.pid,
+      token,
+      mode: "interactive",
+      host: "session",
+      executable: process.execPath,
+    });
+    assert.equal((await readRuntime(dataDir))?.executable, process.execPath);
+    const file = join(dataDir, "runtime.json");
+    const { executable, ...older } = JSON.parse(await readFile(file, "utf8"));
+    assert.equal(executable, process.execPath);
+    await writeFile(file, JSON.stringify(older));
+    const read = await readRuntime(dataDir);
+    assert.equal(read?.token, token);
+    assert.equal(read?.executable, undefined);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("the snapshot says a Node coordinator is not packaged", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "versionstead-packaged-"));
+  const coordinator = new MonitoringCoordinator({ dataDir, lookup: false });
+  try {
+    assert.equal(coordinator.snapshot().runtime.packaged, false);
+  } finally {
+    await coordinator.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("a boot-task host that finds its data directory in use exits 0, so launchd and systemd keep it stopped", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "versionstead-lock-"));
   const release = acquireCoordinatorLock(dataDir);

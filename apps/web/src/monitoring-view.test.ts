@@ -2385,3 +2385,22 @@ test("the Background service page says what waits for delivery and why, counting
     "2 updates and 0 advisory findings are ready to review. The desktop notification waits until quiet hours end.",
   );
 });
+
+test("an installed app's background setup uses the versionstead command", () => {
+  const setup = backgroundSetup("win32", true);
+  assert.equal(setup?.command, "versionstead service install");
+  assert.equal(setup?.intro, "In a terminal, run:");
+  assert.equal(backgroundSetup("darwin", true)?.intro, "In a terminal, run:");
+  assert.equal(backgroundSetup("linux", true)?.command, "versionstead service install --linger");
+  assert.equal(backgroundSetup("linux", true)?.intro, "In a terminal, run:");
+  assert.match(lifecycleNote("win32", true), /versionstead service install/);
+  assert.doesNotMatch(lifecycleNote("win32", true), /scripts\/versionstead\.mjs/);
+  const logout = lifecycleRows("linux", "boot-task", true, true).find(
+    (row) => row.title === "After logout",
+  );
+  assert.match(logout?.text ?? "", /versionstead service status/);
+  assert.doesNotMatch(logout?.text ?? "", /scripts\/versionstead\.mjs/);
+  // A checkout keeps today's text.
+  assert.equal(backgroundSetup("win32")?.command, "node scripts/versionstead.mjs service install");
+  assert.match(lifecycleNote("win32"), /scripts\/versionstead\.mjs/);
+});

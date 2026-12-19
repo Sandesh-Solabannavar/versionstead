@@ -166,7 +166,9 @@ export type LifecycleRow = {
 
 const signOutUnavailable =
   "Background monitoring after sign-out is not available yet on this platform.";
-const serviceCommand = "node scripts/versionstead.mjs service";
+const serviceCommand = (packaged: boolean) =>
+  packaged ? "versionstead service" : "node scripts/versionstead.mjs service";
+const packagedIntro = "In a terminal, run:";
 
 /**
  * What a connected background host is called on Background service's first row, the Connections
@@ -194,6 +196,7 @@ export function lifecycleRows(
   platform: string,
   host: Runtime["host"],
   desktop: boolean,
+  packaged = false,
 ): LifecycleRow[] {
   const mac = platform === "darwin";
   const tray: LifecycleRow[] = desktop
@@ -245,7 +248,7 @@ export function lifecycleRows(
       {
         title: "After logout",
         text: boot
-          ? `With lingering enabled the service keeps scanning after logout; run ${serviceCommand} status to see whether lingering is on. Provider and paired-PC credentials stay locked in your keyring until you log in.`
+          ? `With lingering enabled the service keeps scanning after logout; run ${serviceCommand(packaged)} status to see whether lingering is on. Provider and paired-PC credentials stay locked in your keyring until you log in.`
           : "Monitoring ends at logout. Install the systemd user service with lingering to keep scanning.",
         badge: boot
           ? { label: "Verify lingering", tone: "info" }
@@ -306,10 +309,10 @@ export function restartAdvice(host: Runtime["host"], desktop: boolean, platform:
 }
 
 /** The closing note of Background service. */
-export function lifecycleNote(platform: string): string {
+export function lifecycleNote(platform: string, packaged = false): string {
   const sleeping = "A sleeping or powered-off PC cannot scan.";
   if (platform === "win32" || platform === "darwin" || platform === "linux")
-    return `Startup registration uses ${serviceCommand} install; Stop monitoring keeps it installed. Pausing schedules keeps the coordinator running. ${sleeping}`;
+    return `Startup registration uses ${serviceCommand(packaged)} install; Stop monitoring keeps it installed. Pausing schedules keeps the coordinator running. ${sleeping}`;
   return `Pausing schedules keeps the coordinator running. ${sleeping}`;
 }
 
@@ -341,29 +344,35 @@ export function backgroundSummary({
 }
 
 /** The copyable startup command on Background service, or null where none exists. */
-export function backgroundSetup(platform: string) {
+export function backgroundSetup(platform: string, packaged = false) {
+  const command = serviceCommand(packaged);
   if (platform === "win32")
     return {
       summary: "Windows sign-in task setup",
-      intro: "From the Versionstead project folder, after pnpm build, run this with Node.js 24:",
-      command: `${serviceCommand} install`,
+      intro: packaged
+        ? packagedIntro
+        : "From the Versionstead project folder, after pnpm build, run this with Node.js 24:",
+      command: `${command} install`,
       label: "Copy Windows sign-in task setup command",
       note: "The task runs while you are signed in, without a window. Lock the screen instead of signing out to keep monitoring.",
     };
   if (platform === "darwin")
     return {
       summary: "macOS LaunchAgent setup",
-      intro:
-        "From the Versionstead project folder, after pnpm build, run this in Terminal with Node.js 24:",
-      command: `${serviceCommand} install`,
+      intro: packaged
+        ? packagedIntro
+        : "From the Versionstead project folder, after pnpm build, run this in Terminal with Node.js 24:",
+      command: `${command} install`,
       label: "Copy macOS LaunchAgent setup command",
       note: "The LaunchAgent runs from login to logout. Protected credentials use your login keychain.",
     };
   if (platform === "linux")
     return {
       summary: "Linux user service setup",
-      intro: "From the Versionstead project folder, after pnpm build, run this with Node.js 24:",
-      command: `${serviceCommand} install --linger`,
+      intro: packaged
+        ? packagedIntro
+        : "From the Versionstead project folder, after pnpm build, run this with Node.js 24:",
+      command: `${command} install --linger`,
       label: "Copy Linux user service setup command",
       note: "--linger keeps the service running before login and after logout; keyring credentials stay locked until you log in. Leave it out to monitor only while logged in.",
     };

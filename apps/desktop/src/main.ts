@@ -16,8 +16,9 @@ import {
 } from "electron";
 import { fileURLToPath } from "node:url";
 import { stat, realpath } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 import {
   coordinatorRequest,
   dataDir,
@@ -30,6 +31,7 @@ import {
   StartupError,
   startupFailureMessage,
   stopMonitoringDetail,
+  usePackagedRuntime,
   summaryToShow,
   webRoot,
   type CoordinatorPoll,
@@ -61,6 +63,8 @@ import {
 } from "./global-tool-updates.js";
 import { runRemoteUpdates } from "./remote-updates.js";
 import {
+  decodeCommandItemChange,
+  decodeCommandItemState,
   decodeLoginItemChange,
   decodeLoginItemState,
   desktopChannels,
@@ -68,6 +72,13 @@ import {
   decodeWindowPreferences,
   type WindowPreferences,
 } from "@versionstead/contracts/desktop";
+import {
+  installCommand,
+  launcherStatus,
+  uninstallCommand,
+  type LauncherContext,
+} from "@versionstead/server/adapters/command-launcher";
+import { commandOnLaunch, readCommandWanted, saveCommandWanted } from "./command-item.js";
 import { changeLoginItem, readLoginItem, type LoginItemContext } from "./login-item.js";
 import {
   applicationMenu,
@@ -78,6 +89,7 @@ import {
   rendererRecovery,
   restoreMaximized,
   saveWindowPreferences,
+  secondInstanceAction,
   titleBarOptions,
 } from "./window.js";
 
@@ -90,8 +102,25 @@ export const loginContext = (): LoginItemContext => ({
   env: process.env,
   executable: process.execPath,
   appPath: app.getAppPath(),
+  packaged: app.isPackaged,
   app,
 });
+// The installed Windows app owns the `versionstead` command; anywhere else there is nothing to manage.
+const commandAvailable = () => app.isPackaged && process.platform === "win32";
+const commandContext = (): LauncherContext => ({
+  platform: process.platform,
+  home: homedir(),
+  env: process.env,
+  node: process.execPath,
+  entry: join(app.getAppPath(), "scripts", "versionstead.mjs"),
+  electron: true,
+  out: () => {},
+});
+const commandState = async () =>
+  decodeCommandItemState({
+    available: commandAvailable(),
+    status: commandAvailable() ? await launcherStatus(commandContext()) : "absent",
+  });
 export let runtime: CoordinatorRuntime | null = null;
 export let window: BrowserWindow | null = null;
 export let tray: Tray | null = null;
@@ -167,6 +196,7 @@ function syncWindowAppearance() {
 
 app.setName("Versionstead");
 app.setAppUserModelId("Versionstead.Desktop");
+if (app.isPackaged) usePackagedRuntime();
 if (process.env.VERSIONSTEAD_USER_DATA) app.setPath("userData", process.env.VERSIONSTEAD_USER_DATA);
 app.enableSandbox();
 protocol.registerSchemesAsPrivileged([
@@ -510,9 +540,14 @@ function fail(error: unknown) {
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
+} else if (process.argv.includes("--quit")) {
+  // The installer's --quit with no tray running: nothing to close, so start nothing.
+  app.exit(0);
 } else {
   app.on("second-instance", (_event, argv) => {
-    if (!argv.includes("--hidden")) void showWindow().catch(reopenFailed);
+    const action = secondInstanceAction(argv);
+    if (action === "quit") app.quit();
+    else if (action === "show") void showWindow().catch(reopenFailed);
   });
   app.on("activate", () => {
     void showWindow().catch(reopenFailed);
@@ -545,7 +580,20 @@ if (!app.requestSingleInstanceLock()) {
     .whenReady()
     .then(async () => {
       Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenu()));
+      // Read before anything saves window-settings.json: its absence is what marks a fresh install.
+      const firstLaunch = !existsSync(join(app.getPath("userData"), "window-settings.json"));
       windowPreferences = await loadWindowPreferences(app.getPath("userData"));
+      if (commandAvailable())
+        void (async () => {
+          const directory = app.getPath("userData");
+          const launch = commandOnLaunch({
+            wanted: await readCommandWanted(directory),
+            firstLaunch,
+            status: await launcherStatus(commandContext()),
+          });
+          if (launch.wanted !== null) await saveCommandWanted(directory, launch.wanted);
+          if (launch.install) await installCommand(commandContext());
+        })().catch(() => console.error("The versionstead command could not be installed."));
       nativeTheme.themeSource = windowPreferences.theme;
       nativeTheme.on("updated", syncWindowAppearance);
       if (smoke) console.log("Desktop smoke: native ready");
@@ -604,6 +652,24 @@ if (!app.requestSingleInstanceLock()) {
         return decodeLoginItemState(
           await changeLoginItem(loginContext(), decodeLoginItemChange(input)),
         );
+      });
+      ipcMain.handle(desktopChannels.commandItem, async (event) => {
+        assertActionSender(event);
+        return commandState();
+      });
+      ipcMain.handle(desktopChannels.commandItemSet, async (event, input: unknown) => {
+        assertActionSender(event);
+        const install = decodeCommandItemChange(input);
+        if (!commandAvailable()) throw new Error("The versionstead command is not available here.");
+        try {
+          await saveCommandWanted(app.getPath("userData"), install);
+          if (install) await installCommand(commandContext());
+          else if ((await launcherStatus(commandContext())) === "this")
+            await uninstallCommand(commandContext());
+        } catch {
+          throw new Error("The versionstead command could not be changed.");
+        }
+        return commandState();
       });
       for (const [operation, channel] of [
         ["start", desktopChannels.globalToolUpdateStart],

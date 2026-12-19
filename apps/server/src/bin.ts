@@ -108,6 +108,7 @@ if (values.help) {
       token,
       mode: values.mode,
       host: values.host,
+      executable: process.execPath,
       ...(values["dev-origin"] ? { devOrigin: values["dev-origin"] } : {}),
     });
     console.log(`Versionstead coordinator: ${server.origin}`);

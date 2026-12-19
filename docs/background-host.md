@@ -19,7 +19,7 @@ First time, from the repository root after `pnpm build`:
 | `versionstead status`                                                                                    | Show network access, paired clients, the PCs this one reads, and the service state.                                |
 | `versionstead access`                                                                                    | Print the browser access code, the same as `pnpm run access`.                                                      |
 
-`versionstead update` does not exist yet; it arrives with releases. Until then, rebuild and run `service restart`.
+`versionstead update` does not exist yet ([roadmap](roadmap.md)). Until then, rebuild and run `service restart`, or run a newer Windows installer.
 
 `versionstead uninstall` keeps the data directory. Without the launcher, use `node scripts/versionstead.mjs` in place of `versionstead` everywhere below.
 
@@ -60,6 +60,21 @@ Paths that systemd would expand or trim (`%`, `$`, quotes, backslashes, control 
 Stop, like the tray's Stop monitoring, ends the coordinator with a clean exit, which neither launchd nor systemd restarts; it starts again at your next login, or at boot with lingering. On Windows the sign-in task's repeat would restart it, so a stop marker holds it down until `service start`, `restart`, `install` or the next Windows restart. On macOS, stop then asks launchd whether the job has ended and tells you if it has not. A crash restarts the host: systemd waits ten seconds (`RestartSec=10`); launchd restarts a crashed host at once, at most once every ten seconds. After rebuilding Versionstead, run `restart` so the host loads the new build. After upgrading or moving Node.js 24, run install again; the host keeps the Node.js path it was installed with. Uninstall removes the service definition (on Windows, the task) and keeps the data directory; with nothing installed it only asks launchd, systemd or Task Scheduler to drop any leftover job, says so, and succeeds.
 
 When the desktop app started its own coordinator first (for example when both open at login), the background host finds the data directory in use and exits cleanly. On macOS and Linux it does not retry; run `restart` to hand monitoring back to it. On Windows the sign-in task's one-minute repeat starts it again, so it takes over within a minute of the desktop's coordinator exiting. Install, start and restart report this at once instead of waiting for a host that will not come up, and status names the desktop's coordinator as the owner. Only a held lock counts as another coordinator: a lock file that is not a database makes the host exit with a message and a failure status, which launchd and systemd report instead of leaving the host silently stopped.
+
+## The installed Windows app
+
+The installer ([development](development.md#windows-installer-and-releases)) installs the app into `%LOCALAPPDATA%\Programs\versionstead` and no separate Node. Everything that elsewhere runs `node` runs the app's own `Versionstead.exe` with `ELECTRON_RUN_AS_NODE=1` instead. Task Scheduler cannot set an environment variable, so the sign-in task's action is `conhost.exe --headless cmd.exe /d /s /c ""...\scripts\run-as-node.cmd" "<exe>" "<bin.js>" --data-dir ..."`; the committed `run-as-node.cmd` sets the variable and runs the rest. The coordinator records its `executable` in `runtime.json`. Settings › Desktop app shows `versionstead service install` for an installed app; the first launch installs the command (a launcher in `%LOCALAPPDATA%\Programs\Versionstead\bin`, inside the same folder as the app because Windows ignores case), and removing it there is remembered. That launcher names `Versionstead.exe` and its script relative to its own folder (`%~dp0..\`), because `cmd.exe` reads a batch file in the console's code page and an absolute path with letters such as `é` would break; an Electron launcher anywhere else must have an ASCII path. A checkout keeps `node scripts/versionstead.mjs install`.
+
+The installer runs the hidden `versionstead __installer before|after|uninstall` steps from its upgrade and uninstall hooks. They act only on what belongs to this install, because a checkout or another copy may own the same data directory:
+
+- the sign-in task, only if it runs this install's `bin.js`;
+- the `versionstead` launcher, only if it names this install's `versionstead.mjs`;
+- a coordinator, only if its `runtime.json` `executable` is this install's exe;
+- the `Versionstead.Desktop` open-at-login entry, only if it names this exe.
+
+Uninstall removes the task, the command, its PATH entry and the login entry, and keeps the data directory. An upgrade stops the running app and coordinator, then restarts the background host only if this install owned it and you had not stopped it since this boot, and restores the command if it was this install's. A failing step is reported and never stops the install or uninstall.
+
+The launcher folder lies inside the install folder, which the uninstaller deletes. An upgrade saves a checkout's launcher there and writes it back afterwards (its PATH entry stays), but uninstalling the app removes it: run `node scripts/versionstead.mjs install` in the checkout again. The installer asks a running tray app to quit with `Versionstead.exe --quit`; a checkout's tray (`pnpm desktop`) shares the app name and single-instance lock, so it quits too.
 
 ## Verification
 

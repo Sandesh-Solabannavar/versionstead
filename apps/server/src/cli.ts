@@ -21,6 +21,7 @@ export const USAGE = `Usage: versionstead <command>
 export type Command =
   | { kind: "install" | "uninstall" | "pair" | "status" | "access" | "help" }
   | { kind: "service"; action: HostAction; linger: boolean; dataDir?: string }
+  | { kind: "installer"; action: "before" | "after" | "uninstall"; stateFile?: string }
   | { kind: "usage"; message: string };
 
 const usage = (message: string): Command => ({ kind: "usage", message });
@@ -30,6 +31,14 @@ export function parseCommand(argv: string[]): Command {
   const [name, ...rest] = argv;
   const kind = simple.find((value) => value === name);
   if (kind) return rest.length === 0 ? { kind } : usage(`${kind} takes no arguments.`);
+  // Hidden: the Windows installer runs these with the installed exe; USAGE leaves them out.
+  if (name === "__installer") {
+    const [action, stateFile, ...extra] = rest;
+    if ((action === "before" || action === "after") && stateFile && extra.length === 0)
+      return { kind: "installer", action, stateFile };
+    if (action === "uninstall" && rest.length === 1) return { kind: "installer", action };
+    return usage(`Unknown command: ${name}`);
+  }
   if (name !== "service") return usage(name ? `Unknown command: ${name}` : "Choose a command.");
   let linger = false;
   let dataDir: string | undefined;

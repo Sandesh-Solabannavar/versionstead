@@ -22,6 +22,14 @@ export const LoginItemState = Schema.Struct({ openAtLogin: Schema.Boolean });
 export type LoginItemState = typeof LoginItemState.Type;
 export const decodeLoginItemState = Schema.decodeUnknownSync(LoginItemState);
 export const decodeLoginItemChange = Schema.decodeUnknownSync(Schema.Boolean);
+/** Whether the installed Windows app can put `versionstead` on PATH, and what is there now. */
+export const CommandItemState = Schema.Struct({
+  available: Schema.Boolean,
+  status: Schema.Literals(["absent", "this", "other", "foreign"]),
+});
+export type CommandItemState = typeof CommandItemState.Type;
+export const decodeCommandItemState = Schema.decodeUnknownSync(CommandItemState);
+export const decodeCommandItemChange = Schema.decodeUnknownSync(Schema.Boolean);
 
 /** Every IPC channel between the desktop window and the main process. The sandboxed preload keeps
  * these as literals; a desktop test checks that it uses exactly this set. */
@@ -35,6 +43,8 @@ export const desktopChannels = {
   projectActionShell: "versionstead:project-action-shell",
   loginItem: "versionstead:login-item",
   loginItemSet: "versionstead:login-item-set",
+  commandItem: "versionstead:command-item",
+  commandItemSet: "versionstead:command-item-set",
   globalToolUpdateStart: "versionstead:global-tool-update-start",
   globalToolUpdateCommand: "versionstead:global-tool-update-command",
   globalToolUpdateStatus: "versionstead:global-tool-update-status",
@@ -63,6 +73,8 @@ export interface DesktopBridge {
   projectActionShell?: () => Promise<unknown>;
   loginItem?: () => Promise<unknown>;
   setLoginItem?: (openAtLogin: boolean) => Promise<unknown>;
+  commandItem?: () => Promise<unknown>;
+  setCommandItem?: (installed: boolean) => Promise<unknown>;
   updateGlobalTool: (input: unknown) => Promise<unknown>;
   globalToolUpdateCommand: (input: unknown) => Promise<unknown>;
   globalToolUpdateStatus: () => Promise<unknown>;

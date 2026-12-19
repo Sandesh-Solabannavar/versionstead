@@ -8,7 +8,7 @@ import { delimiter, join } from "node:path";
 // The coordinator module resolves its data directory on import; never touch the owner's monitoring.
 const data = await mkdtemp(join(tmpdir(), "versionstead-node-data-"));
 process.env.VERSIONSTEAD_DATA_DIR = join(data, "coordinator");
-const { nodeExecutable } = await import("../dist/coordinator.js");
+const { coordinatorLaunch, nodeExecutable } = await import("../dist/coordinator.js");
 after(() => rm(data, { recursive: true, force: true }));
 
 const windows = process.platform === "win32";
@@ -101,4 +101,14 @@ test("a working Node that is not version 24 is not started", { skip: windows }, 
     withEnvironment({ VERSIONSTEAD_NODE_EXECUTABLE: stub }, nodeExecutable),
     /Node\.js 24/,
   );
+});
+
+test("a packaged app runs the coordinator on its own executable as Node", async () => {
+  const launch = await coordinatorLaunch(true, "C:\\P\\Versionstead.exe", () =>
+    assert.fail("no Node search"),
+  );
+  assert.equal(launch.file, "C:\\P\\Versionstead.exe");
+  assert.equal(launch.env?.ELECTRON_RUN_AS_NODE, "1");
+  assert.equal(process.env.ELECTRON_RUN_AS_NODE, undefined);
+  assert.deepEqual(await coordinatorLaunch(false, "x", async () => "/n/node"), { file: "/n/node" });
 });

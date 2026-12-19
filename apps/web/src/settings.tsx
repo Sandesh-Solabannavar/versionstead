@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "@tanstack/react-router";
 import { type ProviderKind } from "@versionstead/contracts/application";
-import { decodeLoginItemState } from "@versionstead/contracts/desktop";
+import {
+  decodeCommandItemState,
+  decodeLoginItemState,
+  type CommandItemState,
+} from "@versionstead/contracts/desktop";
 import {
   decodeMonitoringSettings,
   isHourMinute,
@@ -133,30 +137,101 @@ function LoginItemRow() {
   const setLoginItem = api?.setLoginItem;
   if (!api?.loginItem || !setLoginItem) return null;
   return (
-    <SettingGroup title="Desktop app">
-      <SettingRow
-        label="Open Versionstead at login"
-        description="Start the tray app hidden when you sign in. The switch shows what the operating system has registered for this app and checkout."
+    <SettingRow
+      label="Open Versionstead at login"
+      description="Start the tray app hidden when you sign in. The switch shows what the operating system has registered for this app and checkout."
+    >
+      <Switch
+        aria-label="Open Versionstead at login"
+        checked={openAtLogin ?? false}
+        disabled={openAtLogin === null || pending}
+        onCheckedChange={(value) => {
+          setPending(true);
+          void setLoginItem(value)
+            .then((result) => setOpenAtLogin(decodeLoginItemState(result).openAtLogin))
+            .catch((failure: unknown) =>
+              reportError(
+                failure instanceof Error
+                  ? failure.message
+                  : "The login setting could not be changed.",
+              ),
+            )
+            .finally(() => setPending(false));
+        }}
+      />
+    </SettingRow>
+  );
+}
+
+const commandDescriptions: Record<CommandItemState["status"], string> = {
+  this: "Installed for your user. Open a new terminal to run versionstead status or versionstead service install.",
+  absent: "Not installed. Install puts versionstead on your PATH for your user.",
+  other:
+    "A versionstead command from another copy of Versionstead is on your PATH. Install points it at this app.",
+  foreign: "Another program named versionstead is on your PATH, so Versionstead leaves it alone.",
+};
+
+/** The installed Windows app only: the `versionstead` command on the user's PATH. */
+function CommandItemRow({
+  state,
+  onChange,
+}: {
+  state: CommandItemState;
+  onChange: (state: CommandItemState) => void;
+}) {
+  const setCommandItem = window.versionstead?.setCommandItem;
+  const [pending, setPending] = useState(false);
+  if (!setCommandItem || !state.available) return null;
+  const installed = state.status === "this";
+  return (
+    <SettingRow label="versionstead command" description={commandDescriptions[state.status]}>
+      <Button
+        variant="secondary"
+        disabled={pending || state.status === "foreign"}
+        onClick={() => {
+          setPending(true);
+          void setCommandItem(!installed)
+            .then((result) => onChange(decodeCommandItemState(result)))
+            .catch((failure: unknown) =>
+              reportError(
+                failure instanceof Error
+                  ? failure.message
+                  : "The versionstead command could not be changed.",
+              ),
+            )
+            .finally(() => setPending(false));
+        }}
       >
-        <Switch
-          aria-label="Open Versionstead at login"
-          checked={openAtLogin ?? false}
-          disabled={openAtLogin === null || pending}
-          onCheckedChange={(value) => {
-            setPending(true);
-            void setLoginItem(value)
-              .then((result) => setOpenAtLogin(decodeLoginItemState(result).openAtLogin))
-              .catch((failure: unknown) =>
-                reportError(
-                  failure instanceof Error
-                    ? failure.message
-                    : "The login setting could not be changed.",
-                ),
-              )
-              .finally(() => setPending(false));
-          }}
-        />
-      </SettingRow>
+        {installed ? "Remove" : "Install"}
+      </Button>
+    </SettingRow>
+  );
+}
+
+/** One "Desktop app" group for whichever desktop rows this app offers. */
+function DesktopAppSettings() {
+  const api = window.versionstead;
+  const [command, setCommand] = useState<CommandItemState | null>(null);
+  useEffect(() => {
+    if (!api?.commandItem) return;
+    let active = true;
+    void api
+      .commandItem()
+      .then((value) => {
+        if (active) setCommand(decodeCommandItemState(value));
+      })
+      .catch(() => {
+        if (active) reportError("The versionstead command could not be read.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [api]);
+  if (!api?.loginItem && !command?.available) return null;
+  return (
+    <SettingGroup title="Desktop app">
+      <LoginItemRow />
+      {command && <CommandItemRow state={command} onChange={setCommand} />}
     </SettingGroup>
   );
 }
@@ -400,7 +475,7 @@ function GeneralSettings() {
           />
         </SettingRow>
       </SettingGroup>
-      <LoginItemRow />
+      <DesktopAppSettings />
       <p className="muted">
         Host: {hostLabel(snapshot.runtime.host, snapshot.runtime.platform)}.{" "}
         <Link to="/service" className="text-link">

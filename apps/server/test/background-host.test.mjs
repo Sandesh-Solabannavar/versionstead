@@ -22,6 +22,7 @@ import {
   runCommand,
   systemdUnit,
   taskDataDir,
+  taskUses,
   exportTaskXml,
   unitDataDir,
   windowsTask,
@@ -1036,6 +1037,7 @@ test("schtasks: install registers the task for this user, clears a stop and wait
     windowsTask(fixture.context, {
       userId: "DESK\\owner",
       conhost: "C:\\Windows\\System32\\conhost.exe",
+      cmd: "C:\\Windows\\System32\\cmd.exe",
     }),
   );
   assert.equal(fixture.tempFiles.length, 1);
@@ -1302,6 +1304,7 @@ test("the Windows task runs headless as the user, restarts every minute, and rea
   const xml = windowsTask(winPaths, {
     userId: "DESK\\Zoë Ann",
     conhost: "C:\\Windows\\System32\\conhost.exe",
+    cmd: "C:\\Windows\\System32\\cmd.exe",
   });
   for (const part of [
     "<LogonTrigger>",
@@ -1321,7 +1324,12 @@ test("the Windows task runs headless as the user, restarts every minute, and rea
   );
   assert.equal(taskDataDir(xml), winPaths.dataDir);
   assert.equal(
-    taskDataDir(windowsTask({ ...winPaths, dataDir: "C:\\a&b<c>" }, { userId: "u", conhost: "c" })),
+    taskDataDir(
+      windowsTask(
+        { ...winPaths, dataDir: "C:\\a&b<c>" },
+        { userId: "u", conhost: "c", cmd: "C:\\cmd.exe" },
+      ),
+    ),
     "C:\\a&b<c>",
   );
   assert.deepEqual([...encodeTaskXml("<T/>").subarray(0, 4)], [0xff, 0xfe, 0x3c, 0x00]);
@@ -1329,7 +1337,8 @@ test("the Windows task runs headless as the user, restarts every minute, and rea
 test("the Windows task refuses paths it cannot quote", () => {
   for (const dataDir of ['C:\\a"b', "C:\\100%", "C:\\a\nb", "relative"])
     assert.throws(
-      () => windowsTask({ ...winPaths, dataDir }, { userId: "u", conhost: "c" }),
+      () =>
+        windowsTask({ ...winPaths, dataDir }, { userId: "u", conhost: "c", cmd: "C:\\cmd.exe" }),
       HostError,
     );
   assert.equal(windowsTaskName("DESK", "Zoë Ann"), "Versionstead coordinator (DESK-Zoë Ann)");
@@ -1338,12 +1347,17 @@ test("the Windows task refuses paths it cannot quote", () => {
 test("a Windows directory with a trailing backslash is normalized so no quote is escaped", () => {
   const xml = windowsTask(
     { ...winPaths, dataDir: "D:\\My Data\\", workspace: "D:\\My Code\\versionstead\\" },
-    { userId: "u", conhost: "c" },
+    { userId: "u", conhost: "c", cmd: "C:\\cmd.exe" },
   );
   assert.ok(!xml.includes('\\"'));
   assert.equal(taskDataDir(xml), "D:\\My Data");
   assert.equal(
-    taskDataDir(windowsTask({ ...winPaths, dataDir: "C:\\" }, { userId: "u", conhost: "c" })),
+    taskDataDir(
+      windowsTask(
+        { ...winPaths, dataDir: "C:\\" },
+        { userId: "u", conhost: "c", cmd: "C:\\cmd.exe" },
+      ),
+    ),
     "C:\\",
   );
 });
@@ -1428,7 +1442,11 @@ test(
 test("the task XML is read through PowerShell as base64 UTF-8, so a non-ASCII data directory survives", async () => {
   const xml = windowsTask(
     { node: "C:\\node.exe", workspace: "C:\\vs", dataDir: "C:\\Users\\Zoë\\vs data" },
-    { userId: "DESK\\Zoë", conhost: "C:\\Windows\\System32\\conhost.exe" },
+    {
+      userId: "DESK\\Zoë",
+      conhost: "C:\\Windows\\System32\\conhost.exe",
+      cmd: "C:\\Windows\\System32\\cmd.exe",
+    },
   );
   const answer = (/** @type {{ code: number | null; stdout: string }} */ result) => async () =>
     result;
@@ -1451,4 +1469,40 @@ test("the task XML is read through PowerShell as base64 UTF-8, so a non-ASCII da
     exportTaskXml(winTask, answer({ code: 3, stdout: "versionstead-constrained-language" })),
     /Constrained Language Mode/,
   );
+});
+
+test("the Electron sign-in task runs the coordinator through the trampoline under cmd", () => {
+  const xml = windowsTask(
+    {
+      node: "C:\\Users\\José Smith\\AppData\\Local\\Programs\\Versionstead\\Versionstead.exe",
+      workspace: "C:\\Users\\José Smith\\AppData\\Local\\Programs\\Versionstead\\resources\\app",
+      dataDir: "C:\\Users\\José Smith\\AppData\\Roaming\\Versionstead",
+      electron: true,
+    },
+    {
+      userId: "D\\u",
+      conhost: "C:\\Windows\\System32\\conhost.exe",
+      cmd: "C:\\Windows\\System32\\cmd.exe",
+    },
+  );
+  assert.match(
+    xml,
+    /<Arguments>--headless C:\\Windows\\System32\\cmd\.exe \/d \/s \/c ""C:\\Users\\José Smith\\AppData\\Local\\Programs\\Versionstead\\resources\\app\\scripts\\run-as-node\.cmd" "C:\\Users\\José Smith[^"]*\\Versionstead\.exe" "[^"]*\\apps\\server\\dist\\bin\.js" --data-dir "C:\\Users\\José Smith\\AppData\\Roaming\\Versionstead" .*"<\/Arguments>/,
+  );
+  assert.equal(taskDataDir(xml), "C:\\Users\\José Smith\\AppData\\Roaming\\Versionstead");
+  assert.ok(
+    taskUses(xml, "c:\\users\\josé smith\\appdata\\local\\programs\\versionstead\\resources\\app"),
+  );
+  assert.ok(!taskUses(xml, "C:\\src\\versionstead"));
+});
+
+test("a plain-Node task is unchanged and still reads as this checkout's", () => {
+  const xml = windowsTask(winPaths, {
+    userId: "u",
+    conhost: "C:\\Windows\\System32\\conhost.exe",
+    cmd: "C:\\Windows\\System32\\cmd.exe",
+  });
+  assert.doesNotMatch(xml, /cmd\.exe|run-as-node/);
+  assert.ok(taskUses(xml, winPaths.workspace));
+  assert.ok(!taskUses(xml, "D:\\Other"));
 });

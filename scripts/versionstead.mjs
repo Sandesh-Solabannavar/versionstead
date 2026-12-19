@@ -3,12 +3,16 @@
 //   node scripts/versionstead.mjs <install|uninstall|pair|status|access|help>
 //   node scripts/versionstead.mjs service <install|start|stop|restart|status|uninstall> [--linger] [--data-dir ABSOLUTE]
 // `install` puts a `versionstead` launcher on your PATH that runs this script.
+import { existsSync } from "node:fs";
+import { writeFile, readFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, resolve, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const workspace = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const dist = (file) => pathToFileURL(resolve(workspace, "apps/server/dist", file)).href;
+// The installed app runs this script with its own exe and ELECTRON_RUN_AS_NODE=1.
+const electron = process.versions.electron !== undefined;
 const fail = (message, code = 1) => {
   console.error(message);
   process.exit(code);
@@ -17,14 +21,16 @@ const fail = (message, code = 1) => {
 // The launcher and the service run this same Node executable, so it must be the Node 24 the coordinator requires.
 if (process.versions.node.split(".")[0] !== "24")
   fail("Run this command with Node.js 24; the background host uses the same Node executable.");
-let cli, host, runtime, launcher;
+let cli, host, runtime, launcher, stopMarker, hooks;
 try {
   await import("node:sqlite");
-  [cli, host, runtime, launcher] = await Promise.all([
+  [cli, host, runtime, launcher, stopMarker, hooks] = await Promise.all([
     import(dist("cli.js")),
     import(dist("adapters/background-host.js")),
     import(dist("runtime.js")),
     import(dist("adapters/command-launcher.js")),
+    import(dist("stop-marker.js")),
+    import(dist("installer-hooks.js")),
   ]);
 } catch {
   fail("Build Versionstead first with pnpm build, and use a Node.js 24 with SQLite support.");
@@ -38,9 +44,14 @@ if (command.kind === "help") {
 }
 if (command.kind === "service" && command.dataDir !== undefined && !isAbsolute(command.dataDir))
   fail("--data-dir must be an absolute path.", 2);
+if (command.kind === "installer" && !electron)
+  fail("Only the installed Versionstead app runs installer steps.", 2);
+if (command.stateFile !== undefined && !isAbsolute(command.stateFile))
+  fail("The installer state file must be an absolute path.", 2);
 if (command.kind === "access") {
-  // Source, not dist, so it works under `pnpm dev`.
-  await import("../apps/server/src/access.ts");
+  // Source in a checkout, so it works under `pnpm dev`; the installed app has only dist.
+  const source = resolve(workspace, "apps/server/src/access.ts");
+  await import(existsSync(source) ? pathToFileURL(source).href : dist("access.js"));
   process.exit(process.exitCode ?? 0);
 }
 
@@ -56,7 +67,7 @@ const resolveData = () => {
 const out = (line) => console.log(line);
 // Install pins a data directory: --data-dir, else the one this environment resolves. Every other action
 // works on the installed one and is given a data directory only when --data-dir names one to check against it.
-async function service(action, { linger = false, dataDir } = {}) {
+async function service(action, { linger = false, dataDir, coordinator } = {}) {
   await host.runBackgroundHost(action, {
     platform: process.platform,
     home: homedir(),
@@ -66,11 +77,13 @@ async function service(action, { linger = false, dataDir } = {}) {
     systemRoot: process.env.SystemRoot,
     node: process.execPath,
     workspace,
+    electron,
     dataDir:
       dataDir === undefined ? (action === "install" ? resolveData() : undefined) : resolve(dataDir),
     linger,
     run: host.runCommand,
     out,
+    coordinator,
   });
 }
 const launcherContext = () => ({
@@ -79,8 +92,76 @@ const launcherContext = () => ({
   env: process.env,
   node: process.execPath,
   entry: fileURLToPath(import.meta.url),
+  electron,
   out,
 });
+
+// Windows only: the installer runs these from the installed exe (see installer-hooks.ts).
+function installerContext() {
+  const system32 = win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32");
+  const taskName = () => {
+    if (!process.env.USERDOMAIN)
+      throw new host.HostError("Windows did not report your account's domain.");
+    return host.windowsTaskName(process.env.USERDOMAIN, userInfo().username);
+  };
+  // The host stops whatever coordinator holds the task's data directory; spare one this exe does not run.
+  const coordinator = hooks.ownedCoordinator(
+    process.execPath,
+    runtime.readRuntime,
+    host.coordinatorControl,
+  );
+  return {
+    executable: process.execPath,
+    workspace,
+    dataDir: resolveData(),
+    async taskXml() {
+      const name = taskName();
+      const query = await host.runCommand(win32.join(system32, "schtasks.exe"), [
+        "/Query",
+        "/TN",
+        name,
+      ]);
+      return query.code === 0 ? host.exportTaskXml(name) : null;
+    },
+    service: (action) => service(action, { coordinator }),
+    stoppedThisBoot: (dir) => stopMarker.stoppedThisBoot(dir, stopMarker.bootTime()),
+    launcher: {
+      status: () => launcher.launcherStatus(launcherContext()),
+      install: () => launcher.installCommand(launcherContext()),
+      uninstall: () => launcher.uninstallCommand(launcherContext()),
+      read: () => launcher.readLauncher(launcherContext()),
+      restore: (text) => launcher.restoreLauncher(launcherContext(), text),
+    },
+    readRuntime: runtime.readRuntime,
+    stopCoordinator: (dir) => host.coordinatorControl.stop(dir),
+    quitApp: () => hooks.quitApp(process.execPath),
+    // Spares this process and the installer that started it, which may run from the install folder.
+    leftovers: () =>
+      hooks.installFolderLeftovers(dirname(process.execPath), [process.pid, process.ppid]),
+    loginEntry: hooks.registryLoginEntry(),
+    out,
+  };
+}
+
+async function installerStep(command) {
+  const context = installerContext();
+  if (command.action === "uninstall") return hooks.removeInstall(context);
+  if (command.action === "before") {
+    const state = await hooks.beforeReplace(context);
+    await writeFile(command.stateFile, JSON.stringify(state)).catch(() =>
+      out("What to restore after the upgrade could not be saved."),
+    );
+    return 0;
+  }
+  let state = { restartHost: false, launcher: false };
+  try {
+    state = hooks.decodeInstallerState(JSON.parse(await readFile(command.stateFile, "utf8")));
+  } catch {
+    // No state from `before` (an older install, or its step failed): restore nothing.
+  }
+  await hooks.afterReplace(context, state);
+  return 0;
+}
 
 try {
   switch (command.kind) {
@@ -89,6 +170,9 @@ try {
       break;
     case "install":
       await launcher.installCommand(launcherContext());
+      break;
+    case "installer":
+      process.exitCode = await installerStep(command);
       break;
     case "uninstall":
       process.exitCode = await cli.uninstallEverything({

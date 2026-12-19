@@ -14,6 +14,7 @@ import {
   rendererRecovery,
   restoreMaximized,
   saveWindowPreferences,
+  secondInstanceAction,
   titleBarOptions,
 } from "../dist/window.js";
 import { decodeWindowTheme } from "@versionstead/contracts/desktop";
@@ -167,4 +168,10 @@ test("native device settings survive restart and safely ignore malformed or over
     assert.equal(directory.startsWith(join(tmpdir(), "versionstead-window-test-")), true);
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("a second launch with --quit quits the tray app", () => {
+  assert.equal(secondInstanceAction(["exe", "--quit"]), "quit");
+  assert.equal(secondInstanceAction(["exe", "--hidden"]), "none");
+  assert.equal(secondInstanceAction(["exe"]), "show");
 });

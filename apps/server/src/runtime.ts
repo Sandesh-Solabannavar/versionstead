@@ -35,6 +35,8 @@ const RuntimeFile = Schema.Struct({
   host: Schema.Literals(["session", "boot-task", "unconfigured"]),
   // Absent in descriptors written by older coordinators.
   devOrigin: Schema.optional(Schema.String),
+  // Absent in descriptors written by older coordinators.
+  executable: Schema.optional(Schema.String),
   protection: Schema.Literals(["dpapi-machine", "private-file"]),
   protectedToken: Schema.String,
 });
@@ -346,6 +348,7 @@ export async function readRuntime(dataDir: string): Promise<CoordinatorRuntime |
       mode: runtime.mode,
       host: runtime.host,
       ...(runtime.devOrigin ? { devOrigin: runtime.devOrigin } : {}),
+      ...(runtime.executable ? { executable: runtime.executable } : {}),
       token,
     };
     cachedRuntime = { dataDir, contents, runtime: result };
@@ -363,6 +366,7 @@ export async function writeRuntime(dataDir: string, runtime: CoordinatorRuntime)
     mode: runtime.mode,
     host: runtime.host,
     ...(runtime.devOrigin ? { devOrigin: runtime.devOrigin } : {}),
+    ...(runtime.executable ? { executable: runtime.executable } : {}),
     protection: process.platform === "win32" ? "dpapi-machine" : "private-file",
     protectedToken: process.platform === "win32" ? await dpapi(encoded, "Protect") : encoded,
   });

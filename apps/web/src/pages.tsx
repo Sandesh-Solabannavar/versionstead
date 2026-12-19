@@ -3173,7 +3173,7 @@ export function Service() {
   const unavailable = (field: string) => !connected || pending.has(actionKeys.setting(field));
   // The host's platform decides what startup and sign-out can mean; only the desktop has a tray.
   const platform = snapshot.runtime.platform;
-  const setup = backgroundSetup(platform);
+  const setup = backgroundSetup(platform, snapshot.runtime.packaged === true);
   return (
     <>
       <PageHeading
@@ -3219,18 +3219,23 @@ export function Service() {
       <div className="settings-grid">
         <section className="settings-section">
           <h2>Lifecycle & access</h2>
-          {lifecycleRows(platform, snapshot.runtime.host, Boolean(window.versionstead)).map(
-            (row) => (
-              <div className="setting-row" key={row.title}>
-                <div>
-                  <h3>{row.title}</h3>
-                  <p>{row.text}</p>
-                </div>
-                {row.badge && <Badge tone={row.badge.tone}>{row.badge.label}</Badge>}
+          {lifecycleRows(
+            platform,
+            snapshot.runtime.host,
+            Boolean(window.versionstead),
+            snapshot.runtime.packaged === true,
+          ).map((row) => (
+            <div className="setting-row" key={row.title}>
+              <div>
+                <h3>{row.title}</h3>
+                <p>{row.text}</p>
               </div>
-            ),
-          )}
-          <p className="settings-note">{lifecycleNote(platform)}</p>
+              {row.badge && <Badge tone={row.badge.tone}>{row.badge.label}</Badge>}
+            </div>
+          ))}
+          <p className="settings-note">
+            {lifecycleNote(platform, snapshot.runtime.packaged === true)}
+          </p>
           {setup && (
             <details className="startup-help">
               <summary>{setup.summary}</summary>

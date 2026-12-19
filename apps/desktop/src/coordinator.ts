@@ -259,6 +259,21 @@ export function summaryToShow(
   return summary && !summary.quiet && !shown(summary.id) ? summary : null;
 }
 
+let packaged = false;
+/** An installed app has no Node 24 to find: its own executable runs the coordinator as Node. */
+export const usePackagedRuntime = () => {
+  packaged = true;
+};
+export async function coordinatorLaunch(
+  isPackaged: boolean,
+  execPath = process.execPath,
+  findNode: () => Promise<string> = nodeExecutable,
+): Promise<{ file: string; env?: NodeJS.ProcessEnv }> {
+  return isPackaged
+    ? { file: execPath, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } }
+    : { file: await findNode() };
+}
+
 export async function nodeExecutable() {
   const configured = process.env.VERSIONSTEAD_NODE_EXECUTABLE;
   if (configured && !isAbsolute(configured))
@@ -362,7 +377,7 @@ async function connectCoordinator(restart: boolean) {
     if (!session) throw new Error(backgroundRestartMessage());
   }
   if (process.platform === "win32") await checkWindowsStartup(dataDir);
-  const executable = await nodeExecutable();
+  const launch = await coordinatorLaunch(packaged);
   const entry = fileURLToPath(new URL("../../server/dist/bin.js", import.meta.url));
   await Promise.all([
     access(entry, constants.R_OK),
@@ -400,7 +415,7 @@ async function connectCoordinator(restart: boolean) {
   let child;
   try {
     child = spawn(
-      executable,
+      launch.file,
       [
         entry,
         "--data-dir",
@@ -414,7 +429,12 @@ async function connectCoordinator(restart: boolean) {
         "--web-root",
         webRoot,
       ],
-      { detached: true, stdio: ["ignore", "ignore", stderr], windowsHide: true },
+      {
+        detached: true,
+        stdio: ["ignore", "ignore", stderr],
+        windowsHide: true,
+        ...(launch.env && { env: launch.env }),
+      },
     );
   } finally {
     closeSync(stderr);
