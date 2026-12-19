@@ -16,6 +16,6 @@
     "@versionstead/server": "workspace:*"
   },
   "devDependencies": {
-    "electron": "44.5.1"
+    "electron": "45.7.0"
   }
 }
