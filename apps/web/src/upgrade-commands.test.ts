@@ -246,6 +246,20 @@ test("no command is built for aliases, non-registry or transitive dependencies, 
   assert.equal(command("npm", {}, "5.0.0-rc.1"), "npm install lodash@5.0.0-rc.1");
 });
 
+test("a proven vendor CLI updates itself with its own command and nothing else is built", () => {
+  const vendor = (changes = {}) => ({
+    vendor: "claude" as const,
+    name: "Claude Code",
+    updateStatus: "available" as "available" | "unknown",
+    origin: undefined as "unknown" | undefined,
+    ...changes,
+  });
+  assert.equal(globalUpgradeCommand(vendor(), "2.1.353"), "claude update");
+  assert.equal(globalUpgradeCommand(vendor({ vendor: "antigravity" }), "1.6.2"), "agy update");
+  assert.equal(globalUpgradeCommand(vendor({ origin: "unknown" }), "2.1.353"), null);
+  assert.equal(globalUpgradeCommand(vendor({ updateStatus: "unknown" }), "2.1.353"), null);
+});
+
 test("global commands install the exact version with the manager that owns the tool", () => {
   const tool = (changes = {}) => ({
     manager: "npm" as "npm" | "bun" | undefined,

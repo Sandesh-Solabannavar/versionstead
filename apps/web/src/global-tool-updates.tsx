@@ -5,6 +5,7 @@ import {
   decodeAcceptedResponse,
   type Installation,
   type MonitoringSnapshot,
+  vendorTools,
 } from "@versionstead/contracts/monitoring";
 import {
   decodeGlobalToolUpdateBatch,
@@ -20,7 +21,7 @@ import {
   type RemoteUpdateStatus,
 } from "@versionstead/contracts/global-tool-updates";
 import { RequestError, request, useMonitoring } from "./monitoring";
-import { installationUpdate, pcUpdateHold, plural } from "./monitoring-view";
+import { canUpdateInstallation, installationUpdate, pcUpdateHold, plural } from "./monitoring-view";
 import { updateWarnings } from "./release-signals";
 import { remoteUpdateHold } from "./remote-updates";
 import {
@@ -170,6 +171,7 @@ export function useGlobalToolUpdates() {
     pendingItem,
     error: error ?? statusError,
     desktop: Boolean(api?.updateGlobalTool),
+    remote: false,
   };
 }
 type Updater = ReturnType<typeof useGlobalToolUpdates>;
@@ -310,6 +312,7 @@ export function useRemoteGlobalToolUpdates(
     pendingItem,
     error,
     desktop: true,
+    remote: true,
   };
 }
 
@@ -329,10 +332,7 @@ export function GlobalToolUpdateButton({
   // The question put to the owner before an update with a warning, and the update it was about.
   const [asked, setAsked] = useState<{ update: string; warnings: string } | null>(null);
   const update = `${item.version} to ${item.availableVersion}`;
-  const available =
-    item.updateStatus === "available" &&
-    item.origin === "registry" &&
-    item.availableVersion !== null;
+  const available = canUpdateInstallation(item, updater.remote);
   // The question is about one update. If a scan changes the pair or takes the update away, the
   // question is dropped for good (it must not return if the pair does), and nothing is started.
   if (asked && (asked.update !== update || !available)) setAsked(null);
@@ -419,7 +419,9 @@ export function GlobalToolUpdateButton({
         />
         <TooltipPopup>
           {reason ??
-            `Update ${item.name} to ${item.availableVersion} using ${item.manager === "bun" ? "Bun" : "npm"} in its observed global location.`}
+            (item.vendor
+              ? `Runs "${vendorTools[item.vendor].command}", which installs the newest release.`
+              : `Update ${item.name} to ${item.availableVersion} using ${item.manager === "bun" ? "Bun" : "npm"} in its observed global location.`)}
         </TooltipPopup>
       </Tooltip>
       {reason && (
@@ -468,7 +470,7 @@ export function GlobalToolUpdateDetails({
   // one. Neither is shown while the PC's results are unverified.
   const command = updater.blocked
     ? null
-    : updater.desktop
+    : updater.desktop && !item.vendor
       ? prepared?.key === commandKey
         ? prepared.value
         : null
@@ -508,9 +510,17 @@ export function GlobalToolUpdateDetails({
       mounted = false;
     };
   }, [id, version, availableVersion, updateStatus, origin, updater.blocked, commandKey]);
-  if (item.updateStatus !== "available" || item.origin !== "registry") return null;
+  if (item.vendor && item.origin !== undefined)
+    return (
+      <p className="muted small my-4">
+        This copy was not installed by the vendor&apos;s installer. Update it the way you installed
+        it.
+      </p>
+    );
+  if (item.updateStatus !== "available" || (!item.vendor && item.origin !== "registry"))
+    return null;
   return (
-    <section className="my-4 grid gap-3" aria-label="Package update">
+    <section className="my-4 grid gap-3" aria-label={item.vendor ? "Update" : "Package update"}>
       <p className="flex items-center gap-2 small">
         <ArrowUpCircle className="size-4" />
         Version {item.availableVersion} is available.
@@ -518,9 +528,15 @@ export function GlobalToolUpdateDetails({
       {/* A browser has the command block below to copy from, so it gets no second button. */}
       {updater.desktop && <GlobalToolUpdateButton item={item} updater={updater} />}
       <p className="muted small">
-        {updater.desktop
-          ? "Updates run only when you launch them. The package manager uses its normal installation and lifecycle-script settings."
-          : "Updates run in the Versionstead desktop app."}
+        {item.vendor
+          ? updater.remote
+            ? "Run this command on that PC."
+            : updater.desktop
+              ? `Updates run only when you launch them. ${item.name}'s own updater installs the newest release, which may be newer than the one shown. Quitting Versionstead does not stop it.`
+              : "Updates run in the Versionstead desktop app."
+          : updater.desktop
+            ? "Updates run only when you launch them. The package manager uses its normal installation and lifecycle-script settings."
+            : "Updates run in the Versionstead desktop app."}
       </p>
       {!updater.desktop && updater.blocked && (
         <p className="muted small">{updater.blocked} before copying a command.</p>

@@ -205,6 +205,7 @@ test("every format names each target's status, scan times, coverage, and incompl
   assert.equal(cell("billing", "incomplete_checks"), "Known-advisory lookup failed.");
   assert.equal(cell("This PC", "update_checks_status"), "Partial");
   assert.equal(cell("This PC", "generated_at"), generatedAt);
+  assert.equal(cell("This PC", "package_manager"), "Global tools");
   const json = JSON.parse(exportFindings(snapshot, { kind: "all" }, "json", generatedAt).text);
   assert.deepEqual(
     json.targets.map(

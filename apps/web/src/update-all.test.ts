@@ -287,6 +287,12 @@ test("only a verified public-registry update in a rooted, packaged, managed loca
     tool("rootless", { rootId: undefined }),
     tool("packageless", { packageId: undefined }),
     tool("unmanaged", { manager: undefined }),
+    tool("claude", {
+      manager: undefined,
+      packageId: undefined,
+      vendor: "claude",
+      origin: undefined,
+    }),
   ];
   assert.deepEqual(updatableInstallations(installations), [ready]);
   assert.deepEqual(

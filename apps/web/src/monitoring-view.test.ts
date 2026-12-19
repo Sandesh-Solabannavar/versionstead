@@ -24,6 +24,7 @@ import {
   backgroundSummary,
   bootHostBadge,
   canIgnore,
+  canUpdateInstallation,
   compareFindings,
   deliveryStatus,
   dependencyFindings,
@@ -328,6 +329,45 @@ test("global tool views combine update, manager, and search filters without trea
   assert.equal(filterInstallations(installations, "all", "bun", " tool ").length, 2);
   assert.equal(filterInstallations(installations, "updates", "bun", "").length, 0);
   assert.equal(filterInstallations(installations, "all", "all", "NPM").length, 1);
+  const claude: Installation = {
+    id: "claude",
+    name: "Claude Code",
+    version: "2.1.340",
+    source: "Claude installer",
+    vendor: "claude",
+    scope: "user",
+    channel: "stable",
+    availableVersion: "2.1.353",
+    updateStatus: "available",
+  };
+  const all = [...installations, claude];
+  assert.deepEqual(
+    filterInstallations(all, "all", "vendor", "").map((item) => item.id),
+    ["claude"],
+  );
+  assert.equal(filterInstallations(all, "all", "npm", "").includes(claude), false);
+  assert.equal(filterInstallations(all, "all", "bun", "").includes(claude), false);
+  assert.deepEqual(
+    filterInstallations(all, "all", "all", "claude").map((item) => item.id),
+    ["claude"],
+  );
+  // npm and Bun keep exactly the button's own test, on this PC and on a paired one.
+  const npm = {
+    ...claude,
+    vendor: undefined,
+    manager: "npm" as const,
+    origin: "registry" as const,
+  };
+  assert.equal(canUpdateInstallation(npm, false), true);
+  assert.equal(canUpdateInstallation(npm, true), true);
+  assert.equal(canUpdateInstallation({ ...npm, origin: "local" }, false), false);
+  const proven = { ...claude, rootId: "a".repeat(32) };
+  assert.equal(canUpdateInstallation(proven, false), true);
+  assert.equal(canUpdateInstallation(proven, true), false);
+  assert.equal(canUpdateInstallation({ ...proven, origin: "unknown" }, false), false);
+  assert.equal(canUpdateInstallation({ ...proven, updateStatus: "unknown" }, false), false);
+  assert.equal(canUpdateInstallation({ ...proven, availableVersion: null }, false), false);
+  assert.equal(canUpdateInstallation({ ...proven, rootId: undefined }, false), false);
   const candidate = { availableVersion: "2.0", updateStatus: "available" as const };
   assert.equal(installationCandidate(candidate), "2.0");
   assert.equal(installationCandidate(candidate, true), "2.0 · previous, unverified");
@@ -393,9 +433,49 @@ test("global tool views combine update, manager, and search filters without trea
     pcUpdateState({ ...empty, managers: [{ ...manager, status: "not-installed" }] }).title,
     "No npm or Bun installation detected",
   );
+  const vendorRow: Installation = {
+    id: "claude",
+    name: "Claude Code",
+    version: "2.1.340",
+    source: "Claude installer",
+    vendor: "claude",
+    scope: "user",
+    channel: "stable",
+    availableVersion: null,
+    updateStatus: "unknown",
+  };
+  assert.notEqual(
+    pcUpdateState({
+      ...empty,
+      installations: [vendorRow],
+      managers: [{ ...manager, status: "not-installed" }],
+    }).title,
+    "No npm or Bun installation detected",
+  );
   assert.notEqual(
     pcUpdateState({ ...empty, managers: [{ ...manager, status: "unavailable" }] }).title,
     "No global tools found",
+  );
+});
+
+test("a vendor update's finding offers the vendor's own command", () => {
+  const { tool, pc, pcUpdate } = upgradeFixture();
+  const claude = tool({
+    id: "claude",
+    name: "Claude Code",
+    packageId: undefined,
+    manager: undefined,
+    vendor: "claude",
+    origin: undefined,
+    source: "Claude installer",
+  });
+  assert.deepEqual(
+    findingUpgradeCommands(
+      { ...pcUpdate, name: "Claude Code", packageName: null },
+      null,
+      pc([claude]),
+    ),
+    [{ where: "Claude installer", command: "claude update", version: "1.1.0" }],
   );
 });
 

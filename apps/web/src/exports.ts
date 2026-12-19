@@ -131,7 +131,7 @@ function exportTargets(snapshot: ExportSnapshot, scope: ExportScope): Target[] {
     kind: "pc",
     label: "This PC",
     repository: null,
-    packageManager: "npm and Bun globals",
+    packageManager: "Global tools",
     evidence: snapshot.inventory.evidence,
     updateEvidence: snapshot.inventory.updateEvidence ?? null,
     findings: findings(snapshot.device.id),
