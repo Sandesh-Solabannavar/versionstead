@@ -25,7 +25,6 @@ import {
   bootHostBadge,
   canIgnore,
   canUpdateInstallation,
-  findingPackageName,
   compareFindings,
   deliveryStatus,
   dependencyFindings,
@@ -470,16 +469,6 @@ test("global tool views combine update, manager, and search filters without trea
     pcUpdateState({ ...empty, managers: [{ ...manager, status: "unavailable" }] }).title,
     "No global tools found",
   );
-});
-
-test("a vendor finding is never taken for an npm package of the same name", () => {
-  const { tool, pcUpdate } = upgradeFixture();
-  const codex = tool({ name: "Codex", packageId: undefined, manager: undefined, vendor: "codex" });
-  const finding = { ...pcUpdate, name: "Codex", packageName: null };
-  assert.equal(findingPackageName(finding, [codex]), null);
-  // An npm tool's own finding, such as a deprecation, still names its package.
-  assert.equal(findingPackageName({ ...finding, name: "tool" }, [tool()]), "tool");
-  assert.equal(findingPackageName({ ...finding, packageName: "left-pad" }, [codex]), "left-pad");
 });
 
 test("a vendor update's finding offers the vendor's own command", () => {

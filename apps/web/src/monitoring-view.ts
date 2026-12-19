@@ -1,6 +1,7 @@
 import type { AppUpdateState } from "@versionstead/contracts/desktop";
 import {
   vendorTools,
+  vendorUpdatable,
   type ActiveScan,
   type Dependency,
   type Finding,
@@ -561,20 +562,6 @@ export function installationFindings(
   );
 }
 
-/**
- * The npm package a finding is about. A global npm tool's deprecation names it only by the tool's
- * name; a vendor CLI's name is not a package, so it never becomes one.
- */
-export function findingPackageName(
-  finding: Pick<Finding, "name" | "packageName">,
-  installations: readonly Installation[],
-): string | null {
-  if (finding.packageName !== null) return finding.packageName;
-  return installations.some((item) => item.vendor && item.name === finding.name)
-    ? null
-    : finding.name;
-}
-
 /** The update finding for the release this global tool would be updated to, if there is one. */
 export function installationUpdate(
   findings: readonly Finding[],
@@ -998,9 +985,12 @@ export function filterInstallations(
  * this PC or a paired one; a vendor CLI updates itself, only from the desktop app on this PC.
  */
 export function canUpdateInstallation(item: Installation, remote: boolean): boolean {
-  if (item.availableVersion === null || item.updateStatus !== "available") return false;
-  if (item.vendor) return !remote && item.origin === undefined && Boolean(item.rootId);
-  return item.origin === "registry";
+  if (item.vendor) return !remote && vendorUpdatable(item);
+  return (
+    item.availableVersion !== null &&
+    item.updateStatus === "available" &&
+    item.origin === "registry"
+  );
 }
 
 export function installationCandidate(

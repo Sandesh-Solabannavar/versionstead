@@ -1365,27 +1365,35 @@ test("an update whose check did not run is held, not resolved, and a checked ins
   const unchecked = { availableVersion: null, updateStatus: "unknown", updateCheckedAt: null };
   const moved = vendorRow({ id: "claude-2.0.5", version: "2.0.5", ...unchecked });
   const resolved = () => fetchedResolved();
-  state.result = { installations: [vendorRow()] };
-  await pcScan();
+  // Each step needs the update open, or it has nothing to resolve.
+  const reopen = async () => {
+    state.result = { installations: [vendorRow()] };
+    assert.equal((await pcScan()).updates.length, 1);
+  };
+  await reopen();
   // The CLI moved to a new version and the feed failed: the same root, a new id, status unknown.
   state.result = { installations: [moved] };
   await pcScan();
   assert.deepEqual(resolved(), [], "A version change with a failed feed is unknown");
   // Unread, then back at another version with the feed still down.
+  await reopen();
   state.result = { unreadVendorRoots: ["claude-root"], updateChecks: "partial" };
   await pcScan();
   state.result = {
     installations: [vendorRow({ id: "claude-2.0.6", version: "2.0.6", ...unchecked })],
   };
-  await pcScan();
+  assert.deepEqual(
+    (await pcScan()).rows.map((row) => row.id),
+    ["claude-2.0.6"],
+  );
   assert.deepEqual(resolved(), []);
   // The proven install becomes another copy.
+  await reopen();
   const other = { ...moved, source: "Other install", origin: "unknown" };
   state.result = { installations: [other] };
   await pcScan();
   assert.deepEqual(resolved(), [], "Another copy proves nothing about the vendor's install");
-  state.result = { installations: [vendorRow()] };
-  await pcScan();
+  await reopen();
   // The vendor's install is checked and current; another copy beside it must not hold the resolution.
   const current = vendorRow({
     id: "claude-2.1.0",

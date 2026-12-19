@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   vendorTools,
+  vendorUpdatable,
   type Installation,
   type MonitoringSnapshot,
 } from "@versionstead/contracts/monitoring";
@@ -49,20 +50,14 @@ type BatchState = {
   items: BatchItem[];
 };
 
-/** Whether an installation carries a verified public-registry update the runner may start. */
+/**
+ * Whether an installation carries a verified public-registry update the runner may start. Update all
+ * and paired PCs use this alone; only `start` also accepts a `vendorUpdatable` one.
+ */
 const updatable = (item: Installation) =>
   Boolean(item.rootId && item.packageId && item.manager && item.availableVersion) &&
   item.updateStatus === "available" &&
   item.origin === "registry";
-
-/**
- * Whether a vendor's own install has an update its updater may run. Only `start` accepts one, so
- * Update all and paired PCs, which use `updatable` alone, never do.
- */
-const vendorUpdatable = (item: Installation) =>
-  Boolean(item.vendor && item.rootId && item.availableVersion) &&
-  item.updateStatus === "available" &&
-  item.origin === undefined;
 
 /** npm updating npm (or Bun updating Bun) replaces the installer itself, so Update all runs it last. */
 const selfUpdate = (item: Installation) => (item.packageId ?? item.name) === item.manager;
@@ -157,6 +152,8 @@ export class GlobalToolUpdateRunner {
     const done = (async () => {
       try {
         await this.perform(item, controller.signal, change);
+        // Closing leaves a vendor's updater running: a scan would read the CLI it is replacing.
+        if (this.closing && item.vendor) return;
         // Also rescan after failure: an interrupted installation may have changed files.
         try {
           await this.dependencies.refresh();

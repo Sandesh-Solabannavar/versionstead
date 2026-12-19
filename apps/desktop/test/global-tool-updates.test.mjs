@@ -683,3 +683,34 @@ test("an unexpected vendor failure names its command and keeps the raw error out
     'The update failed. Run "claude update" in a terminal to see why, then scan this PC.',
   );
 });
+
+test("quitting during a vendor update settles at once and does not scan the CLI being replaced", async () => {
+  const runner = new GlobalToolUpdateRunner({
+    resolve: async () => /** @type {any} */ ({ command: "claude update" }),
+    // Like the real one: closing stops the wait, not the updater.
+    execute: (_plan, signal) =>
+      new Promise((_resolve, reject) =>
+        signal.addEventListener("abort", () =>
+          reject(
+            new InputError(
+              "Versionstead closed while the updater was running. Scan this PC to see the result.",
+            ),
+          ),
+        ),
+      ),
+    verify: async () => assert.fail("nothing to verify"),
+    refresh: async () => assert.fail("a scan would read a CLI that is being replaced"),
+  });
+  runner.start(vendorItem);
+  await delay(0);
+  assert.equal(runner.read()[0].status, "updating");
+  const closing = performance.now();
+  await runner.close();
+  assert(performance.now() - closing < 1000);
+  assert.equal(runner.read()[0].status, "failed");
+  // A refresh, even one that fails, would add to this message.
+  assert.equal(
+    runner.read()[0].message,
+    "Versionstead closed while the updater was running. Scan this PC to see the result.",
+  );
+});

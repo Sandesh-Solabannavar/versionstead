@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import semver from "semver";
 import {
   vendorTools,
+  vendorUpdatable,
   type GlobalToolSource,
   type Installation,
   type VendorTool,
@@ -94,7 +95,7 @@ async function resolveVendorUpdate(
   item: Installation,
   host: VendorHost,
 ): Promise<GlobalToolUpdatePlan> {
-  if (item.origin !== undefined || !stableUpdate(item)) throw new InputError(noStableUpdate);
+  if (!vendorUpdatable(item) || !stableUpdate(item)) throw new InputError(noStableUpdate);
   const { name, command } = vendorTools[tool];
   const location = vendorLocation(tool, host);
   // An unreadable version proves nothing either.
@@ -103,7 +104,9 @@ async function resolveVendorUpdate(
   if (!location || !fresh || fresh.id !== item.id || fresh.rootId !== item.rootId)
     throw new InputError(changedSinceScan);
   const { executable, codexHome } = location;
-  for (const path of [dirname(executable), executable])
+  // Codex's updater adds a release folder and relinks `current`; the others replace their launcher.
+  const folder = codexHome ? join(codexHome, "packages", "standalone") : dirname(executable);
+  for (const path of [folder, executable])
     await access(path, constants.W_OK).catch((error: NodeJS.ErrnoException) => {
       // Anything else is no refusal: a running program can report ETXTBSY.
       if (["EACCES", "EPERM", "EROFS"].includes(error.code ?? ""))

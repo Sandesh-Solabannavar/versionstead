@@ -64,6 +64,12 @@ export const Installation = Schema.Struct({
 });
 export type Installation = typeof Installation.Type;
 
+/** Whether a vendor's own install has an update its updater may run; another copy never does. */
+export const vendorUpdatable = (item: Installation) =>
+  Boolean(item.vendor && item.rootId && item.availableVersion) &&
+  item.updateStatus === "available" &&
+  item.origin === undefined;
+
 export const Dependency = Schema.Struct({
   id: Schema.String,
   name: Schema.String,

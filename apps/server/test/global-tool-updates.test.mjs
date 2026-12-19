@@ -483,6 +483,20 @@ test(
     await assert.rejects(resolveGlobalToolUpdate(f.item, undefined, f.options), refused);
     await chmod(f.file, 0o755);
     await resolveGlobalToolUpdate(f.item, undefined, f.options);
+
+    // Codex's updater adds a release folder and relinks `current`, both in packages/standalone.
+    const codex = await vendorFixture(t, "codex");
+    const standalone = join(codex.base, ".codex", "packages", "standalone");
+    await chmod(standalone, 0o555);
+    try {
+      await assert.rejects(resolveGlobalToolUpdate(codex.item, undefined, codex.options), {
+        message:
+          'Codex\'s folder is not writable. Run "codex update" in an authorized terminal, then scan this PC.',
+      });
+    } finally {
+      await chmod(standalone, 0o755);
+    }
+    await resolveGlobalToolUpdate(codex.item, undefined, codex.options);
   },
 );
 

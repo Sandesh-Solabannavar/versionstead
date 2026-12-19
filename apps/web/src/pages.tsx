@@ -72,7 +72,6 @@ import {
   dependencyUpgradeOption,
   failedTargetCount,
   filterInstallations,
-  findingPackageName,
   findingSummary,
   findingsRetained,
   findingUpgradeCommands,
@@ -370,7 +369,7 @@ function FindingMenuItems({
   return (
     <>
       <PackageMenuItems
-        packageName={findingPackageName(finding, snapshot?.inventory.installations ?? [])}
+        packageName={finding.packageName}
         upgrades={snapshot ? findingUpgradeCommands(finding, project, snapshot) : []}
         advisoryUrl={finding.advisoryUrl}
         project={project}
