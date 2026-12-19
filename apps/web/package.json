@@ -10,24 +10,24 @@
     "test:browser": "vp test --config vitest.browser.config.ts --run"
   },
   "dependencies": {
-    "@base-ui/react": "1.5.0",
-    "@tanstack/react-router": "1.170.41",
+    "@base-ui/react": "1.9.0",
+    "@tanstack/react-router": "1.171.0",
     "@versionstead/contracts": "workspace:*",
     "class-variance-authority": "0.7.1",
-    "cn": "0.4.0",
+    "cn": "0.5.2",
     "lucide-react": "1.90.0",
-    "react": "19.3.0",
-    "react-dom": "19.3.0",
-    "tailwind-merge": "3.6.0"
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwind-merge": "3.7.3"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "4.3.3",
-    "@types/react": "19.3.0",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.1.1",
-    "@vitest/browser-playwright": "5.0.1",
+    "@vitejs/plugin-react": "6.3.1",
+    "@vitest/browser-playwright": "5.1.2",
     "playwright": "1.66.0",
-    "tailwindcss": "4.3.3",
+    "tailwindcss": "4.3.5",
     "vite": "npm:@voidzero-dev/vite-plus-core@1.0.0",
     "vite-plus": "1.0.0"
   }

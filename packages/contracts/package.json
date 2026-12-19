@@ -34,6 +34,6 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "effect": "4.0.0"
+    "effect": "4.2.1"
   }
 }
