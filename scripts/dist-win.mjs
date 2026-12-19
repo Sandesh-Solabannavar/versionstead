@@ -32,6 +32,12 @@ export function outsideFolder(parent, child, path = nodePath) {
   return rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
 }
 
+/** Where to stage: the temp folder, unless it is on another drive, which pnpm deploy cannot reach. */
+export function stageParent(repo, temp, path = nodePath) {
+  const sameDrive = path.parse(repo).root.toLowerCase() === path.parse(temp).root.toLowerCase();
+  return sameDrive ? temp : path.dirname(repo);
+}
+
 // `owner/repo`, or an https, ssh or scp-style github.com remote; nothing else (no credentials in the URL).
 const githubSlug =
   /^(?:(?:https:\/\/|ssh:\/\/git@|git@)github\.com[/:])?([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?$/;
@@ -304,7 +310,9 @@ async function main() {
       check(existsSync(join(repo, path)), `${path} is missing; run pnpm build first.`);
     return checked;
   });
-  const temp = await step("stage", () => mkdtemp(join(tmpdir(), "versionstead-stage-")));
+  const temp = await step("stage", () =>
+    mkdtemp(join(stageParent(repo, tmpdir()), "versionstead-stage-")),
+  );
   try {
     const app = await stage(temp, version);
     await checkStage(temp, app);

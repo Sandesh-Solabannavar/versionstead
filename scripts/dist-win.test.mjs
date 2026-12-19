@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { test } from "node:test";
 
-import { githubRepository, outsideFolder, releaseVersion, sha256sums } from "./dist-win.mjs";
+import {
+  githubRepository,
+  outsideFolder,
+  releaseVersion,
+  sha256sums,
+  stageParent,
+} from "./dist-win.mjs";
 
 test("the release version must agree everywhere and with the tag", () => {
   assert.equal(
@@ -86,4 +92,11 @@ test("the GitHub repository comes from an owner/repo slug or a github.com remote
         /GITHUB_REPOSITORY/.test(error.message),
       String(value),
     );
+});
+
+test("the stage sits on the repository's drive, since pnpm deploy cannot target another one", () => {
+  const temp = "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp";
+  assert.equal(stageParent("D:\\a\\vs\\vs", temp, win32), "D:\\a\\vs");
+  assert.equal(stageParent("c:\\src\\vs", temp, win32), temp);
+  assert.equal(stageParent("/home/me/vs", "/tmp", posix), "/tmp");
 });
