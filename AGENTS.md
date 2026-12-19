@@ -34,7 +34,6 @@ Read `CONTEXT.md` and the relevant document under `docs/` before changing behavi
 
 <!-- BEGIN @agent-native/skills -->
 
-When writing final response status indicators, use the /quick-recap skill always.
 When long-running or parallel work needs usage-limit checks, use the /stay-within-limits skill always.
 <!-- END @agent-native/skills -->
 
