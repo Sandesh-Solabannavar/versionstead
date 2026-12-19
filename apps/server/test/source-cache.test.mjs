@@ -852,6 +852,8 @@ test("one coordinator shares registry and advisory data between its project and 
     dataDir: join(base, "state"),
     mode: "background",
     nativeVersionLookup: false,
+    // No real vendor CLI is run or asked about.
+    vendorLookup: async () => ({ installations: [], unreadRoots: [], coverage: [], errors: [] }),
   });
   coordinator.changeSettings({ paused: true });
   await coordinator.changeGlobalToolSources([

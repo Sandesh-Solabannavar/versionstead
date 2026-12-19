@@ -579,3 +579,138 @@ test("quitting while a package is still being checked never starts its installer
     ["failed", "skipped"],
   );
 });
+
+const vendorItem = /** @type {Installation} */ ({
+  id: "d".repeat(32),
+  rootId: "e".repeat(32),
+  vendor: "claude",
+  name: "Claude Code",
+  version: "2.1.340",
+  availableVersion: "2.1.353",
+  updateStatus: "available",
+});
+
+test("a vendor update resolves, executes, verifies and refreshes without holding back an npm update", async () => {
+  const calls = [];
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const runner = new GlobalToolUpdateRunner({
+    resolve: async (candidate) => {
+      calls.push(`resolve ${candidate.name}`);
+      return /** @type {any} */ ({ command: candidate.vendor ? "claude update" : "npm" });
+    },
+    execute: async (plan) => {
+      calls.push(`execute ${plan.command}`);
+      if (plan.command === "claude update") await gate;
+    },
+    verify: async (_plan, candidate) => {
+      calls.push(`verify ${candidate.name}`);
+    },
+    refresh: async () => {
+      calls.push("refresh");
+    },
+  });
+  const started = runner.start(vendorItem);
+  assert.equal(started.manager, "vendor");
+  assert.equal(started.packageId, "claude");
+  await delay(0);
+  assert.equal(runner.read()[0].status, "updating");
+  assert.equal(runner.read()[0].message, "Updating Claude Code…");
+  assert.equal(runner.read()[0].command, "claude update");
+  assert.equal(runner.active, true);
+  assert.throws(() => runner.start(vendorItem), /already running/);
+  assert.throws(() => runner.startAll([tool("other")]), /Another update is running/);
+  runner.start(tool("tsx"));
+  await delay(10);
+  assert.equal(runner.read()[1].message, "tsx updated to 2.0.0.");
+  assert.equal(runner.active, true, "The vendor update still holds back Restart to install");
+  calls.length = 0;
+  release();
+  await settle(runner);
+  assert.deepEqual(calls, ["verify Claude Code", "refresh"]);
+  assert.equal(runner.read()[0].status, "succeeded");
+  assert.equal(runner.read()[0].message, "Claude Code updated.");
+  decodeGlobalToolUpdateRuns(runner.read());
+});
+
+test("only a proven vendor install with an available update starts, and never through Update all", async () => {
+  const runner = new GlobalToolUpdateRunner({
+    resolve: async () => assert.fail("nothing may resolve"),
+    execute: async () => {},
+    verify: async () => {},
+    refresh: async () => {},
+  });
+  for (const changes of /** @type {Partial<Installation>[]} */ ([
+    { origin: "unknown" },
+    { origin: "registry" },
+    { updateStatus: "unknown" },
+    { updateStatus: "current" },
+    { availableVersion: null },
+    { rootId: undefined },
+    { vendor: undefined },
+  ]))
+    assert.throws(
+      () => runner.start({ ...vendorItem, ...changes }),
+      /no verified update/,
+      JSON.stringify(changes),
+    );
+  // A paired PC's request takes this path too.
+  for (const items of [[vendorItem], [tool("tsx"), vendorItem]])
+    assert.throws(() => runner.startAll(items), {
+      message: "A package has no verified update. Scan this PC again.",
+    });
+  await delay(0);
+  assert.deepEqual(runner.read(), []);
+  assert.equal(runner.readBatch(), null);
+  assert.equal(runner.active, false);
+});
+
+test("an unexpected vendor failure names its command and keeps the raw error out of the UI", async () => {
+  const runner = new GlobalToolUpdateRunner({
+    resolve: async () => {
+      throw new Error("/home/secret");
+    },
+    execute: async () => {},
+    verify: async () => {},
+    refresh: async () => {},
+  });
+  runner.start(vendorItem);
+  await settle(runner);
+  assert.equal(
+    runner.read()[0].message,
+    'The update failed. Run "claude update" in a terminal to see why, then scan this PC.',
+  );
+});
+
+test("quitting during a vendor update settles at once and does not scan the CLI being replaced", async () => {
+  const runner = new GlobalToolUpdateRunner({
+    resolve: async () => /** @type {any} */ ({ command: "claude update" }),
+    // Like the real one: closing stops the wait, not the updater.
+    execute: (_plan, signal) =>
+      new Promise((_resolve, reject) =>
+        signal.addEventListener("abort", () =>
+          reject(
+            new InputError(
+              "Versionstead closed while the updater was running. Scan this PC to see the result.",
+            ),
+          ),
+        ),
+      ),
+    verify: async () => assert.fail("nothing to verify"),
+    refresh: async () => assert.fail("a scan would read a CLI that is being replaced"),
+  });
+  runner.start(vendorItem);
+  await delay(0);
+  assert.equal(runner.read()[0].status, "updating");
+  const closing = performance.now();
+  await runner.close();
+  assert(performance.now() - closing < 1000);
+  assert.equal(runner.read()[0].status, "failed");
+  // A refresh, even one that fails, would add to this message.
+  assert.equal(
+    runner.read()[0].message,
+    "Versionstead closed while the updater was running. Scan this PC to see the result.",
+  );
+});

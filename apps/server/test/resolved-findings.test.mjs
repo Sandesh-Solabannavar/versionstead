@@ -179,3 +179,20 @@ test("a problem open in one subject does not reopen another subject's resolved c
   );
   assert.deepEqual(keepResolved([resolved], open("project-a"), now), [], "its own subject does");
 });
+
+test("an unread vendor update, which has no package name, is held by its name", () => {
+  const vendor = finding({ id: "v1", name: "Claude Code", packageName: null });
+  const lifecycle = finding({
+    id: "n1",
+    kind: "lifecycle",
+    name: "Claude Code",
+    packageName: null,
+  });
+  assert.deepEqual(newlyResolved([vendor], [], at), [{ ...vendor, resolvedAt: at }]);
+  assert.deepEqual(newlyResolved([vendor], [], at, new Set(["Claude Code"])), []);
+  assert.equal(
+    newlyResolved([lifecycle], [], at, new Set(["Claude Code"])).length,
+    1,
+    "A runtime line is not held by a tool's name",
+  );
+});

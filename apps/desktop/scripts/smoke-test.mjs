@@ -281,9 +281,9 @@ try {
   assert.deepEqual(evidence.inventory.managers.map((item) => item.manager).sort(), ["bun", "npm"]);
   assert(
     evidence.inventory.installations.every(
-      (item) => item.manager === "npm" || item.manager === "bun",
+      (item) => item.manager === "npm" || item.manager === "bun" || item.vendor,
     ),
-    "PC scan must contain only npm and Bun global tools",
+    "PC scan must contain only npm and Bun global tools and vendor-installed AI CLIs",
   );
   assert(
     evidence?.projects[0]?.evidence.lastAttempt,

@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { Installation, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
+import {
+  vendorTools,
+  vendorUpdatable,
+  type Installation,
+  type MonitoringSnapshot,
+} from "@versionstead/contracts/monitoring";
 import {
   globalToolUpdateActive,
   type GlobalToolUpdateBatch,
@@ -45,7 +50,10 @@ type BatchState = {
   items: BatchItem[];
 };
 
-/** Whether an installation carries a verified public-registry update the runner may start. */
+/**
+ * Whether an installation carries a verified public-registry update the runner may start. Update all
+ * and paired PCs use this alone; only `start` also accepts a `vendorUpdatable` one.
+ */
 const updatable = (item: Installation) =>
   Boolean(item.rootId && item.packageId && item.manager && item.availableVersion) &&
   item.updateStatus === "available" &&
@@ -117,7 +125,7 @@ export class GlobalToolUpdateRunner {
     if (this.closing) throw new Error("The desktop is shutting down.");
     if (this.batchRunning)
       throw new Error("Update all is running. Wait for it to finish or stop it.");
-    if (!updatable(item))
+    if (!updatable(item) && !vendorUpdatable(item))
       throw new Error("This package has no verified update. Scan this PC again.");
     const rootId = item.rootId!;
     if (this.work.has(rootId))
@@ -126,9 +134,9 @@ export class GlobalToolUpdateRunner {
     const state: GlobalToolUpdateRun = {
       installationId: item.id,
       rootId,
-      manager: item.manager!,
+      manager: item.manager ?? "vendor",
       name: item.name,
-      packageId: item.packageId!,
+      packageId: item.packageId ?? item.vendor!,
       previousVersion: item.version,
       targetVersion: item.availableVersion!,
       status: "preparing",
@@ -144,6 +152,8 @@ export class GlobalToolUpdateRunner {
     const done = (async () => {
       try {
         await this.perform(item, controller.signal, change);
+        // Closing leaves a vendor's updater running: a scan would read the CLI it is replacing.
+        if (this.closing && item.vendor) return;
         // Also rescan after failure: an interrupted installation may have changed files.
         try {
           await this.dependencies.refresh();
@@ -259,12 +269,20 @@ export class GlobalToolUpdateRunner {
       report({
         status: "updating",
         command: plan.command,
-        message: `Installing ${item.name} ${item.availableVersion}…`,
+        // A vendor's updater installs the newest release, which may be newer than the one shown.
+        message: item.vendor
+          ? `Updating ${item.name}…`
+          : `Installing ${item.name} ${item.availableVersion}…`,
       });
       await this.dependencies.execute(plan, signal);
       report({ status: "verifying", message: "Verifying the installed version…" });
       await this.dependencies.verify(plan, item);
-      report({ status: "succeeded", message: `${item.name} updated to ${item.availableVersion}.` });
+      report({
+        status: "succeeded",
+        message: item.vendor
+          ? `${item.name} updated.`
+          : `${item.name} updated to ${item.availableVersion}.`,
+      });
       return true;
     } catch (error) {
       report({
@@ -272,7 +290,9 @@ export class GlobalToolUpdateRunner {
         message:
           error instanceof InputError
             ? error.message.slice(0, 500)
-            : "The update failed. Check the owning package manager, then scan this PC before retrying.",
+            : item.vendor
+              ? `The update failed. Run "${vendorTools[item.vendor].command}" in a terminal to see why, then scan this PC.`
+              : "The update failed. Check the owning package manager, then scan this PC before retrying.",
       });
       return false;
     }

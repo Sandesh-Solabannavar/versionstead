@@ -1,15 +1,17 @@
 import type { AppUpdateState } from "@versionstead/contracts/desktop";
-import type {
-  ActiveScan,
-  Dependency,
-  Finding,
-  FindingRule,
-  GlobalToolSource,
-  Installation,
-  MonitoringSnapshot,
-  Project,
-  ScanEvidence,
-  ScanProgress,
+import {
+  vendorTools,
+  vendorUpdatable,
+  type ActiveScan,
+  type Dependency,
+  type Finding,
+  type FindingRule,
+  type GlobalToolSource,
+  type Installation,
+  type MonitoringSnapshot,
+  type Project,
+  type ScanEvidence,
+  type ScanProgress,
 } from "@versionstead/contracts/monitoring";
 import { dependencyUpgradeCommand, globalUpgradeCommand } from "./upgrade-commands.ts";
 import { parseSemver, versionAtLeast } from "./versions.ts";
@@ -310,7 +312,7 @@ export function lifecycleRows(
     },
     {
       title: "Account and folder coverage",
-      text: "The sign-in task runs as you, so it sees your own npm and Bun global tools. Inaccessible folders and unverified package origins produce explicit coverage errors.",
+      text: "The sign-in task runs as you, so it sees your own global tools: npm, Bun and AI coding CLIs. Inaccessible folders and unverified package origins produce explicit coverage errors.",
       badge: null,
     },
   ];
@@ -670,7 +672,11 @@ export function findingUpgradeCommands(
       const command = globalUpgradeCommand(tool, tool.availableVersion);
       if (command && tool.availableVersion)
         options.set(command, {
-          where: tool.manager === "bun" ? "Bun" : "npm",
+          where: tool.vendor
+            ? vendorTools[tool.vendor].source
+            : tool.manager === "bun"
+              ? "Bun"
+              : "npm",
           command,
           version: tool.availableVersion,
         });
@@ -968,8 +974,22 @@ export function filterInstallations(
       (filter === "all" ||
         item.updateStatus ===
           (filter === "updates" ? "available" : filter === "current" ? "current" : "unknown")) &&
-      (source === "all" || item.manager === source) &&
+      (source === "all" ||
+        (source === "vendor" ? item.vendor !== undefined : item.manager === source)) &&
       `${item.name} ${item.manager ?? item.source} ${item.version}`.toLowerCase().includes(search),
+  );
+}
+
+/**
+ * Whether Update now (or its command) applies to a global tool. A registry package updates on
+ * this PC or a paired one; a vendor CLI updates itself, only from the desktop app on this PC.
+ */
+export function canUpdateInstallation(item: Installation, remote: boolean): boolean {
+  if (item.vendor) return !remote && vendorUpdatable(item);
+  return (
+    item.availableVersion !== null &&
+    item.updateStatus === "available" &&
+    item.origin === "registry"
   );
 }
 
@@ -999,7 +1019,11 @@ export function pcUpdateState(inventory: MonitoringSnapshot["inventory"]): {
         "Review the failed checks below and scan again. Previous results remain unverified.",
     };
   const managers = inventory.managers ?? [];
-  if (managers.length > 0 && managers.every((item) => item.status === "not-installed"))
+  if (
+    inventory.installations.length === 0 &&
+    managers.length > 0 &&
+    managers.every((item) => item.status === "not-installed")
+  )
     return {
       title: "No npm or Bun installation detected",
       description:
@@ -1032,7 +1056,7 @@ export function pcUpdateState(inventory: MonitoringSnapshot["inventory"]): {
     title: "No confirmed updates found",
     description:
       evidence.status === "complete"
-        ? "No updates were found at the checked public registry. Private, linked, and unsupported packages remain unverified; review source coverage below."
+        ? "No updates were found at the checked sources. Private, linked and unsupported packages, and other copies, remain unverified; review source coverage below."
         : "Some checks could not complete. No update candidates are confirmed in the collected results; review coverage below.",
   };
 }
@@ -1072,7 +1096,7 @@ export function scanStage(scan: Pick<ActiveScan, "stage" | "completed" | "total"
   count: string;
 } {
   const labels: Record<ActiveScan["stage"], string> = {
-    inventory: "Reading npm and Bun global tools",
+    inventory: "Reading global tools",
     "pc-updates": "Checking global tool updates",
     "project-inputs": "Reading project inputs",
     advisories: "Checking advisories",

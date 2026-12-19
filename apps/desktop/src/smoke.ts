@@ -209,7 +209,7 @@ export async function runSmoke() {
           throw new Error("Unverified update cells must remain blank");
       }
     });
-    await selectOption("Global package manager", "Bun");
+    await selectOption("Global tool source", "Bun");
     const managerState: unknown = await window.webContents.executeJavaScript(`(() => {
       const managers = document.querySelector('section[aria-label="Global package managers"]');
       return { managerCards: managers?.querySelectorAll('h2').length, rows: document.querySelectorAll('tbody tr').length, text: managers?.textContent };
@@ -235,7 +235,7 @@ export async function runSmoke() {
       if (!managerView.text.includes(label))
         throw new Error("Native package manager detection must show its actual state");
     }
-    await selectOption("Global package manager", "npm and Bun");
+    await selectOption("Global tool source", "All sources");
     await selectOption("Global tool update filter", "Updates available");
     await clickButton("Scan now");
   }
@@ -315,7 +315,7 @@ export async function runSmoke() {
       await window.loadURL("versionstead://app/pc");
       if (manager === "npm") {
         await clickButton("Update now semver", false);
-        await selectOption("Global package manager", "npm");
+        await selectOption("Global tool source", "npm");
         await clickButton("Update now semver");
         const deadline = Date.now() + 30000;
         let succeeded = false;

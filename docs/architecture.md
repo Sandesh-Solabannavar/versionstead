@@ -6,7 +6,7 @@
 flowchart LR
   Desktop[Electron tray and notifier] --> Web[React interface]
   Web --> Server[Independent loopback Node coordinator]
-  Server --> Inventory[Owner npm and Bun global metadata]
+  Server --> Inventory[Owner npm and Bun global metadata, and vendor-installed AI coding CLIs]
   Server --> Projects[Selected npm/pnpm/Bun lockfiles]
   Server --> Sources["Public npm, OSV, endoflife.date, deps.dev"]
   Server --> DB[(SQLite evidence and receipts)]
@@ -68,18 +68,18 @@ For repository scans record the commit, manifest/lockfile path, and workspace. F
 
 ## Adapter boundaries
 
-Manual This PC updates use a focused adapter imported only by the Electron `GlobalToolUpdateRunner`. Trusted-frame IPC rechecks the current coordinator snapshot and the adapter resolves fresh manager/root ownership before invoking argument-array npm/Bun installs. Root locks, bounded process supervision, exact-version verification, and a PC rescan establish the terminal result. The coordinator has no updater HTTP endpoint and retains read-only scan behavior. Installer output/state remains transient desktop memory. Update all runs the same steps for a confirmed list, one package at a time, with one rescan at the end; a failure skips the rest of its root. See [Global tool updates](global-tool-updates.md).
+Manual This PC updates use a focused adapter imported only by the Electron `GlobalToolUpdateRunner`. Trusted-frame IPC rechecks the current coordinator snapshot and the adapter resolves fresh manager/root ownership before invoking argument-array npm/Bun installs. Root locks, bounded process supervision, exact-version verification, and a PC rescan establish the terminal result. The coordinator has no updater HTTP endpoint and retains read-only scan behavior. Installer output/state remains transient desktop memory. Update all runs the same steps for a confirmed list, one package at a time, with one rescan at the end; a failure skips the rest of its root. A vendor-installed AI coding CLI (Claude Code, Codex, Antigravity) takes a separate branch in the same runner: Update now only, running the vendor's own `update` command with no time limit, never in Update all or from a paired PC. See [Global tool updates](global-tool-updates.md).
 
-| Adapter             | Evidence and limits                                                                                                                                                     |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| PC global tools     | Implemented: npm/Bun detection, actual global roots and installed manifests, stable public npm latest-version checks. Private/local/unknown origins stay unverified.    |
-| macOS inventory     | Homebrew formula/cask metadata first; manual installations require explicit further support.                                                                            |
-| Linux inventory     | Distribution package manager and repository identity; use vendor-aware vulnerability data for backports.                                                                |
-| JavaScript projects | Implemented: npm package-lock v2/v3 and pnpm v9 importer/snapshot and Bun text v0-v3 workspace/catalog evidence; private/Git/local origins excluded from public checks. |
-| .NET projects       | NuGet manifests and available resolved assets/lockfiles; never implicitly restore during a background scan.                                                             |
-| Rust projects       | Cargo manifests and lockfile; distinguish registry, Git, and local dependencies.                                                                                        |
-| GitHub/GitLab       | Implemented: read-only retrieval of selected manifests/lockfiles at a recorded commit; obey rate limits.                                                                |
-| Advisory lookup     | Implemented: bounded OSV npm querybatch and advisory details, plus direct npm-registry SemVer updates (metadata/details cached, one retry). Other ecosystems deferred.  |
+| Adapter             | Evidence and limits                                                                                                                                                                                                                                                            |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| PC global tools     | Implemented: npm/Bun detection, actual global roots and installed manifests, stable public npm latest-version checks, and Claude Code, Codex and Antigravity installed by their vendors, checked against the vendor's own feed. Private/local/unknown origins stay unverified. |
+| macOS inventory     | Homebrew formula/cask metadata first; manual installations require explicit further support.                                                                                                                                                                                   |
+| Linux inventory     | Distribution package manager and repository identity; use vendor-aware vulnerability data for backports.                                                                                                                                                                       |
+| JavaScript projects | Implemented: npm package-lock v2/v3 and pnpm v9 importer/snapshot and Bun text v0-v3 workspace/catalog evidence; private/Git/local origins excluded from public checks.                                                                                                        |
+| .NET projects       | NuGet manifests and available resolved assets/lockfiles; never implicitly restore during a background scan.                                                                                                                                                                    |
+| Rust projects       | Cargo manifests and lockfile; distinguish registry, Git, and local dependencies.                                                                                                                                                                                               |
+| GitHub/GitLab       | Implemented: read-only retrieval of selected manifests/lockfiles at a recorded commit; obey rate limits.                                                                                                                                                                       |
+| Advisory lookup     | Implemented: bounded OSV npm querybatch and advisory details, plus direct npm-registry SemVer updates (metadata/details cached, one retry). Other ecosystems deferred.                                                                                                         |
 
 Adapters return typed evidence and diagnostics; they do not directly send notifications. Avoid a generic plugin framework until real adapters establish what is common.
 

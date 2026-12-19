@@ -1,4 +1,9 @@
-import type { Dependency, Installation, Project } from "@versionstead/contracts/monitoring";
+import {
+  vendorTools,
+  type Dependency,
+  type Installation,
+  type Project,
+} from "@versionstead/contracts/monitoring";
 import { parseSemver, updateKind, versionAtLeast } from "./versions.ts";
 
 // Commands for the owner to copy and run themselves; nothing in Versionstead runs them.
@@ -241,16 +246,23 @@ export function upgradeEmptyText(unchecked: number, major: boolean): string {
       : "No compatible update to copy.";
 }
 
-/** The command that installs a global registry package at an exact version, or null. */
+/** The command that installs a global registry package at an exact version, or a vendor CLI's own update command, or null. */
 export function globalUpgradeCommand(
   installation: {
     manager?: Installation["manager"] | undefined;
     name: string;
     packageId?: string | undefined;
     origin?: Installation["origin"] | undefined;
+    vendor?: Installation["vendor"] | undefined;
+    updateStatus?: Installation["updateStatus"] | undefined;
   },
   version: string | null,
 ): string | null {
+  // A proven vendor install updates itself; the command takes no version, so it is not validated.
+  if (installation.vendor)
+    return installation.origin === undefined && installation.updateStatus === "available"
+      ? vendorTools[installation.vendor].command
+      : null;
   const name = installation.packageId ?? installation.name;
   if (
     !installation.manager ||

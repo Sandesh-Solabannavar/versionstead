@@ -271,7 +271,7 @@ function GeneralSettings() {
       <SettingGroup title="Monitoring">
         <SettingRow
           label="Scheduled scans"
-          description="Keep checking selected projects and npm/Bun global tools when the window is closed."
+          description="Keep checking selected projects and global tools when the window is closed."
         >
           <Switch
             aria-label="Scheduled scans"
@@ -282,7 +282,7 @@ function GeneralSettings() {
         </SettingRow>
         <SettingRow
           label="PC scan interval"
-          description="Check installed npm and Bun global tools at this interval."
+          description="Check installed global tools at this interval."
         >
           <Choice
             label="PC scan interval"
@@ -1254,7 +1254,7 @@ export function ComputerPage() {
                 <SettingRow
                   key={installation.id}
                   label={installation.name}
-                  description={`${installation.manager} · ${installation.version ?? "Unknown version"}`}
+                  description={`${installation.manager ?? installation.source} · ${installation.version ?? "Unknown version"}`}
                 >
                   {/* Retained evidence from an unreachable PC, or a failed check, is not current:
                       it reads "previous, unverified" as This PC's own rows do. */}

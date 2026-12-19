@@ -369,7 +369,7 @@ function FindingMenuItems({
   return (
     <>
       <PackageMenuItems
-        packageName={finding.packageName ?? finding.name}
+        packageName={finding.packageName}
         upgrades={snapshot ? findingUpgradeCommands(finding, project, snapshot) : []}
         advisoryUrl={finding.advisoryUrl}
         project={project}
@@ -1380,7 +1380,7 @@ export function Attention() {
                                   (group.project.mode === "maintained"
                                     ? "Maintained by me"
                                     : "Watch only")
-                                : "npm and Bun globals · " + group.label}
+                                : "Global tools · " + group.label}
                             </span>
                           </span>
                           <span className="target-group-badges">
@@ -1613,7 +1613,7 @@ export function ThisPc() {
     <>
       <PageHeading
         title="This PC"
-        description="Globally installed npm and Bun tools, their installed versions, and available upgrades."
+        description="Globally installed npm and Bun tools and AI coding CLIs, their installed versions, and available updates."
         actions={
           <>
             <UpdateAllButton updater={updater} />
@@ -1649,7 +1649,7 @@ export function ThisPc() {
       {snapshot && snapshot.inventory.collector !== "npm-bun-global-v1" ? (
         <EmptyState title="Global tool scanner update required">
           <p>
-            Restart monitoring to detect npm and Bun global tools.{" "}
+            Restart monitoring to detect global tools.{" "}
             {restartAdvice(
               snapshot.runtime.host,
               Boolean(window.versionstead),
@@ -1663,8 +1663,8 @@ export function ThisPc() {
           action={<ScanButton target="pc" label="Scan this PC" />}
         >
           <p>
-            Detect npm and Bun, read their global packages, and check public registry versions.
-            Scans do not install or upgrade anything.
+            Detect npm and Bun, read their global packages, find AI coding CLIs, and check public
+            versions. Scans do not install or upgrade anything.
           </p>
         </EmptyState>
       ) : snapshot ? (
@@ -1754,15 +1754,16 @@ export function ThisPc() {
                 />
               </label>
               <label className="filter-control">
-                <span>Package manager</span>
+                <span>Source</span>
                 <SelectControl
-                  label="Global package manager"
+                  label="Global tool source"
                   value={source}
                   onChange={setSource}
                   items={[
-                    { value: "all", label: "npm and Bun" },
+                    { value: "all", label: "All sources" },
                     { value: "npm", label: "npm" },
                     { value: "bun", label: "Bun" },
+                    { value: "vendor", label: "AI tools" },
                   ]}
                 />
               </label>
@@ -1788,7 +1789,7 @@ export function ThisPc() {
             >
               <p>
                 {source !== "all" || search.trim() || filter !== "updates"
-                  ? "Change the update filter, package manager, or search to see other collected global tools."
+                  ? "Change the update filter, source, or search to see other collected global tools."
                   : emptyUpdateState?.description}
               </p>
             </EmptyState>
@@ -1817,7 +1818,7 @@ export function ThisPc() {
                         {item.name}
                       </button>
                       <span className="table-subtext">
-                        {item.manager ?? item.source} global installation
+                        {item.manager ? `${item.manager} global installation` : item.source}
                       </span>
                     </td>
                     <td className="mono">{item.version}</td>
@@ -1891,7 +1892,7 @@ export function ThisPc() {
             <dd className="mono">{selected.version}</dd>
             <dt>Available version</dt>
             <dd className="mono">{installationCandidate(selected, previous)}</dd>
-            <dt>Package manager</dt>
+            <dt>Source</dt>
             <dd>{selected.source}</dd>
             {selected.rootId && (
               <>
@@ -3251,7 +3252,10 @@ export function Service() {
             <div className="setting-row">
               <div>
                 <h3>Global tools on this PC</h3>
-                <p>Read-only npm and Bun global collection and upgrade checks.</p>
+                <p>
+                  Read-only global tool collection and update checks for npm, Bun and AI coding
+                  CLIs.
+                </p>
               </div>
               <SelectControl
                 label="PC scan interval"

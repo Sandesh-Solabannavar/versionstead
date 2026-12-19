@@ -8,6 +8,7 @@ import {
   bunGlobalDirectory,
   decodeBunConfiguration,
   discoverGlobalToolSources,
+  inspectInventory,
   inspectGlobalSources,
   pathNodeVersion,
   validateGlobalToolSources,
@@ -531,4 +532,108 @@ test("a tool that is current has no candidate to check, and an unreadable name r
   });
   assert.equal(result.signals.has(id("unreadable-tool")), false, "Unknown, never 'not deprecated'");
   assert.equal(result.updateChecks, "partial");
+});
+
+test("vendor-installed CLIs join the PC scan and soften a failed one", async () => {
+  const row = (updateStatus) => ({
+    id: "vendor-row",
+    rootId: "vendor-root",
+    name: "Claude Code",
+    version: "2.0.0",
+    vendor: "claude",
+    source: "Claude installer",
+    scope: "user",
+    channel: "Stable",
+    availableVersion: null,
+    updateStatus,
+    updateCheckedAt: null,
+  });
+  const run = async (previous, vendor) => {
+    const calls = [];
+    const result = await inspectInventory(
+      process.platform,
+      "background",
+      undefined,
+      undefined,
+      previous,
+      undefined,
+      async (listed) => {
+        calls.push([...listed]);
+        return { installations: [], unreadRoots: [], coverage: [], errors: [], ...vendor };
+      },
+    );
+    return { result, calls };
+  };
+  const absentSources = [absent("npm"), absent("bun")];
+  const { result, calls } = await run(absentSources, {
+    installations: [row("current")],
+    unreadRoots: ["unread"],
+    coverage: ["vendor coverage"],
+    errors: ["vendor error"],
+  });
+  assert.deepEqual(calls, [[]], "receives the npm and Bun rows as listed");
+  assert.deepEqual(result.installations, [row("current")]);
+  assert.deepEqual(result.unreadVendorRoots, ["unread"]);
+  assert.ok(result.coverage.includes("vendor coverage") && result.errors.includes("vendor error"));
+  assert.equal(result.inventoryChecks, "partial");
+  assert.equal(result.updateChecks, "partial");
+
+  const noRoot = [{ ...absent("npm"), status: "detected" }, absent("bun")];
+  const failed = await run(noRoot, { installations: [row("current")] });
+  assert.equal(failed.result.inventoryChecks, "partial");
+  assert.equal(failed.result.updateChecks, "partial");
+  const unchecked = await run(noRoot, { installations: [row("unknown")] });
+  assert.equal(unchecked.result.inventoryChecks, "partial");
+  assert.equal(unchecked.result.updateChecks, "failed", "no row was checked");
+  const none = await run(noRoot, {});
+  assert.equal(none.result.inventoryChecks, "failed");
+  assert.equal(none.result.updateChecks, "failed");
+});
+
+test("npm and Bun rows reach the vendor search, and a checked vendor row softens an unsupported scan", async (t) => {
+  const { npm, bun } = await fixture(t);
+  await packageAt(bun, "copied-local");
+  await writeFile(
+    join(bun, "..", "package.json"),
+    JSON.stringify({ dependencies: { "copied-local": "file:../local" } }),
+  );
+  const listed = [];
+  /** @returns {(rows: readonly import("@versionstead/contracts/monitoring").Installation[]) => Promise<import("../dist/adapters/vendor-tools.js").VendorResult>} */
+  const vendor = (updateStatus) => async (rows) => {
+    listed.push(rows.map((row) => `${row.manager}:${row.name}`));
+    return {
+      installations: [
+        /** @type {import("@versionstead/contracts/monitoring").Installation} */ ({
+          id: "v",
+          name: "Codex",
+          version: "1.0.0",
+          vendor: "codex",
+          source: "Codex installer",
+          scope: "user",
+          channel: "Stable",
+          availableVersion: null,
+          updateStatus,
+          updateCheckedAt: null,
+        }),
+      ],
+      unreadRoots: [],
+      coverage: [],
+      errors: [],
+    };
+  };
+  const sources = [source("npm", npm), source("bun", bun)];
+  const inspect = (updateStatus) =>
+    inspectInventory(
+      process.platform,
+      "background",
+      undefined,
+      undefined,
+      sources,
+      undefined,
+      vendor(updateStatus),
+    );
+  const checked = await inspect("current");
+  assert.deepEqual(listed, [["bun:copied-local"]]);
+  assert.equal(checked.updateChecks, "partial");
+  assert.equal((await inspect("unknown")).updateChecks, "unsupported");
 });
