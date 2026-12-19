@@ -20,6 +20,8 @@ on:
       - apps/server/src/cli.ts
       - apps/desktop/src/main.ts
       - apps/desktop/src/coordinator.ts
+      - apps/desktop/src/app-updater.ts
+      - apps/desktop/src/app-update-state.ts
       - apps/desktop/src/command-item.ts
       - package.json
       - .github/workflows/release.yml

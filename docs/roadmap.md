@@ -24,7 +24,7 @@ Scope: an independent Windows background host, owner npm/Bun global tools, selec
 Acceptance:
 
 - Monitoring starts when you sign in to Windows (a per-user sign-in task, no administrator rights) and continues after closing Electron and while the screen is locked, but stops at sign-out; the UI reconnects to the existing coordinator instead of starting a duplicate.
-- Follow-ups: protect Windows credentials with DPAPI `CurrentUser` scope (they use `LocalMachine` today), and add `versionstead update` (stage 2 under 5).
+- Follow-ups: protect Windows credentials with DPAPI `CurrentUser` scope (they use `LocalMachine` today), and add code signing (stage 3 under 5).
 - Verify selected-project and captured global-root access under the actual background identity. Inaccessible sources remain unknown; notifications collected while signed out are delivered when the user returns.
 - Collect installed package versions using a verified structured source; unsupported/unmatched installations remain visible as unknown.
 - Read manifests and a supported lockfile without installing, restoring, or running project scripts.
@@ -94,7 +94,9 @@ Acceptance:
 
 Stage 1 is built and unverified on hardware: a per-user Windows installer (unsigned NSIS, x64) with upgrade and uninstall hooks, the `versionstead` command from the installed app, and a CI workflow that builds, smoke-tests and drafts a release from a version tag. CI built it and passed its smoke on a Windows runner on December 19, 2026; no real PC has run it. The first release, [v0.1.0](https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.1.0), was published on December 19, 2026. See [development](development.md#windows-installer-and-releases).
 
-Stage 2: `versionstead update` reads `latest.yml` from the release, verifies and applies a newer installer. Not started.
+Stage 2, the in-app updater, is built: the update drawer downloads the release's installer (electron-updater, only in the installed Windows app) and, on Restart to install, runs it silently and relaunches. It is verified only by unit tests and the installer smoke (`app-update.yml`). It has not run inside Electron on Windows, and no real N to N+1 update (planned: 0.4.0 to 0.4.1) has run on a PC. Installs of 0.1.0 to 0.3.0 need one manual install of the first release that has it.
+
+Stage 3: code signing, so an update can be checked against a publisher as well as the SHA-512 in `latest.yml`. Not started.
 
 ## Later, only when needed
 
