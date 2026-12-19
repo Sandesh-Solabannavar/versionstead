@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - apps/desktop/build/**
+      - apps/desktop/package.json
       - scripts/dist-win.mjs
       - scripts/installer-smoke.mjs
       - scripts/run-as-node.cmd
