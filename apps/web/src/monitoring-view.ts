@@ -170,6 +170,16 @@ const serviceCommand = (packaged: boolean) =>
   packaged ? "versionstead service" : "node scripts/versionstead.mjs service";
 const packagedIntro = "In a terminal, run:";
 
+/** How to move to a newer release: its installer for an installed app, a pull and rebuild for a checkout. */
+export function updateInstructions(packaged: boolean, availableVersion: string | null): string {
+  if (!packaged)
+    return "This checkout runs from source: pull the latest commits and rebuild to update it.";
+  const download = availableVersion
+    ? `choose View release, download Versionstead-Setup-${availableVersion}.exe under Assets,`
+    : "download a newer release's Versionstead-Setup installer from GitHub";
+  return `To update, ${download} and run it. It installs over this version and keeps your settings and data.`;
+}
+
 /**
  * What a connected background host is called on Background service's first row, the Connections
  * chip and the sidebar (`… connected`), for the coordinator's platform. One place, so none of them
