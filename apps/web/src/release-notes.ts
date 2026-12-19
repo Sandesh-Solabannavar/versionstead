@@ -51,3 +51,59 @@ export function releaseNoteBlocks(markdown: string): NoteBlock[] {
   flush();
   return blocks;
 }
+
+const groupTitles = ["Breaking changes", "New", "Improved", "Fixed", "Other changes"] as const;
+const userFacing = new Map<string, (typeof groupTitles)[number]>([
+  ["feat", "New"],
+  ["perf", "Improved"],
+  ["fix", "Fixed"],
+]);
+const maintenance = new Set(["build", "chore", "ci", "docs", "refactor", "style", "test"]);
+
+export type ReleaseSummary = {
+  /** What changed for someone who uses the app, from GitHub's generated pull-request list. */
+  groups: { title: string; items: NoteText[][] }[];
+  /** Sections written by hand, as written. */
+  written: NoteBlock[];
+  /** "Installing on Windows": only for someone who downloads the installer by hand. */
+  install: NoteBlock[];
+};
+
+/**
+ * The release notes as the update drawer shows them. Pull-request titles lose their commit prefix,
+ * author and link, and maintenance work is left to the full notes on GitHub.
+ */
+export function releaseSummary(markdown: string): ReleaseSummary {
+  const items = new Map<string, NoteText[][]>();
+  const written: NoteBlock[] = [];
+  let install: NoteBlock[] = [];
+  const [intro, ...sections] = markdown
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .split(/^[ \t]*#{1,6}[ \t]+/m);
+  written.push(...releaseNoteBlocks(intro!));
+  for (const section of sections) {
+    if (/^installing on windows/i.test(section)) install = releaseNoteBlocks(`## ${section}`);
+    else if (/^what.s changed/i.test(section)) {
+      for (const [, entry] of section.matchAll(/^[ \t]*[*-][ \t]+(.+?)[ \t]*\r?$/gm)) {
+        const title = entry!.replace(/(?:\s+by @\S+)?\s+in https:\/\/\S+$/, "");
+        const [, type = "", breaking, rest] =
+          /^([a-z]+)(?:\([^)]*\))?(!)?:\s+(.+)$/.exec(title) ?? [];
+        if (maintenance.has(type) && !breaking) continue;
+        const known = userFacing.has(type) || maintenance.has(type);
+        const text = known || breaking ? rest! : title;
+        const group = breaking ? "Breaking changes" : (userFacing.get(type) ?? "Other changes");
+        const line = noteText(text.charAt(0).toUpperCase() + text.slice(1));
+        items.set(group, [...(items.get(group) ?? []), line]);
+      }
+    } else if (!/^new contributors/i.test(section))
+      written.push(...releaseNoteBlocks(`## ${section}`));
+  }
+  return {
+    groups: groupTitles.flatMap((title) => {
+      const list = items.get(title);
+      return list ? [{ title, items: list }] : [];
+    }),
+    written,
+    install,
+  };
+}

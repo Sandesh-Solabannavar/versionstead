@@ -1,3 +1,4 @@
+import type { AppUpdate } from "@versionstead/contracts/application";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type {
@@ -15,6 +16,7 @@ import {
   appUpdateProgress,
   appUpdateReadyNote,
   showsAppUpdater,
+  updateHeadline,
   updateInstructions,
   advisoryTone,
   type AttentionFilter,
@@ -2502,14 +2504,10 @@ test("an installed app's background setup uses the versionstead command", () => 
   assert.match(lifecycleNote("win32"), /scripts\/versionstead\.mjs/);
 });
 
-test("the update drawer says how to update the installed app or the checkout", () => {
+test("the update drawer says how to update the installed app or the checkout by hand", () => {
   assert.equal(
     updateInstructions(true, "0.2.0"),
-    "To update, choose View release, download Versionstead-Setup-0.2.0.exe under Assets, and run it. It installs over this version and keeps your settings and data.",
-  );
-  assert.match(
-    updateInstructions(true, null),
-    /^To update, download a newer release's Versionstead-Setup installer/,
+    "Download Versionstead-Setup-0.2.0.exe under Assets and run it. It installs over this version and keeps your settings and data.",
   );
   assert.equal(
     updateInstructions(false, "0.2.0"),
@@ -2517,27 +2515,54 @@ test("the update drawer says how to update the installed app or the checkout", (
   );
 });
 
+test("the update drawer's headline tells every release and updater state apart", () => {
+  const update = (status: AppUpdate["status"]): AppUpdate => ({
+    status,
+    currentVersion: "0.4.0",
+    latestVersion: "0.4.1",
+    releaseUrl: null,
+    notes: null,
+    checkedAt: null,
+    error: null,
+  });
+  const title = (status: AppUpdate["status"], packaged = true) =>
+    updateHeadline(update(status), null, packaged).title;
+  assert.equal(title("idle"), "Not checked yet");
+  assert.equal(title("checking"), "Checking for updates");
+  assert.equal(title("available"), "Version 0.4.1 is available");
+  assert.equal(title("unpublished"), "No stable release yet");
+  assert.equal(title("failed"), "Could not check for updates");
+  assert.deepEqual(updateHeadline(update("current"), null, true), {
+    title: "Versionstead is up to date",
+    detail: "Version 0.4.0",
+    verified: true,
+  });
+  // A checkout can hold other commits than the release with its version number.
+  assert.deepEqual(updateHeadline(update("current"), null, false), {
+    title: "This build matches the latest release",
+    detail: "Source build 0.4.0",
+    verified: true,
+  });
+  // Only a finished check is verified, and a failed one does not hide an update that is ready.
+  assert.equal(updateHeadline(update("failed"), null, true).verified, false);
+  assert.deepEqual(
+    updateHeadline(update("failed"), { status: "downloaded", version: "0.4.1" }, true),
+    { title: "Version 0.4.1 is ready", detail: "You have 0.4.0", verified: false },
+  );
+  assert.equal(
+    updateHeadline(update("available"), { status: "installing", version: "0.4.1" }, true).title,
+    "Installing version 0.4.1",
+  );
+  assert.equal(updateHeadline(undefined, null, true).detail, "Installed version unknown");
+});
+
 test("the update drawer's download and ready text", () => {
+  const progress = { status: "downloading", version: "0.5.0" } as const;
   assert.equal(
-    appUpdateProgress({
-      status: "downloading",
-      version: "0.5.0",
-      percent: 42,
-      transferred: 54_000_000,
-      total: 128_000_000,
-    }),
-    "Downloading 0.5.0 — 42% (54 of 128 MB)",
+    appUpdateProgress({ ...progress, percent: 42, transferred: 54_000_000, total: 128_000_000 }),
+    "54 of 128 MB",
   );
-  assert.equal(
-    appUpdateProgress({
-      status: "downloading",
-      version: "0.5.0",
-      percent: 0,
-      transferred: 5,
-      total: 0,
-    }),
-    "Downloading 0.5.0 — 0%",
-  );
+  assert.equal(appUpdateProgress({ ...progress, percent: 3, transferred: 5, total: 0 }), "3%");
   assert.equal(
     appUpdateReadyNote("0.5.0"),
     "Versionstead closes, installs 0.5.0 and opens again. Your settings, data and background service are kept.",
