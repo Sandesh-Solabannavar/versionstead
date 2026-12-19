@@ -15,7 +15,7 @@
     "@versionstead/contracts": "workspace:*",
     "class-variance-authority": "0.7.1",
     "cn": "0.4.0",
-    "lucide-react": "0.564.0",
+    "lucide-react": "1.90.0",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "tailwind-merge": "3.6.0"
