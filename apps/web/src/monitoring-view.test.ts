@@ -12,6 +12,8 @@ import type {
   ScanProgress,
 } from "@versionstead/contracts/monitoring";
 import {
+  appUpdateProgress,
+  appUpdateReadyNote,
   updateInstructions,
   advisoryTone,
   type AttentionFilter,
@@ -2418,5 +2420,32 @@ test("the update drawer says how to update the installed app or the checkout", (
   assert.equal(
     updateInstructions(false, "0.2.0"),
     "This checkout runs from source: pull the latest commits and rebuild to update it.",
+  );
+});
+
+test("the update drawer's download and ready text", () => {
+  assert.equal(
+    appUpdateProgress({
+      status: "downloading",
+      version: "0.5.0",
+      percent: 42,
+      transferred: 54_000_000,
+      total: 128_000_000,
+    }),
+    "Downloading 0.5.0 — 42% (54 of 128 MB)",
+  );
+  assert.equal(
+    appUpdateProgress({
+      status: "downloading",
+      version: "0.5.0",
+      percent: 0,
+      transferred: 5,
+      total: 0,
+    }),
+    "Downloading 0.5.0 — 0%",
+  );
+  assert.equal(
+    appUpdateReadyNote("0.5.0"),
+    "Versionstead closes, installs 0.5.0 and opens again. Your settings, data and background service are kept.",
   );
 });

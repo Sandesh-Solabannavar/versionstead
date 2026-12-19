@@ -1,3 +1,4 @@
+import type { AppUpdateState } from "@versionstead/contracts/desktop";
 import type {
   ActiveScan,
   Dependency,
@@ -178,6 +179,19 @@ export function updateInstructions(packaged: boolean, availableVersion: string |
     ? `choose View release, download Versionstead-Setup-${availableVersion}.exe under Assets,`
     : "download a newer release's Versionstead-Setup installer from GitHub";
   return `To update, ${download} and run it. It installs over this version and keeps your settings and data.`;
+}
+
+export function appUpdateProgress(
+  state: Extract<AppUpdateState, { status: "downloading" }>,
+): string {
+  const head = `Downloading ${state.version} — ${state.percent}%`;
+  if (state.total === 0) return head;
+  const mb = (bytes: number) => Math.round(bytes / 1_000_000);
+  return `${head} (${mb(state.transferred)} of ${mb(state.total)} MB)`;
+}
+
+export function appUpdateReadyNote(version: string): string {
+  return `Versionstead closes, installs ${version} and opens again. Your settings, data and background service are kept.`;
 }
 
 /**
