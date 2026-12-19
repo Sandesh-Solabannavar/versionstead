@@ -18,7 +18,8 @@ export const decodeGlobalToolUpdateCommand = Schema.decodeUnknownSync(
 export const GlobalToolUpdateRun = Schema.Struct({
   installationId: id,
   rootId: id,
-  manager: Schema.Literals(["npm", "bun"]),
+  /** "vendor": the CLI's own updater runs, and `packageId` is its VendorTool key. */
+  manager: Schema.Literals(["npm", "bun", "vendor"]),
   name: Schema.String.check(Schema.isMaxLength(214)),
   packageId: Schema.String.check(Schema.isMaxLength(214)),
   previousVersion: Schema.String,

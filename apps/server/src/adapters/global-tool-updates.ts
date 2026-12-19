@@ -1,9 +1,14 @@
 import { spawn } from "node:child_process";
-import { realpath, stat } from "node:fs/promises";
+import { access, constants, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, delimiter } from "node:path";
 import { tmpdir } from "node:os";
 import semver from "semver";
-import type { GlobalToolSource, Installation } from "@versionstead/contracts/monitoring";
+import {
+  vendorTools,
+  type GlobalToolSource,
+  type Installation,
+  type VendorTool,
+} from "@versionstead/contracts/monitoring";
 import {
   discoverGlobalToolSources,
   npmGlobalCommand,
@@ -12,6 +17,12 @@ import {
 import { stopProcessTree } from "./process-tree.ts";
 import { object, readSelectedFile, string, InputError, packageName } from "./projects.ts";
 import { noAutoInstall, toolDirectories, toolExecutable } from "./tool-paths.ts";
+import {
+  readVendorInstallation,
+  vendorHost,
+  vendorLocation,
+  type VendorHost,
+} from "./vendor-tools.ts";
 
 export type GlobalToolUpdatePlan = {
   executable: string;
@@ -19,8 +30,12 @@ export type GlobalToolUpdatePlan = {
   cwd: string;
   env: NodeJS.ProcessEnv;
   command: string;
-  source: GlobalToolSource;
+  /** The package manager's location; null when a vendor's own updater runs. */
+  source: GlobalToolSource | null;
 };
+
+const noStableUpdate = "This package has no supported stable update. Scan this PC again.";
+const changedSinceScan = "This installation or its source changed. Scan this PC before updating.";
 
 async function readTarget(source: GlobalToolSource, name: string) {
   let requested: string | null = null;
@@ -36,24 +51,71 @@ async function readTarget(source: GlobalToolSource, name: string) {
   return readGlobalInstallation(source, name, requested);
 }
 
+const stableUpdate = (item: Installation) =>
+  item.updateStatus === "available" &&
+  item.availableVersion !== null &&
+  semver.valid(item.availableVersion) !== null &&
+  !semver.prerelease(item.availableVersion) &&
+  semver.valid(item.version) !== null &&
+  !semver.prerelease(item.version) &&
+  semver.gt(item.availableVersion, item.version);
+
 function updateSpec(item: Installation) {
   if (
     !packageName(item.name) ||
     !item.packageId ||
     !packageName(item.packageId) ||
-    !item.availableVersion ||
-    !semver.valid(item.availableVersion) ||
-    semver.prerelease(item.availableVersion) ||
-    !semver.valid(item.version) ||
-    semver.prerelease(item.version) ||
-    !semver.gt(item.availableVersion, item.version) ||
     item.origin !== "registry" ||
-    item.updateStatus !== "available"
+    !stableUpdate(item)
   )
-    throw new InputError("This package has no supported stable update. Scan this PC again.");
+    throw new InputError(noStableUpdate);
   return item.name === item.packageId
     ? `${item.packageId}@${item.availableVersion}`
     : `${item.name}@npm:${item.packageId}@${item.availableVersion}`;
+}
+
+/** The owner's environment without runtime overrides, with the same tool search path as discovery. */
+function updaterEnvironment(source: NodeJS.ProcessEnv, ...removed: string[]): NodeJS.ProcessEnv {
+  const dropped = ["PATH", "NODE_OPTIONS", "NODE_PATH", "ELECTRON_RUN_AS_NODE", ...removed];
+  return {
+    ...Object.fromEntries(
+      Object.entries(source).filter(([key]) => !dropped.includes(key.toUpperCase())),
+    ),
+    PATH: toolDirectories(source).join(delimiter),
+    // The environment discovery ran the manager with: no mise auto-install, no injected Bun options.
+    ...noAutoInstall,
+    BUN_OPTIONS: "",
+  };
+}
+
+/** Proves the install again, as the CLI may have updated itself since the scan. */
+async function resolveVendorUpdate(
+  tool: VendorTool,
+  item: Installation,
+  host: VendorHost,
+): Promise<GlobalToolUpdatePlan> {
+  if (item.origin !== undefined || !stableUpdate(item)) throw new InputError(noStableUpdate);
+  const { name, command } = vendorTools[tool];
+  const location = vendorLocation(tool, host);
+  // An unreadable version proves nothing either.
+  const fresh = await readVendorInstallation(tool, host).catch(() => null);
+  // The id covers the tool, its location and its version.
+  if (!location || !fresh || fresh.id !== item.id || fresh.rootId !== item.rootId)
+    throw new InputError(changedSinceScan);
+  const { executable, codexHome } = location;
+  for (const path of [dirname(executable), executable])
+    await access(path, constants.W_OK).catch((error: NodeJS.ErrnoException) => {
+      // Anything else is no refusal: a running program can report ETXTBSY.
+      if (["EACCES", "EPERM", "EROFS"].includes(error.code ?? ""))
+        throw new InputError(
+          `${name}'s folder is not writable. Run "${command}" in an authorized terminal, then scan this PC.`,
+        );
+    });
+  // The scan's own switch for Antigravity would make its updater do nothing.
+  const env = updaterEnvironment(host.env, "AGY_CLI_DISABLE_AUTO_UPDATE", "CODEX_HOME");
+  if (codexHome) env.CODEX_HOME = codexHome;
+  // The owner's home, as in a new terminal: a shared temporary folder could hold another user's CLI settings.
+  return { executable, args: ["update"], cwd: host.home, env, command, source: null };
 }
 
 /** These functions are imported only by the owner-session desktop runner, never by scans/HTTP. */
@@ -64,8 +126,10 @@ export async function resolveGlobalToolUpdate(
     discover?: typeof discoverGlobalToolSources;
     npm?: typeof npmGlobalCommand;
     executable?: typeof toolExecutable;
+    vendor?: VendorHost;
   } = {},
 ): Promise<GlobalToolUpdatePlan> {
+  if (item.vendor) return resolveVendorUpdate(item.vendor, item, options.vendor ?? vendorHost());
   const spec = updateSpec(item);
   const sources = await (options.discover ?? discoverGlobalToolSources)(signal);
   const source = sources.find((s) => s.manager === item.manager);
@@ -79,17 +143,9 @@ export async function resolveGlobalToolUpdate(
     fresh.packageId !== item.packageId ||
     fresh.origin !== "registry"
   )
-    throw new InputError("This installation or its source changed. Scan this PC before updating.");
+    throw new InputError(changedSinceScan);
   const cwd = await realpath(source.manager === "bun" ? dirname(source.root) : tmpdir());
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key]) => !["NODE_OPTIONS", "NODE_PATH", "ELECTRON_RUN_AS_NODE"].includes(key.toUpperCase()),
-    ),
-  );
-  for (const key of Object.keys(env)) if (key.toUpperCase() === "PATH") delete env[key];
-  env.PATH = toolDirectories().join(delimiter);
-  // The environment discovery ran the manager with: no mise auto-install, no injected Bun options.
-  Object.assign(env, noAutoInstall, { BUN_OPTIONS: "" });
+  const env = updaterEnvironment(process.env);
   let executable: string;
   let args: string[];
   if (source.manager === "npm") {
@@ -139,8 +195,27 @@ export async function resolveGlobalToolUpdate(
   return { executable, args, cwd, env, command, source };
 }
 
-export async function verifyGlobalToolUpdate(plan: GlobalToolUpdatePlan, item: Installation) {
-  const fresh = await readTarget(plan.source, item.name);
+/** Exit code 0 proves nothing: an administrator's pin can make a vendor's updater do nothing. */
+async function verifyVendorUpdate(tool: VendorTool, item: Installation, host: VendorHost) {
+  const { name, command } = vendorTools[tool];
+  const fresh = await readVendorInstallation(tool, host).catch(() => null);
+  if (!fresh)
+    throw new InputError(
+      "The updater finished, but the installed version could not be read. Scan this PC.",
+    );
+  if (!item.availableVersion || semver.lt(fresh.version, item.availableVersion))
+    throw new InputError(
+      `The updater finished, but ${name} is still ${fresh.version}. Run "${command}" in a terminal to see why, then scan this PC.`,
+    );
+}
+
+export async function verifyGlobalToolUpdate(
+  plan: GlobalToolUpdatePlan,
+  item: Installation,
+  host?: VendorHost,
+) {
+  if (item.vendor) return verifyVendorUpdate(item.vendor, item, host ?? vendorHost());
+  const fresh = await readTarget(plan.source!, item.name);
   if (
     fresh.packageId !== item.packageId ||
     fresh.rootId !== item.rootId ||
@@ -152,13 +227,50 @@ export async function verifyGlobalToolUpdate(plan: GlobalToolUpdatePlan, item: I
     );
 }
 
-/** Bounded, cancellable process tree; raw package-manager output is never logged or persisted. */
+/**
+ * No time limit, and closing Versionstead only stops waiting: an updater that ends halfway can leave
+ * the CLI broken. `detached` on every platform, because Windows otherwise ends the child with Node.
+ */
+function executeVendorUpdate(plan: GlobalToolUpdatePlan, signal: AbortSignal) {
+  const seeWhy = `Run "${plan.command}" in a terminal to see why, then scan this PC.`;
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn(plan.executable, plan.args, {
+      cwd: plan.cwd,
+      env: plan.env,
+      shell: false,
+      windowsHide: true,
+      detached: true,
+      stdio: "ignore",
+    });
+    const abort = () => {
+      child.unref();
+      reject(
+        new InputError(
+          "Versionstead closed while the updater was running. Scan this PC to see the result.",
+        ),
+      );
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    child.once("error", () => reject(new InputError(`The updater could not start. ${seeWhy}`)));
+    child.once("close", (code) => {
+      signal.removeEventListener("abort", abort);
+      if (code === 0) resolve();
+      else reject(new InputError(`The updater exited with code ${code ?? "unknown"}. ${seeWhy}`));
+    });
+  });
+}
+
+/**
+ * Runs a resolved plan. A package manager is a bounded, cancellable process tree; its raw output is
+ * never logged or persisted. A vendor's updater is neither bounded nor stopped.
+ */
 export async function executeGlobalToolUpdate(
   plan: GlobalToolUpdatePlan,
   signal: AbortSignal,
   timeoutMs = 5 * 60_000,
 ) {
   if (signal.aborted) throw new InputError("The update was stopped. Scan this PC before retrying.");
+  if (plan.source === null) return executeVendorUpdate(plan, signal);
   if (!isAbsolute(plan.executable) || !(await stat(plan.executable)).isFile())
     throw new InputError("The package manager is unavailable.");
   await new Promise<void>((resolve, reject) => {

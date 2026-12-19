@@ -1,6 +1,6 @@
 // @ts-check
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import test from "node:test";
 import {
   chmod,
@@ -27,6 +27,11 @@ import {
   verifyGlobalToolUpdate,
   executeGlobalToolUpdate,
 } from "../dist/adapters/global-tool-updates.js";
+import {
+  readVendorInstallation,
+  vendorHost,
+  vendorLocation,
+} from "../dist/adapters/vendor-tools.js";
 import { decodeGlobalToolUpdateRequest } from "@versionstead/contracts/global-tool-updates";
 
 /** @param {"npm" | "bun"} [manager] */
@@ -352,6 +357,250 @@ test(
     assert(gone(pid), "the grandchild is gone");
   },
 );
+
+/**
+ * A vendor install in a temporary home that is one release behind. Nothing here is ever run:
+ * `state.version` answers `--version`, and null makes it fail.
+ * @param {import("@versionstead/contracts/monitoring").VendorTool} tool
+ */
+async function vendorFixture(t, tool = "claude", env = {}) {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "versionstead-vendor-update-")));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  /** @type {{ version: string | null }} */
+  const state = { version: "2.1.340" };
+  const host = vendorHost({
+    home: base,
+    env: { LOCALAPPDATA: join(base, "Local"), ...env },
+    directories: [],
+    run: async () => {
+      if (state.version === null) throw new Error("unreadable");
+      return state.version;
+    },
+    fetcher: async () => assert.fail("An update contacts no feed"),
+  });
+  const { executable } = vendorLocation(tool, host);
+  const file =
+    tool === "claude" && process.platform !== "win32"
+      ? join(base, ".local", "share", "claude", "versions", "2.1.340")
+      : executable;
+  for (const path of [file, executable]) await mkdir(dirname(path), { recursive: true });
+  await writeFile(file, "");
+  await chmod(file, 0o755);
+  if (file !== executable) await symlink(file, executable);
+  /** @type {import("@versionstead/contracts/monitoring").Installation} */
+  const item = {
+    ...(await readVendorInstallation(tool, host)),
+    availableVersion: "2.1.353",
+    updateStatus: "available",
+  };
+  const options = {
+    vendor: host,
+    discover: async () => assert.fail("A vendor update asks no package manager"),
+    npm: async () => assert.fail("A vendor update never runs npm"),
+    executable: async () => assert.fail("A vendor update never runs Bun"),
+  };
+  return { base, executable, file, state, host, item, options };
+}
+const changedSinceScan = {
+  message: "This installation or its source changed. Scan this PC before updating.",
+};
+
+test("a vendor update runs the vendor's own updater at its known location", async (t) => {
+  const f = await vendorFixture(t);
+  const plan = await resolveGlobalToolUpdate(f.item, undefined, f.options);
+  assert.equal(plan.executable, f.executable);
+  assert.deepEqual(plan.args, ["update"]);
+  assert.equal(plan.command, "claude update");
+  assert.equal(plan.source, null);
+  assert.equal(plan.cwd, f.base);
+  for (const [key, value] of Object.entries(noAutoInstall)) assert.equal(plan.env[key], value, key);
+});
+
+test("a vendor updater gets the owning Codex home, and Antigravity's update switch is never passed on", async (t) => {
+  const codex = await vendorFixture(t, "codex", {
+    CODEX_HOME: "relative/home",
+    NODE_OPTIONS: "--bad",
+  });
+  const codexPlan = await resolveGlobalToolUpdate(codex.item, undefined, codex.options);
+  assert.equal(codexPlan.env.CODEX_HOME, join(codex.base, ".codex"));
+  assert.equal(codexPlan.env.NODE_OPTIONS, undefined);
+  assert.equal(codexPlan.command, "codex update");
+
+  const antigravity = await vendorFixture(t, "antigravity", {
+    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+    Agy_Cli_Disable_Auto_Update: "true",
+  });
+  const plan = await resolveGlobalToolUpdate(antigravity.item, undefined, antigravity.options);
+  assert.deepEqual(
+    Object.keys(plan.env).filter((key) => /^agy_cli_disable_auto_update$/i.test(key)),
+    [],
+  );
+  assert.equal(plan.command, "agy update");
+});
+
+test("a vendor update is refused when the install changed since the scan or is not a proven update", async (t) => {
+  const f = await vendorFixture(t);
+  const resolve = (changes = {}) =>
+    resolveGlobalToolUpdate({ ...f.item, ...changes }, undefined, f.options);
+  for (const changes of /** @type {Partial<import("@versionstead/contracts/monitoring").Installation>[]} */ ([
+    { updateStatus: "unknown" },
+    { updateStatus: "current" },
+    { origin: "unknown" },
+    { availableVersion: null },
+    { availableVersion: "2.1.340" },
+    { availableVersion: "2.2.0-beta.1" },
+  ]))
+    await assert.rejects(resolve(changes), /no supported stable update/, JSON.stringify(changes));
+  await assert.rejects(resolve({ rootId: "0".repeat(32) }), changedSinceScan);
+  // The CLI updated itself between the scan and the click.
+  f.state.version = "2.1.353";
+  await assert.rejects(resolve(), changedSinceScan);
+  f.state.version = null;
+  await assert.rejects(resolve(), changedSinceScan);
+  f.state.version = "2.1.340";
+  await resolve();
+  await rm(f.executable);
+  await assert.rejects(resolve(), changedSinceScan);
+});
+
+test(
+  "a vendor install that cannot be written is refused before its updater runs",
+  { skip: process.platform === "win32" || process.getuid?.() === 0 },
+  async (t) => {
+    const f = await vendorFixture(t);
+    const refused = {
+      message:
+        'Claude Code\'s folder is not writable. Run "claude update" in an authorized terminal, then scan this PC.',
+    };
+    const folder = dirname(f.executable);
+    await chmod(folder, 0o555);
+    try {
+      await assert.rejects(resolveGlobalToolUpdate(f.item, undefined, f.options), refused);
+    } finally {
+      await chmod(folder, 0o755); // Or the cleanup could not empty it.
+    }
+    await chmod(f.file, 0o555);
+    await assert.rejects(resolveGlobalToolUpdate(f.item, undefined, f.options), refused);
+    await chmod(f.file, 0o755);
+    await resolveGlobalToolUpdate(f.item, undefined, f.options);
+  },
+);
+
+/** A plan whose updater is Node running `script`; the marker it may write names its process. */
+async function vendorPlan(t, script) {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "versionstead-vendor-run-")));
+  const marker = join(base, "marker");
+  t.after(() => rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  return {
+    marker,
+    plan: {
+      executable: process.execPath,
+      args: ["-e", script.replace("MARK", markScript(marker))],
+      cwd: base,
+      env: { ...process.env, NODE_OPTIONS: "" },
+      command: "claude update",
+      source: null,
+    },
+  };
+}
+const markScript = (marker) =>
+  `require("node:fs").writeFileSync(${JSON.stringify(marker)}, String(process.pid))`;
+/** Waits for the updater's marker, then for the updater itself, so no test leaves one behind. */
+async function finished(marker) {
+  const deadline = Date.now() + 10_000;
+  for (let pid = 0; Date.now() < deadline;) {
+    pid ||= Number(await readFile(marker, "utf8").catch(() => ""));
+    if (pid && gone(pid)) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.fail("The updater did not finish");
+}
+
+test("a vendor updater has no time limit, and a failure names the command to run", async (t) => {
+  const { signal } = new AbortController();
+  const slow = await vendorPlan(t, "setTimeout(() => MARK, 500)");
+  await executeGlobalToolUpdate(slow.plan, signal, 50);
+  await readFile(slow.marker);
+
+  const failing = await vendorPlan(t, "process.exit(3)");
+  await assert.rejects(executeGlobalToolUpdate(failing.plan, signal), {
+    message:
+      'The updater exited with code 3. Run "claude update" in a terminal to see why, then scan this PC.',
+  });
+  await assert.rejects(
+    executeGlobalToolUpdate({ ...failing.plan, executable: `${slow.marker}-missing` }, signal),
+    {
+      message:
+        'The updater could not start. Run "claude update" in a terminal to see why, then scan this PC.',
+    },
+  );
+});
+
+test("closing Versionstead stops waiting for a vendor updater but never stops it", async (t) => {
+  const { plan, marker } = await vendorPlan(t, "setTimeout(() => MARK, 2000)");
+  const controller = new AbortController();
+  const running = executeGlobalToolUpdate(plan, controller.signal);
+  const closed = assert.rejects(running, {
+    message: "Versionstead closed while the updater was running. Scan this PC to see the result.",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const aborted = performance.now();
+  controller.abort();
+  await closed;
+  assert(performance.now() - aborted < 1000);
+  await assert.rejects(readFile(marker), "The updater was still running");
+  await finished(marker);
+});
+
+test("a vendor updater is not started once Versionstead is closing", async (t) => {
+  const { plan, marker } = await vendorPlan(t, "MARK");
+  await assert.rejects(executeGlobalToolUpdate(plan, AbortSignal.abort()), /was stopped/);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await assert.rejects(readFile(marker));
+});
+
+test("a vendor updater outlives the process that started it", async (t) => {
+  const { plan, marker } = await vendorPlan(t, "setTimeout(() => MARK, 2000)");
+  const adapter = new URL("../dist/adapters/global-tool-updates.js", import.meta.url).href;
+  const parent = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { executeGlobalToolUpdate } from ${JSON.stringify(adapter)};
+      executeGlobalToolUpdate(${JSON.stringify(plan)}, new AbortController().signal);
+      setTimeout(() => process.exit(0), 200);`,
+    ],
+    { stdio: "ignore", windowsHide: true, detached: process.platform !== "win32" },
+  );
+  assert.equal(await new Promise((resolve) => parent.once("exit", resolve)), 0);
+  await assert.rejects(readFile(marker), "The updater was still running");
+  if (process.platform !== "win32")
+    // POSIX keeps any orphan; ending the parent's group also shows that the updater left it.
+    assert.throws(() => process.kill(-parent.pid, "SIGTERM"), { code: "ESRCH" });
+  await finished(marker);
+});
+
+test("a vendor update counts only when the installed version reached the one shown", async (t) => {
+  const f = await vendorFixture(t);
+  const plan = await resolveGlobalToolUpdate(f.item, undefined, f.options);
+  const verify = () => verifyGlobalToolUpdate(plan, f.item, f.host);
+  await assert.rejects(verify(), {
+    message:
+      'The updater finished, but Claude Code is still 2.1.340. Run "claude update" in a terminal to see why, then scan this PC.',
+  });
+  f.state.version = null;
+  const unread = {
+    message: "The updater finished, but the installed version could not be read. Scan this PC.",
+  };
+  await assert.rejects(verify(), unread);
+  for (const version of ["2.1.353", "2.2.0"]) {
+    f.state.version = version;
+    await verify();
+  }
+  await rm(f.executable);
+  await assert.rejects(verify(), unread);
+});
 
 test(
   "live: a disposable npm prefix updates semver@7.0.0 to the current release, and a read-only one reports it is not writable",
