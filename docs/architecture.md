@@ -75,7 +75,7 @@ Manual This PC updates use a focused adapter imported only by the Electron `Glob
 | PC global tools     | Implemented: npm/Bun detection, actual global roots and installed manifests, stable public npm latest-version checks. Private/local/unknown origins stay unverified.    |
 | macOS inventory     | Homebrew formula/cask metadata first; manual installations require explicit further support.                                                                            |
 | Linux inventory     | Distribution package manager and repository identity; use vendor-aware vulnerability data for backports.                                                                |
-| JavaScript projects | Implemented: npm package-lock v2/v3 and pnpm v9 importer/snapshot and Bun text v0/v1 workspace/catalog evidence; private/Git/local origins excluded from public checks. |
+| JavaScript projects | Implemented: npm package-lock v2/v3 and pnpm v9 importer/snapshot and Bun text v0-v3 workspace/catalog evidence; private/Git/local origins excluded from public checks. |
 | .NET projects       | NuGet manifests and available resolved assets/lockfiles; never implicitly restore during a background scan.                                                             |
 | Rust projects       | Cargo manifests and lockfile; distinguish registry, Git, and local dependencies.                                                                                        |
 | GitHub/GitLab       | Implemented: read-only retrieval of selected manifests/lockfiles at a recorded commit; obey rate limits.                                                                |

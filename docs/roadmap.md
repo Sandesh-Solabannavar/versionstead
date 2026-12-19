@@ -38,9 +38,9 @@ This is the first useful end-to-end release. Validate it on the owner’s real m
 
 ## 2 — The owner’s project ecosystems
 
-Bun text lockfile v0/v1 scans, workspace resolution, and catalogs are implemented for local and selected provider projects.
+Bun text lockfile v0 to v3 scans, workspace resolution, and catalogs are implemented for local and selected provider projects.
 
-Scope: broader npm/pnpm/Bun workspace coverage, Yarn, newer/binary Bun lockfiles, .NET/NuGet, Rust/Cargo, and selected CLI tools including Codex and Claude Code.
+Scope: broader npm/pnpm/Bun workspace coverage, Yarn, binary Bun lockfiles, .NET/NuGet, Rust/Cargo, and selected CLI tools including Codex and Claude Code.
 
 Acceptance:
 
