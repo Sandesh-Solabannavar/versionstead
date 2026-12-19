@@ -775,10 +775,24 @@
   }
 }
 .release-notes {
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font: inherit;
   color: var(--muted);
+}
+.release-notes h4 {
+  margin: 14px 0 6px;
+  color: var(--foreground);
+  font-weight: 600;
+}
+.release-notes p {
+  margin: 0 0 8px;
+}
+.release-notes ul {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  list-style: disc;
+}
+.release-notes li + li {
+  margin-top: 4px;
 }
 .settings-back {
   display: flex;
@@ -1106,6 +1120,16 @@
     12px,
     calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 144px)) + 12px)
   );
+}
+/* The window buttons are drawn over the top of the page: drawers start below them. */
+:root[data-desktop="win32"] [data-slot="sheet-viewport"],
+:root[data-desktop="linux"] [data-slot="sheet-viewport"] {
+  top: var(--workspace-titlebar-height);
+}
+:root[data-desktop="win32"] [data-slot="sheet-popup"],
+:root[data-desktop="linux"] [data-slot="sheet-popup"] {
+  height: 100%;
+  max-height: 100%;
 }
 :root[data-desktop="darwin"] .app-titlebar {
   padding-left: 82px;

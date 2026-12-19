@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   CircleAlert,
@@ -43,6 +43,7 @@ import {
   decodeAcceptedResponse,
   decodeMonitoringSettings,
 } from "@versionstead/contracts/monitoring";
+import { releaseNoteBlocks, type NoteText } from "./release-notes";
 import { CommandBlock, Button, Dialog, hasOpenModal, timestamp } from "./ui";
 import { actionKeys } from "./monitoring-actions";
 import { Input } from "./components/ui/input";
@@ -54,6 +55,7 @@ import {
   platformLabel,
   plural,
   restartAdvice,
+  updateInstructions,
 } from "./monitoring-view";
 import { Toaster, toast } from "./components/ui/toast";
 import { InAppNotifications } from "./in-app-notifications";
@@ -713,7 +715,8 @@ function RestoreDeviceDefaults() {
 
 function UtilityControls() {
   const { snapshot, change } = useApplication();
-  const { pending, connection } = useMonitoring();
+  const { pending, connection, snapshot: monitoring } = useMonitoring();
+  const packaged = monitoring?.runtime.packaged === true;
   const [open, setOpen] = useState(false);
   const checkForUpdate = () => {
     void change("update", {}, "Versionstead release check finished.", "POST", {
@@ -768,7 +771,9 @@ function UtilityControls() {
             <AppLogo />
             <strong>Versionstead</strong>
           </div>
-          <p className="muted">Installed source build: {update?.currentVersion ?? "Unknown"}</p>
+          <p className="muted">
+            {packaged ? "Installed version" : "Source build"}: {update?.currentVersion ?? "Unknown"}
+          </p>
           <h3>
             {update?.status === "checking"
               ? "Checking releases…"
@@ -809,18 +814,47 @@ function UtilityControls() {
             )}
           </div>
           <p className="muted">
-            This checkout runs from source. Installer download and restart-to-install will be
-            enabled when packaged releases are available.
+            {updateInstructions(packaged, available ? update.latestVersion : null)}
           </p>
           {update?.notes && (
             <section>
               <h3>Release notes</h3>
-              <pre className="release-notes">{update.notes}</pre>
+              <ReleaseNotes markdown={update.notes} />
             </section>
           )}
         </Dialog>
       )}
     </>
+  );
+}
+
+function ReleaseNotes({ markdown }: { markdown: string }) {
+  const line = (parts: NoteText[]) =>
+    parts.map((part, index) =>
+      part.kind === "strong" ? (
+        <strong key={index}>{part.text}</strong>
+      ) : part.kind === "code" ? (
+        <code key={index}>{part.text}</code>
+      ) : (
+        <Fragment key={index}>{part.text}</Fragment>
+      ),
+    );
+  return (
+    <div className="release-notes">
+      {releaseNoteBlocks(markdown).map((block, index) =>
+        block.kind === "heading" ? (
+          <h4 key={index}>{line(block.text)}</h4>
+        ) : block.kind === "list" ? (
+          <ul key={index}>
+            {block.items.map((item, itemIndex) => (
+              <li key={itemIndex}>{line(item)}</li>
+            ))}
+          </ul>
+        ) : (
+          <p key={index}>{line(block.text)}</p>
+        ),
+      )}
+    </div>
   );
 }
 

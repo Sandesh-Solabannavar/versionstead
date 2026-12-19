@@ -12,6 +12,7 @@ import type {
   ScanProgress,
 } from "@versionstead/contracts/monitoring";
 import {
+  updateInstructions,
   advisoryTone,
   type AttentionFilter,
   attentionSearch,
@@ -2403,4 +2404,19 @@ test("an installed app's background setup uses the versionstead command", () => 
   // A checkout keeps today's text.
   assert.equal(backgroundSetup("win32")?.command, "node scripts/versionstead.mjs service install");
   assert.match(lifecycleNote("win32"), /scripts\/versionstead\.mjs/);
+});
+
+test("the update drawer says how to update the installed app or the checkout", () => {
+  assert.equal(
+    updateInstructions(true, "0.2.0"),
+    "To update, choose View release, download Versionstead-Setup-0.2.0.exe under Assets, and run it. It installs over this version and keeps your settings and data.",
+  );
+  assert.match(
+    updateInstructions(true, null),
+    /^To update, download a newer release's Versionstead-Setup installer/,
+  );
+  assert.equal(
+    updateInstructions(false, "0.2.0"),
+    "This checkout runs from source: pull the latest commits and rebuild to update it.",
+  );
 });
