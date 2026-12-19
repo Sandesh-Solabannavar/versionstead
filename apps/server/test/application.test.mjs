@@ -337,12 +337,12 @@ test("application settings routes require local authentication and validate muta
   );
   assert.equal((await app.checkUpdate()).update.status, "unpublished");
   fixture.setRelease({
-    tag_name: "v0.2.0",
-    html_url: "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.2.0",
+    tag_name: "v99.0.0",
+    html_url: "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v99.0.0",
     body: "Fixture release",
   });
   assert.equal((await app.checkUpdate()).update.status, "available");
-  fixture.setRelease({ tag_name: "v0.2.0", html_url: "https://attacker.invalid/installer" });
+  fixture.setRelease({ tag_name: "v99.0.0", html_url: "https://attacker.invalid/installer" });
   assert.equal((await app.checkUpdate()).update.status, "failed");
 });
 

@@ -760,7 +760,7 @@ function UtilityControls() {
             {available ? `Versionstead ${update.latestVersion} available` : "Versionstead updates"}
           </TooltipPopup>
         </Tooltip>
-        <span className="muted small">v{update?.currentVersion ?? "0.1.0"}</span>
+        {update && <span className="muted small">v{update.currentVersion}</span>}
       </div>
       {open && (
         <Dialog drawer title="Versionstead updates" onClose={() => setOpen(false)}>
