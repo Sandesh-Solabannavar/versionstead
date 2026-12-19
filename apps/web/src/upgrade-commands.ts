@@ -246,7 +246,7 @@ export function upgradeEmptyText(unchecked: number, major: boolean): string {
       : "No compatible update to copy.";
 }
 
-/** The command that installs a global registry package at an exact version, or a vendor CLI updates itself, or null. */
+/** The command that installs a global registry package at an exact version, or a vendor CLI's own update command, or null. */
 export function globalUpgradeCommand(
   installation: {
     manager?: Installation["manager"] | undefined;

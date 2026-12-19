@@ -529,11 +529,9 @@ export function GlobalToolUpdateDetails({
       {updater.desktop && <GlobalToolUpdateButton item={item} updater={updater} />}
       <p className="muted small">
         {item.vendor
-          ? updater.remote
-            ? "Run this command on that PC."
-            : updater.desktop
-              ? `Updates run only when you launch them. ${item.name}'s own updater installs the newest release, which may be newer than the one shown. Quitting Versionstead does not stop it.`
-              : "Updates run in the Versionstead desktop app."
+          ? updater.desktop
+            ? `Updates run only when you launch them. ${item.name}'s own updater installs the newest release, which may be newer than the one shown. Quitting Versionstead does not stop it.`
+            : "Updates run in the Versionstead desktop app."
           : updater.desktop
             ? "Updates run only when you launch them. The package manager uses its normal installation and lifecycle-script settings."
             : "Updates run in the Versionstead desktop app."}
@@ -600,7 +598,7 @@ export function UpdateAllButton({ updater }: { updater: Updater }) {
           }
         />
         <TooltipPopup>
-          {reason ?? "Review every verified update, then install them one at a time."}
+          {reason ?? "Review every verified npm and Bun update, then install them one at a time."}
         </TooltipPopup>
       </Tooltip>
       {reason && (

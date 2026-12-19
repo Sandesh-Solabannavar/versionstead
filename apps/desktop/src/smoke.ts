@@ -315,7 +315,7 @@ export async function runSmoke() {
       await window.loadURL("versionstead://app/pc");
       if (manager === "npm") {
         await clickButton("Update now semver", false);
-        await selectOption("Global package manager", "npm");
+        await selectOption("Global tool source", "npm");
         await clickButton("Update now semver");
         const deadline = Date.now() + 30000;
         let succeeded = false;

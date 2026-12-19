@@ -561,6 +561,20 @@ export function installationFindings(
   );
 }
 
+/**
+ * The npm package a finding is about. A global npm tool's deprecation names it only by the tool's
+ * name; a vendor CLI's name is not a package, so it never becomes one.
+ */
+export function findingPackageName(
+  finding: Pick<Finding, "name" | "packageName">,
+  installations: readonly Installation[],
+): string | null {
+  if (finding.packageName !== null) return finding.packageName;
+  return installations.some((item) => item.vendor && item.name === finding.name)
+    ? null
+    : finding.name;
+}
+
 /** The update finding for the release this global tool would be updated to, if there is one. */
 export function installationUpdate(
   findings: readonly Finding[],
@@ -1052,7 +1066,7 @@ export function pcUpdateState(inventory: MonitoringSnapshot["inventory"]): {
     title: "No confirmed updates found",
     description:
       evidence.status === "complete"
-        ? "No updates were found at the checked public registry. Private, linked, and unsupported packages remain unverified; review source coverage below."
+        ? "No updates were found at the checked sources. Private, linked and unsupported packages, and other copies, remain unverified; review source coverage below."
         : "Some checks could not complete. No update candidates are confirmed in the collected results; review coverage below.",
   };
 }

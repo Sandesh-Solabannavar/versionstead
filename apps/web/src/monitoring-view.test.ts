@@ -25,6 +25,7 @@ import {
   bootHostBadge,
   canIgnore,
   canUpdateInstallation,
+  findingPackageName,
   compareFindings,
   deliveryStatus,
   dependencyFindings,
@@ -395,7 +396,7 @@ test("global tool views combine update, manager, and search filters without trea
   );
   assert.match(
     pcUpdateState({ ...inventory, updateEvidence: evidence }).description,
-    /checked public registry/,
+    /checked sources/,
   );
   assert.match(
     pcUpdateState({ ...inventory, updateEvidence: { ...evidence, status: "partial" } }).description,
@@ -452,10 +453,33 @@ test("global tool views combine update, manager, and search filters without trea
     }).title,
     "No npm or Bun installation detected",
   );
+  const noUpdates = (row: Installation) =>
+    pcUpdateState({
+      ...empty,
+      installations: [row],
+      managers: [{ ...manager, status: "not-installed" }],
+    });
+  const current = noUpdates({ ...vendorRow, updateStatus: "current" });
+  assert.equal(current.title, "No confirmed updates found");
+  assert.equal(
+    current.description,
+    "No updates were found at the checked sources. Private, linked and unsupported packages, and other copies, remain unverified; review source coverage below.",
+  );
+  assert.deepEqual(noUpdates({ ...vendorRow, origin: "unknown" }), current);
   assert.notEqual(
     pcUpdateState({ ...empty, managers: [{ ...manager, status: "unavailable" }] }).title,
     "No global tools found",
   );
+});
+
+test("a vendor finding is never taken for an npm package of the same name", () => {
+  const { tool, pcUpdate } = upgradeFixture();
+  const codex = tool({ name: "Codex", packageId: undefined, manager: undefined, vendor: "codex" });
+  const finding = { ...pcUpdate, name: "Codex", packageName: null };
+  assert.equal(findingPackageName(finding, [codex]), null);
+  // An npm tool's own finding, such as a deprecation, still names its package.
+  assert.equal(findingPackageName({ ...finding, name: "tool" }, [tool()]), "tool");
+  assert.equal(findingPackageName({ ...finding, packageName: "left-pad" }, [codex]), "left-pad");
 });
 
 test("a vendor update's finding offers the vendor's own command", () => {

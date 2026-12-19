@@ -271,7 +271,7 @@ function GeneralSettings() {
       <SettingGroup title="Monitoring">
         <SettingRow
           label="Scheduled scans"
-          description="Keep checking selected projects and npm/Bun global tools when the window is closed."
+          description="Keep checking selected projects and global tools when the window is closed."
         >
           <Switch
             aria-label="Scheduled scans"
