@@ -722,6 +722,9 @@ function RestoreDeviceDefaults() {
 }
 
 /** The desktop updater's state while the drawer is open; `unsupported` or no bridge reads as null. */
+const UPDATE_START_FAILED =
+  "Versionstead could not start the update. Try again, or download it from the release page.";
+
 function useAppUpdateState(open: boolean) {
   const [state, setState] = useState<AppUpdateState | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -729,6 +732,7 @@ function useAppUpdateState(open: boolean) {
     const api = window.versionstead;
     if (!open || !api?.appUpdate) return;
     let active = true;
+    let pushed = false;
     const accept = (value: unknown) => {
       if (!active) return;
       setRefusal(null);
@@ -739,8 +743,15 @@ function useAppUpdateState(open: boolean) {
         setState(null);
       }
     };
-    void api.appUpdate().then(accept, () => accept(null));
-    const stop = api.onAppUpdate?.(accept);
+    // A pushed state is newer than the opening snapshot, so the snapshot never overwrites it.
+    void api.appUpdate().then(
+      (value) => !pushed && accept(value),
+      () => !pushed && accept(null),
+    );
+    const stop = api.onAppUpdate?.((value) => {
+      pushed = true;
+      accept(value);
+    });
     return () => {
       active = false;
       stop?.();
@@ -759,18 +770,44 @@ function AppUpdateSection({
   onRefusal: (message: string | null) => void;
 }) {
   const api = window.versionstead;
-  const download = () => {
-    void api?.downloadAppUpdate?.();
+  const [busy, setBusy] = useState(false);
+  const start = (call: (() => Promise<unknown>) | undefined, isInstall: boolean) => {
+    setBusy(true);
+    onRefusal(null);
+    void (call?.() ?? Promise.reject(new Error("unavailable")))
+      .then((value) => {
+        if (isInstall) onRefusal(decodeAppUpdateInstallResult(value).refusal);
+        else decodeAppUpdateState(value);
+      })
+      // The failure's own message is never shown, only fixed copy.
+      .catch(() => onRefusal(UPDATE_START_FAILED))
+      .finally(() => setBusy(false));
   };
-  const install = () => {
-    void api?.installAppUpdate?.().then((value) => {
-      try {
-        onRefusal(decodeAppUpdateInstallResult(value).refusal);
-      } catch {
-        onRefusal(null);
-      }
-    });
-  };
+  const download = () => start(api?.downloadAppUpdate, false);
+  const install = () => start(api?.installAppUpdate, true);
+  return (
+    <>
+      <AppUpdateBody state={state} busy={busy} download={download} install={install} />
+      {refusal && (
+        <p className="error-text" role="alert">
+          {refusal}
+        </p>
+      )}
+    </>
+  );
+}
+
+function AppUpdateBody({
+  state,
+  busy,
+  download,
+  install,
+}: {
+  state: AppUpdateState;
+  busy: boolean;
+  download: () => void;
+  install: () => void;
+}) {
   switch (state.status) {
     case "downloading": {
       const text = appUpdateProgress(state);
@@ -785,14 +822,9 @@ function AppUpdateSection({
       return (
         <div>
           <p>{state.version} is ready to install.</p>
-          <Button variant="primary" onClick={install}>
+          <Button variant="primary" disabled={busy} onClick={install}>
             Restart to install
           </Button>
-          {refusal && (
-            <p className="error-text" role="alert">
-              {refusal}
-            </p>
-          )}
           <p className="muted small">{appUpdateReadyNote(state.version)}</p>
         </div>
       );
@@ -806,12 +838,14 @@ function AppUpdateSection({
           <p className="error-text" role="alert">
             {state.message}
           </p>
-          <Button onClick={download}>Try again</Button>
+          <Button disabled={busy} onClick={download}>
+            Try again
+          </Button>
         </div>
       );
     default:
       return (
-        <Button variant="primary" disabled={state.status === "checking"} onClick={download}>
+        <Button variant="primary" disabled={busy || state.status === "checking"} onClick={download}>
           Download update
         </Button>
       );
