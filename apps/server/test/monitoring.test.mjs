@@ -1231,6 +1231,122 @@ test("first-use PC evidence stays empty until a manual scan starts its normal sc
   assert.ok(Date.parse(coordinator.snapshot().runtime.nextScanAt) > Date.now());
 });
 
+test("vendor-installed CLI rows keep their finding until their location is read again", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  const checkedAt = "2026-10-02T08:00:00.000Z";
+  const vendorRow = (changes = {}) => ({
+    id: "claude-2.0.0",
+    rootId: "claude-root",
+    name: "Claude Code",
+    version: "2.0.0",
+    vendor: "claude",
+    source: "Claude installer",
+    scope: "user",
+    channel: "Stable",
+    availableVersion: "2.1.0",
+    updateStatus: "available",
+    updateCheckedAt: checkedAt,
+    ...changes,
+  });
+  let result;
+  const fetched = [];
+  coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    mode: "background",
+    sourceFetch: async (url) => {
+      fetched.push(String(url));
+      return new Response("{}", { status: 500 });
+    },
+    inventoryLookup: async () => ({
+      installations: [],
+      managers: [],
+      coverage: [],
+      errors: [],
+      inventoryChecks: "complete",
+      updateChecks: "complete",
+      checkedRoots: [],
+      unreadVendorRoots: [],
+      ...result,
+    }),
+  });
+  coordinator.changeSettings({ paused: true });
+  const pcScan = async () => {
+    const previous = coordinator.snapshot().history[0]?.id;
+    coordinator.requestScan({ target: "pc" });
+    await waitFor(() => {
+      const latest = coordinator.snapshot().history[0];
+      return latest?.id !== previous && latest?.status !== "scanning";
+    });
+    const snapshot = coordinator.snapshot();
+    return {
+      rows: snapshot.inventory.installations,
+      updates: snapshot.findings.filter((f) => f.kind === "update"),
+    };
+  };
+  result = { installations: [vendorRow()] };
+  let scan = await pcScan();
+  assert.equal(scan.updates.length, 1);
+  assert.deepEqual(
+    {
+      packageName: scan.updates[0].packageName,
+      name: scan.updates[0].name,
+      source: scan.updates[0].source,
+      description: scan.updates[0].description,
+      availableVersion: scan.updates[0].availableVersion,
+    },
+    {
+      packageName: null,
+      name: "Claude Code",
+      source: "Claude installer",
+      description: "A newer release is available from the vendor.",
+      availableVersion: "2.1.0",
+    },
+  );
+  assert.deepEqual(fetched, [], "No release-facts request is made for a vendor row");
+  const seen = scan.updates[0].lastSeenAt;
+
+  result = { unreadVendorRoots: ["claude-root"], updateChecks: "partial" };
+  scan = await pcScan();
+  assert.equal(scan.rows.length, 1);
+  assert.equal(scan.rows[0].updateStatus, "unknown");
+  assert.equal(scan.rows[0].availableVersion, "2.1.0");
+  assert.equal(scan.updates.length, 1);
+  assert.equal(scan.updates[0].lastSeenAt, seen, "An unread row is not fresh evidence");
+
+  result = { installations: [] };
+  scan = await pcScan();
+  assert.deepEqual([scan.rows.length, scan.updates.length], [0, 0]);
+
+  result = { installations: [vendorRow()] };
+  await pcScan();
+  result = {
+    installations: [
+      vendorRow({ availableVersion: null, updateStatus: "unknown", updateCheckedAt: null }),
+    ],
+  };
+  scan = await pcScan();
+  assert.equal(scan.rows[0].availableVersion, "2.1.0", "A failed feed keeps the earlier answer");
+  assert.equal(scan.rows[0].updateCheckedAt, checkedAt);
+
+  // The same file stops being the vendor's own install: it must not carry an available version.
+  const other = vendorRow({
+    source: "Other install",
+    origin: "unknown",
+    availableVersion: null,
+    updateStatus: "unknown",
+    updateCheckedAt: null,
+  });
+  result = { installations: [other] };
+  scan = await pcScan();
+  assert.equal(scan.rows[0].origin, "unknown");
+  assert.equal(scan.rows[0].availableVersion, null);
+  assert.equal(scan.rows[0].updateCheckedAt, null);
+  assert.equal(scan.updates.length, 0);
+  assert.deepEqual(fetched, []);
+});
+
 test("global tool findings preserve failed roots and distinguish npm/Bun installations", async (t) => {
   let coordinator;
   t.after(() => coordinator?.close());

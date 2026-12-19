@@ -20,6 +20,7 @@ import {
 } from "./lookups.ts";
 
 import { decodeBunConfiguration } from "./bun-config.ts";
+import { inspectVendorTools } from "./vendor-tools.ts";
 import {
   inspectBun,
   inspectNode,
@@ -55,6 +56,8 @@ export type InventoryResult = {
   inventoryChecks: "complete" | "partial" | "failed";
   updateChecks: "complete" | "partial" | "failed" | "unsupported";
   checkedRoots: string[];
+  /** Roots of vendor installs that exist but could not be read; their previous rows are kept. */
+  unreadVendorRoots?: string[];
   // Installation id to what npm's metadata says; an id is present only if it was read in this scan.
   signals?: Map<string, PackageSignals>;
 };
@@ -671,6 +674,7 @@ export async function inspectInventory(
   progress?: (value: InventoryProgress) => void,
   previous: readonly GlobalToolSource[] = [],
   cache?: SourceCache,
+  vendors: typeof inspectVendorTools = inspectVendorTools,
 ): Promise<InventoryResult> {
   progress?.({ stage: "inventory", completed: null, total: null });
   const sources =
@@ -690,5 +694,20 @@ export async function inspectInventory(
     )
       result.checkedRoots.push(rootId(old));
   }
+  const vendor = await vendors(result.installations, signal);
+  result.installations.push(...vendor.installations);
+  result.coverage.push(...vendor.coverage);
+  result.errors.push(...vendor.errors);
+  result.unreadVendorRoots = vendor.unreadRoots;
+  // A vendor row read or checked makes a failed or unsupported scan partial; its errors make a complete one partial.
+  const checked = vendor.installations.some((item) => item.updateStatus !== "unknown");
+  if (vendor.errors.length) {
+    if (result.inventoryChecks === "complete") result.inventoryChecks = "partial";
+    if (result.updateChecks === "complete") result.updateChecks = "partial";
+  }
+  if (result.inventoryChecks === "failed" && vendor.installations.length)
+    result.inventoryChecks = "partial";
+  if ((result.updateChecks === "failed" || result.updateChecks === "unsupported") && checked)
+    result.updateChecks = "partial";
   return result;
 }

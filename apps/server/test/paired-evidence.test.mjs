@@ -6,9 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import * as Schema from "effect/Schema";
+import { decodeRemoteEvidence } from "@versionstead/contracts/application";
 import {
   ActiveScan,
   Finding,
+  Installation,
   MonitoringSnapshot,
   ScanProgress,
   ScanStage,
@@ -366,4 +368,33 @@ test("the evidence endpoint reads the client's declared marker; an undeclared cl
     (await raw({})).map((f) => f.kind),
     legacyKinds,
   );
+});
+
+test("evidence with a vendor row decodes, and an older build keeps the row without the field", async () => {
+  const snapshot = await wave4Snapshot();
+  const row = {
+    id: "vendor-row",
+    rootId: "vendor-root",
+    name: "Claude Code",
+    version: "2.0.0",
+    vendor: "claude",
+    source: "Claude installer",
+    scope: "user",
+    channel: "Stable",
+    availableVersion: "2.1.0",
+    updateStatus: "available",
+    updateCheckedAt: null,
+  };
+  const shared = wire({
+    nonce: "n",
+    snapshot: sharedEvidence({
+      ...snapshot,
+      inventory: { ...snapshot.inventory, installations: [row] },
+    }),
+  });
+  assert.deepEqual(decodeRemoteEvidence(shared).snapshot.inventory.installations, [row]);
+  const { vendor: _vendor, ...fields } = Installation.fields;
+  const older = Schema.decodeUnknownSync(Schema.Array(Schema.Struct(fields)));
+  const { vendor: _dropped, ...rest } = row;
+  assert.deepEqual(older(shared.snapshot.inventory.installations), [rest]);
 });

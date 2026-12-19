@@ -113,6 +113,8 @@ export type MonitoringOptions = {
   lookup?: boolean;
   dependencyLookup?: DependencyLookup;
   inventoryLookup?: typeof inspectInventory;
+  /** Finds the vendor-installed AI CLIs for the default inventory lookup; tests pass a stand-in. */
+  vendorLookup?: Parameters<typeof inspectInventory>[6];
   nativeVersionLookup?: typeof checkNativeVersions | false;
   /** Fetch for endoflife.date and deps.dev; absent disables both (tests), and bin.ts passes fetch. */
   sourceFetch?: typeof fetch;
@@ -203,7 +205,15 @@ export class MonitoringCoordinator {
     this.inventoryLookup =
       options.inventoryLookup ??
       ((scanPlatform, mode, signal, progress, previous) =>
-        inspectInventory(scanPlatform, mode, signal, progress, previous, sources));
+        inspectInventory(
+          scanPlatform,
+          mode,
+          signal,
+          progress,
+          previous,
+          sources,
+          options.vendorLookup,
+        ));
     this.sourceFetch = options.sourceFetch ?? null;
     this.state = stored
       ? (structuredClone(stored.snapshot) as Mutable<MonitoringSnapshot>)
@@ -1136,6 +1146,7 @@ export class MonitoringCoordinator {
           inventory.installations.map((i) => identity(i.manager ?? "", i.rootId ?? "", i.name)),
         );
         const checkedRoots = new Set(inventory.checkedRoots);
+        const unreadVendorRoots = new Set(inventory.unreadVendorRoots);
         for (const installation of previous) {
           const source = inventory.managers.find((s) => s.manager === installation.manager);
           if (
@@ -1153,10 +1164,11 @@ export class MonitoringCoordinator {
         this.state.inventory.installations = [
           ...inventory.installations.map((installation) => {
             const old = previousById.get(installation.id);
-            return old &&
-              installation.packageId &&
-              old.packageId === installation.packageId &&
-              installation.updateStatus === "unknown"
+            // A vendor row keeps its answer only if both copies are the vendor's proven install.
+            const same = installation.vendor
+              ? !installation.origin && !old?.origin && old?.vendor === installation.vendor
+              : installation.packageId && old?.packageId === installation.packageId;
+            return old && same && installation.updateStatus === "unknown"
               ? {
                   ...installation,
                   availableVersion: old.availableVersion,
@@ -1167,10 +1179,13 @@ export class MonitoringCoordinator {
           ...previous
             .filter(
               (i) =>
-                i.manager &&
                 i.rootId &&
-                !observed.has(identity(i.manager, i.rootId, i.name)) &&
-                !checkedRoots.has(i.rootId),
+                (i.vendor
+                  ? !inventory.installations.some((n) => n.rootId === i.rootId) &&
+                    unreadVendorRoots.has(i.rootId)
+                  : i.manager &&
+                    !observed.has(identity(i.manager, i.rootId, i.name)) &&
+                    !checkedRoots.has(i.rootId)),
             )
             .map((i) => ({ ...i, updateStatus: "unknown" as const })),
         ];
@@ -1184,29 +1199,31 @@ export class MonitoringCoordinator {
         freshUpdates = true;
         const previousFindings = new Map(this.state.findings.map((f) => [f.id, f]));
         for (const installation of this.state.inventory.installations) {
-          if (!installation.packageId) continue;
+          if (!installation.packageId && !installation.vendor) continue;
           const signals = inventory.signals?.get(installation.id);
-          const deprecation = this.finding(
-            this.state.device.id,
-            this.state.device.label,
-            "lifecycle",
-            `${installation.id}/deprecated`,
-            installation.name,
-            installation.packageId,
-            installation.version,
-            null,
-            "low",
-            installation.source,
-            `Deprecated by its publisher: ${signals?.deprecated ?? ""}`,
-            null,
-          );
-          // A tool whose deprecation was not read (no metadata, or its version unlisted) keeps its
-          // previous notice; one that was read decides. A tool that is gone is no longer in this
-          // loop, so its notice goes with it.
-          const previousDeprecation = previousFindings.get(deprecation.id);
-          if (signals?.deprecated) findings.push(deprecation);
-          else if (signals?.deprecated === undefined && previousDeprecation)
-            findings.push(previousDeprecation);
+          if (installation.packageId) {
+            const deprecation = this.finding(
+              this.state.device.id,
+              this.state.device.label,
+              "lifecycle",
+              `${installation.id}/deprecated`,
+              installation.name,
+              installation.packageId,
+              installation.version,
+              null,
+              "low",
+              installation.source,
+              `Deprecated by its publisher: ${signals?.deprecated ?? ""}`,
+              null,
+            );
+            // A tool whose deprecation was not read (no metadata, or its version unlisted) keeps its
+            // previous notice; one that was read decides. A tool that is gone is no longer in this
+            // loop, so its notice goes with it.
+            const previousDeprecation = previousFindings.get(deprecation.id);
+            if (signals?.deprecated) findings.push(deprecation);
+            else if (signals?.deprecated === undefined && previousDeprecation)
+              findings.push(previousDeprecation);
+          }
           if (!installation.availableVersion) continue;
           const finding = this.finding(
             this.state.device.id,
@@ -1214,13 +1231,15 @@ export class MonitoringCoordinator {
             "update",
             installation.id,
             installation.name,
-            installation.packageId,
+            installation.packageId ?? null,
             installation.version,
             installation.availableVersion,
             "info",
             installation.source,
             installation.updateStatus === "available"
-              ? "A newer stable release is available from the public npm registry."
+              ? installation.vendor
+                ? "A newer release is available from the vendor."
+                : "A newer stable release is available from the public npm registry."
               : "A previously reported global tool update is retained; current coverage is unverified.",
             null,
           );
