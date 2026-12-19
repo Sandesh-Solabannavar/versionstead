@@ -27,8 +27,7 @@ const released = (type: "available" | "downloaded", info: unknown): UpdaterEvent
   const version = field(info, "version");
   return typeof version === "string" && version ? { type, version } : { type: "error" };
 };
-const bytes = (value: unknown) => (typeof value === "number" ? value : 0);
-// The library's error argument carries messages and paths, so every event drops it.
+const numberOrZero = (value: unknown) => (typeof value === "number" ? value : 0);
 const events: [UpdaterEventName, (info: unknown) => UpdaterEvent][] = [
   ["checking-for-update", () => ({ type: "checking" })],
   ["update-not-available", () => ({ type: "not-available" })],
@@ -37,11 +36,12 @@ const events: [UpdaterEventName, (info: unknown) => UpdaterEvent][] = [
     "download-progress",
     (info) => ({
       type: "progress",
-      transferred: bytes(field(info, "transferred")),
-      total: bytes(field(info, "total")),
+      transferred: numberOrZero(field(info, "transferred")),
+      total: numberOrZero(field(info, "total")),
     }),
   ],
   ["update-downloaded", (info) => released("downloaded", info)],
+  // The library's error argument carries messages and paths, so it is dropped.
   ["error", () => ({ type: "error" })],
 ];
 export interface AppUpdateDeps {
@@ -49,6 +49,8 @@ export interface AppUpdateDeps {
   toolUpdateActive: () => boolean;
   closeActions: () => Promise<void>;
   publish: (state: AppUpdateState) => void;
+  /** Starts the app afresh after an install that closed its work but did not take. */
+  restart: () => void;
 }
 const busy = new Set<AppUpdateState["status"]>([
   "checking",
@@ -61,6 +63,7 @@ const busy = new Set<AppUpdateState["status"]>([
 export class AppUpdateController {
   readonly #deps: AppUpdateDeps;
   #state: AppUpdateState;
+  #restarted = false;
 
   constructor(deps: AppUpdateDeps) {
     this.#deps = deps;
@@ -105,10 +108,16 @@ export class AppUpdateController {
   }
 
   #apply(event: UpdaterEvent) {
+    // `installing` means the closing work has started, so the app's runners are gone for good.
+    const installFailed = this.#state.status === "installing" && event.type === "error";
     const next = nextAppUpdateState(this.#state, event);
     if (next === this.#state) return;
     this.#state = next;
     this.#deps.publish(next);
+    if (installFailed && !this.#restarted) {
+      this.#restarted = true;
+      this.#deps.restart();
+    }
   }
 }
 

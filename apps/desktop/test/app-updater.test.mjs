@@ -48,6 +48,7 @@ function fakeUpdater() {
 function controllerFor(updater, deps = {}) {
   /** @type {unknown[]} */
   const published = [];
+  const restarts = { count: 0 };
   const controller = new AppUpdateController({
     updater,
     toolUpdateActive: () => false,
@@ -55,9 +56,12 @@ function controllerFor(updater, deps = {}) {
       updater?.calls.push("closeActions");
     },
     publish: (state) => published.push(state),
+    restart: () => {
+      restarts.count++;
+    },
     ...deps,
   });
-  return { controller, published };
+  return { controller, published, restarts };
 }
 
 test("a download checks once, follows progress and ends downloaded", async () => {
@@ -177,9 +181,9 @@ test("install closes the app's work first, then installs silently and relaunches
   assert.deepEqual(updater.calls, ["closeActions", "quitAndInstall"]);
 });
 
-test("a failed close is the fixed error and installs nothing", async () => {
+test("an install whose closing work fails shows the error and restarts the app", async () => {
   const updater = fakeUpdater();
-  const { controller } = controllerFor(updater, {
+  const { controller, restarts } = controllerFor(updater, {
     closeActions: async () => {
       throw leak();
     },
@@ -188,7 +192,33 @@ test("a failed close is the fixed error and installs nothing", async () => {
   const { state, refusal } = await controller.install();
   assert.deepEqual(state, { status: "error", message: APP_UPDATE_ERROR });
   assert.equal(refusal, null);
+  assert.equal(restarts.count, 1);
   assert.ok(!updater.calls.includes("quitAndInstall"));
+});
+
+test("an install the updater cannot start shows the error and restarts the app", async () => {
+  const updater = fakeUpdater();
+  const { controller, restarts } = controllerFor(updater);
+  await controller.download();
+  await controller.install();
+  assert.ok(updater.calls.includes("quitAndInstall"));
+  assert.equal(restarts.count, 0);
+  updater.emit("error", leak());
+  updater.emit("error", leak());
+  assert.deepEqual(controller.read(), { status: "error", message: APP_UPDATE_ERROR });
+  assert.equal(restarts.count, 1);
+});
+
+test("an error outside an install does not restart", async () => {
+  const updater = fakeUpdater();
+  updater.download = async () => {
+    throw leak();
+  };
+  const { controller, restarts } = controllerFor(updater);
+  await controller.download();
+  updater.emit("error", leak());
+  assert.equal(controller.read().status, "error");
+  assert.equal(restarts.count, 0);
 });
 
 test("an install before a download is refused", async () => {

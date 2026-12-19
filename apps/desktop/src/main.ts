@@ -692,6 +692,11 @@ if (!app.requestSingleInstanceLock()) {
         }),
         toolUpdateActive: () => globalToolUpdateRunner.active,
         closeActions,
+        // The closing work has already run, so this quit goes straight through before-quit.
+        restart: () => {
+          app.relaunch();
+          app.quit();
+        },
         publish: (state) => {
           if (window && !window.isDestroyed() && trustedLocation(window.webContents.getURL()))
             window.webContents.send(desktopChannels.appUpdateState, state);
