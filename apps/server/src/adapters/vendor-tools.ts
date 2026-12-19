@@ -23,6 +23,8 @@ export type VendorHost = {
   directories: readonly string[];
   run: ToolRunner;
   fetcher: typeof fetch;
+  /** The folder of Claude's administrator settings, when not the platform's own. */
+  managedSettings?: string;
 };
 export type VendorResult = {
   installations: Installation[];
@@ -81,15 +83,39 @@ export function vendorLocation(
   return localPath(executable, host.platform) ? { executable, codexHome } : null;
 }
 
-/** The vendor install and its real file, or null when nothing there has the shape that installer leaves. */
+const missing = (error: unknown) =>
+  ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
+const exists = (path: string) =>
+  lstat(path).then(
+    () => true,
+    (error: unknown) => !missing(error),
+  );
+
+/**
+ * The vendor install and its real file, or null when nothing there has the shape that installer leaves.
+ * Rejects when something is there but cannot be followed, as while an update replaces it.
+ */
 async function provenInstall(tool: VendorTool, host: VendorHost) {
   const location = vendorLocation(tool, host);
   if (!location) return null;
   const paths = pathsFor(host);
   const { executable, codexHome } = location;
+  let real: string;
   try {
-    const real = await realpath(executable);
+    real = await realpath(executable);
     if (!(await stat(real)).isFile()) return null;
+  } catch (error) {
+    const current = codexHome && paths.join(codexHome, "packages", "standalone", "current");
+    if (
+      !missing(error) ||
+      (await exists(executable)) ||
+      // A release folder without bin/codex is another layout, not a missing target.
+      (current && (await exists(current)) && (await realpath(current).catch(() => null)) === null)
+    )
+      throw new InputError(unreadable(tool));
+    return null;
+  }
+  try {
     let proven: boolean;
     if (codexHome)
       proven = inside(await realpath(paths.join(codexHome, "packages", "standalone")), real);
@@ -103,7 +129,7 @@ async function provenInstall(tool: VendorTool, host: VendorHost) {
     } else proven = (await lstat(executable)).isFile();
     return proven ? { executable, real } : null;
   } catch (error) {
-    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
+    if (missing(error)) return null;
     throw new InputError(unreadable(tool));
   }
 }
@@ -168,11 +194,12 @@ async function claudeChannel(host: VendorHost) {
   };
   // shortcut: managed-settings.d drop-ins are not read, add them if a managed PC shows a wrong latest version
   const managed =
-    host.platform === "win32"
+    host.managedSettings ??
+    (host.platform === "win32"
       ? host.env.ProgramFiles && paths.join(host.env.ProgramFiles, "ClaudeCode")
       : host.platform === "darwin"
         ? "/Library/Application Support/ClaudeCode"
-        : "/etc/claude-code";
+        : "/etc/claude-code");
   const owner = configured(host.env.CLAUDE_CONFIG_DIR, paths.join(host.home, ".claude"), host);
   return (
     (managed ? await read(managed, "managed-settings.json") : null) ??
@@ -223,7 +250,7 @@ export async function latestVendorVersion(
 async function otherCopy(
   tool: VendorTool,
   host: VendorHost,
-  vendorFile: string | null,
+  vendor: { executable: string; real: string | null } | null,
   listed: readonly Installation[],
 ) {
   const paths = pathsFor(host);
@@ -245,8 +272,14 @@ async function otherCopy(
         shim = true;
         return false;
       }
+      if (candidate === vendor?.executable) return false;
       const real = await realpath(candidate);
-      if (real === vendorFile) return false;
+      // An update can relink the vendor's launcher after it was proven, so its present target counts too.
+      if (
+        vendor &&
+        (real === vendor.real || real === (await realpath(vendor.executable).catch(() => null)))
+      )
+        return false;
       if (!inInventory) return true;
       if (/[\\/]node_modules[\\/]/.test(real)) return false;
       // Bun's launcher on Windows is an .exe outside node_modules, with its metadata beside it.
@@ -269,21 +302,20 @@ async function inspectVendorTool(
   const result: VendorResult = { installations: [], unreadRoots: [], coverage: [], errors: [] };
   const unread = (executable: string) => {
     result.unreadRoots.push(rootId(tool, executable));
-    result.errors.push(unreadable(tool));
+    if (!result.errors.includes(unreadable(tool))) result.errors.push(unreadable(tool));
   };
-  let install: Awaited<ReturnType<typeof provenInstall>>;
+  // A null real file: something is at the vendor's location, but it could not be inspected.
+  let install: { executable: string; real: string | null } | null;
   try {
     install = await provenInstall(tool, host);
   } catch {
-    // Without its real file, a link to the vendor's install could not be told from another copy.
-    unread(vendorLocation(tool, host)!.executable);
-    return result;
+    install = { executable: vendorLocation(tool, host)!.executable, real: null };
   }
-  // Found before anything runs: an update that lands meanwhile would make the vendor's own link look like another copy.
-  const other = await otherCopy(tool, host, install?.real ?? null, listed);
+  const other = await otherCopy(tool, host, install, listed);
   if (other.shim) result.coverage.push(`${name}: a mise shim was found and not run.`);
 
-  if (install)
+  if (install && install.real === null) unread(install.executable);
+  else if (install)
     try {
       const row = await readInstallation(tool, install.executable, true, host);
       if (semver.prerelease(row.version)) result.installations.push(row);

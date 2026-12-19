@@ -1,5 +1,6 @@
 // @ts-check
 import assert from "node:assert/strict";
+import { rmSync, symlinkSync } from "node:fs";
 import test from "node:test";
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -45,6 +46,8 @@ async function fixture(t, { home = undefined, env = {} } = {}) {
     env: { LOCALAPPDATA: join(base, "AppData", "Local"), ...env },
     home: base,
     directories: [],
+    // Never this machine's own administrator settings.
+    managedSettings: join(base, "managed"),
     run: async (file, args, options) => {
       runs.push({ file, args, options });
       if (!outputs.has(file)) throw new Error(`failed: ${file}`);
@@ -254,14 +257,13 @@ test("Claude's feed follows the owner's update channel", async (t) => {
   await writeFile(join(custom, "settings.json"), '{"autoUpdatesChannel":"stable"}');
   const env = { ...host.env, CLAUDE_CONFIG_DIR: custom };
   assert.deepEqual(await requested({ env }), [`${claudeFeed}/stable`]);
-  if (windows) {
-    const managed = join(base, "Program Files", "ClaudeCode", "managed-settings.json");
-    await mkdir(dirname(managed), { recursive: true });
-    await writeFile(managed, '{"autoUpdatesChannel":"latest"}');
-    const administered = { ...env, ProgramFiles: join(base, "Program Files") };
-    assert.deepEqual(await requested({ env: administered }), [`${claudeFeed}/latest`]);
-    return;
-  }
+  const managed = join(base, "managed", "managed-settings.json");
+  await mkdir(dirname(managed));
+  await writeFile(managed, '{"autoUpdatesChannel":"latest"}');
+  assert.deepEqual(await requested({ env }), [`${claudeFeed}/latest`]);
+  await writeFile(managed, "{}");
+  assert.deepEqual(await requested({ env }), [`${claudeFeed}/stable`]);
+  if (windows) return; // File links need a privilege there.
   // Settings kept in a dotfiles folder are linked into place.
   await rm(settings);
   await symlink(join(custom, "settings.json"), settings);
@@ -403,6 +405,82 @@ test(
   },
 );
 
+test("a launcher whose target is missing is unread, and other copies are still listed", async (t) => {
+  const { base, host, outputs, feeds } = await fixture(t);
+  const codex = await installCodex(base, "0.179.0");
+  outputs.set(codex, "0.179.0");
+  feeds.set(codexFeed, '{"tag_name":"rust-v0.179.0"}');
+  const rootIds = [(await readVendorInstallation("codex", host))?.rootId];
+  const names = ["Codex"];
+  await rm(join(base, ".codex", "packages", "standalone", "releases"), { recursive: true });
+  if (!windows) {
+    const claude = await installClaude(base, "2.1.340");
+    outputs.set(claude, "2.1.340");
+    rootIds.unshift((await readVendorInstallation("claude", host))?.rootId);
+    names.unshift("Claude Code");
+    await rm(join(base, ".local", "share", "claude", "versions", "2.1.340"));
+  }
+  const errors = names.map((name) => `${name}: the installed version could not be read.`);
+  assert.deepEqual(await inspectVendorTools([], undefined, host), {
+    installations: [],
+    unreadRoots: rootIds,
+    coverage: [],
+    errors,
+  });
+  await assert.rejects(readVendorInstallation("codex", host), { message: errors.at(-1) });
+
+  const other = await standIn(join(base, "other", exe("codex")));
+  outputs.set(other, "0.170.0");
+  const directories = [dirname(other)];
+  const result = await inspectVendorTools([], undefined, { ...host, directories });
+  assert.deepEqual(
+    result.installations.map((item) => [item.version, item.source]),
+    [["0.170.0", "Other install"]],
+  );
+  assert.deepEqual(result.unreadRoots, rootIds);
+});
+
+test("an update that lands during the search does not list the vendor install twice", async (t) => {
+  const { base, host, outputs, feeds } = await fixture(t);
+  const path = await installCodex(base, "0.178.0");
+  const standalone = join(base, ".codex", "packages", "standalone");
+  const next = join(standalone, "releases", "0.179.0");
+  await standIn(join(next, "bin", exe("codex")));
+  const bin = join(base, "bin");
+  await symlink(dirname(path), bin, "junction");
+  for (const file of [path, join(bin, exe("codex")), join(next, "bin", exe("codex"))])
+    outputs.set(file, "0.179.0");
+  feeds.set(codexFeed, '{"tag_name":"rust-v0.179.0"}');
+  let relinked = 0;
+  const updating = {
+    ...host,
+    // Read when the search starts, after the install was proven.
+    get directories() {
+      relinked++;
+      rmSync(join(standalone, "current"));
+      symlinkSync(next, join(standalone, "current"), "junction");
+      return [bin];
+    },
+  };
+  const result = await inspectVendorTools([], undefined, updating);
+  assert.ok(relinked);
+  assert.deepEqual(
+    result.installations.map((item) => [item.version, item.source]),
+    [["0.179.0", "Codex installer"]],
+  );
+  assert.deepEqual([...result.coverage, ...result.errors, ...result.unreadRoots], []);
+});
+
+test("two unreadable copies of one tool give one error and both roots", async (t) => {
+  const { base, host } = await fixture(t);
+  await installClaude(base, "2.1.340");
+  const other = await standIn(join(base, "other", exe("claude")));
+  const directories = [dirname(other)];
+  const result = await inspectVendorTools([], undefined, { ...host, directories });
+  assert.equal(new Set(result.unreadRoots).size, 2);
+  assert.deepEqual(result.errors, ["Claude Code: the installed version could not be read."]);
+});
+
 test("nothing installed reports nothing and requests nothing", async (t) => {
   const { base, host, runs, requests } = await fixture(t);
   const directories = [join(base, "missing"), base];
@@ -482,6 +560,20 @@ test("a link to the proven Codex is not another copy", async (t) => {
   assert.deepEqual(result.coverage, []);
 });
 
+/** @type {Installation} */
+const npmCodex = {
+  id: "npm-codex",
+  name: "@openai/codex",
+  packageId: "@openai/codex",
+  manager: "npm",
+  version: "0.170.0",
+  source: "npm global",
+  scope: "user",
+  channel: "Stable",
+  availableVersion: null,
+  updateStatus: "unknown",
+};
+
 test("an npm or Bun copy already in the inventory is not listed twice", async (t) => {
   const { base, host, outputs } = await fixture(t);
   const modules = join(base, "lib", "node_modules", "@openai", "codex", "bin");
@@ -490,27 +582,34 @@ test("an npm or Bun copy already in the inventory is not listed twice", async (t
   outputs.set(await standIn(join(shims, exe("codex"))), "0.170.0");
   // Bun's Windows launcher is an .exe with its metadata beside it, outside node_modules.
   await writeFile(join(shims, "codex.bunx"), "");
-  /** @type {Installation} */
-  const npm = {
-    id: "npm-codex",
-    name: "@openai/codex",
-    packageId: "@openai/codex",
-    manager: "npm",
-    version: "0.170.0",
-    source: "npm global",
-    scope: "user",
-    channel: "Stable",
-    availableVersion: null,
-    updateStatus: "unknown",
-  };
   for (const directory of [modules, shims]) {
     const searching = { ...host, directories: [directory] };
-    assert.deepEqual((await inspectVendorTools([npm], undefined, searching)).installations, []);
+    assert.deepEqual(
+      (await inspectVendorTools([npmCodex], undefined, searching)).installations,
+      [],
+    );
     assert.deepEqual(
       (await inspectVendorTools([], undefined, searching)).installations.map((item) => item.source),
       ["Other install"],
     );
   }
+});
+
+test("a listed npm copy and the vendor's install of one CLI have one row each", async (t) => {
+  const { base, host, outputs, feeds } = await fixture(t);
+  outputs.set(await installCodex(base, "0.179.0"), "0.179.0");
+  feeds.set(codexFeed, '{"tag_name":"rust-v0.179.0"}');
+  const npm = await standIn(
+    join(base, "lib", "node_modules", "@openai", "codex", "bin", exe("codex")),
+  );
+  outputs.set(npm, "0.170.0");
+  const directories = [dirname(npm)];
+  const result = await inspectVendorTools([npmCodex], undefined, { ...host, directories });
+  assert.deepEqual(
+    result.installations.map((item) => [item.version, item.source, item.updateStatus]),
+    [["0.179.0", "Codex installer", "current"]],
+  );
+  assert.deepEqual([...result.coverage, ...result.errors], []);
 });
 
 test("a mise shim is reported and never run", async (t) => {
