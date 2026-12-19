@@ -5,14 +5,13 @@ updates:
     directory: /
     schedule:
       interval: weekly
-  # npm packages across the pnpm workspace (Dependabot handles pnpm as npm). Minor and patch updates
-  # arrive together in one weekly PR; each major comes on its own. A release must be 7 days old before
-  # it is proposed. Security updates are not delayed or grouped.
+  # npm packages across the pnpm workspace (Dependabot handles pnpm as npm). The root directory covers
+  # every workspace package and updates pnpm-lock.yaml with it; listing apps/* or packages/* as well only
+  # adds duplicate PRs that leave the lockfile behind. Minor and patch updates arrive together in one
+  # weekly PR; each major comes on its own. A release must be 7 days old before it is proposed. Security
+  # updates are not delayed or grouped.
   - package-ecosystem: npm
-    directories:
-      - /
-      - /apps/*
-      - /packages/*
+    directory: /
     schedule:
       interval: weekly
     cooldown:
@@ -22,3 +21,14 @@ updates:
         update-types:
           - minor
           - patch
+    ignore:
+      # The installed app runs the coordinator on Electron's own Node, so an Electron major is a
+      # deliberate upgrade checked with the Windows installer smoke test, not a routine bump.
+      - dependency-name: electron
+        update-types: ["version-update:semver-major"]
+      # Node types follow the Node major in engines and in the bundled Electron, not the newest Node.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # vite-plus moves with the vite-plus-core override in pnpm-workspace.yaml, and 1.10.0's native
+      # formatter and linter stop with SIGILL on CPUs without AVX. Upgrade it by hand.
+      - dependency-name: vite-plus
