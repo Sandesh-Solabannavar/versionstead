@@ -36,6 +36,15 @@ export const GlobalToolSource = Schema.Struct({
 });
 export type GlobalToolSource = typeof GlobalToolSource.Type;
 
+export const VendorTool = Schema.Literals(["claude", "codex", "antigravity"]);
+export type VendorTool = typeof VendorTool.Type;
+/** The AI coding CLIs found where their vendors' own installers put them, and each one's update command. */
+export const vendorTools: Record<VendorTool, { name: string; source: string; command: string }> = {
+  claude: { name: "Claude Code", source: "Claude installer", command: "claude update" },
+  codex: { name: "Codex", source: "Codex installer", command: "codex update" },
+  antigravity: { name: "Antigravity", source: "Antigravity installer", command: "agy update" },
+};
+
 export const Installation = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -45,6 +54,8 @@ export const Installation = Schema.Struct({
   channel: Schema.String,
   packageId: Schema.optional(Schema.String),
   manager: Schema.optional(Schema.Literals(["npm", "bun"])),
+  /** Set instead of `manager` and `packageId`; `origin` is then absent only if the vendor's installer made it. */
+  vendor: Schema.optional(VendorTool),
   rootId: Schema.optional(Schema.String),
   origin: Schema.optional(Schema.Literals(["registry", "local", "unknown"])),
   updateCheckedAt: Schema.optional(NullableString),

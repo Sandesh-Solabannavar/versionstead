@@ -20,16 +20,21 @@ export const noAutoInstall = {
 } as const;
 
 /** Runs a file with arguments and resolves its stdout. Any failure, including a non-zero exit, rejects. */
-export type ToolRunner = (file: string, args: string[]) => Promise<string>;
-// Shell-free, bounded probes (`node -e`, `bun -e`, xcode-select). Each runs in a fresh empty directory: outside
-// any selected project, and with no bunfig.toml or .env for Bun to load from a directory shared in tmpdir().
-export const runBounded: ToolRunner = async (file, args) => {
+export type ToolRunner = (
+  file: string,
+  args: string[],
+  options?: { timeout?: number; env?: NodeJS.ProcessEnv },
+) => Promise<string>;
+// Shell-free, bounded probes (`node -e`, `bun -e`, xcode-select, a CLI's `--version`). Each runs in a fresh
+// empty directory: outside any selected project, and with no bunfig.toml or .env for Bun to load from a
+// directory shared in tmpdir().
+export const runBounded: ToolRunner = async (file, args, { timeout = 5000, env } = {}) => {
   const cwd = await mkdtemp(join(tmpdir(), "versionstead-probe-"));
   try {
     const { stdout } = await exec(file, args, {
       cwd,
-      env: { ...process.env, ...noAutoInstall, NODE_OPTIONS: "", BUN_OPTIONS: "" },
-      timeout: 5000,
+      env: { ...process.env, ...noAutoInstall, ...env, NODE_OPTIONS: "", BUN_OPTIONS: "" },
+      timeout,
       maxBuffer: 4096,
       windowsHide: true,
       encoding: "utf8",
