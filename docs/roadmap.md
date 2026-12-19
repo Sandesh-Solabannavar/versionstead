@@ -92,7 +92,7 @@ Acceptance:
 
 ## 5 — Releases and updates
 
-Stage 1 is built and unverified on hardware: a per-user Windows installer (unsigned NSIS, x64) with upgrade and uninstall hooks, the `versionstead` command from the installed app, and a CI workflow that builds, smoke-tests and drafts a release from a version tag. CI is configured to build and smoke-test it on a Windows runner but has not run yet; no real PC has run it, and no release has been published. See [development](development.md#windows-installer-and-releases).
+Stage 1 is built and unverified on hardware: a per-user Windows installer (unsigned NSIS, x64) with upgrade and uninstall hooks, the `versionstead` command from the installed app, and a CI workflow that builds, smoke-tests and drafts a release from a version tag. CI built it and passed its smoke on a Windows runner on December 19, 2026; no real PC has run it, and no release has been published. See [development](development.md#windows-installer-and-releases).
 
 Stage 2: `versionstead update` reads `latest.yml` from the release, verifies and applies a newer installer. Not started.
 
