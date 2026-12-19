@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - apps/desktop/build/**
+      - apps/desktop/src/**
       - apps/desktop/package.json
       - scripts/dist-win.mjs
       - scripts/installer-smoke.mjs
@@ -18,16 +19,17 @@ on:
       - apps/server/src/adapters/background-host.ts
       - apps/server/src/adapters/command-launcher.ts
       - apps/server/src/cli.ts
-      - apps/desktop/src/main.ts
-      - apps/desktop/src/coordinator.ts
-      - apps/desktop/src/app-updater.ts
-      - apps/desktop/src/app-update-state.ts
-      - apps/desktop/src/command-item.ts
       - package.json
+      - pnpm-workspace.yaml
+      - pnpm-lock.yaml
       - .github/workflows/release.yml
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -39,13 +41,13 @@ jobs:
         timeout-minutes: 3
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        timeout-minutes: 3
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         timeout-minutes: 3
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        timeout-minutes: 3
       - run: pnpm install --frozen-lockfile
         timeout-minutes: 5
       - run: pnpm check
@@ -109,7 +111,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
+          prerelease=()
+          if [[ "$version" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            "${prerelease[@]}" \
             --title "Versionstead $version" --generate-notes --notes-file notes.md \
             "release/Versionstead-Setup-$version.exe" "release/Versionstead-Setup-$version.exe.blockmap" \
             release/latest.yml release/SHA256SUMS

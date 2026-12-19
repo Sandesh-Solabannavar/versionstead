@@ -256,18 +256,42 @@ export async function startSshTunnel(target: SshTarget, origin: string, signal: 
   });
   let exited = false;
   let bytes = 0;
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
   const close = () => {
-    if (!exited) child.kill();
+    if (exited) return;
+    child.kill();
+    killTimer ??= setTimeout(() => {
+      if (!exited) child.kill("SIGKILL");
+    }, 1000);
+    killTimer.unref();
   };
   const done = new Promise<void>((resolve) => {
     child.once("close", () => {
       exited = true;
+      if (killTimer) clearTimeout(killTimer);
       signal.removeEventListener("abort", close);
       resolve();
     });
   });
+  const finishClose = async () => {
+    close();
+    let releaseTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      done,
+      new Promise<void>((resolve) => {
+        releaseTimer = setTimeout(() => {
+          child.stderr.destroy();
+          resolve();
+        }, 3000);
+        releaseTimer.unref();
+      }),
+    ]).finally(() => {
+      if (releaseTimer) clearTimeout(releaseTimer);
+    });
+  };
   child.once("error", () => {
     exited = true;
+    if (killTimer) clearTimeout(killTimer);
   });
   child.stderr.on("data", (chunk: Buffer) => {
     bytes += chunk.length;
@@ -293,10 +317,7 @@ export async function startSshTunnel(target: SshTarget, origin: string, signal: 
         return {
           port,
           alive: () => !exited,
-          close: async () => {
-            close();
-            await done;
-          },
+          close: finishClose,
         };
       await delay(100, undefined, { signal });
     }
@@ -304,8 +325,7 @@ export async function startSshTunnel(target: SshTarget, origin: string, signal: 
       "SSH could not connect. Verify the host in known_hosts and configure key or agent authentication in your terminal first.",
     );
   } catch (error) {
-    close();
-    await done;
+    await finishClose();
     throw error;
   }
 }

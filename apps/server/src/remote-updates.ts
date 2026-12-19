@@ -31,6 +31,7 @@ export class RemoteUpdateBroker {
   #awaiting: {
     requestId: string;
     clientId: string;
+    hostLabel: string;
     settle: (error: RemoteUpdateRefused | null) => void;
   } | null = null;
   readonly #lastStart = new Map<string, number>();
@@ -130,7 +131,7 @@ export class RemoteUpdateBroker {
         if (error === null) resolve();
         else reject(error);
       };
-      this.#awaiting = { requestId, clientId: client.id, settle };
+      this.#awaiting = { requestId, clientId: client.id, hostLabel, settle };
     });
   }
 
@@ -179,6 +180,25 @@ export class RemoteUpdateBroker {
   stop(clientId: string): void {
     this.#noteAbsence();
     if (this.#owner === clientId && this.#active()) this.#deliver({ start: null, stop: true });
+  }
+
+  /** Releases any open long-poll or pending start waiter so coordinator shutdown finishes promptly. */
+  close(): void {
+    const awaiting = this.#awaiting;
+    const undelivered = awaiting !== null && this.#pending?.start?.requestId === awaiting.requestId;
+    this.#pending = null;
+    this.#held?.(null);
+    if (awaiting !== null) {
+      if (undelivered) this.#lastStart.delete(awaiting.clientId);
+      awaiting.settle(
+        new RemoteUpdateRefused(
+          409,
+          undelivered
+            ? "Monitoring is stopping."
+            : `Monitoring is stopping; updates may have started on ${awaiting.hostLabel}.`,
+        ),
+      );
+    }
   }
 
   #deliver(delivery: RemoteUpdateDelivery) {

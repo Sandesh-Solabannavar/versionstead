@@ -1137,6 +1137,7 @@ export class ApplicationService {
   async close() {
     if (this.shutdown.signal.aborted) return;
     this.shutdown.abort();
+    this.remoteUpdates.close();
     clearInterval(this.timer);
     await this.polling;
     await this.sharingWork;

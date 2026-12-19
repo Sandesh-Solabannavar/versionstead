@@ -1,7 +1,8 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
+import { createCoordinatorLogger, type CoordinatorLogger } from "./logger.ts";
 import { MonitoringCoordinator } from "./monitoring.ts";
 import {
   acquireCoordinatorLock,
@@ -35,25 +36,48 @@ if (values.help) {
   let release: (() => void) | undefined;
   let coordinator: MonitoringCoordinator | undefined;
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  let logger: CoordinatorLogger | undefined;
   let dataDir: string | undefined;
-  let closing = false;
-  const stop = async () => {
-    if (closing) return;
-    closing = true;
-    try {
+  const ownerId = randomUUID();
+  let stopping: Promise<void> | null = null;
+  const stop = (): Promise<void> => {
+    stopping ??= (async () => {
+      logger?.info("coordinator.stopping", { pid: process.pid });
       try {
-        await server?.close();
-      } finally {
         try {
-          await coordinator?.close();
+          await server?.close();
         } finally {
-          if (dataDir) await removeRuntime(dataDir);
+          try {
+            await coordinator?.close();
+          } finally {
+            if (dataDir) await removeRuntime(dataDir, ownerId);
+          }
         }
+      } finally {
+        release?.();
       }
-    } finally {
-      release?.();
-    }
+      logger?.info("coordinator.stopped", { pid: process.pid });
+    })();
+    return stopping;
   };
+  let crashing = false;
+  const fatalCrash = (kind: "unhandled_rejection" | "uncaught_exception", error: unknown) => {
+    if (crashing) return;
+    crashing = true;
+    const label = kind === "unhandled_rejection" ? "unhandled rejection" : "uncaught exception";
+    console.error(`Versionstead coordinator stopped unexpectedly (${label}).`);
+    logger?.error(`process.${kind}`, error);
+    process.exitCode = 1;
+    // Bound cleanup so a hung close() cannot keep the coordinator lock held forever.
+    const forceExit = setTimeout(() => process.exit(1), 5_000);
+    forceExit.unref();
+    void stop().finally(() => {
+      clearTimeout(forceExit);
+      process.exit(1);
+    });
+  };
+  process.on("unhandledRejection", (reason) => fatalCrash("unhandled_rejection", reason));
+  process.on("uncaughtException", (error) => fatalCrash("uncaught_exception", error));
   try {
     const port = Number(values.port);
     if (!/^\d+$/.test(values.port) || !Number.isInteger(port) || port < 0 || port > 65535) {
@@ -79,6 +103,7 @@ if (values.help) {
       process.exit(0);
     }
     release = acquireCoordinatorLock(dataDir);
+    logger = createCoordinatorLogger(dataDir);
     coordinator = new MonitoringCoordinator({
       dataDir,
       mode: values.mode,
@@ -86,11 +111,13 @@ if (values.help) {
       sourceFetch: fetch,
     });
     const token = randomBytes(32).toString("base64url");
+    logger.addSecret(token);
     server = await startServer({
       port,
       webRoot: values["web-root"] ?? fileURLToPath(new URL("../../web/dist/", import.meta.url)),
       monitoring: coordinator,
       authToken: token,
+      logger,
       ...(values["dev-origin"] ? { devOrigin: values["dev-origin"] } : {}),
       onShutdown: () => {
         // The marker lands before the process can exit, or the next one-minute trigger restarts the host.
@@ -105,11 +132,17 @@ if (values.help) {
     await writeRuntime(dataDir, {
       origin: server.origin,
       pid: process.pid,
+      ownerId,
       token,
       mode: values.mode,
       host: values.host,
       executable: process.execPath,
       ...(values["dev-origin"] ? { devOrigin: values["dev-origin"] } : {}),
+    });
+    logger.info("coordinator.started", {
+      pid: process.pid,
+      mode: values.mode,
+      host: values.host,
     });
     console.log(`Versionstead coordinator: ${server.origin}`);
     const signalStop = () => {
@@ -133,6 +166,7 @@ if (values.help) {
       await stop();
       process.exitCode = 0;
     } else {
+      logger?.error("coordinator.start_failed", error);
       // Only fixed, path-free messages are shown as they are; the desktop reads this marked line.
       console.error(
         error instanceof StartupFailure ||

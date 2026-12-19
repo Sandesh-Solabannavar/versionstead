@@ -1,4 +1,6 @@
 @import "tailwindcss";
+@custom-variant dark (&:where([data-resolved-theme="dark"], [data-resolved-theme="dark"] *));
+@custom-variant light (&:where([data-resolved-theme="light"], [data-resolved-theme="light"] *));
 
 @utility visible-animate-spin {
   animation: var(--animate-spin);

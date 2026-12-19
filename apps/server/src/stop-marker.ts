@@ -1,6 +1,7 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { uptime } from "node:os";
 import { join } from "node:path";
+import { writeFileAtomically } from "./atomic-write.ts";
 
 export const STOP_MARKER = "stopped.json";
 // Clock and uptime reads differ by a second or two between calls; a reboot moves the boot time by far more.
@@ -11,7 +12,7 @@ export const bootTime = (now = Date.now(), uptimeSeconds = uptime()): number =>
 
 // The pinned data directory already exists; a missing one fails rather than being created from a bad read-back.
 export const recordStop = (dataDir: string, boot: number): Promise<void> =>
-  writeFile(join(dataDir, STOP_MARKER), JSON.stringify({ boot }));
+  writeFileAtomically(join(dataDir, STOP_MARKER), JSON.stringify({ boot }));
 
 export const clearStop = (dataDir: string): Promise<void> =>
   rm(join(dataDir, STOP_MARKER), { force: true });

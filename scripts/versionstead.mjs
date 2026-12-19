@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The versionstead command. From the repository root, with Node.js 24, after `pnpm build`:
-//   node scripts/versionstead.mjs <install|uninstall|pair|status|access|help>
+//   node scripts/versionstead.mjs <install|uninstall|pair|status|doctor|access|help>
 //   node scripts/versionstead.mjs service <install|start|stop|restart|status|uninstall> [--linger] [--data-dir ABSOLUTE]
 // `install` puts a `versionstead` launcher on your PATH that runs this script.
 import { existsSync } from "node:fs";
@@ -67,7 +67,7 @@ const resolveData = () => {
 const out = (line) => console.log(line);
 // Install pins a data directory: --data-dir, else the one this environment resolves. Every other action
 // works on the installed one and is given a data directory only when --data-dir names one to check against it.
-async function service(action, { linger = false, dataDir, coordinator } = {}) {
+async function service(action, { linger = false, dataDir, coordinator, sink } = {}) {
   await host.runBackgroundHost(action, {
     platform: process.platform,
     home: homedir(),
@@ -82,7 +82,7 @@ async function service(action, { linger = false, dataDir, coordinator } = {}) {
       dataDir === undefined ? (action === "install" ? resolveData() : undefined) : resolve(dataDir),
     linger,
     run: host.runCommand,
-    out,
+    out: sink ?? out,
     coordinator,
   });
 }
@@ -143,19 +143,19 @@ function installerContext() {
   };
 }
 
-async function installerStep(command) {
+async function installerStep(step) {
   const context = installerContext();
-  if (command.action === "uninstall") return hooks.removeInstall(context);
-  if (command.action === "before") {
+  if (step.action === "uninstall") return hooks.removeInstall(context);
+  if (step.action === "before") {
     const state = await hooks.beforeReplace(context);
-    await writeFile(command.stateFile, JSON.stringify(state)).catch(() =>
+    await writeFile(step.stateFile, JSON.stringify(state)).catch(() =>
       out("What to restore after the upgrade could not be saved."),
     );
     return 0;
   }
   let state = { restartHost: false, launcher: false };
   try {
-    state = hooks.decodeInstallerState(JSON.parse(await readFile(command.stateFile, "utf8")));
+    state = hooks.decodeInstallerState(JSON.parse(await readFile(step.stateFile, "utf8")));
   } catch {
     // No state from `before` (an older install, or its step failed): restore nothing.
   }
@@ -186,11 +186,15 @@ try {
         dataDir: resolveData(),
         out,
         err: (line) => console.error(line),
-        service: () => service("status"),
+        service: (sink) => service("status", { sink }),
       };
-      process.exitCode = await (command.kind === "pair"
-        ? cli.pairCommand(context)
-        : cli.statusCommand(context));
+      if (command.kind === "pair") process.exitCode = await cli.pairCommand(context);
+      else if (command.kind === "doctor")
+        process.exitCode = await cli.doctorCommand(context, {
+          compact: command.compact,
+          json: command.json,
+        });
+      else process.exitCode = await cli.statusCommand(context, { json: command.json });
     }
   }
 } catch (error) {

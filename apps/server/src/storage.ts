@@ -1,12 +1,29 @@
-import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
   decodeMonitoringSnapshot,
   type Finding,
   type MonitoringSnapshot,
 } from "@versionstead/contracts/monitoring";
 import { DATABASE_FILE, StartupFailure } from "./runtime.ts";
+
+const CURRENT_SCHEMA_VERSION = 2;
+// Truncate the WAL file to at most 32 MiB after a checkpoint on long-running background coordinators.
+const WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024;
+
+export interface DatabaseHealth {
+  exists: boolean;
+  /** False when the database file exists but could not be opened (e.g., permissions or directory). */
+  readable: boolean;
+  integrityOk: boolean;
+  schemaVersion: number;
+  pageCount: number;
+  freelistCount: number;
+  pageSize: number;
+  sizeBytes: number;
+  reclaimableBytes: number;
+}
 
 export type StoredMonitoring = {
   snapshot: MonitoringSnapshot;
@@ -93,7 +110,9 @@ function rows({
 
 export class MonitoringStorage implements SourceStore {
   private readonly database: DatabaseSync;
+  private readonly statements = new Map<string, StatementSync>();
   private sourceTableReady = false;
+  private applicationTableReady = false;
   // What each row holds, so a write replaces only the rows whose JSON changed.
   private written: Rows | null = null;
 
@@ -101,21 +120,29 @@ export class MonitoringStorage implements SourceStore {
     mkdirSync(dataDir, { recursive: true });
     this.database = new DatabaseSync(join(dataDir, DATABASE_FILE), { timeout: 5000 });
     try {
-      this.database.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
-      const version = this.database.prepare("PRAGMA user_version").get()?.user_version;
-      if (version !== 0 && version !== 1 && version !== 2)
+      const version = Number(this.database.prepare("PRAGMA user_version").get()?.user_version ?? 0);
+      if (version < 0 || version > CURRENT_SCHEMA_VERSION)
         throw new StartupFailure("The monitoring database needs a newer Versionstead version.");
-      // Version 2 splits the version 1 single-row snapshot into per-subject rows. Older builds
-      // refuse version 2, so a migrated database cannot be downgraded.
-      const backup = join(dataDir, "monitoring.v1-backup.sqlite");
-      // A copy of the last database older builds can open, taken once before it is rewritten.
-      if (version === 1 && !existsSync(backup)) {
-        // Written aside and renamed, so a crash part-way never leaves a partial backup in place.
-        rmSync(`${backup}.tmp`, { force: true });
-        this.database.prepare("VACUUM INTO ?").run(`${backup}.tmp`);
-        renameSync(`${backup}.tmp`, backup);
+      // Keep synchronous=FULL so security-sensitive commits (e.g., peer revocation) survive power loss.
+      this.database.exec(
+        `PRAGMA journal_mode=WAL;
+         PRAGMA foreign_keys=ON;
+         PRAGMA synchronous=FULL;
+         PRAGMA checkpoint_fullfsync=ON;
+         PRAGMA journal_size_limit=${WAL_SIZE_LIMIT_BYTES};
+         PRAGMA temp_store=MEMORY;`,
+      );
+      // Take a pre-migration backup once before upgrading any older schema version.
+      if (version > 0 && version < CURRENT_SCHEMA_VERSION) {
+        const backup = join(dataDir, `monitoring.v${version}-backup.sqlite`);
+        if (!existsSync(backup)) {
+          // Written aside and renamed, so a crash part-way never leaves a partial backup in place.
+          rmSync(`${backup}.tmp`, { force: true });
+          this.database.prepare("VACUUM INTO ?").run(`${backup}.tmp`);
+          renameSync(`${backup}.tmp`, backup);
+        }
       }
-      if (version !== 2)
+      if (version !== CURRENT_SCHEMA_VERSION)
         this.transaction(() => {
           const old =
             version === 1
@@ -135,13 +162,22 @@ export class MonitoringStorage implements SourceStore {
             CREATE TABLE monitoring_projects (id TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE monitoring_findings (subject_id TEXT PRIMARY KEY, value TEXT NOT NULL);`);
           if (stored) this.save(rows(stored));
-          this.database.exec("PRAGMA user_version=2");
+          this.database.exec(`PRAGMA user_version=${CURRENT_SCHEMA_VERSION}`);
           if (version === 1) this.database.exec("DROP TABLE monitoring_state");
         });
     } catch (error) {
       this.database.close();
       throw damaged(error);
     }
+  }
+
+  private stmt(sql: string): StatementSync {
+    let cached = this.statements.get(sql);
+    if (!cached) {
+      cached = this.database.prepare(sql);
+      this.statements.set(sql, cached);
+    }
+    return cached;
   }
 
   read(): StoredMonitoring | null {
@@ -181,12 +217,20 @@ export class MonitoringStorage implements SourceStore {
     return stored;
   }
 
-  readApplication(): unknown {
-    try {
+  private applicationTable() {
+    if (!this.applicationTableReady) {
       this.database.exec(
         "CREATE TABLE IF NOT EXISTS application_state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)",
       );
-      const row = this.database.prepare("SELECT value FROM application_state WHERE id=1").get();
+      this.applicationTableReady = true;
+    }
+    return this.database;
+  }
+
+  readApplication(): unknown {
+    try {
+      this.applicationTable();
+      const row = this.stmt("SELECT value FROM application_state WHERE id=1").get();
       return row ? parse(row.value, "application state") : null;
     } catch (error) {
       throw damaged(error);
@@ -194,11 +238,10 @@ export class MonitoringStorage implements SourceStore {
   }
 
   writeApplication(value: unknown) {
-    this.database
-      .prepare(
-        "INSERT INTO application_state(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
-      )
-      .run(JSON.stringify(value));
+    this.applicationTable();
+    this.stmt(
+      "INSERT INTO application_state(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
+    ).run(JSON.stringify(value));
   }
 
   // Writes the rows whose JSON changed and deletes removed subjects, all in one transaction.
@@ -224,9 +267,8 @@ export class MonitoringStorage implements SourceStore {
   }
 
   readSource(key: string) {
-    const row = this.sources()
-      .prepare("SELECT value, fetched_at FROM source_cache WHERE key=?")
-      .get(key);
+    this.sources();
+    const row = this.stmt("SELECT value, fetched_at FROM source_cache WHERE key=?").get(key);
     // A copy that cannot be read back is no copy; its source is asked again. That includes a fetch
     // time that does not parse, which could never compare as old and so would read as fresh.
     if (!row || Number.isNaN(Date.parse(String(row.fetched_at)))) return null;
@@ -238,43 +280,49 @@ export class MonitoringStorage implements SourceStore {
   }
 
   writeSource(key: string, value: unknown, fetchedAt: string) {
-    this.sources()
-      .prepare(
-        "INSERT INTO source_cache(key,value,fetched_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,fetched_at=excluded.fetched_at",
-      )
-      .run(key, JSON.stringify(value), fetchedAt);
+    this.sources();
+    this.stmt(
+      "INSERT INTO source_cache(key,value,fetched_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,fetched_at=excluded.fetched_at",
+    ).run(key, JSON.stringify(value), fetchedAt);
   }
 
   pruneSources(prefix: string, keep: number) {
-    this.sources()
-      .prepare(
-        "DELETE FROM source_cache WHERE substr(key,1,length(?1))=?1 AND key NOT IN (SELECT key FROM source_cache WHERE substr(key,1,length(?1))=?1 ORDER BY fetched_at DESC, key DESC LIMIT ?2)",
-      )
-      .run(prefix, keep);
+    this.sources();
+    const lastCode = prefix.length > 0 ? prefix.charCodeAt(prefix.length - 1) : -1;
+    // Use an indexable primary-key range query when the prefix's last code unit can be incremented.
+    if (lastCode >= 0 && lastCode < 0xffff) {
+      const upper = `${prefix.slice(0, -1)}${String.fromCharCode(lastCode + 1)}`;
+      this.stmt(
+        "DELETE FROM source_cache WHERE key >= ?1 AND key < ?2 AND key NOT IN (SELECT key FROM source_cache WHERE key >= ?1 AND key < ?2 ORDER BY fetched_at DESC, key DESC LIMIT ?3)",
+      ).run(prefix, upper, keep);
+      return;
+    }
+    this.stmt(
+      "DELETE FROM source_cache WHERE substr(key,1,length(?1))=?1 AND key NOT IN (SELECT key FROM source_cache WHERE substr(key,1,length(?1))=?1 ORDER BY fetched_at DESC, key DESC LIMIT ?2)",
+    ).run(prefix, keep);
   }
 
   close() {
+    this.statements.clear();
     this.database.close();
   }
 
   private save(next: Rows) {
     if (next.meta !== this.written?.meta)
-      this.database
-        .prepare(
-          "INSERT INTO monitoring_meta(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
-        )
-        .run(next.meta);
+      this.stmt(
+        "INSERT INTO monitoring_meta(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
+      ).run(next.meta);
     for (const [table, key, values, written] of [
       ["monitoring_projects", "id", next.projects, this.written?.projects],
       ["monitoring_findings", "subject_id", next.findings, this.written?.findings],
     ] as const) {
-      const upsert = this.database.prepare(
+      const upsert = this.stmt(
         `INSERT INTO ${table}(${key},value) VALUES(?,?) ON CONFLICT(${key}) DO UPDATE SET value=excluded.value`,
       );
       for (const [id, value] of values) if (written?.get(id) !== value) upsert.run(id, value);
-      this.database
-        .prepare(`DELETE FROM ${table} WHERE ${key} NOT IN (SELECT value FROM json_each(?))`)
-        .run(JSON.stringify([...values.keys()]));
+      this.stmt(`DELETE FROM ${table} WHERE ${key} NOT IN (SELECT value FROM json_each(?))`).run(
+        JSON.stringify([...values.keys()]),
+      );
     }
   }
 
@@ -288,4 +336,90 @@ export class MonitoringStorage implements SourceStore {
       throw error;
     }
   }
+}
+
+/** Inspects SQLite integrity, schema version, and reclaimable space without mutating the database. */
+export function inspectDatabase(dataDir: string): DatabaseHealth {
+  const file = join(dataDir, DATABASE_FILE);
+  if (!existsSync(file)) {
+    return {
+      exists: false,
+      readable: true,
+      integrityOk: true,
+      schemaVersion: 0,
+      pageCount: 0,
+      freelistCount: 0,
+      pageSize: 0,
+      sizeBytes: 0,
+      reclaimableBytes: 0,
+    };
+  }
+  let sizeBytes = 0;
+  let database: DatabaseSync | null = null;
+  try {
+    const info = statSync(file);
+    if (!info.isFile()) {
+      return {
+        exists: true,
+        readable: false,
+        integrityOk: false,
+        schemaVersion: 0,
+        pageCount: 0,
+        freelistCount: 0,
+        pageSize: 0,
+        sizeBytes: 0,
+        reclaimableBytes: 0,
+      };
+    }
+    sizeBytes = info.size;
+    database = new DatabaseSync(file, { readOnly: true, timeout: 5000 });
+    const check = database.prepare("PRAGMA quick_check").get();
+    const integrityOk = check?.quick_check === "ok";
+    const schemaVersion = Number(database.prepare("PRAGMA user_version").get()?.user_version ?? 0);
+    const pageCount = Number(database.prepare("PRAGMA page_count").get()?.page_count ?? 0);
+    const freelistCount = Number(
+      database.prepare("PRAGMA freelist_count").get()?.freelist_count ?? 0,
+    );
+    const pageSize = Number(database.prepare("PRAGMA page_size").get()?.page_size ?? 0);
+    return {
+      exists: true,
+      readable: true,
+      integrityOk,
+      schemaVersion,
+      pageCount,
+      freelistCount,
+      pageSize,
+      sizeBytes,
+      reclaimableBytes: freelistCount * pageSize,
+    };
+  } catch (error) {
+    // Distinguish corruption (opened and rejected by SQLite) from permission/path open errors.
+    const readable = isDamaged(error);
+    return {
+      exists: true,
+      readable,
+      integrityOk: false,
+      schemaVersion: 0,
+      pageCount: 0,
+      freelistCount: 0,
+      pageSize: 0,
+      sizeBytes,
+      reclaimableBytes: 0,
+    };
+  } finally {
+    database?.close();
+  }
+}
+
+/** Runs WAL checkpoint + VACUUM offline (caller must hold the coordinator lock) and returns updated health. */
+export function compactDatabase(dataDir: string): DatabaseHealth {
+  const file = join(dataDir, DATABASE_FILE);
+  if (!existsSync(file)) return inspectDatabase(dataDir);
+  const database = new DatabaseSync(file, { timeout: 5000 });
+  try {
+    database.exec("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
+  } finally {
+    database.close();
+  }
+  return inspectDatabase(dataDir);
 }

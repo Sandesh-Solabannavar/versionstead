@@ -1,4 +1,4 @@
-import { readFile, writeFile, rename, mkdir, stat } from "node:fs/promises";
+import { readFile, mkdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type {
   BrowserWindow,
@@ -10,6 +10,7 @@ import {
   type WindowBounds,
   type WindowPreferences,
 } from "@versionstead/contracts/desktop";
+import { writeFileAtomically } from "@versionstead/server/atomic-write";
 
 export const defaultWindowPreferences: WindowPreferences = {
   theme: "system",
@@ -61,21 +62,36 @@ export function applicationMenu(
       ]
     : [{ role: "editMenu" }, view, { role: "windowMenu" }];
 }
+/** Rounds fractional DPI coordinates returned by Electron so WindowBounds integer validation succeeds. */
+export function roundWindowBounds(bounds: WindowBounds): WindowBounds {
+  return {
+    x: Math.round(bounds.x),
+    y: Math.round(bounds.y),
+    width: Math.round(bounds.width),
+    height: Math.round(bounds.height),
+  };
+}
+// Windows 10/11 snapped windows extend ~7px past workArea for their invisible DWM resize frame.
+const SNAP_EDGE_TOLERANCE = 16;
+export function windowBoundsFit(
+  bounds: WindowBounds | null,
+  displays: readonly WindowBounds[],
+): boolean {
+  if (!bounds) return false;
+  return displays.some(
+    (d) =>
+      bounds.x >= d.x - SNAP_EDGE_TOLERANCE &&
+      bounds.y >= d.y - SNAP_EDGE_TOLERANCE &&
+      bounds.x + bounds.width <= d.x + d.width + SNAP_EDGE_TOLERANCE &&
+      bounds.y + bounds.height <= d.y + d.height + SNAP_EDGE_TOLERANCE,
+  );
+}
 export function initialWindowBounds(
   preferences: WindowPreferences,
   displays: readonly WindowBounds[],
 ) {
   const b = preferences.bounds;
-  return b &&
-    displays.some(
-      (d) =>
-        b.x >= d.x &&
-        b.y >= d.y &&
-        b.x + b.width <= d.x + d.width &&
-        b.y + b.height <= d.y + d.height,
-    )
-    ? b
-    : { width: 1280, height: 860 };
+  return b && windowBoundsFit(b, displays) ? b : { width: 1280, height: 860 };
 }
 /** A second launch: the installer's --quit closes the tray app, --hidden (a login start) shows nothing. */
 export const secondInstanceAction = (argv: readonly string[]): "quit" | "show" | "none" =>
@@ -91,12 +107,13 @@ export function restoreMaximized(
   if (show) window.maximize();
   else window.once("show", () => window.maximize());
 }
-/** The maximized choice to save. A hidden start that was never shown is not maximized yet, so it keeps
- * the saved choice instead of overwriting it with false. */
+/** The maximized choice to save. A hidden start that was never shown, or a minimized window
+ * (whose isVisible() stays true on Windows while isMaximized() turns false), keeps the saved choice
+ * instead of overwriting it with false. */
 export const maximizedToSave = (
-  window: Pick<BrowserWindow, "isMaximized" | "isVisible">,
+  window: Pick<BrowserWindow, "isMaximized" | "isVisible"> & { isMinimized?: () => boolean },
   saved: boolean,
-) => window.isMaximized() || (!window.isVisible() && saved);
+) => window.isMaximized() || ((!window.isVisible() || window.isMinimized?.() === true) && saved);
 export async function loadWindowPreferences(directory: string): Promise<WindowPreferences> {
   try {
     const file = join(directory, "window-settings.json");
@@ -109,9 +126,9 @@ export async function loadWindowPreferences(directory: string): Promise<WindowPr
 export async function saveWindowPreferences(directory: string, preferences: WindowPreferences) {
   const value = decodeWindowPreferences(preferences);
   await mkdir(directory, { recursive: true });
-  const temporary = join(directory, "window-settings.json.tmp");
-  await writeFile(temporary, JSON.stringify(value), { mode: 0o600 });
-  await rename(temporary, join(directory, "window-settings.json"));
+  await writeFileAtomically(join(directory, "window-settings.json"), JSON.stringify(value), {
+    mode: 0o600,
+  });
 }
 
 /** What to do when the window's renderer process ends: reload it, unless it ended cleanly or has

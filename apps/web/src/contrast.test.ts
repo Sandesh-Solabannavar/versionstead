@@ -22,6 +22,25 @@ const hex = (value: string): Rgb => {
   const digits = must(/^#([\da-f]{6})$/i.exec(value), `hex color ${value}`)[1]!;
   return [0, 2, 4].map((i) => parseInt(digits.slice(i, i + 2), 16)) as Rgb;
 };
+// CSS Color 4 oklch(L C H) -> gamma-encoded sRGB [0..255].
+const oklch = (l: number, c: number, h: number): Rgb => {
+  const rad = (h * Math.PI) / 180;
+  const a = c * Math.cos(rad);
+  const b = c * Math.sin(rad);
+  const lc = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const mc = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const sc = (l - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const lin = [
+    +4.0767416621 * lc - 3.3077115913 * mc + 0.2309699292 * sc,
+    -1.2684380046 * lc + 2.6097574011 * mc - 0.3413193965 * sc,
+    -0.0041960863 * lc - 0.7034186147 * mc + 1.707614701 * sc,
+  ];
+  const encode = (v: number) => {
+    const clamped = Math.min(1, Math.max(0, v));
+    return (clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * clamped ** (1 / 2.4) - 0.055) * 255;
+  };
+  return lin.map(encode) as Rgb;
+};
 // color-mix(in srgb): component-wise in gamma-encoded sRGB.
 const mix = (a: Rgb, share: number, b: Rgb) =>
   a.map((v, i) => v * share + b[i]! * (1 - share)) as Rgb;
@@ -55,11 +74,14 @@ const declared: Record<string, string> = {};
 for (const [, name, value] of rootBlock.matchAll(/(--[\w-]+):\s*([^;]+);/g))
   declared[name!] = value!.trim();
 
-function colors(mode: Mode, local: Record<string, string> = {}) {
-  const palette = appearanceVariables(builtInThemes[0]![mode], defaultAppearance, mode);
+function colors(mode: Mode, local: Record<string, string> = {}, theme = builtInThemes[0]!) {
+  const palette = appearanceVariables(theme[mode], defaultAppearance, mode);
   const evaluate = (value: string): Rgb => {
     value = value.trim();
     if (value.startsWith("#")) return hex(value);
+    const oklchMatch = /^oklch\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\)$/.exec(value);
+    if (oklchMatch)
+      return oklch(Number(oklchMatch[1]), Number(oklchMatch[2]), Number(oklchMatch[3]));
     const lightDark = /^light-dark\(([\s\S]*)\)$/.exec(value);
     if (lightDark) {
       const [light, dark] = args(lightDark[1]!);
@@ -107,7 +129,7 @@ const variant = (file: string, name: string) =>
   )[1]!;
 // A tone badge: its tone's text on its background, which is opaque (`bg-x`) or the tone at N% over
 // the surface beneath (`bg-x/N`, with `dark:bg-x/M` in dark mode).
-const badge = (tone: string, mode: Mode, surface: string) => {
+const badge = (tone: string, mode: Mode, surface: string, theme = builtInThemes[0]!) => {
   const classes = variant("./components/ui/badge.tsx", tone);
   const [, color, light] = must(
     /(?:^| )bg-([\w-]+?)(?:\/(\d+))?(?= |$)/.exec(classes),
@@ -115,7 +137,7 @@ const badge = (tone: string, mode: Mode, surface: string) => {
   );
   const dark = /dark:bg-[\w-]+\/(\d+)/.exec(classes)?.[1] ?? light;
   const text = must(/(?:^| )text-([\w-]+)/.exec(classes), `${tone} text`)[1]!;
-  const evaluate = colors(mode);
+  const evaluate = colors(mode, {}, theme);
   const share = Number((mode === "light" ? light : dark) ?? 100) / 100;
   return {
     text: evaluate(token(text)),
@@ -130,11 +152,22 @@ const scrimDigit = must(
 )[1]!;
 const scrimAlpha = parseInt(scrimDigit + scrimDigit, 16) / 255;
 const glassOpacity = parseFloat(must(declared["--glass-opacity"], "--glass-opacity")) / 100;
-const glassSurface = (mode: Mode) => {
-  const evaluate = colors(mode);
+const glassSurface = (mode: Mode, theme = builtInThemes[0]!) => {
+  const evaluate = colors(mode, {}, theme);
   const dimmed = mix(hex("#000000"), scrimAlpha, evaluate("var(--background)"));
   return mix(evaluate("var(--overlay)"), glassOpacity, dimmed);
 };
+
+test("Tailwind dark: and light: variants track data-resolved-theme instead of OS media queries", () => {
+  assert.match(
+    css,
+    /@custom-variant\s+dark\s+\(&:where\(\[data-resolved-theme="dark"\],\s*\[data-resolved-theme="dark"\]\s*\*\)\);/,
+  );
+  assert.match(
+    css,
+    /@custom-variant\s+light\s+\(&:where\(\[data-resolved-theme="light"\],\s*\[data-resolved-theme="light"\]\s*\*\)\);/,
+  );
+});
 
 test("the CSS defaults are the default palette, so a first paint matches what React then applies", () => {
   for (const mode of modes) {
@@ -208,6 +241,21 @@ test("link and badge text reach 4.5:1 on their backgrounds in both themes", () =
     // Status dots are graphics, so 3:1 on the surface they sit on.
     assert.ok(ratio(evaluate("var(--success)"), evaluate("var(--surface)")) >= 3, `dot (${mode})`);
   }
+});
+
+test("primary text reaches 4.5:1 on every surface across all built-in themes", () => {
+  for (const theme of builtInThemes)
+    for (const mode of modes) {
+      const evaluate = colors(mode, {}, theme);
+      const text = evaluate("var(--foreground)");
+      for (const surface of surfaces) {
+        const value = ratio(text, evaluate(`var(${surface})`));
+        assert.ok(
+          value >= 4.5,
+          `${theme.id} text on ${surface} (${mode}) is ${value.toFixed(2)}:1`,
+        );
+      }
+    }
 });
 
 test("a success badge is green and an update or info badge is blue, never the same color", () => {

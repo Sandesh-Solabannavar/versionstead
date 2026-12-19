@@ -55,6 +55,7 @@ import {
   restartAdvice,
 } from "./monitoring-view";
 import { Toaster, toast } from "./components/ui/toast";
+import { RenderErrorBoundary, RootRouteErrorView } from "./error-boundary";
 import { InAppNotifications } from "./in-app-notifications";
 import { AppLogo } from "./components/app-logo";
 import { UpdateDrawer } from "./update-drawer";
@@ -409,7 +410,9 @@ function ShellContent() {
         <main id="content" tabIndex={-1} className="content">
           <ConnectionNotice />
           <div className="page">
-            <Outlet />
+            <RenderErrorBoundary resetKey={location.pathname}>
+              <Outlet />
+            </RenderErrorBoundary>
           </div>
         </main>
       </div>
@@ -782,6 +785,7 @@ const ComputerPage = lazyRouteComponent(() => import("./settings"), "ComputerPag
 
 const rootRoute = createRootRoute({
   component: Shell,
+  errorComponent: RootRouteErrorView,
   notFoundComponent: () => (
     <section>
       <h1>Page not found</h1>

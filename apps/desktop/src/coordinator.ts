@@ -35,6 +35,8 @@ export const dataDir = resolveDataDir();
 export const webRoot = fileURLToPath(new URL("../../web/dist/", import.meta.url));
 export type CoordinatorRuntime = NonNullable<Awaited<ReturnType<typeof readRuntime>>>;
 let connecting: ReturnType<typeof connectCoordinator> | undefined;
+let connectingRestart = false;
+let pendingRestart: ReturnType<typeof connectCoordinator> | undefined;
 
 export async function coordinatorRequest(
   runtime: CoordinatorRuntime,
@@ -326,12 +328,37 @@ export function restartCoordinator() {
   return connectOnce(true);
 }
 
-function connectOnce(restart: boolean) {
-  connecting ??= connectCoordinator(restart)
+function startConnect(restart: boolean): ReturnType<typeof connectCoordinator> {
+  connectingRestart = restart;
+  const run = connectCoordinator(restart)
     .then(syncOwnerSources)
     .finally(() => {
-      connecting = undefined;
+      if (connecting === run) {
+        connecting = undefined;
+        connectingRestart = false;
+      }
     });
+  connecting = run;
+  return run;
+}
+
+function connectOnce(restart: boolean): ReturnType<typeof connectCoordinator> {
+  if (!connecting) return startConnect(restart);
+  // An explicit restart must not be dropped behind an automatic ensureCoordinator() already in flight.
+  if (restart && !connectingRestart) {
+    pendingRestart ??= (async () => {
+      // Loop until any in-flight non-restart connect clears, then start the restart directly
+      // (never re-entering pendingRestart, which would deadlock on a concurrent ensureCoordinator()).
+      for (let current = connecting; current; current = connecting) {
+        if (connectingRestart) return current;
+        await current.catch(() => undefined);
+      }
+      return startConnect(true);
+    })().finally(() => {
+      pendingRestart = undefined;
+    });
+    return pendingRestart;
+  }
   return connecting;
 }
 

@@ -1,6 +1,6 @@
 const { contextBridge, ipcRenderer } = require("electron") as typeof import("electron");
 
-// Channel strings stay literal: a sandboxed preload cannot load workspace modules (test/bridge.test.mjs).
+// Channel strings stay literal: a sandboxed preload cannot load workspace modules (test/bridge.test.ts).
 const bridge = {
   platform: process.platform,
   onNotificationSummary: (listener: (summary: unknown) => void): (() => void) => {

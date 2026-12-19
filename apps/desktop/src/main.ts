@@ -91,12 +91,14 @@ import {
   maximizedToSave,
   rendererRecovery,
   restoreMaximized,
+  roundWindowBounds,
   saveWindowPreferences,
   secondInstanceAction,
   titleBarOptions,
+  windowBoundsFit,
 } from "./window.js";
 
-const smoke = process.argv.includes("--smoke-test");
+const smoke = !app.isPackaged && process.argv.includes("--smoke-test");
 // A login entry starts the tray app without a window; launching it by hand still shows one.
 const startHidden = process.argv.includes("--hidden");
 export const loginContext = (): LoginItemContext => ({
@@ -161,6 +163,7 @@ let closingActions: Promise<void> | null = null;
 let closingSettled = false;
 let notificationRuntimePid: number | null = null;
 let windowPreferences: WindowPreferences = defaultWindowPreferences;
+let persistWindowBounds = true;
 let preferencesWrite: Promise<void> = Promise.resolve();
 let preferencesTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -169,7 +172,9 @@ export function captureWindowPreferences() {
   try {
     windowPreferences = decodeWindowPreferences({
       ...windowPreferences,
-      bounds: window.getNormalBounds(),
+      bounds: persistWindowBounds
+        ? roundWindowBounds(window.getNormalBounds())
+        : windowPreferences.bounds,
       maximized: maximizedToSave(window, windowPreferences.maximized),
     });
   } catch {
@@ -252,11 +257,12 @@ export async function showWindow(path = "/") {
 
 let rendererCrashes: number[] = [];
 async function createWindow(show = !smoke) {
+  const displays = screen.getAllDisplays().map((display) => display.workArea);
+  // If saved bounds belong to an unplugged display, keep them until the owner moves or resizes.
+  persistWindowBounds =
+    windowPreferences.bounds === null || windowBoundsFit(windowPreferences.bounds, displays);
   window = new BrowserWindow({
-    ...initialWindowBounds(
-      windowPreferences,
-      screen.getAllDisplays().map((display) => display.workArea),
-    ),
+    ...initialWindowBounds(windowPreferences, displays),
     ...titleBarOptions(nativeTheme.shouldUseDarkColors),
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#0c0c0c" : "#f8f8fa",
     minWidth: 680,
@@ -274,8 +280,13 @@ async function createWindow(show = !smoke) {
     },
   });
   restoreMaximized(window, windowPreferences.maximized, show);
-  window.on("move", scheduleWindowPreferences);
-  window.on("resize", scheduleWindowPreferences);
+  const noteBoundsChange = () => {
+    if (window && !window.isDestroyed() && !window.isMaximized() && !window.isMinimized())
+      persistWindowBounds = true;
+    scheduleWindowPreferences();
+  };
+  window.on("move", noteBoundsChange);
+  window.on("resize", noteBoundsChange);
   window.on("maximize", scheduleWindowPreferences);
   window.on("unmaximize", scheduleWindowPreferences);
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -569,9 +580,9 @@ if (!app.requestSingleInstanceLock()) {
   app.exit(0);
 } else {
   app.on("second-instance", (_event, argv) => {
-    const action = secondInstanceAction(argv);
-    if (action === "quit") app.quit();
-    else if (action === "show") void showWindow().catch(reopenFailed);
+    const launchAction = secondInstanceAction(argv);
+    if (launchAction === "quit") app.quit();
+    else if (launchAction === "show") void showWindow().catch(reopenFailed);
   });
   app.on("activate", () => {
     void showWindow().catch(reopenFailed);

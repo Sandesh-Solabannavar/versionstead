@@ -1,0 +1,84 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
+import { desktopChannels } from "@versionstead/contracts/desktop";
+
+const built = (file) => readFile(new URL(`../dist/${file}`, import.meta.url), "utf8");
+
+test("the preload uses exactly the contract's channels and main names none of its own", async () => {
+  // A sandboxed preload cannot load workspace modules, so it keeps the channel strings as literals.
+  const preload = new Set((await built("preload.cjs")).match(/"versionstead:[a-z-]+"/g));
+  assert.deepEqual(
+    [...preload].map((literal) => JSON.parse(literal)).sort(),
+    Object.values(desktopChannels).sort(),
+  );
+  // Protocol checks ("versionstead:") and app URLs ("versionstead://") are not channels.
+  assert.doesNotMatch(await built("main.js"), /["'`]versionstead:[a-z]/);
+});
+
+test("main registers a handler or sender for every channel", async () => {
+  const main = await built("main.js");
+  for (const key of Object.keys(desktopChannels))
+    assert.match(
+      main,
+      new RegExp(`desktopChannels\\.${key}\\b`),
+      `main.js never uses desktopChannels.${key}`,
+    );
+});
+
+test("main gates --smoke-test behind !app.isPackaged so packaged builds never run the smoke harness", async () => {
+  const main = await built("main.js");
+  assert.match(main, /!app\.isPackaged\s*&&\s*process\.argv\.includes\(["']--smoke-test["']\)/);
+});
+
+test("preload.cjs executes inside a sandboxed VM using only electron and exposes the desktop bridge", async () => {
+  const source = await built("preload.cjs");
+  assert.doesNotMatch(source, /\bimport\s*\(/, "preload must not use dynamic import()");
+  const exposed: Record<string, unknown> = {};
+  const required = [];
+  const fakeRequire = (id) => {
+    required.push(id);
+    if (id !== "electron") throw new Error(`Unexpected require in sandboxed preload: ${id}`);
+    return {
+      contextBridge: {
+        exposeInMainWorld(name, api) {
+          exposed[name] = api;
+        },
+      },
+      ipcRenderer: {
+        invoke: async () => null,
+        on: () => {},
+        off: () => {},
+      },
+    };
+  };
+  const exportsObj = {};
+  const moduleObj = { exports: exportsObj };
+  vm.runInNewContext(
+    `(function(exports, require, module) { ${source}\n })`,
+    { process: { platform: process.platform } },
+    { filename: "preload.cjs" },
+  )(exportsObj, fakeRequire, moduleObj);
+  assert.deepEqual(required, ["electron"]);
+  const bridge = exposed.versionstead as Record<string, unknown>;
+  assert.ok(bridge && typeof bridge === "object", "preload must expose window.versionstead");
+  assert.equal(bridge.platform, process.platform);
+  for (const method of [
+    "selectProjectDirectory",
+    "setWindowTheme",
+    "onNotificationSummary",
+    "appUpdate",
+    "downloadAppUpdate",
+    "installAppUpdate",
+    "onAppUpdate",
+    "loginItem",
+    "setLoginItem",
+  ]) {
+    assert.equal(
+      typeof bridge[method],
+      "function",
+      `window.versionstead.${method} must be exposed`,
+    );
+  }
+});

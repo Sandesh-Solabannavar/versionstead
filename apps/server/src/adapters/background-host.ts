@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { constants } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
@@ -29,13 +29,33 @@ export class ServiceUnavailable extends HostError {}
 export type CommandResult = { code: number; stdout: string; stderr: string };
 export type CommandRunner = (file: string, args: string[]) => Promise<CommandResult>;
 
+/**
+ * Synthesizes `XDG_RUNTIME_DIR=/run/user/<uid>` for non-root Linux SSH sessions where PAM/SSH
+ * omitted the variable even though the user's systemd runtime directory exists.
+ */
+export function resolveXdgRuntimeDir(
+  env: NodeJS.ProcessEnv = process.env,
+  uid = process.getuid?.() ?? -1,
+  platform: NodeJS.Platform = process.platform,
+  pathExists: (path: string) => boolean = existsSync,
+): string | undefined {
+  if (platform !== "linux" || env.XDG_RUNTIME_DIR || uid <= 0) return env.XDG_RUNTIME_DIR;
+  const candidate = `/run/user/${uid}`;
+  return pathExists(candidate) ? candidate : undefined;
+}
+
 /** Argument array, 30 s deadline, 256 KiB output; a non-zero exit is a result, not an error. */
 export const runCommand: CommandRunner = (file, args) =>
   new Promise((resolve, reject) => {
+    const xdgRuntimeDir = resolveXdgRuntimeDir();
+    const env =
+      xdgRuntimeDir && !process.env.XDG_RUNTIME_DIR
+        ? { ...process.env, XDG_RUNTIME_DIR: xdgRuntimeDir }
+        : process.env;
     execFile(
       file,
       args,
-      { timeout: 30_000, maxBuffer: 256 * 1024, encoding: "utf8", windowsHide: true },
+      { timeout: 30_000, maxBuffer: 256 * 1024, encoding: "utf8", windowsHide: true, env },
       (error, stdout, stderr) => {
         const code = (error as { code?: unknown } | null)?.code;
         if (error && typeof code !== "number") reject(new HostError(`${file} did not finish.`));
@@ -199,21 +219,23 @@ export function windowsTask(
       throw new HostError(
         "Windows paths must be absolute and contain no quotes, % or control characters. Choose another location or --data-dir.",
       );
-  // A trailing backslash before the closing quote would escape it; a bare drive root has no space to quote.
+  // A trailing backslash before the closing quote would escape it; a bare drive root has no space or
+  // cmd.exe metacharacter to quote.
   const trim = (value: string) => {
     const trimmed = value.replace(/[\\/]+$/, "");
     return /^[A-Za-z]:$/.test(trimmed) || trimmed === "" ? value : trimmed;
   };
+  const quoteWindowsArg = (part: string) => (/[\s&^()<>|;,=!]/.test(part) ? `"${part}"` : part);
   const coordinator = coordinatorArguments(
     { node: trim(paths.node), workspace: trim(paths.workspace), dataDir: trim(paths.dataDir) },
     win32,
   )
-    .map((part) => (part.includes(" ") ? `"${part}"` : part))
+    .map(quoteWindowsArg)
     .join(" ");
   // Task Scheduler cannot set environment variables, so cmd runs the trampoline that sets one.
   const trampoline = win32.join(trim(paths.workspace), "scripts", RUN_AS_NODE);
   const command = paths.electron
-    ? `${options.cmd} /d /s /c ""${trampoline}" ${coordinator}"`
+    ? `${quoteWindowsArg(options.cmd)} /d /s /c ""${trampoline}" ${coordinator}"`
     : coordinator;
   const user = xml(options.userId);
   // conhost reports exit code 0 whatever it hosted, so restart-on-failure never fires; the

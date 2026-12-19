@@ -14,6 +14,27 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # OS-independent static checks run once on Linux instead of repeating across all 3 platforms.
+  lint:
+    name: Lint, typecheck & stage
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+        timeout-minutes: 5
+      - run: pnpm fmt:check && pnpm lint && pnpm build && pnpm -r typecheck
+        timeout-minutes: 8
+      - run: pnpm dist:win --stage-only
+        timeout-minutes: 5
+
   os:
     name: ${{ matrix.os }}
     strategy:
@@ -26,15 +47,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
-          package-manager-cache: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+          cache: pnpm
       - run: pnpm install --frozen-lockfile
         timeout-minutes: 5
-      - run: pnpm check
+      - run: pnpm build && pnpm run test:run
         timeout-minutes: 12
+      # Install Linux smoke prerequisites in one apt pass before browser, keyring, and desktop smoke steps.
+      - name: Linux smoke prerequisites
+        if: runner.os == 'Linux'
+        timeout-minutes: 4
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus gnome-keyring libsecret-tools xvfb
       # Rendered component tests need a real Chromium, so they run outside pnpm check.
       - name: Linux browser component tests
         id: browser
@@ -58,15 +86,13 @@ jobs:
         if: runner.os == 'Windows'
         timeout-minutes: 5
         shell: bash
-        run: VERSIONSTEAD_SCHTASKS_SMOKE=1 node --test apps/server/test/background-host.test.mjs apps/server/test/command-launcher.test.mjs
+        run: VERSIONSTEAD_SCHTASKS_SMOKE=1 node --test apps/server/test/background-host.test.ts apps/server/test/command-launcher.test.ts
       # Credential tests that need an unlocked Secret Service skip inside pnpm check; run them under a
       # throwaway GNOME Keyring. macOS needs no step: its tests create and delete their own keychain.
       - name: Linux keyring credential tests
         if: runner.os == 'Linux'
         timeout-minutes: 5
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends dbus gnome-keyring libsecret-tools
           dbus-run-session -- sh -c 'printf versionstead | gnome-keyring-daemon --unlock >/dev/null && VERSIONSTEAD_KEYRING_TESTS=1 pnpm --filter @versionstead/server test'
       - name: Linux systemd user-service smoke
         id: systemd
@@ -76,15 +102,13 @@ jobs:
           sudo loginctl enable-linger "$(id -un)"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           for attempt in $(seq 1 50); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.2; done
-          VERSIONSTEAD_SYSTEMD_SMOKE=1 node --test apps/server/test/background-host.test.mjs
+          VERSIONSTEAD_SYSTEMD_SMOKE=1 node --test apps/server/test/background-host.test.ts
       # Ubuntu 24.04 blocks the unprivileged user namespaces Chromium's sandbox needs; allow them for this
       # runner instead of launching Electron with --no-sandbox. Live npm/Bun update fixtures stay opt-in.
       - name: Linux desktop smoke
         if: runner.os == 'Linux'
         timeout-minutes: 6
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           # Source-control checks need OS credential storage: the keyring step's secret-tool and a
           # throwaway unlocked keyring, as for the credential tests above.
@@ -100,15 +124,16 @@ jobs:
   check:
     name: Check
     if: ${{ always() }}
-    needs: [os]
+    needs: [lint, os]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Every platform passed
+      - name: Every check passed
         env:
-          RESULT: ${{ needs.os.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          OS_RESULT: ${{ needs.os.result }}
         run: |
-          if [ "$RESULT" != success ]; then
-            echo "Platform checks ended with: $RESULT"
+          if [ "$LINT_RESULT" != success ] || [ "$OS_RESULT" != success ]; then
+            echo "Checks ended with lint=$LINT_RESULT os=$OS_RESULT"
             exit 1
           fi

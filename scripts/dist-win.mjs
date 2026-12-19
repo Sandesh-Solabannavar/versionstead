@@ -14,9 +14,9 @@ import { parseArgs } from "node:util";
 
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
-/** The version to release: root, desktop and server must agree, and a tag must be `v` + that version. */
+/** The version to release: all workspace manifests must agree, and a tag must be `v` + that version. */
 export function releaseVersion(versions, tag) {
-  for (const name of ["desktop", "server"])
+  for (const name of ["desktop", "server", "web", "contracts"])
     if (versions[name] !== versions.root)
       throw new Error(
         `The ${name} version ${versions[name]} differs from the root version ${versions.root}.`,
@@ -33,9 +33,9 @@ export function outsideFolder(parent, child, path = nodePath) {
 }
 
 /** Where to stage: the temp folder, unless it is on another drive, which pnpm deploy cannot reach. */
-export function stageParent(repo, temp, path = nodePath) {
-  const sameDrive = path.parse(repo).root.toLowerCase() === path.parse(temp).root.toLowerCase();
-  return sameDrive ? temp : path.dirname(repo);
+export function stageParent(repoDir, temp, path = nodePath) {
+  const sameDrive = path.parse(repoDir).root.toLowerCase() === path.parse(temp).root.toLowerCase();
+  return sameDrive ? temp : path.dirname(repoDir);
 }
 
 // `owner/repo`, or an https, ssh or scp-style github.com remote; nothing else (no credentials in the URL).
@@ -45,13 +45,13 @@ const githubSlug =
 /** The release's GitHub repository, from GITHUB_REPOSITORY or the origin remote's URL. */
 export function githubRepository(value) {
   const match = githubSlug.exec(value ?? "");
-  const [owner, repo] = match ? [match[1], match[2]] : [];
+  const [owner, repository] = match ? [match[1], match[2]] : [];
   // The value is never echoed: a remote URL can hold a credential.
   check(
-    owner && repo && repo !== "." && repo !== "..",
+    owner && repository && repository !== "." && repository !== "..",
     "the GitHub repository is unknown: set GITHUB_REPOSITORY to owner/repo or add a github.com origin remote.",
   );
-  return { owner, repo };
+  return { owner, repo: repository };
 }
 
 /** `sha256sum` format: `<hex>  <basename>` per file, in the order given. */
@@ -166,6 +166,9 @@ async function stage(temp, version) {
       await rm(join(app, to), { recursive: true, force: true });
       await cp(join(repo, from), join(app, to), { recursive: true });
     }
+    // Never ship the unpackaged smoke harness inside the production installer.
+    for (const file of ["smoke.js", "smoke.d.ts", "smoke.js.map"])
+      await rm(join(app, "apps/desktop/dist", file), { force: true });
     const { dependencies } = JSON.parse(await readFile(join(deploy, "package.json"), "utf8"));
     await writeFile(
       join(app, "package.json"),
@@ -213,6 +216,10 @@ async function checkStage(temp, app) {
       "node_modules/electron-updater/package.json",
     ])
       check(existsSync(join(app, path)), `the stage lacks ${path}.`);
+    check(
+      !existsSync(join(app, "apps/desktop/dist/smoke.js")),
+      "the stage must not include apps/desktop/dist/smoke.js.",
+    );
     const help = run(process.execPath, [join(app, "scripts/versionstead.mjs"), "help"], {
       cwd: temp,
       timeout: 60_000,
@@ -258,6 +265,7 @@ async function buildInstaller(app, version) {
     githubRepository(process.env.GITHUB_REPOSITORY || originUrl()),
   );
   await step("electron-builder", async () => {
+    await rm(output, { recursive: true, force: true });
     const { Arch, Platform, build } = await import("electron-builder");
     await build({
       projectDir: app,
@@ -267,6 +275,10 @@ async function buildInstaller(app, version) {
         appId: "Versionstead.Desktop",
         productName: "Versionstead",
         electronVersion: devDependencies.electron,
+        electronLanguages: ["en-US"],
+        electronFuses: {
+          enableNodeCliInspectArguments: false,
+        },
         asar: false,
         npmRebuild: false,
         // Names the repository for latest.yml; `publish: "never"` above still uploads nothing.
@@ -307,11 +319,23 @@ async function main() {
     options: { tag: { type: "string" }, "stage-only": { type: "boolean", default: false } },
   });
   const version = await step("version check", async () => {
-    const [root, desktop, server] = await Promise.all(
-      ["package.json", "apps/desktop/package.json", "apps/server/package.json"].map(readJson),
+    const [root, desktop, server, web, contracts] = await Promise.all(
+      [
+        "package.json",
+        "apps/desktop/package.json",
+        "apps/server/package.json",
+        "apps/web/package.json",
+        "packages/contracts/package.json",
+      ].map(readJson),
     );
     const checked = releaseVersion(
-      { root: root.version, desktop: desktop.version, server: server.version },
+      {
+        root: root.version,
+        desktop: desktop.version,
+        server: server.version,
+        web: web.version,
+        contracts: contracts.version,
+      },
       values.tag,
     );
     for (const path of built)

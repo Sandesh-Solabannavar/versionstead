@@ -9,14 +9,16 @@ const repositoryName = (name: string, kind: ProviderKind) =>
   /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/.test(name) &&
   name.split("/").every((part) => part !== "." && part !== "..") &&
   (kind !== "github" || name.split("/").length === 2);
-export function providerHeaders(kind: ProviderKind, token: string) {
-  return kind === "github"
-    ? {
-        Accept: "application/vnd.github+json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        "X-GitHub-Api-Version": "2026-03-10",
-      }
-    : { "PRIVATE-TOKEN": token };
+export function providerHeaders(kind: ProviderKind, token: string): Record<string, string> {
+  if (kind === "github") {
+    return {
+      Accept: "application/vnd.github+json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      "X-GitHub-Api-Version": "2026-03-10",
+    };
+  }
+  // GitLab REST v4 accepts both personal access tokens and glab OAuth2 access tokens on Bearer.
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 async function json(

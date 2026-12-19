@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import {
   DOWNLOAD_FIRST,
   type AppUpdateInstallResult,
@@ -51,6 +52,8 @@ export interface AppUpdateDeps {
   publish: (state: AppUpdateState) => void;
   /** Starts the app afresh after an install that closed its work but did not take. */
   restart: () => void;
+  /** Checks whether a downloaded installer path still exists before tearing down active work. */
+  fileExists?: (path: string) => boolean;
 }
 const busy = new Set<AppUpdateState["status"]>([
   "checking",
@@ -63,13 +66,21 @@ const busy = new Set<AppUpdateState["status"]>([
 export class AppUpdateController {
   readonly #deps: AppUpdateDeps;
   #state: AppUpdateState;
+  #downloadedFile: string | null = null;
   #restarted = false;
 
   constructor(deps: AppUpdateDeps) {
     this.#deps = deps;
     this.#state = deps.updater ? { status: "idle" } : { status: "unsupported" };
     for (const [name, toEvent] of events)
-      deps.updater?.on(name, (info) => this.#apply(toEvent(info)));
+      deps.updater?.on(name, (info) => {
+        if (name === "update-downloaded") {
+          const downloadedFile = field(info, "downloadedFile");
+          this.#downloadedFile =
+            typeof downloadedFile === "string" && downloadedFile ? downloadedFile : null;
+        }
+        this.#apply(toEvent(info));
+      });
   }
 
   read(): AppUpdateState {
@@ -79,9 +90,12 @@ export class AppUpdateController {
   async download(): Promise<AppUpdateState> {
     const { updater } = this.#deps;
     if (!updater || busy.has(this.#state.status)) return this.#state;
+    this.#downloadedFile = null;
     this.#apply({ type: "checking" });
     try {
       const result = await updater.checkForUpdates();
+      // electron-updater can emit "error" and still resolve null; never overwrite that with "current".
+      if (this.#state.status === "error") return this.#state;
       if (result?.isUpdateAvailable) await updater.downloadUpdate();
       else this.#apply({ type: "not-available" });
     } catch {
@@ -96,6 +110,12 @@ export class AppUpdateController {
     if (this.#state.status === "installing") return { state: this.#state, refusal: null };
     const refusal = installRefusal(this.#state, this.#deps.toolUpdateActive());
     if (refusal !== null) return { state: this.#state, refusal };
+    const fileExists = this.#deps.fileExists ?? existsSync;
+    if (this.#downloadedFile !== null && !fileExists(this.#downloadedFile)) {
+      this.#downloadedFile = null;
+      this.#apply({ type: "error" });
+      return { state: this.#state, refusal: null };
+    }
     this.#apply({ type: "installing" });
     try {
       // The closing work runs first so the quit the installer triggers is near-instant.
@@ -112,6 +132,7 @@ export class AppUpdateController {
     const installFailed = this.#state.status === "installing" && event.type === "error";
     const next = nextAppUpdateState(this.#state, event);
     if (next === this.#state) return;
+    if (next.status !== "downloaded" && next.status !== "installing") this.#downloadedFile = null;
     this.#state = next;
     this.#deps.publish(next);
     if (installFailed && !this.#restarted) {
