@@ -140,13 +140,17 @@ async function readInstallation(
   executable: string,
   proven: boolean,
   host: VendorHost,
+  signal?: AbortSignal,
 ): Promise<Installation> {
+  if (signal?.aborted) throw new InputError("The global tool scan was interrupted.");
   const output = await host
     .run(executable, ["--version"], {
       timeout: 15000,
+      ...(signal ? { signal } : {}),
       env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true", DISABLE_AUTOUPDATER: "1" },
     })
     .catch(() => "");
+  if (signal?.aborted) throw new InputError("The global tool scan was interrupted.");
   const version = output
     .match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/g)
     ?.find((candidate) => semver.valid(candidate));
@@ -317,7 +321,7 @@ async function inspectVendorTool(
   if (install && install.real === null) unread(install.executable);
   else if (install)
     try {
-      const row = await readInstallation(tool, install.executable, true, host);
+      const row = await readInstallation(tool, install.executable, true, host, signal);
       if (semver.prerelease(row.version)) result.installations.push(row);
       else
         try {
@@ -330,17 +334,22 @@ async function inspectVendorTool(
             updateCheckedAt: new Date().toISOString(),
           });
         } catch {
+          if (signal?.aborted) throw new InputError("The global tool scan was interrupted.");
           result.installations.push(row);
           result.errors.push(`${name}: the latest version could not be checked.`);
         }
     } catch {
+      if (signal?.aborted) throw new InputError("The global tool scan was interrupted.");
       unread(install.executable);
     }
   if (other.executable)
     try {
-      result.installations.push(await readInstallation(tool, other.executable, false, host));
+      result.installations.push(
+        await readInstallation(tool, other.executable, false, host, signal),
+      );
       result.coverage.push(`${name}: another copy is listed but not checked or updated.`);
     } catch {
+      if (signal?.aborted) throw new InputError("The global tool scan was interrupted.");
       unread(other.executable);
     }
   return result;

@@ -128,7 +128,12 @@ export function validateProjectChanges(input: unknown): ProjectChanges {
     throw new Error("Choose a valid emoji.");
   const ids = new Set<string>();
   if (value.icon?.kind === "image") {
-    const bytes = atob(value.icon.data.slice("data:image/png;base64,".length));
+    let bytes: string;
+    try {
+      bytes = atob(value.icon.data.slice("data:image/png;base64,".length));
+    } catch {
+      throw new Error("Choose a small, valid PNG icon.");
+    }
     const dimension = (offset: number) =>
       [...bytes.slice(offset, offset + 4)].reduce((n, c) => n * 256 + c.charCodeAt(0), 0);
     if (

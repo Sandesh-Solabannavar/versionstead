@@ -15,7 +15,7 @@ import {
   type SshTarget,
 } from "@versionstead/contracts/application";
 import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
-import { staleEvidence } from "./computer-evidence";
+import { pollApplicationSnapshot, staleEvidence } from "./computer-evidence";
 import { decodeBody, request, send, useMonitoring, usePageVisible } from "./monitoring";
 import type { ActionOptions } from "./monitoring-actions";
 import { toast } from "./components/ui/toast";
@@ -55,8 +55,16 @@ export function ApplicationProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [discovering, setDiscovering] = useState(false);
   const discovery = useRef<Promise<void> | null>(null);
-  // The last polled body; other snapshot updates clear it so the next poll applies.
+  // The last polled ETag and body; other snapshot updates invalidate in-flight polls and clear both
+  // so an older 304/200 response can never restore a stale ETag or clobber newer UI state.
   const polled = useRef<string | null>(null);
+  const etag = useRef<string | null>(null);
+  const pollGeneration = useRef(0);
+  const invalidatePoll = useCallback(() => {
+    pollGeneration.current++;
+    polled.current = null;
+    etag.current = null;
+  }, []);
   const [computerEvidence, setComputerEvidence] = useState<ComputerEvidence>(new Map());
   const [unreadableEvidence, setUnreadableEvidence] = useState<ReadonlyMap<string, string>>(
     new Map(),
@@ -75,7 +83,7 @@ export function ApplicationProvider({ children }: { children: ReactNode }) {
           body: "{}",
           signal: AbortSignal.timeout(30000),
         });
-        polled.current = null;
+        invalidatePoll();
         setSnapshot(value);
         setError(null);
         toast.add({
@@ -93,18 +101,30 @@ export function ApplicationProvider({ children }: { children: ReactNode }) {
       }
     })();
     return discovery.current;
-  }, []);
+  }, [invalidatePoll]);
   const refresh = useCallback(async () => {
+    const startGeneration = pollGeneration.current;
     try {
-      const response = await send("/api/application", { signal: AbortSignal.timeout(15000) });
-      const text = (await response?.text()) ?? "";
-      // An unchanged body keeps the current snapshot and its consumers untouched.
-      if (text !== polled.current) {
-        setSnapshot(decodeBody(text, decodeApplicationSnapshot));
-        polled.current = text;
-      }
+      const next = await pollApplicationSnapshot({
+        etag: etag.current,
+        polledText: polled.current,
+        fetchApplication: async (ifNoneMatch) => {
+          const response = await send("/api/application", {
+            ...(ifNoneMatch ? { headers: { "If-None-Match": ifNoneMatch } } : {}),
+            signal: AbortSignal.timeout(15000),
+          });
+          if (response === null) return null;
+          return { etag: response.headers.get("ETag"), text: () => response.text() };
+        },
+        decode: (text) => decodeBody(text, decodeApplicationSnapshot),
+      });
+      if (pollGeneration.current !== startGeneration) return;
+      etag.current = next.etag;
+      polled.current = next.polledText;
+      if (next.snapshot !== undefined) setSnapshot(next.snapshot);
       setError(null);
     } catch (failure) {
+      if (pollGeneration.current !== startGeneration) return;
       setError(
         failure instanceof Error ? failure.message : "Application settings could not be read.",
       );
@@ -124,11 +144,24 @@ export function ApplicationProvider({ children }: { children: ReactNode }) {
       window.clearInterval(timer);
     };
   }, [connection, refresh, visible]);
+  // When the coordinator connection recovers, clear unreadable peer evidence on the next tick so it retries immediately;
+  // while connected and visible, retry unreadable peer evidence on a bounded 30-second timer.
+  const prevConnection = useRef(connection);
+  useEffect(() => {
+    const reconnected = prevConnection.current !== "connected" && connection === "connected";
+    prevConnection.current = connection;
+    if (connection !== "connected" || !visible || unreadableEvidence.size === 0) return;
+    const timer = window.setTimeout(
+      () => {
+        setUnreadableEvidence((prev) => (prev.size === 0 ? prev : new Map()));
+      },
+      reconnected ? 0 : 30_000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [connection, visible, unreadableEvidence]);
   // The polled read carries each PC's evidence digest, not the evidence. The evidence is read when its
   // digest is new: on load, after the PC's own refresh, and when the coordinator's 30-second refresh
-  // found changes. A read that fails is shown with a Retry and is not repeated by itself.
-  // ponytail: a failed read runs again only on Retry or when newer evidence arrives, even once a
-  // lost coordinator connection returns; retry on a bounded timer if transient failures linger.
+  // found changes. Failed reads also show Retry and retry automatically on reconnect or after 30 s.
   useEffect(() => {
     if (!snapshot || connection !== "connected") return;
     for (const { id, snapshotDigest } of staleEvidence(
@@ -172,7 +205,7 @@ export function ApplicationProvider({ children }: { children: ReactNode }) {
       method = "POST",
       options?: ActionOptions,
     ) => {
-      polled.current = null;
+      invalidatePoll();
       if (path === "update")
         setSnapshot((previous) =>
           previous
@@ -191,20 +224,23 @@ export function ApplicationProvider({ children }: { children: ReactNode }) {
       else await refresh();
       return result;
     },
-    [mutate, refresh],
+    [invalidatePoll, mutate, refresh],
   );
-  const connectComputer = useCallback(async (invitation: string, ssh?: SshTarget) => {
-    const result = await request("/api/application/computers", decodeApplicationSnapshot, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ invitation, ...(ssh ? { ssh } : {}) }),
-      signal: AbortSignal.timeout(45000),
-    });
-    polled.current = null;
-    setSnapshot(result);
-    setError(null);
-    toast.add({ id: "action-feedback", title: "Remote environment connected.", type: "success" });
-  }, []);
+  const connectComputer = useCallback(
+    async (invitation: string, ssh?: SshTarget) => {
+      const result = await request("/api/application/computers", decodeApplicationSnapshot, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ invitation, ...(ssh ? { ssh } : {}) }),
+        signal: AbortSignal.timeout(45000),
+      });
+      invalidatePoll();
+      setSnapshot(result);
+      setError(null);
+      toast.add({ id: "action-feedback", title: "Remote environment connected.", type: "success" });
+    },
+    [invalidatePoll],
+  );
   const value = useMemo(
     () => ({
       snapshot,

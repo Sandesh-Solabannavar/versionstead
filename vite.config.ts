@@ -3,9 +3,13 @@ import { defineConfig } from "vite-plus";
 export default defineConfig({
   lint: {
     ignorePatterns: ["**/dist/**", "**/node_modules/**", ".cache/**", ".pnpm-store/**"],
-    plugins: ["typescript", "react"],
-    categories: { correctness: "error", suspicious: "warn" },
-    rules: { "react/react-in-jsx-scope": "off" }, // React's automatic JSX runtime needs no React binding.
+    plugins: ["typescript", "react", "oxc"],
+    categories: { correctness: "error", suspicious: "error" },
+    options: { reportUnusedDisableDirectives: "error" },
+    rules: {
+      "react/react-in-jsx-scope": "off", // React's automatic JSX runtime needs no React binding.
+      "oxc/no-accumulating-spread": "error",
+    },
   },
   fmt: {
     ignorePatterns: [

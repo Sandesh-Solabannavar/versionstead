@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import semver from "semver";
 import {
@@ -13,6 +14,7 @@ import {
   type ProviderKind,
   type Repository,
   type AppUpdate,
+  type TailscaleStatus,
   decodeRemoteEvidence,
   parsePairingInvitation,
   type SshTarget,
@@ -33,18 +35,27 @@ import { InputError, inspectProject, object } from "./adapters/projects.ts";
 import { discoverTools, inspectGit, runTool } from "./adapters/development-tools.ts";
 import { providerAccount, listRepositories, inspectRepository } from "./adapters/repositories.ts";
 import {
+  allPrivateNetworkAddresses,
   createPeerCertificate,
   networkAddresses,
   peerCertificate,
   peerCertificateExpired,
   peerOrigin,
   peerRequest,
+  PeerRequestError,
   privateAddress,
   startPeerServer,
   type PeerCertificate,
 } from "./adapters/paired-computers.ts";
-import { discoverSshHosts, startSshTunnel, validateSshTarget } from "./adapters/ssh-connections.ts";
-import { readSource } from "./adapters/source-http.ts";
+import {
+  discoverSshHosts,
+  SshConnectionError,
+  startSshTunnel,
+  validateSshTarget,
+} from "./adapters/ssh-connections.ts";
+import { probeTailscaleStatus } from "./adapters/tailscale.ts";
+import { readSource, SourceHttpError } from "./adapters/source-http.ts";
+import { peerFailureMessage, PeerSupervisor } from "./peer-supervisor.ts";
 import type { CredentialOptions } from "./adapters/keychain.ts";
 import {
   CredentialStorageUnavailable,
@@ -69,6 +80,7 @@ const StoredApplication = Schema.Struct({
   sharing: Sharing,
   secrets: Schema.Array(Schema.Struct({ key: Schema.String, encrypted: Schema.String })),
   clientHashes: Schema.Array(Schema.Struct({ id: Schema.String, hash: Schema.String })),
+  cliProviders: Schema.optional(Schema.Array(Schema.Literals(["github", "gitlab"]))),
 });
 const decodeStoredApplication = (saved: unknown) => {
   try {
@@ -115,16 +127,24 @@ class CertificateNeedsRenewal extends InputError {}
 export class ApplicationService {
   readonly remoteUpdates = new RemoteUpdateBroker();
   private state: State;
-  private readonly plainSecrets = new Map<string, string>();
+  private readonly plainSecrets = new Map<string, Redacted.Redacted<string>>();
   private readonly repositoryLists = new Map<ProviderKind, readonly Repository[]>();
+  private readonly peerSupervisor = new PeerSupervisor();
+  private readonly peerGeneration = new Map<string, number>();
+  private readonly cliRefreshInFlight = new Map<ProviderKind, Promise<string | null>>();
+  private readonly writtenPeerDigests = new Map<string, string>();
   private readonly coordinator: MonitoringCoordinator;
   private readonly fetcher: typeof fetch;
+  private readonly probeTailscale: () => Promise<TailscaleStatus | null>;
+  private readonly readCliTokenFn: (kind: ProviderKind) => Promise<string>;
   private tools: ApplicationSnapshot["tools"] = {
     git: { available: false, version: null },
     github: { available: false, version: null },
     gitlab: { available: false, version: null },
     tailscale: { available: false, version: null },
   };
+  private tailscaleStatus: TailscaleStatus | null = null;
+  private cachedAddresses: { value: string[]; at: number } | null = null;
   private update: AppUpdate;
   private localOrigin: string | null = null;
   private peerServer: Awaited<ReturnType<typeof startPeerServer>> | null = null;
@@ -161,6 +181,10 @@ export class ApplicationService {
     tools: typeof discoverTools,
     version: string,
     credentials: CredentialOptions,
+    options: {
+      probeTailscale?: () => Promise<TailscaleStatus | null>;
+      readCliToken?: (kind: ProviderKind) => Promise<string>;
+    } = {},
   ) {
     this.credentials = credentials;
     // DPAPI needs no probe, so Windows hosts behave as before.
@@ -170,6 +194,18 @@ export class ApplicationService {
     this.fetcher = fetcher;
     this.peer = peer;
     this.probeTools = tools;
+    this.probeTailscale =
+      options.probeTailscale ??
+      (tools === discoverTools ? () => probeTailscaleStatus() : async () => null);
+    this.readCliTokenFn =
+      options.readCliToken ??
+      ((kind) =>
+        runTool(kind === "github" ? "gh" : "glab", [
+          "auth",
+          "token",
+          "--hostname",
+          kind === "github" ? "github.com" : "gitlab.com",
+        ]));
     const saved = coordinator.readApplication();
     const stored: Stored = saved
       ? decodeStoredApplication(saved)
@@ -200,10 +236,24 @@ export class ApplicationService {
         };
     this.state = {
       ...stored,
-      computers: stored.computers.map((computer) => ({
-        ...computer,
-        snapshotDigest: computer.snapshot && evidenceDigest(computer.snapshot),
-      })),
+      computers: stored.computers.map((computer) => {
+        const external = coordinator.readPeerSnapshot(computer.id);
+        // Prefer a non-null inline snapshot over peer_snapshots: this version always writes null inline,
+        // so a non-null inline copy means a first-time migration or newer evidence written after a downgrade.
+        const snapshot = computer.snapshot ?? external?.snapshot ?? null;
+        const snapshotDigest =
+          computer.snapshot !== null
+            ? evidenceDigest(computer.snapshot)
+            : (external?.digest ?? null);
+        if (computer.snapshot === null && external) {
+          this.writtenPeerDigests.set(computer.id, external.digest);
+        }
+        return {
+          ...computer,
+          snapshot,
+          snapshotDigest,
+        };
+      }),
     };
     if (
       this.state.computers.length > 8 ||
@@ -253,6 +303,10 @@ export class ApplicationService {
     peer: typeof peerRequest = peerRequest,
     tools: typeof discoverTools = discoverTools,
     credentials: CredentialOptions = {},
+    options: {
+      probeTailscale?: () => Promise<TailscaleStatus | null>;
+      readCliToken?: (kind: ProviderKind) => Promise<string>;
+    } = {},
   ) {
     const metadata = object(
       JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")),
@@ -266,6 +320,7 @@ export class ApplicationService {
       tools,
       metadata.version,
       credentials,
+      options,
     );
     if (app.state.sharing.enabled)
       await app.serializeSharing(async () => {
@@ -281,13 +336,9 @@ export class ApplicationService {
       });
     return app;
   }
-  // The single write path. Received evidence counts by its digest and a computer's checkedAt not at
-  // all, so a refresh that changes neither the evidence nor the connection error is not written. Its
-  // check time stays in memory and is saved with the next change.
-  // ponytail: after a restart retained evidence can show an older check time than the last contact,
-  // never a newer one; save the time on a timer if that matters. One row also holds every received
-  // snapshot, so a changed snapshot rewrites all of them (up to 8 x 16 MiB); give each PC its own row
-  // if that measurably matters.
+  // The single write path. Received evidence is stored in per-peer SQLite rows (`peer_snapshots`)
+  // and committed atomically alongside `application_state` (with inline `snapshot: null`) inside one
+  // SQLite transaction so a write failure can never lose retained evidence.
   private save() {
     const durable = JSON.stringify({
       ...this.state,
@@ -296,10 +347,40 @@ export class ApplicationService {
       ),
     });
     if (durable === this.saved) return;
-    this.coordinator.writeApplication({
-      ...this.state,
-      computers: this.state.computers.map(({ snapshotDigest: _digest, ...stored }) => stored),
-    });
+    const activeIds: string[] = [];
+    const peerWrites: { id: string; digest: string; snapshot: MonitoringSnapshot }[] = [];
+    for (const computer of this.state.computers) {
+      activeIds.push(computer.id);
+      if (
+        computer.snapshot &&
+        computer.snapshotDigest &&
+        this.writtenPeerDigests.get(computer.id) !== computer.snapshotDigest
+      ) {
+        peerWrites.push({
+          id: computer.id,
+          digest: computer.snapshotDigest,
+          snapshot: computer.snapshot,
+        });
+      }
+    }
+    this.coordinator.writeApplication(
+      {
+        ...this.state,
+        computers: this.state.computers.map(
+          ({ snapshotDigest: _digest, snapshot: _evidence, ...stored }) => ({
+            ...stored,
+            snapshot: null,
+          }),
+        ),
+      },
+      { write: peerWrites, activeIds },
+    );
+    for (const item of peerWrites) {
+      this.writtenPeerDigests.set(item.id, item.digest);
+    }
+    for (const id of [...this.writtenPeerDigests.keys()]) {
+      if (!activeIds.includes(id)) this.writtenPeerDigests.delete(id);
+    }
     this.saved = durable;
   }
   private provider(kind: ProviderKind) {
@@ -369,7 +450,8 @@ export class ApplicationService {
     return next;
   }
   private async secret(key: string) {
-    if (this.plainSecrets.has(key)) return this.plainSecrets.get(key)!;
+    const cached = this.plainSecrets.get(key);
+    if (cached !== undefined) return Redacted.isRedacted(cached) ? Redacted.value(cached) : cached;
     const entry = this.state.secrets.find((s) => s.key === key);
     if (!entry) throw new InputError("Reconnect this source to restore its protected credentials.");
     await this.requireCredentialStorage();
@@ -379,7 +461,7 @@ export class ApplicationService {
     try {
       const value = await unprotectSecret(entry.encrypted, this.credentials);
       this.unreadable.delete(key);
-      this.plainSecrets.set(key, value);
+      this.plainSecrets.set(key, Redacted.make(value));
       return value;
     } catch (error) {
       if (error instanceof CredentialStorageUnavailable) throw this.storageFailed(error);
@@ -387,7 +469,11 @@ export class ApplicationService {
       throw new InputError(unreadableCredential);
     }
   }
-  private async storeSecret(key: string, value: string) {
+  private async storeSecret(
+    key: string,
+    value: string,
+    stillValid?: () => boolean,
+  ): Promise<boolean> {
     await this.requireCredentialStorage();
     const encrypted = await protectSecret(value, {
       ...this.credentials,
@@ -395,15 +481,20 @@ export class ApplicationService {
     }).catch((error: unknown) => {
       throw this.storageFailed(error);
     });
+    if (stillValid && !stillValid()) {
+      await discardSecret(encrypted, this.credentials).catch(() => {});
+      return false;
+    }
     const previous = this.state.secrets.find((s) => s.key === key)?.encrypted;
     this.state.secrets = [...this.state.secrets.filter((s) => s.key !== key), { key, encrypted }];
-    this.plainSecrets.set(key, value);
+    this.plainSecrets.set(key, Redacted.make(value));
     // Saved first: a crash in between leaves an unused keychain item, never a record without one.
     this.save();
     if (previous)
       await discardSecret(previous, this.credentials).catch((error: unknown) =>
         this.storageFailed(error),
       );
+    return true;
   }
   private async forgetSecret(key: string) {
     const entry = this.state.secrets.find((s) => s.key === key);
@@ -416,13 +507,132 @@ export class ApplicationService {
         this.storageFailed(error),
       );
   }
+  private currentNetworkAddresses(fresh = false): string[] {
+    const cached = this.cachedAddresses;
+    if (!fresh && cached && Date.now() - cached.at < 10_000) return cached.value;
+    const value = networkAddresses();
+    this.cachedAddresses = { value, at: Date.now() };
+    return value;
+  }
+  private isCliProvider(kind: ProviderKind): boolean {
+    return this.state.cliProviders?.includes(kind) === true;
+  }
+  private setCliProvider(kind: ProviderKind, enabled: boolean) {
+    const existing = this.state.cliProviders ?? [];
+    this.state.cliProviders = enabled
+      ? [...new Set([...existing, kind])]
+      : existing.filter((k) => k !== kind);
+  }
+  private readCliToken(kind: ProviderKind): Promise<string> {
+    return this.readCliTokenFn(kind);
+  }
+  /** Coalesced CLI token refresh on 401: verifies the refreshed token still belongs to the same
+   * account and that the provider was neither disconnected nor manually reconnected while refreshing. */
+  private async refreshCliToken(
+    kind: ProviderKind,
+    failedToken: string,
+    expectedAccount: string | null,
+    expectedEncrypted: string | undefined,
+  ): Promise<string | null> {
+    const existing = this.cliRefreshInFlight.get(kind);
+    if (existing) return existing;
+    const task = (async () => {
+      if (!expectedAccount || !expectedEncrypted) return null;
+      let refreshed: string;
+      try {
+        refreshed = await this.readCliToken(kind);
+      } catch {
+        return null;
+      }
+      if (
+        !refreshed ||
+        refreshed === failedToken ||
+        refreshed.length > 4096 ||
+        /[^\x21-\x7e]/.test(refreshed)
+      ) {
+        return null;
+      }
+      // Verify the refreshed CLI token still belongs to the exact connected account.
+      let verifiedAccount: string;
+      try {
+        verifiedAccount = await providerAccount(
+          kind,
+          refreshed,
+          this.fetcher,
+          this.shutdown.signal,
+        );
+      } catch {
+        return null;
+      }
+      if (verifiedAccount !== expectedAccount) return null;
+      const key = `provider:${kind}`;
+      // Never undo a disconnect or overwrite a manual token saved while the CLI refresh or keyring store ran.
+      const isStillValid = () =>
+        !this.shutdown.signal.aborted &&
+        this.isCliProvider(kind) &&
+        this.provider(kind).account === expectedAccount &&
+        this.state.secrets.find((s) => s.key === key)?.encrypted === expectedEncrypted;
+      if (!isStillValid()) return null;
+      const stored = await this.storeSecret(key, refreshed, isStillValid);
+      return stored ? refreshed : null;
+    })().finally(() => {
+      if (this.cliRefreshInFlight.get(kind) === task) {
+        this.cliRefreshInFlight.delete(kind);
+      }
+    });
+    this.cliRefreshInFlight.set(kind, task);
+    return task;
+  }
+  /** Runs a provider API call with the saved token; on 401 for an interactive CLI-connected provider
+   * (such as glab's 2-hour OAuth2 tokens), refreshes from the CLI once and retries. */
+  private async withProviderToken<T>(
+    kind: ProviderKind,
+    work: (token: string) => Promise<T>,
+  ): Promise<T> {
+    const key = `provider:${kind}`;
+    const expectedAccount = this.provider(kind).account;
+    const expectedEncrypted = this.state.secrets.find((s) => s.key === key)?.encrypted;
+    const token = await this.secret(key);
+    try {
+      return await work(token);
+    } catch (error) {
+      if (
+        error instanceof SourceHttpError &&
+        error.httpStatus === 401 &&
+        this.coordinator.mode === "interactive" &&
+        this.isCliProvider(kind)
+      ) {
+        const currentEncrypted = this.state.secrets.find((s) => s.key === key)?.encrypted;
+        if (
+          expectedAccount &&
+          expectedEncrypted &&
+          currentEncrypted &&
+          currentEncrypted !== expectedEncrypted &&
+          this.provider(kind).account === expectedAccount
+        ) {
+          // Another concurrent request already finished refreshing this CLI provider's token.
+          const current = await this.secret(key);
+          if (current !== token) return work(current);
+        }
+        const refreshed = await this.refreshCliToken(
+          kind,
+          token,
+          expectedAccount,
+          expectedEncrypted,
+        );
+        if (refreshed) return work(refreshed);
+      }
+      throw error;
+    }
+  }
   snapshot(): ApplicationSnapshot {
     return structuredClone({
       localOrigin: this.localOrigin,
       preferences: this.state.preferences,
       providers: this.state.providers,
       tools: this.tools,
-      networkAddresses: networkAddresses(),
+      networkAddresses: this.currentNetworkAddresses(),
+      tailscale: this.tailscaleStatus,
       credentialStorageAvailable: this.storage?.issue === null,
       credentialStorageIssue: this.storage
         ? this.storage.issue
@@ -456,12 +666,17 @@ export class ApplicationService {
   }
   async discover(refreshAuthentication = false) {
     if (refreshAuthentication) await this.checkCredentialStorage(true);
+    this.cachedAddresses = null;
     // Overlapping discoveries (startup, Refresh, a Git switch) finish in any order; a result never
     // replaces one from a discovery that started later.
     const discovery = ++this.discoveries;
     const tools = await this.probeTools(this.state.preferences.gitEnabled);
+    const tailscale = tools.tailscale.available
+      ? await this.probeTailscale().catch(() => null)
+      : null;
     if (discovery > this.discovered) {
       this.tools = tools;
+      this.tailscaleStatus = tailscale;
       this.discovered = discovery;
     }
     if (refreshAuthentication) {
@@ -473,11 +688,8 @@ export class ApplicationService {
           let account = provider.account;
           let error: string | null = null;
           try {
-            account = await providerAccount(
-              provider.kind,
-              await this.secret(key),
-              this.fetcher,
-              this.shutdown.signal,
+            account = await this.withProviderToken(provider.kind, (token) =>
+              providerAccount(provider.kind, token, this.fetcher, this.shutdown.signal),
             );
           } catch (cause) {
             error =
@@ -488,7 +700,8 @@ export class ApplicationService {
           if (
             this.shutdown.signal.aborted ||
             this.provider(provider.kind).account !== provider.account ||
-            this.state.secrets.find((entry) => entry.key === key)?.encrypted !== credential
+            (!this.isCliProvider(provider.kind) &&
+              this.state.secrets.find((entry) => entry.key === key)?.encrypted !== credential)
           )
             return;
           this.updateProvider(provider.kind, { account, checkedAt: now(), error });
@@ -524,17 +737,13 @@ export class ApplicationService {
         throw new InputError(
           "The background host cannot read your signed-in CLI credentials. Connect with a read-only token instead.",
         );
-      token = await runTool(kind === "github" ? "gh" : "glab", [
-        "auth",
-        "token",
-        "--hostname",
-        kind === "github" ? "github.com" : "gitlab.com",
-      ]);
+      token = await this.readCliToken(kind);
     }
     if (!token || token.length > 4096 || /[^\x21-\x7e]/.test(token))
       throw new InputError("Enter a valid read-only provider token.");
     const account = await providerAccount(kind, token, this.fetcher);
     await this.storeSecret(`provider:${kind}`, token);
+    this.setCliProvider(kind, useCli);
     this.updateProvider(kind, { account, enabled: true, checkedAt: now(), error: null });
     this.repositoryLists.delete(kind);
     this.save();
@@ -543,6 +752,7 @@ export class ApplicationService {
   async changeProvider(kind: ProviderKind, enabled: boolean, disconnect = false) {
     const provider = this.provider(kind);
     if (disconnect) {
+      this.setCliProvider(kind, false);
       const forgetting = this.forgetSecret(`provider:${kind}`);
       this.repositoryLists.delete(kind);
       this.updateProvider(kind, { account: null, enabled: false, error: null });
@@ -560,11 +770,8 @@ export class ApplicationService {
     if (!this.provider(kind).enabled)
       throw new InputError("Connect and enable this provider first.");
     try {
-      const repositories = await listRepositories(
-        kind,
-        await this.secret(`provider:${kind}`),
-        this.fetcher,
-        this.shutdown.signal,
+      const repositories = await this.withProviderToken(kind, (token) =>
+        listRepositories(kind, token, this.fetcher, this.shutdown.signal),
       );
       this.repositoryLists.set(kind, repositories);
       this.updateProvider(kind, { checkedAt: now(), error: null });
@@ -614,11 +821,8 @@ export class ApplicationService {
         throw new InputError(
           "This repository provider is disconnected or paused; previous evidence is retained.",
         );
-      return inspectRepository(
-        project,
-        await this.secret(`provider:${provider.kind}`),
-        this.fetcher,
-        signal,
+      return this.withProviderToken(provider.kind, (token) =>
+        inspectRepository(project, token, this.fetcher, signal),
       );
     }
     const result = await inspectProject(project.path, signal);
@@ -730,12 +934,14 @@ export class ApplicationService {
     });
   }
   private async enableSharing(address: string, port: number, renew = false) {
+    // Validate against all non-internal private host addresses so Hyper-V external switches or Linux
+    // bridges remain usable even when omitted from UI suggestions.
     if (
       !privateAddress(address) ||
       !Number.isInteger(port) ||
       port < 1024 ||
       port > 65535 ||
-      (!networkAddresses().includes(address) && !address.startsWith("127."))
+      (!allPrivateNetworkAddresses().includes(address) && !address.startsWith("127."))
     )
       throw new InputError(
         "Choose this PC's LAN or Tailscale address and a port between 1024 and 65535.",
@@ -853,16 +1059,23 @@ export class ApplicationService {
       deviceId === this.coordinator.device.id
     )
       throw new InputError("The pairing invitation is invalid, expired, or already used.");
-    if (this.state.sharing.clients.length >= 16)
+    const existingClients = this.state.sharing.clients.filter((c) => c.deviceId !== deviceId);
+    const replacedIds = new Set(
+      this.state.sharing.clients.filter((c) => c.deviceId === deviceId).map((c) => c.id),
+    );
+    if (existingClients.length >= 16)
       throw new InputError("Revoke an existing client before pairing another PC.");
     this.invitation = null;
     const id = randomUUID();
     const token = randomBytes(32).toString("base64url");
     this.state.sharing = {
       ...this.state.sharing,
-      clients: [...this.state.sharing.clients, { id, label, deviceId, createdAt: now() }],
+      clients: [...existingClients, { id, label, deviceId, createdAt: now() }],
     };
-    this.state.clientHashes = [...this.state.clientHashes, { id, hash: hash(token) }];
+    this.state.clientHashes = [
+      ...this.state.clientHashes.filter((c) => !replacedIds.has(c.id)),
+      { id, hash: hash(token) },
+    ];
     this.save();
     return { token, deviceId: this.coordinator.device.id };
   }
@@ -929,10 +1142,17 @@ export class ApplicationService {
         () => {},
       );
   }
+  private bumpPeerGeneration(id: string): number {
+    const next = (this.peerGeneration.get(id) ?? 0) + 1;
+    this.peerGeneration.set(id, next);
+    return next;
+  }
   async changeComputer(id: string, enabled: boolean) {
     if (!this.state.computers.some((c) => c.id === id))
       throw new InputError("This PC is no longer connected.");
+    this.bumpPeerGeneration(id);
     this.state.computers = this.state.computers.map((c) => (c.id === id ? { ...c, enabled } : c));
+    this.peerSupervisor.reset(id);
     this.save();
     if (!enabled) await this.closeTunnel(id);
     else await this.refreshComputer(id);
@@ -948,15 +1168,15 @@ export class ApplicationService {
     if (ssh) validateSshTarget(ssh);
     if (data.deviceId === this.coordinator.device.id)
       throw new InputError("This invitation belongs to this PC. Create it on the other PC.");
-    if (this.state.computers.some((c) => c.deviceId === data.deviceId))
-      throw new InputError("This PC is already connected.");
-    if (this.state.computers.length >= 8)
+    const existing = this.state.computers.find((c) => c.deviceId === data.deviceId);
+    if (!existing && this.state.computers.length >= 8)
       throw new InputError("A maximum of eight connected computers is supported.");
     const origin = peerOrigin(data.origin);
     const local = this.coordinator.device;
-    const id = randomUUID();
+    const id = existing?.id ?? randomUUID();
     // Verify OS-backed storage before consuming the remote one-time invitation.
     await this.verifyCredentialStorage();
+    if (existing) await this.closeTunnel(id);
     let response;
     try {
       response = object(
@@ -973,22 +1193,41 @@ export class ApplicationService {
       )
         throw new InputError("The paired PC returned an unexpected identity.");
       await this.storeSecret(`computer:${id}`, response.token);
-      this.state.computers = [
-        ...this.state.computers,
-        {
-          id,
-          enabled: true,
-          ...(ssh ? { ssh } : {}),
-          label: data.label,
-          origin,
-          fingerprint: data.fingerprint,
-          deviceId: data.deviceId,
-          checkedAt: null,
-          error: null,
-          snapshot: null,
-          snapshotDigest: null,
-        },
-      ];
+      this.bumpPeerGeneration(id);
+      this.peerSupervisor.reset(id);
+      if (existing) {
+        // Re-pair in place so retained evidence and computer identity survive certificate renewal or revocation.
+        this.state.computers = this.state.computers.map((c) =>
+          c.id === id
+            ? {
+                ...c,
+                enabled: true,
+                label: data.label,
+                origin,
+                fingerprint: data.fingerprint,
+                error: null,
+                ...(ssh ? { ssh } : { ssh: undefined }),
+              }
+            : c,
+        );
+      } else {
+        this.state.computers = [
+          ...this.state.computers,
+          {
+            id,
+            enabled: true,
+            ...(ssh ? { ssh } : {}),
+            label: data.label,
+            origin,
+            fingerprint: data.fingerprint,
+            deviceId: data.deviceId,
+            checkedAt: null,
+            error: null,
+            snapshot: null,
+            snapshotDigest: null,
+          },
+        ];
+      }
       this.save();
     } catch (error) {
       await this.closeTunnel(id);
@@ -1002,21 +1241,30 @@ export class ApplicationService {
     if (!computer) throw new InputError("This PC is no longer connected.");
     if (computer.enabled === false)
       throw new InputError("Enable this environment before refreshing or scanning it.");
+    const generation = this.peerGeneration.get(id) ?? 0;
+    const isStale = () => (this.peerGeneration.get(id) ?? 0) !== generation;
     try {
       const nonce = randomBytes(32).toString("base64url");
-      const evidence = decodeRemoteEvidence(
-        await this.peer(computer.origin, computer.fingerprint, "/evidence", {
-          ...(await this.transport(computer)),
-          token: await this.secret(`computer:${id}`),
-          nonce,
-          features,
-          signal: this.shutdown.signal,
-        }),
-      );
+      const token = await this.secret(`computer:${id}`);
+      const rawEvidence = await this.peer(computer.origin, computer.fingerprint, "/evidence", {
+        ...(await this.transport(computer)),
+        token,
+        nonce,
+        features,
+        signal: this.shutdown.signal,
+      });
+      let evidence;
+      try {
+        evidence = decodeRemoteEvidence(rawEvidence);
+      } catch {
+        throw new PeerRequestError("malformed", "The paired PC returned unreadable evidence.");
+      }
       if (evidence.nonce !== nonce || evidence.snapshot.device.id !== computer.deviceId)
-        throw new Error();
+        throw new PeerRequestError("malformed", "The paired PC returned mismatched evidence.");
+      if (isStale()) return this.snapshot();
       // Evidence the digest says is unchanged keeps the snapshot already held.
       const snapshotDigest = evidenceDigest(evidence.snapshot);
+      this.peerSupervisor.recordSuccess(id);
       this.state.computers = this.state.computers.map((c) =>
         c.id === id && c.enabled !== false
           ? {
@@ -1030,15 +1278,30 @@ export class ApplicationService {
           : c,
       );
     } catch (error) {
-      const message =
-        error instanceof CredentialStorageUnavailable
-          ? `${error.message} Last received evidence is retained.`
-          : "This PC is unreachable, its certificate changed, or pairing was revoked. Last received evidence is retained.";
+      if (isStale()) return this.snapshot();
+      let message: string;
+      if (error instanceof CredentialStorageUnavailable) {
+        // Local keyring state is already throttled by checkCredentialStorage(); do not apply network backoff.
+        message = `${error.message} Last received evidence is retained.`;
+      } else if (error instanceof SshConnectionError) {
+        // Preserve classified SSH diagnostics (host key changed, auth failed, etc.) for saved environments.
+        this.peerSupervisor.recordFailure(id, "transient");
+        message = `${error.message} Last received evidence is retained.`;
+      } else if (error instanceof PeerRequestError) {
+        this.peerSupervisor.recordFailure(id, error.kind);
+        message = peerFailureMessage(error.kind);
+      } else if (error instanceof InputError && error.message === unreadableCredential) {
+        // Local missing/unreadable credential retries are already throttled to once per minute by this.unreadable.
+        message = peerFailureMessage("transient");
+      } else {
+        this.peerSupervisor.recordFailure(id, "transient");
+        message = peerFailureMessage("transient");
+      }
       this.state.computers = this.state.computers.map((c) =>
         c.id === id && c.enabled !== false ? { ...c, error: message } : c,
       );
     }
-    if (!this.shutdown.signal.aborted) this.save();
+    if (!this.shutdown.signal.aborted && !isStale()) this.save();
     return this.snapshot();
   }
   async scanComputer(id: string) {
@@ -1100,24 +1363,30 @@ export class ApplicationService {
     } catch {
       /* Revoke the client on the host PC if it is currently unreachable. */
     }
+    this.bumpPeerGeneration(id);
     await this.closeTunnel(id);
+    this.peerSupervisor.reset(id);
     const forgetting = this.forgetSecret(`computer:${id}`);
     this.state.computers = this.state.computers.filter((computer) => computer.id !== id);
     this.save();
     await forgetting;
     return this.snapshot();
   }
-  // Never rejects: the timer chain has no handler, and one PC must not stop the others.
+  // Never rejects: the timer chain has no handler, and one offline PC never delays the others.
   private async poll() {
     if (this.shutdown.signal.aborted) return;
-    // A PC can be removed or disabled while an earlier one is awaited, so look each up again.
-    for (const id of this.state.computers.map((c) => c.id)) {
-      if (this.shutdown.signal.aborted) break;
-      const computer = this.state.computers.find((c) => c.id === id);
-      if (!computer || computer.enabled === false) continue;
-      // refreshComputer records its failures on the PC record; nothing else needs surfacing here.
-      await this.refreshComputer(id).catch(() => {});
-    }
+    const pollTime = Date.now();
+    const dueIds = this.state.computers
+      .filter((c) => c.enabled !== false && this.peerSupervisor.isDue(c.id, pollTime))
+      .map((c) => c.id);
+    await Promise.allSettled(
+      dueIds.map(async (id) => {
+        if (this.shutdown.signal.aborted) return;
+        const computer = this.state.computers.find((c) => c.id === id);
+        if (!computer || computer.enabled === false) return;
+        await this.refreshComputer(id).catch(() => {});
+      }),
+    );
     if (this.state.preferences.automaticAppUpdateChecks && Date.now() > this.nextUpdate)
       await this.checkUpdate().catch(() => {});
     // A listener that could not start (for example, a keyring still locked at boot) is retried here.
@@ -1137,6 +1406,7 @@ export class ApplicationService {
   async close() {
     if (this.shutdown.signal.aborted) return;
     this.shutdown.abort();
+    this.remoteUpdates.close();
     clearInterval(this.timer);
     await this.polling;
     await this.sharingWork;

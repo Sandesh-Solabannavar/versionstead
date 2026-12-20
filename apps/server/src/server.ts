@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -21,6 +21,7 @@ import { InputError, type MonitoringCoordinator } from "./monitoring.ts";
 import { getStatus } from "./status.ts";
 import { damagedWhileRunning, isDamaged } from "./storage.ts";
 import { ApplicationService } from "./application.ts";
+import type { CoordinatorLogger } from "./logger.ts";
 import { readWebFile, responseHeaders } from "./web-files.ts";
 import {
   ConnectProvider,
@@ -45,6 +46,22 @@ import {
   RemoteUpdateResult,
   decodeRemoteUpdateDelivery,
 } from "@versionstead/contracts/global-tool-updates";
+
+/** RFC 9110 §13.1.2 `If-None-Match` weak comparison (`*`, weak `W/` tags, comma-separated tag lists). */
+export function matchesIfNoneMatch(
+  ifNoneMatch: string | string[] | undefined,
+  etag: string | undefined,
+): boolean {
+  if (ifNoneMatch === undefined || etag === undefined) return false;
+  const header = Array.isArray(ifNoneMatch) ? ifNoneMatch.join(",") : ifNoneMatch;
+  const target = etag.trim().replace(/^W\//i, "");
+  if (target.length === 0) return false;
+  if (header.trim() === "*") return true;
+  for (const [, tag] of header.matchAll(/(?:^|,)[ \t]*(?:W\/)?("[^"]*")[ \t]*(?=,|$)/gi)) {
+    if (tag === target) return true;
+  }
+  return false;
+}
 
 class HttpError extends Error {
   status: number;
@@ -106,6 +123,7 @@ export async function startServer(
     devOrigin?: string;
     onShutdown?: () => void;
     application?: ApplicationService;
+    logger?: CoordinatorLogger;
   } = {},
 ) {
   if (options.monitoring && !/^[A-Za-z0-9_-]{43}$/.test(options.authToken ?? "")) {
@@ -114,23 +132,36 @@ export async function startServer(
   const application =
     options.application ??
     (options.monitoring ? await ApplicationService.create(options.monitoring) : null);
+  let localOrigin = "";
+  let localHost = "";
+  let closing = false;
   const server = createServer({ maxHeaderSize: 16 * 1024 }, async (request, response) => {
-    for (const [name, value] of Object.entries(responseHeaders)) response.setHeader(name, value);
-    const origin = new URL(`http://127.0.0.1:${request.socket.localPort}`).origin;
-    const requestOrigin = request.headers.origin;
-    if (
-      request.headers.host !== new URL(origin).host ||
-      request.headers["sec-fetch-site"] === "cross-site" ||
-      (requestOrigin && requestOrigin !== origin && requestOrigin !== options.devOrigin)
-    ) {
-      response.writeHead(403).end("Forbidden");
-      return;
-    }
+    response.on("error", () => {});
+    // Close keep-alive sockets immediately once any in-flight response finishes during shutdown.
+    response.once("finish", () => {
+      if (closing) server.closeIdleConnections();
+    });
     const json = (value: unknown, status = 200) => {
+      if (response.destroyed || response.writableEnded) return;
       response.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
       response.end(request.method === "HEAD" ? undefined : JSON.stringify(value));
     };
     try {
+      for (const [name, value] of Object.entries(responseHeaders)) response.setHeader(name, value);
+      const origin = localOrigin;
+      if (!origin) {
+        response.writeHead(503).end("Service unavailable");
+        return;
+      }
+      const requestOrigin = request.headers.origin;
+      if (
+        request.headers.host !== localHost ||
+        request.headers["sec-fetch-site"] === "cross-site" ||
+        (requestOrigin && requestOrigin !== origin && requestOrigin !== options.devOrigin)
+      ) {
+        response.writeHead(403).end("Forbidden");
+        return;
+      }
       let path: string;
       try {
         path = decodeURIComponent(new URL(request.url ?? "/", origin).pathname);
@@ -172,8 +203,23 @@ export async function startServer(
         if (!authenticate(request, options.authToken))
           throw new HttpError(401, "Enter the owner access code to connect");
         if (application && path.startsWith("/api/application")) {
-          if (path === "/api/application" && request.method === "GET") {
-            json(decodeApplicationSnapshot(await application.readSnapshot()));
+          if (
+            path === "/api/application" &&
+            (request.method === "GET" || request.method === "HEAD")
+          ) {
+            const body = JSON.stringify(
+              decodeApplicationSnapshot(await application.readSnapshot()),
+            );
+            const tag = `"${createHash("sha256").update(body).digest("hex").slice(0, 24)}"`;
+            if (matchesIfNoneMatch(request.headers["if-none-match"], tag)) {
+              response.writeHead(304, { ETag: tag }).end();
+              return;
+            }
+            response.writeHead(200, {
+              "Content-Type": "application/json; charset=utf-8",
+              ETag: tag,
+            });
+            response.end(request.method === "HEAD" ? undefined : body);
             return;
           }
           if (path === "/api/application/preferences" && request.method === "PATCH") {
@@ -335,7 +381,7 @@ export async function startServer(
         // The coordinator validates both reads; the snapshot's stable part is cached per revision.
         if (path === "/api/monitoring" && (request.method === "GET" || request.method === "HEAD")) {
           const tag = `"${coordinator.revision}"`;
-          if (request.headers["if-none-match"]?.includes(tag)) {
+          if (matchesIfNoneMatch(request.headers["if-none-match"], tag)) {
             response.writeHead(304, { ETag: tag }).end();
             return;
           }
@@ -490,8 +536,9 @@ export async function startServer(
       if (!found) throw new HttpError(404, "Not found");
       response.writeHead(200, {
         "Content-Type": found.contentType,
-        // Vite content-hashes everything under /assets/, so a changed file always has a new name.
-        ...(path.startsWith("/assets/")
+        // Only Vite content-hashed assets under /assets/ (not unhashed public files like theme-boot.js
+        // or icon.svg) may be cached immutably, because a changed hashed file always gets a new name.
+        ...(/^\/assets\/.+-[A-Za-z0-9_-]{8}\.[a-z0-9]+$/.test(path)
           ? { "Cache-Control": "public, max-age=31536000, immutable" }
           : {}),
       });
@@ -505,12 +552,16 @@ export async function startServer(
       else if (error instanceof InputError) json({ error: error.message }, 400);
       else if (error && typeof error === "object" && "code" in error && error.code === "ENOENT")
         json({ error: "Build the web app with pnpm build first." }, 404);
-      else if (isDamaged(error)) json({ error: damagedWhileRunning }, 500);
-      else
+      else if (isDamaged(error)) {
+        options.logger?.error("http.database_damaged", error, { method: request.method ?? "GET" });
+        json({ error: damagedWhileRunning }, 500);
+      } else {
+        options.logger?.error("http.unexpected_error", error, { method: request.method ?? "GET" });
         json(
           { error: "The local operation could not complete. Check scan evidence and retry." },
           500,
         );
+      }
     }
   });
   server.requestTimeout = 15_000;
@@ -529,13 +580,24 @@ export async function startServer(
   }
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
-  const localOrigin = new URL(`http://127.0.0.1:${address.port}`).origin;
+  const bound = new URL(`http://127.0.0.1:${address.port}`);
+  localOrigin = bound.origin;
+  localHost = bound.host;
   application?.setLocalOrigin(localOrigin);
   return {
     origin: localOrigin,
     close: async () => {
+      closing = true;
+      // Release any active /api/remote-updates/next long-poll before closing so shutdown never stalls.
+      application?.remoteUpdates.close();
       await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
+        const forceClose = setTimeout(() => server.closeAllConnections(), 2_000);
+        forceClose.unref();
+        server.close((error) => {
+          clearTimeout(forceClose);
+          if (error) reject(error);
+          else resolve();
+        });
         server.closeIdleConnections();
       });
       await application?.close();

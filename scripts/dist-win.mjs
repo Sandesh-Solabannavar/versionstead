@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Builds the Windows installer: `pnpm dist:win [--tag vX.Y.Z] [--stage-only]`, after `pnpm build`.
+// Builds the Windows installer: `pnpm dist:win [--tag vX.Y.Z] [--stage-only] [--mock-updates [--mock-update-port 4319]]`, after `pnpm build`.
 // Stages a self-contained copy of the app outside the repository (the repository layout with real
 // production node_modules), checks it, then on Windows runs electron-builder (NSIS, per-user).
-// It writes release/Versionstead-Setup-<version>.exe, its .blockmap, latest.yml and SHA256SUMS.
+// It writes release/Versionstead-Setup-<version>.exe (or release-mock/ with --mock-updates), its .blockmap, latest.yml and SHA256SUMS.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -14,9 +14,9 @@ import { parseArgs } from "node:util";
 
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
-/** The version to release: root, desktop and server must agree, and a tag must be `v` + that version. */
+/** The version to release: all workspace manifests must agree, and a tag must be `v` + that version. */
 export function releaseVersion(versions, tag) {
-  for (const name of ["desktop", "server"])
+  for (const name of ["desktop", "server", "web", "contracts"])
     if (versions[name] !== versions.root)
       throw new Error(
         `The ${name} version ${versions[name]} differs from the root version ${versions.root}.`,
@@ -33,9 +33,9 @@ export function outsideFolder(parent, child, path = nodePath) {
 }
 
 /** Where to stage: the temp folder, unless it is on another drive, which pnpm deploy cannot reach. */
-export function stageParent(repo, temp, path = nodePath) {
-  const sameDrive = path.parse(repo).root.toLowerCase() === path.parse(temp).root.toLowerCase();
-  return sameDrive ? temp : path.dirname(repo);
+export function stageParent(repoDir, temp, path = nodePath) {
+  const sameDrive = path.parse(repoDir).root.toLowerCase() === path.parse(temp).root.toLowerCase();
+  return sameDrive ? temp : path.dirname(repoDir);
 }
 
 // `owner/repo`, or an https, ssh or scp-style github.com remote; nothing else (no credentials in the URL).
@@ -45,13 +45,50 @@ const githubSlug =
 /** The release's GitHub repository, from GITHUB_REPOSITORY or the origin remote's URL. */
 export function githubRepository(value) {
   const match = githubSlug.exec(value ?? "");
-  const [owner, repo] = match ? [match[1], match[2]] : [];
+  const [owner, repository] = match ? [match[1], match[2]] : [];
   // The value is never echoed: a remote URL can hold a credential.
   check(
-    owner && repo && repo !== "." && repo !== "..",
+    owner && repository && repository !== "." && repository !== "..",
     "the GitHub repository is unknown: set GITHUB_REPOSITORY to owner/repo or add a github.com origin remote.",
   );
-  return { owner, repo };
+  return { owner, repo: repository };
+}
+
+export const DEFAULT_MOCK_UPDATE_PORT = 4319;
+
+/** Validates --mock-updates / --mock-update-port / --tag combinations up front before staging. */
+export function validateMockUpdateOptions({ mockUpdates = false, mockUpdatePort, tag }) {
+  if (!mockUpdates) {
+    check(mockUpdatePort === undefined, "--mock-update-port requires --mock-updates.");
+    return null;
+  }
+  check(tag === undefined, "--mock-updates cannot be combined with --tag.");
+  const port = mockUpdatePort === undefined ? DEFAULT_MOCK_UPDATE_PORT : Number(mockUpdatePort);
+  check(
+    Number.isInteger(port) && port >= 1 && port <= 65535,
+    "the mock update server port must be an integer between 1 and 65535.",
+  );
+  return port;
+}
+
+/** Selects either the GitHub release feed or a loopback generic feed for local update testing. */
+export function resolvePublishConfig({ mockUpdates = false, mockUpdatePort, tag, repository }) {
+  const port = validateMockUpdateOptions({ mockUpdates, mockUpdatePort, tag });
+  if (port !== null) {
+    return {
+      outputDir: "release-mock",
+      publish: {
+        provider: "generic",
+        url: `http://127.0.0.1:${port}`,
+        // Single-range requests match GitHub's behavior and work cleanly with mock-update-server.mjs.
+        useMultipleRangeRequest: false,
+      },
+    };
+  }
+  return {
+    outputDir: "release",
+    publish: { provider: "github", ...githubRepository(repository) },
+  };
 }
 
 /** `sha256sum` format: `<hex>  <basename>` per file, in the order given. */
@@ -126,6 +163,7 @@ const copied = [
 // Workspace packages the deploy put in node_modules, refreshed from the repository's build.
 const workspacePackages = { server: "apps/server", contracts: "packages/contracts" };
 const built = [
+  "apps/desktop/dist/bootstrap.js",
   "apps/desktop/dist/main.js",
   "apps/server/dist/bin.js",
   "apps/web/dist/index.html",
@@ -166,6 +204,9 @@ async function stage(temp, version) {
       await rm(join(app, to), { recursive: true, force: true });
       await cp(join(repo, from), join(app, to), { recursive: true });
     }
+    // Never ship the unpackaged smoke harness inside the production installer.
+    for (const file of ["smoke.js", "smoke.d.ts", "smoke.js.map"])
+      await rm(join(app, "apps/desktop/dist", file), { force: true });
     const { dependencies } = JSON.parse(await readFile(join(deploy, "package.json"), "utf8"));
     await writeFile(
       join(app, "package.json"),
@@ -176,7 +217,7 @@ async function stage(temp, version) {
           version,
           private: true,
           type: "module",
-          main: "apps/desktop/dist/main.js",
+          main: "apps/desktop/dist/bootstrap.js",
           // The NSIS publisher and the exe's CompanyName.
           author: "Versionstead",
           dependencies,
@@ -213,6 +254,10 @@ async function checkStage(temp, app) {
       "node_modules/electron-updater/package.json",
     ])
       check(existsSync(join(app, path)), `the stage lacks ${path}.`);
+    check(
+      !existsSync(join(app, "apps/desktop/dist/smoke.js")),
+      "the stage must not include apps/desktop/dist/smoke.js.",
+    );
     const help = run(process.execPath, [join(app, "scripts/versionstead.mjs"), "help"], {
       cwd: temp,
       timeout: 60_000,
@@ -249,15 +294,21 @@ function originUrl() {
   return result.status === 0 ? result.stdout.trim() : "";
 }
 
-async function buildInstaller(app, version) {
-  const output = join(repo, "release");
+async function buildInstaller(app, version, { mockUpdates, mockUpdatePort, tag }) {
   const resources = join(repo, "apps/desktop/build");
   const { devDependencies } = await readJson("apps/desktop/package.json");
   // electron-builder writes latest.yml (and the app's app-update.yml) only from a publish config.
-  const github = await step("repository", async () =>
-    githubRepository(process.env.GITHUB_REPOSITORY || originUrl()),
+  const target = await step("repository", async () =>
+    resolvePublishConfig({
+      mockUpdates,
+      mockUpdatePort,
+      tag,
+      repository: process.env.GITHUB_REPOSITORY || originUrl(),
+    }),
   );
+  const output = join(repo, target.outputDir);
   await step("electron-builder", async () => {
+    await rm(output, { recursive: true, force: true });
     const { Arch, Platform, build } = await import("electron-builder");
     await build({
       projectDir: app,
@@ -267,10 +318,14 @@ async function buildInstaller(app, version) {
         appId: "Versionstead.Desktop",
         productName: "Versionstead",
         electronVersion: devDependencies.electron,
+        electronLanguages: ["en-US"],
+        electronFuses: {
+          enableNodeCliInspectArguments: false,
+        },
         asar: false,
         npmRebuild: false,
-        // Names the repository for latest.yml; `publish: "never"` above still uploads nothing.
-        publish: { provider: "github", ...github },
+        // Names the feed for latest.yml/app-update.yml; `publish: "never"` above still uploads nothing.
+        publish: target.publish,
         directories: { output, buildResources: resources },
         icon: join(resources, "icon.png"),
         nsis: {
@@ -304,14 +359,38 @@ async function buildInstaller(app, version) {
 
 async function main() {
   const { values } = parseArgs({
-    options: { tag: { type: "string" }, "stage-only": { type: "boolean", default: false } },
+    options: {
+      tag: { type: "string" },
+      "stage-only": { type: "boolean", default: false },
+      "mock-updates": { type: "boolean", default: false },
+      "mock-update-port": { type: "string" },
+    },
   });
+  await step("options", async () =>
+    validateMockUpdateOptions({
+      mockUpdates: values["mock-updates"],
+      mockUpdatePort: values["mock-update-port"],
+      tag: values.tag,
+    }),
+  );
   const version = await step("version check", async () => {
-    const [root, desktop, server] = await Promise.all(
-      ["package.json", "apps/desktop/package.json", "apps/server/package.json"].map(readJson),
+    const [root, desktop, server, web, contracts] = await Promise.all(
+      [
+        "package.json",
+        "apps/desktop/package.json",
+        "apps/server/package.json",
+        "apps/web/package.json",
+        "packages/contracts/package.json",
+      ].map(readJson),
     );
     const checked = releaseVersion(
-      { root: root.version, desktop: desktop.version, server: server.version },
+      {
+        root: root.version,
+        desktop: desktop.version,
+        server: server.version,
+        web: web.version,
+        contracts: contracts.version,
+      },
       values.tag,
     );
     for (const path of built)
@@ -326,7 +405,11 @@ async function main() {
     await checkStage(temp, app);
     if (values["stage-only"]) return "Stage check passed.";
     check(process.platform === "win32", "dist:win builds the installer only on Windows.");
-    return await buildInstaller(app, version);
+    return await buildInstaller(app, version, {
+      mockUpdates: values["mock-updates"],
+      mockUpdatePort: values["mock-update-port"],
+      tag: values.tag,
+    });
   } finally {
     await rm(temp, { recursive: true, force: true });
   }

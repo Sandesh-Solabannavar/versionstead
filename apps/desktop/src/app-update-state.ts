@@ -11,10 +11,18 @@ export type UpdaterEvent =
   | { type: "available"; version: string }
   | { type: "progress"; transferred: number; total: number }
   | { type: "downloaded"; version: string }
-  | { type: "error" }
+  | { type: "error"; message?: string }
   | { type: "installing" };
 
 const bytes = (n: number) => (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
+const SAFE_VERSION = /^[0-9A-Za-z.+-]{1,40}$/;
+
+/** Fixed copy when a previous Windows silent install did not replace the running app. */
+export function notAppliedMessage(version: string): string {
+  return SAFE_VERSION.test(version)
+    ? `The previous update to ${version} did not finish installing. Try again, or download it from the release page.`
+    : APP_UPDATE_ERROR;
+}
 
 /** The one place update state changes; the updater's events feed it and nothing else writes state. */
 export function nextAppUpdateState(state: AppUpdateState, event: UpdaterEvent): AppUpdateState {
@@ -42,7 +50,7 @@ export function nextAppUpdateState(state: AppUpdateState, event: UpdaterEvent): 
     case "downloaded":
       return { status: "downloaded", version: event.version };
     case "error":
-      return { status: "error", message: APP_UPDATE_ERROR };
+      return { status: "error", message: event.message ?? APP_UPDATE_ERROR };
     case "installing":
       return state.status === "downloaded"
         ? { status: "installing", version: state.version }

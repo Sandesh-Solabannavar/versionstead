@@ -24,7 +24,7 @@ Scope: an independent Windows background host, owner npm/Bun global tools, selec
 Acceptance:
 
 - Monitoring starts when you sign in to Windows (a per-user sign-in task, no administrator rights) and continues after closing Electron and while the screen is locked, but stops at sign-out; the UI reconnects to the existing coordinator instead of starting a duplicate.
-- Follow-ups: protect Windows credentials with DPAPI `CurrentUser` scope (they use `LocalMachine` today), and add code signing (stage 3 under 5).
+- Follow-ups: verify `CurrentUser`-scope Windows DPAPI (implemented with `LocalMachine` read fallback; automated tests only, including OpenSSH key-authenticated sessions) on real Windows hardware, and add code signing (stage 3 under 5).
 - Verify selected-project and captured global-root access under the actual background identity. Inaccessible sources remain unknown; notifications collected while signed out are delivered when the user returns.
 - Collect installed package versions using a verified structured source; unsupported/unmatched installations remain visible as unknown.
 - Read manifests and a supported lockfile without installing, restoring, or running project scripts.

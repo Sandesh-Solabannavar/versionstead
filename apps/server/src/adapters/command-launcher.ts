@@ -31,6 +31,12 @@ export function posixLauncher(node: string, entry: string): string {
 
 const ascii = /^[\x20-\x7e]*$/;
 const key = (entry: string) => entry.replace(/[\\/]+$/, "").toLowerCase();
+/** cmd.exe expands `%` even inside quotes; doubling it keeps literal percent signs intact. */
+const cmdText = (value: string) => value.replaceAll("%", "%%");
+// Always invoke System32's chcp.com by full path so cmd.exe never runs a chcp.{com,bat,cmd} planted in cwd.
+const CHCP_COM = "%SystemRoot%\\System32\\chcp.com";
+const MOVED_MESSAGE =
+  "Versionstead has moved or been removed. Open the app or reinstall the command to update it.";
 
 /** The exe and script as `%~dp0..\<tail>` when the launcher folder sits in the exe's folder and holds both. */
 function besideInstall(
@@ -43,30 +49,50 @@ function besideInstall(
   const [exe, script] = [node, entry].map((path) => win32.relative(install, path));
   const inside = (tail?: string): tail is string =>
     !!tail && !tail.startsWith("..") && !win32.isAbsolute(tail);
-  return inside(exe) && inside(script) ? [`%~dp0..\\${exe}`, `%~dp0..\\${script}`] : null;
+  return inside(exe) && inside(script)
+    ? [`%~dp0..\\${cmdText(exe)}`, `%~dp0..\\${cmdText(script)}`]
+    : null;
 }
 
-/** The cmd launcher; `%` would expand in cmd and `"` would end the quoted path. */
+/** The cmd launcher; `"` would end a quoted path and control characters cannot live in batch lines. */
 export function windowsLauncher(
   node: string,
   entry: string,
   electron = false,
   folder?: string,
 ): string {
-  if ([node, entry].some((v) => /["%]/.test(v) || control.test(v)))
-    throw new HostError(
-      "The launcher cannot hold a quote, percent or control character in a path.",
-    );
-  if (!electron) return `@echo off\r\nrem ${LAUNCHER_MARK}\r\n"${node}" "${entry}" %*\r\n`;
-  // cmd reads a batch file in the OEM code page, so the installed app's launcher names its exe and
-  // script from its own location; any other Electron launcher must hold ASCII paths only.
-  const paths = besideInstall(node, entry, folder) ?? [node, entry];
-  if (!paths.every((path) => ascii.test(path)))
-    throw new HostError(
-      "The launcher cannot run Versionstead from a folder with non-ASCII letters.",
-    );
-  // setlocal keeps the variable out of the caller's shell.
-  return `@echo off\r\nsetlocal\r\nrem ${LAUNCHER_MARK}\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"${paths[0]}" "${paths[1]}" %*\r\n`;
+  if ([node, entry].some((v) => v.includes('"') || control.test(v)))
+    throw new HostError("The launcher cannot hold a quote or control character in a path.");
+  const relative = electron ? besideInstall(node, entry, folder) : null;
+  const [exe, script] = relative ?? [cmdText(node), cmdText(entry)];
+  const utf8 = !ascii.test(exe) || !ascii.test(script);
+  const restore = utf8 ? [`"${CHCP_COM}" %vs_codepage% >nul`] : [];
+  return [
+    "@echo off",
+    `rem ${LAUNCHER_MARK}`,
+    // DisableDelayedExpansion prevents `!name!` in paths or arguments from expanding.
+    "setlocal EnableExtensions DisableDelayedExpansion",
+    // Switch to UTF-8 only when an embedded path is non-ASCII, so Ctrl-C cannot leave OEM codepage altered otherwise.
+    ...(utf8
+      ? [
+          `for /f "tokens=2 delims=:." %%c in ('"${CHCP_COM}"') do set "vs_codepage=%%c"`,
+          `"${CHCP_COM}" 65001 >nul`,
+        ]
+      : []),
+    ...(electron ? ['set "ELECTRON_RUN_AS_NODE=1"'] : []),
+    // Use goto instead of parenthesized blocks, which paths like "Program Files (x86)" would close early.
+    `if not exist "${exe}" goto moved`,
+    `if not exist "${script}" goto moved`,
+    "goto run",
+    ":moved",
+    ...restore,
+    `echo ${MOVED_MESSAGE} 1>&2`,
+    "exit /b 127",
+    ":run",
+    `"${exe}" "${script}" %*`,
+    ...(utf8 ? ['set "vs_exit=%ERRORLEVEL%"', ...restore, "exit /b %vs_exit%"] : []),
+    "",
+  ].join("\r\n");
 }
 
 /** Windows: under the local app data; elsewhere `~/.local/bin`, or `~/bin` when only that exists. */
@@ -173,7 +199,7 @@ export async function launcherStatus(context: LauncherContext): Promise<Launcher
   const text = await readFile(file, "utf8");
   if (!windows) return text.includes(context.entry) ? "this" : "other";
   const relative = context.electron ? besideInstall(context.node, context.entry, folder) : null;
-  const names = [context.entry, ...(relative ? [relative[1]] : [])];
+  const names = [cmdText(context.entry), ...(relative ? [relative[1]] : [])];
   return names.some((name) => text.toLowerCase().includes(`"${name.toLowerCase()}"`))
     ? "this"
     : "other";

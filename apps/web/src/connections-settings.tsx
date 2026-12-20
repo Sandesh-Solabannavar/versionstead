@@ -13,6 +13,7 @@ import {
 import {
   decodeInvitation,
   decodeSshHostList,
+  isTailscalePeerAddress,
   parsePairingInvitation,
   remotePairingFields,
   type SshTarget,
@@ -538,7 +539,14 @@ export function ConnectionsSettings() {
     );
   const chosen = address || app.sharing.address || app.networkAddresses[0] || "";
   const chosenPort = port || String(app.sharing.port);
-  const tailnetAddress = app.networkAddresses.find((a) => a.startsWith("100."));
+  const tailscale = app.tailscale ?? null;
+  // Require the cached Tailscale IP to still be assigned to a live interface so stopping Tailscale clears stale UI.
+  const liveTailscaleIp =
+    tailscale?.running && tailscale.ip && app.networkAddresses.includes(tailscale.ip)
+      ? tailscale.ip
+      : null;
+  const tailnetAddress =
+    liveTailscaleIp ?? app.networkAddresses.find((a) => isTailscalePeerAddress(a));
   const origin = app.sharing.enabled ? `https://${app.sharing.address}:${app.sharing.port}` : null;
   const remaining = invite
     ? Math.max(0, Math.ceil((Date.parse(invite.expiresAt) - clock) / 1000))
@@ -712,13 +720,17 @@ export function ConnectionsSettings() {
           </div>
         </SettingRow>
         <SettingRow
-          label="Tailscale HTTPS"
+          label="Tailscale network"
           description={
             tailnetAddress
-              ? `Encrypted pairing through ${tailnetAddress}. Both PCs must be on your tailnet.`
-              : app.tools.tailscale.available
-                ? "Sign in to Tailscale to connect your PCs across networks."
-                : "Start Tailscale to connect your PCs across networks."
+              ? tailscale?.dnsName
+                ? `Connected as ${tailscale.dnsName} (${tailnetAddress}). Encrypted pairing stays on your tailnet.`
+                : `Encrypted pairing through ${tailnetAddress}. Both PCs must be on your tailnet.`
+              : tailscale?.error
+                ? tailscale.error
+                : app.tools.tailscale.available
+                  ? "Sign in to Tailscale to connect your PCs across networks."
+                  : "Start Tailscale to connect your PCs across networks."
           }
         >
           {tailnetAddress ? (
@@ -923,7 +935,7 @@ export function ConnectionsSettings() {
                     ]),
                   ].map((value) => ({
                     value,
-                    label: `${value}${value.startsWith("100.") ? " · Tailscale" : ""}`,
+                    label: `${value}${isTailscalePeerAddress(value) ? " · Tailscale" : ""}`,
                   }))}
                   disabled={waiting(actionKeys.sharing)}
                   onChange={setAddress}

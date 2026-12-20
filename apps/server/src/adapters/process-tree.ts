@@ -11,6 +11,7 @@ export async function stopProcessTree(
   child: ChildProcess,
   exited: Promise<unknown>,
   graceMs: number,
+  maxWaitMs = Math.max(graceMs * 2 + 1000, 3000),
 ): Promise<void> {
   const pid = child.pid;
   const systemRoot = process.env.SystemRoot;
@@ -20,6 +21,21 @@ export async function stopProcessTree(
     child.stdout?.destroy();
     child.stderr?.destroy();
   }, graceMs * 2);
+  let waitTimer: ReturnType<typeof setTimeout> | undefined;
+  const waitExited = () =>
+    Promise.race([
+      exited,
+      new Promise<void>((resolve) => {
+        waitTimer = setTimeout(() => {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          resolve();
+        }, maxWaitMs);
+        waitTimer.unref();
+      }),
+    ]).finally(() => {
+      if (waitTimer) clearTimeout(waitTimer);
+    });
   if (!pid) child.kill();
   else if (process.platform === "win32") {
     if (systemRoot && isAbsolute(systemRoot))
@@ -58,7 +74,7 @@ export async function stopProcessTree(
     }
     const giveUp = performance.now() + graceMs * 2;
     const kill = setTimeout(() => signalGroup("SIGKILL"), graceMs);
-    await exited;
+    await waitExited();
     // A process of the group that ignored SIGTERM and holds no pipe may outlive the child: keep the
     // SIGKILL timer until the group is gone, up to the same limit as the output wait.
     while (groupRunning() && performance.now() < giveUp) await delay(25);
@@ -66,6 +82,6 @@ export async function stopProcessTree(
     clearTimeout(release);
     return;
   }
-  await exited;
+  await waitExited();
   clearTimeout(release);
 }

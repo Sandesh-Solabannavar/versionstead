@@ -20,7 +20,7 @@ import {
   type GlobalToolUpdateRun,
   type RemoteUpdateStatus,
 } from "@versionstead/contracts/global-tool-updates";
-import { RequestError, request, useMonitoring } from "./monitoring";
+import { RequestError, request, useLiveMonitoringSnapshot, useMonitoring } from "./monitoring";
 import { canUpdateInstallation, installationUpdate, pcUpdateHold, plural } from "./monitoring-view";
 import { updateWarnings } from "./release-signals";
 import { remoteUpdateHold } from "./remote-updates";
@@ -52,7 +52,8 @@ const updateRequest = (item: Installation) => ({
   targetVersion: item.availableVersion,
 });
 export function useGlobalToolUpdates() {
-  const { snapshot, connection, refresh } = useMonitoring();
+  const { connection, refresh } = useMonitoring();
+  const snapshot = useLiveMonitoringSnapshot();
   const [runs, setRuns] = useState<GlobalToolUpdateRun[]>([]);
   const [batch, setBatch] = useState<GlobalToolUpdateBatch | null>(null);
   const [error, setError] = useState<string | null>(null);

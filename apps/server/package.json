@@ -12,6 +12,14 @@
       "types": "./dist/runtime.d.ts",
       "default": "./dist/runtime.js"
     },
+    "./atomic-write": {
+      "types": "./dist/atomic-write.d.ts",
+      "default": "./dist/atomic-write.js"
+    },
+    "./process-bootstrap": {
+      "types": "./dist/process-bootstrap.d.ts",
+      "default": "./dist/process-bootstrap.js"
+    },
     "./adapters/inventory": {
       "types": "./dist/adapters/inventory.d.ts",
       "default": "./dist/adapters/inventory.js"
@@ -50,7 +58,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/bin.js",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p test/tsconfig.json",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.ts"
   },
   "dependencies": {
     "@versionstead/contracts": "workspace:*",

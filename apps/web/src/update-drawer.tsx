@@ -25,14 +25,14 @@ const UPDATE_START_FAILED =
  * The desktop updater's state: `undefined` until the desktop first answers, so the steps for updating
  * by hand do not flash, and null when there is no updater (`unsupported`, or no bridge).
  */
-function useAppUpdateState() {
+export function useAppUpdateState(enabled = true) {
   const [state, setState] = useState<AppUpdateState | null | undefined>(() =>
     window.versionstead?.appUpdate ? undefined : null,
   );
   const [refusal, setRefusal] = useState<string | null>(null);
   useEffect(() => {
     const api = window.versionstead;
-    if (!api?.appUpdate) return;
+    if (!enabled || !api?.appUpdate) return;
     let active = true;
     let pushed = false;
     const accept = (value: unknown) => {
@@ -58,7 +58,7 @@ function useAppUpdateState() {
       active = false;
       stop?.();
     };
-  }, []);
+  }, [enabled]);
   return { state, refusal, setRefusal };
 }
 
@@ -69,14 +69,17 @@ export function UpdateDrawer({
   checkDisabled,
   onCheck,
   onClose,
+  bridge: externalBridge,
 }: {
   update: AppUpdate | undefined;
   packaged: boolean;
   checkDisabled: boolean;
   onCheck: () => void;
   onClose: () => void;
+  bridge?: ReturnType<typeof useAppUpdateState>;
 }) {
-  const bridge = useAppUpdateState();
+  const ownBridge = useAppUpdateState(!externalBridge);
+  const bridge = externalBridge ?? ownBridge;
   const available = update?.status === "available";
   // The coordinator's own release check still drives idle; a supported updater replaces the manual steps.
   const app = bridge.state && showsAppUpdater(bridge.state.status, available) ? bridge.state : null;

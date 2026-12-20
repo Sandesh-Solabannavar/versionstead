@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -101,7 +102,11 @@ export function WorkspaceChromeProvider({ children }: { children: ReactNode }) {
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, [href, back]);
-  return <Chrome value={{ collapsed, setCollapsed, back, focusSettingsSearch }}>{children}</Chrome>;
+  const value = useMemo(
+    () => ({ collapsed, setCollapsed, back, focusSettingsSearch }),
+    [collapsed, back, focusSettingsSearch],
+  );
+  return <Chrome value={value}>{children}</Chrome>;
 }
 export function useWorkspaceChrome() {
   const value = useContext(Chrome);

@@ -393,11 +393,20 @@ export class MonitoringCoordinator {
   readApplication(): unknown {
     return this.storage.readApplication();
   }
-  writeApplication(value: unknown) {
+  writeApplication(
+    value: unknown,
+    peerSnapshots?: {
+      write: readonly { id: string; digest: string; snapshot: MonitoringSnapshot }[];
+      activeIds: readonly string[];
+    },
+  ) {
     // Application preferences decide which repositories scan automatically, so a change to them
     // can move nextScanAt.
     this.updateNextDue();
-    this.storage.writeApplication(value);
+    this.storage.writeApplication(value, peerSnapshots);
+  }
+  readPeerSnapshot(computerId: string) {
+    return this.storage.readPeerSnapshot(computerId);
   }
 
   addRepository(

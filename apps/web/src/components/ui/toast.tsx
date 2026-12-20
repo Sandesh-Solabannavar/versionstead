@@ -1,7 +1,7 @@
 // Adapted from shadcn/ui's Base UI Toast. See THIRD_PARTY_NOTICES.md.
 import * as React from "react";
 import { Toast as ToastPrimitive } from "@base-ui/react/toast";
-import { cn } from "cn";
+import { cn } from "../../lib/utils";
 
 import { Button } from "@/components/ui/button";
 import {

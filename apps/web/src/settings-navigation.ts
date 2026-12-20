@@ -48,7 +48,13 @@ const entries: readonly [SettingsPath, readonly string[]][] = [
   ["/settings/source-control", ["Automatically scan", "Scan interval"]],
   [
     "/settings/connections",
-    ["Local environment", "Version", "Network access", "Tailscale HTTPS", "Background monitoring"],
+    [
+      "Local environment",
+      "Version",
+      "Network access",
+      "Tailscale network",
+      "Background monitoring",
+    ],
   ],
 ];
 // Rows only the desktop app renders; a browser search must not land on a row that is not there.

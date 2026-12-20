@@ -320,3 +320,23 @@ test("projects with the same name are numbered, in the project, its packages, an
     "a name that is not repeated stays plain",
   );
 });
+
+test("typing a theme or palette query surfaces appearance switches and pages carry shortcut command ids", () => {
+  const empty = paletteItems(snapshot, "", true);
+  assert.equal(
+    empty.some((item) => item.action.kind === "theme-mode" || item.action.kind === "theme-palette"),
+    false,
+    "empty palette stays short without theme switches",
+  );
+  assert.equal(empty.find((item) => item.id === "page:/")?.command, "attention");
+  assert.equal(empty.find((item) => item.id === "action:scan-all")?.command, "scan");
+
+  const dark = paletteItems(snapshot, "dark", true);
+  assert.ok(dark.some((item) => item.action.kind === "theme-mode" && item.action.theme === "dark"));
+  const orchid = paletteItems(snapshot, "orchid", true);
+  assert.ok(
+    orchid.some(
+      (item) => item.action.kind === "theme-palette" && item.action.paletteId === "orchid",
+    ),
+  );
+});

@@ -49,6 +49,6 @@ Shared shadcn/Base UI toasts show action feedback, errors, and one count summary
 
 ## Deferred decisions
 
-Decide packaging and update distribution after the desktop workflow works. Windows protects the local coordinator capability and connected-provider/PC credentials with machine-scope DPAPI and filesystem ACLs; macOS and Linux keep those credentials in the OS keychain and the capability in an owner-only file. Other ecosystem adapters require their own fixtures and verification. Choose a distribution license before publishing releases or inviting external contributions.
+Decide packaging and update distribution after the desktop workflow works. Windows protects new local coordinator capabilities and connected-provider/PC credentials with `CurrentUser`-scope DPAPI (falling back to `LocalMachine` when reading legacy blobs from earlier builds; automated tests only, unverified on real Windows hardware) and filesystem ACLs; macOS and Linux keep those credentials in the OS keychain and the capability in an owner-only file. Other ecosystem adapters require their own fixtures and verification. Choose a distribution license before publishing releases or inviting external contributions.
 
 Keep decisions here short. Implementation detail belongs in code or the relevant document; completed roadmap milestones should link to their implementation rather than duplicate it.

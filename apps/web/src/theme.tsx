@@ -1,4 +1,12 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { defaultBindings, readBindings, type Bindings } from "./keybindings";
 import {
   appearanceVariables,
@@ -95,8 +103,9 @@ function applyPreferences(compact: boolean, reducedMotion: boolean) {
   document.documentElement.dataset.reducedMotion = String(reducedMotion);
 }
 /**
- * Applies the saved theme before React renders, so a reload shows it from the first frame instead of
- * the defaults followed by a jump. A script in the page would break the CSP, so main.tsx calls this.
+ * Applies the full saved appearance before React renders (including custom themes and all palette
+ * tokens), complementing the external `/assets/theme-boot.js` script that sets initial mode and
+ * canvas colors pre-paint under the `script-src 'self'` CSP.
  */
 export function applySavedAppearance() {
   const saved = readSaved();
@@ -159,42 +168,69 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       /* Preferences remain active for this session. */
     }
   }, [compact, reducedMotion, bindings]);
-  return (
-    <Preferences
-      value={{
-        theme,
-        setTheme,
-        compact,
-        setCompact,
-        reducedMotion,
-        setReducedMotion,
-        bindings,
-        setBindings,
-        appearance,
-        updateAppearance: (value) =>
-          setAppearance((previous) => readAppearance({ ...previous, ...value })),
-        resolvedTheme,
-        themes,
-        customThemes,
-        setCustomThemes,
-        themeHalves: readThemeHalves(themeHalves, themes),
-        setThemeHalf: (mode, id) => setThemeHalves((previous) => ({ ...previous, [mode]: id })),
-        restoreDeviceDefaults: () => {
-          setTheme("system");
-          setCompact(false);
-          setReducedMotion(false);
-          setBindings(defaultBindings);
-          setAppearance(defaultAppearance);
-          setThemeHalves(readThemeHalves(null, themes));
-        },
-      }}
-    >
-      {children}
-    </Preferences>
+  const validatedThemeHalves = useMemo(
+    () => readThemeHalves(themeHalves, themes),
+    [themeHalves, themes],
   );
+  const updateAppearance = useCallback(
+    (value: Partial<Appearance>) =>
+      setAppearance((previous) => readAppearance({ ...previous, ...value })),
+    [],
+  );
+  const setThemeHalf = useCallback(
+    (mode: ThemeMode, id: string) => setThemeHalves((previous) => ({ ...previous, [mode]: id })),
+    [],
+  );
+  const restoreDeviceDefaults = useCallback(() => {
+    setTheme("system");
+    setCompact(false);
+    setReducedMotion(false);
+    setBindings(defaultBindings);
+    setAppearance(defaultAppearance);
+    setThemeHalves(readThemeHalves(null, themes));
+  }, [themes]);
+  const value = useMemo(
+    () => ({
+      theme,
+      setTheme,
+      compact,
+      setCompact,
+      reducedMotion,
+      setReducedMotion,
+      bindings,
+      setBindings,
+      appearance,
+      updateAppearance,
+      resolvedTheme,
+      themes,
+      customThemes,
+      setCustomThemes,
+      themeHalves: validatedThemeHalves,
+      setThemeHalf,
+      restoreDeviceDefaults,
+    }),
+    [
+      theme,
+      compact,
+      reducedMotion,
+      bindings,
+      appearance,
+      updateAppearance,
+      resolvedTheme,
+      themes,
+      customThemes,
+      validatedThemeHalves,
+      setThemeHalf,
+      restoreDeviceDefaults,
+    ],
+  );
+  return <Preferences value={value}>{children}</Preferences>;
 }
 export function useAppearance() {
   const context = useContext(Preferences);
   if (!context) throw new Error("Appearance provider is missing.");
   return context;
+}
+export function useOptionalAppearance() {
+  return useContext(Preferences);
 }

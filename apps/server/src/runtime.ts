@@ -1,11 +1,12 @@
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmdirSync } from "node:fs";
-import { chmod, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { readFile, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import * as Schema from "effect/Schema";
 import { InputError } from "./adapters/projects.ts";
+import { writeFileAtomically } from "./atomic-write.ts";
 import {
   CredentialStorageUnavailable,
   deleteFromKeychain,
@@ -31,13 +32,15 @@ export const DEV_ORIGIN = "http://127.0.0.1:4317";
 const RuntimeFile = Schema.Struct({
   origin: Schema.String,
   pid: Schema.Number,
+  // Random per-process owner ID (absent in descriptors written by older coordinators) to defeat PID reuse.
+  ownerId: Schema.optional(Schema.String),
   mode: Schema.Literals(["interactive", "background"]),
   host: Schema.Literals(["session", "boot-task", "unconfigured"]),
   // Absent in descriptors written by older coordinators.
   devOrigin: Schema.optional(Schema.String),
   // Absent in descriptors written by older coordinators.
   executable: Schema.optional(Schema.String),
-  protection: Schema.Literals(["dpapi-machine", "private-file"]),
+  protection: Schema.Literals(["dpapi-user", "dpapi-machine", "private-file"]),
   protectedToken: Schema.String,
 });
 type RuntimeFile = typeof RuntimeFile.Type;
@@ -97,8 +100,11 @@ export function acquireCoordinatorLock(dataDir: string): () => void {
     );
   }
   return () => {
-    lock.exec("ROLLBACK");
-    lock.close();
+    try {
+      lock.exec("ROLLBACK");
+    } finally {
+      lock.close();
+    }
   };
 }
 
@@ -147,13 +153,18 @@ export const runPowerShell: PowerShellRunner = (script, input) =>
     child.stdin?.end(input);
   });
 
-export const dpapiScript = (operation: "Protect" | "Unprotect") => `${languageGuard}
+export type DpapiScope = "CurrentUser" | "LocalMachine";
+
+export const dpapiScript = (
+  operation: "Protect" | "Unprotect",
+  scope: DpapiScope = "CurrentUser",
+) => `${languageGuard}
 Add-Type -AssemblyName System.Security
 $ErrorActionPreference = 'Stop'
 $value = [Console]::In.ReadToEnd()
 $bytes = [Convert]::FromBase64String($value)
 $entropy = [Text.Encoding]::UTF8.GetBytes('Versionstead coordinator v1')
-$result = [Security.Cryptography.ProtectedData]::${operation}($bytes, $entropy, [Security.Cryptography.DataProtectionScope]::LocalMachine)
+$result = [Security.Cryptography.ProtectedData]::${operation}($bytes, $entropy, [Security.Cryptography.DataProtectionScope]::${scope})
 [Console]::Out.Write([Convert]::ToBase64String($result))`;
 
 /**
@@ -164,12 +175,13 @@ export async function dpapi(
   value: string,
   operation: "Protect" | "Unprotect",
   run: PowerShellRunner = runPowerShell,
+  scope: DpapiScope = "CurrentUser",
 ): Promise<string> {
-  const { code, stdout } = await run(dpapiScript(operation), value);
+  const { code, stdout } = await run(dpapiScript(operation, scope), value);
   // The marker is read before the exit code: the language guard exits 3, which would otherwise read as
-  // a generic failure.
+  // a generic failure. CredentialStorageUnavailable extends InputError so both HTTP 400 and storage state match.
   if (stdout.includes("versionstead-constrained-language"))
-    throw new InputError(windowsPolicyBlocked);
+    throw new CredentialStorageUnavailable(windowsPolicyBlocked);
   // No exit code at all: the run timed out or PowerShell could not start. That says nothing about the
   // credential, and a later try can succeed, so it is a storage failure and never an unreadable credential.
   if (code === null)
@@ -181,6 +193,22 @@ export async function dpapi(
   if (code !== 0 || !/^[A-Za-z0-9+/=]+$/.test(stdout.trim()))
     throw new Error("Windows could not protect the local coordinator capability");
   return stdout.trim();
+}
+
+/**
+ * Unprotects a Windows DPAPI blob using CurrentUser scope first, falling back to LocalMachine for
+ * credentials stored by earlier builds. Policy blocks and timeouts are never retried under another scope.
+ */
+export async function unprotectDpapi(
+  value: string,
+  run: PowerShellRunner = runPowerShell,
+): Promise<string> {
+  try {
+    return await dpapi(value, "Unprotect", run, "CurrentUser");
+  } catch (error) {
+    if (error instanceof CredentialStorageUnavailable) throw error;
+    return dpapi(value, "Unprotect", run, "LocalMachine");
+  }
 }
 
 /**
@@ -260,10 +288,10 @@ const keychainPlatform = (options: CredentialOptions) => {
 };
 
 /**
- * Windows protects a secret with machine-scope DPAPI and returns the blob. macOS and Linux keep it in
- * the OS keychain under a random handle namespaced by the monitoring database and return a
- * `keychain:v1:` reference; the keychain adapter refuses any other platform. Either result is what
- * SQLite stores.
+ * Windows protects a secret with CurrentUser-scope DPAPI (falling back to LocalMachine when reading
+ * legacy blobs from earlier builds) and returns the blob. macOS and Linux keep it in the OS keychain
+ * under a random handle namespaced by the monitoring database and return a `keychain:v1:` reference;
+ * the keychain adapter refuses any other platform. Either result is what SQLite stores.
  */
 export async function protectSecret(
   value: string,
@@ -289,7 +317,7 @@ export async function unprotectSecret(
     throw new InputError(
       "This credential was protected by Windows on another host. Reconnect it here.",
     );
-  return Buffer.from(await dpapi(reference, "Unprotect"), "base64").toString("utf8");
+  return Buffer.from(await unprotectDpapi(reference), "base64").toString("utf8");
 }
 
 /**
@@ -335,16 +363,22 @@ export async function readRuntime(dataDir: string): Promise<CoordinatorRuntime |
     }
     const runtime = decodeRuntime(JSON.parse(contents));
     validateDescriptor(runtime);
-    if (runtime.protection === "dpapi-machine" && process.platform !== "win32") return null;
-    const protectedValue =
-      runtime.protection === "dpapi-machine"
-        ? await dpapi(runtime.protectedToken, "Unprotect")
-        : runtime.protectedToken;
+    const isDpapi = runtime.protection === "dpapi-user" || runtime.protection === "dpapi-machine";
+    if (isDpapi && process.platform !== "win32") return null;
+    const protectedValue = isDpapi
+      ? await dpapi(
+          runtime.protectedToken,
+          "Unprotect",
+          runPowerShell,
+          runtime.protection === "dpapi-user" ? "CurrentUser" : "LocalMachine",
+        )
+      : runtime.protectedToken;
     const token = Buffer.from(protectedValue, "base64").toString("utf8");
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
     const result: CoordinatorRuntime = {
       origin: runtime.origin,
       pid: runtime.pid,
+      ...(runtime.ownerId ? { ownerId: runtime.ownerId } : {}),
       mode: runtime.mode,
       host: runtime.host,
       ...(runtime.devOrigin ? { devOrigin: runtime.devOrigin } : {}),
@@ -363,25 +397,32 @@ export async function writeRuntime(dataDir: string, runtime: CoordinatorRuntime)
   const descriptor = decodeRuntime({
     origin: runtime.origin,
     pid: runtime.pid,
+    ...(runtime.ownerId ? { ownerId: runtime.ownerId } : {}),
     mode: runtime.mode,
     host: runtime.host,
     ...(runtime.devOrigin ? { devOrigin: runtime.devOrigin } : {}),
     ...(runtime.executable ? { executable: runtime.executable } : {}),
-    protection: process.platform === "win32" ? "dpapi-machine" : "private-file",
-    protectedToken: process.platform === "win32" ? await dpapi(encoded, "Protect") : encoded,
+    protection: process.platform === "win32" ? "dpapi-user" : "private-file",
+    protectedToken:
+      process.platform === "win32"
+        ? await dpapi(encoded, "Protect", runPowerShell, "CurrentUser")
+        : encoded,
   });
   validateDescriptor(descriptor);
-  const temporary = join(dataDir, `runtime.${process.pid}.tmp`);
-  await writeFile(temporary, JSON.stringify(descriptor), { mode: 0o600 });
-  await rename(temporary, join(dataDir, "runtime.json"));
-  if (process.platform !== "win32") await chmod(join(dataDir, "runtime.json"), 0o600);
+  await writeFileAtomically(join(dataDir, "runtime.json"), JSON.stringify(descriptor), {
+    mode: 0o600,
+  });
 }
 
-export async function removeRuntime(dataDir: string): Promise<void> {
+export async function removeRuntime(dataDir: string, ownerId?: string): Promise<void> {
   try {
     const file = join(dataDir, "runtime.json");
     const runtime = decodeRuntime(JSON.parse(await readFile(file, "utf8")));
-    if (runtime.pid === process.pid) await unlink(file);
+    const matchesOwner =
+      ownerId !== undefined && runtime.ownerId !== undefined
+        ? runtime.ownerId === ownerId
+        : runtime.pid === process.pid;
+    if (matchesOwner) await unlink(file);
   } catch {
     // A failed startup may never have published a descriptor.
   }

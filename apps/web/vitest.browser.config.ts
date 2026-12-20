@@ -14,7 +14,11 @@ export default defineConfig({
     include: ["src/**/*.browser.test.tsx"],
     browser: {
       enabled: true,
-      provider: playwright(),
+      provider: playwright(
+        process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+          ? { launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } }
+          : undefined,
+      ),
       headless: true,
       instances: [{ browser: "chromium" }],
     },

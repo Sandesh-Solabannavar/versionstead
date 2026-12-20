@@ -86,6 +86,6 @@ Remove-Item Env:VERSIONSTEAD_SMOKE_VERIFY_GLOBAL_UPDATES
 
 The normal smoke never upgrades the owner's packages: when verified updates exist it opens Update all on the owner's real tools and declines it, checking that nothing starts, and when none exists (or the last PC scan failed) it says so instead. With the live fixtures it updates npm through Update now and Bun through Update all. Physical sign-out/boot and protected/system prefixes remain separate acceptance tasks. Automated checks cover aliases, PATH fallbacks, changed roots/versions, private sources, escaping symlinks, exact verification, duplicate starts, retry, cancellation, sanitized failures, and process bounds.
 
-The Linux container check runs `VERSIONSTEAD_LIVE_GLOBAL_UPDATE=1 node --test --test-name-pattern=live: apps/server/test/global-tool-updates.test.mjs` as a non-root user; it contacts the public npm registry.
+The Linux container check runs `VERSIONSTEAD_LIVE_GLOBAL_UPDATE=1 node --test --test-name-pattern=live: apps/server/test/global-tool-updates.test.ts` as a non-root user; it contacts the public npm registry.
 
 References: [npm install](https://docs.npmjs.com/cli/v11/commands/npm-install/), [Bun global add](https://bun.com/docs/pm/cli/add), and [Bun 1.4 global-directory/bin environment precedence](https://github.com/oven-sh/bun/blob/bun-v1.4.0/src/install/PackageManager/PackageManagerOptions.rs#L283).

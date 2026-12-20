@@ -309,19 +309,9 @@ export type MonitoringSettings = typeof MonitoringSettings.Type;
 
 export const MonitoringSnapshot = Schema.Struct({
   protocolVersion: Schema.Literal(1),
+  // Forward-compatible feature marker so newer coordinators (v11+) do not break older local readers.
   features: Schema.optional(
-    Schema.Literals([
-      "settings-repositories-connections-v1",
-      "settings-repositories-connections-v2",
-      "settings-repositories-connections-v3",
-      "settings-repositories-connections-v4",
-      "settings-repositories-connections-v5",
-      "settings-repositories-connections-v6",
-      "settings-repositories-connections-v7",
-      "settings-repositories-connections-v8",
-      "settings-repositories-connections-v9",
-      "settings-repositories-connections-v10",
-    ]),
+    Schema.String.check(Schema.isPattern(/^settings-repositories-connections-v[1-9]\d{0,3}$/)),
   ),
   runtime: Schema.Struct({
     startedAt: Schema.String,

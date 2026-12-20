@@ -39,7 +39,12 @@ import { Sheet, SheetPopup, SheetHeader, SheetTitle } from "./components/ui/shee
 import { cn } from "./lib/utils";
 import { DialogPortalContainer } from "./components/ui/dialog-portal";
 import { Menu, MenuItem, MenuLinkItem, MenuPopup, MenuTrigger } from "./components/ui/menu";
+import { SharedTooltip } from "./components/ui/shared-tooltip";
 import { toast } from "./components/ui/toast";
+import { useMonitoringProgress } from "./monitoring";
+
+export { Skeleton } from "./components/ui/skeleton";
+export { Kbd } from "./components/ui/kbd";
 
 export {
   Collapsible,
@@ -167,15 +172,17 @@ export function useNow() {
 function RelativeTime({ value }: { value: string }) {
   const now = useNow();
   const date = new Date(value);
-  // The shared clock ticks every 30 seconds: without this, a check that just finished is "in under a minute".
+  // The shared clock ticks every 30 seconds: catch up for a check that just finished so it does not
+  // read "in under a minute", without re-ticking on future schedules (nextScanAt / notificationNextAt).
   useLayoutEffect(() => {
-    if (Date.parse(value) > clock.now) tick();
+    const parsed = Date.parse(value);
+    if (!Number.isNaN(parsed) && parsed > clock.now && parsed <= Date.now()) tick();
   }, [value]);
   if (Number.isNaN(date.getTime())) return "Unknown time";
   return (
-    <time dateTime={date.toISOString()} title={date.toLocaleString()}>
-      {relativeTime(value, now)}
-    </time>
+    <SharedTooltip content={date.toLocaleString()}>
+      <time dateTime={date.toISOString()}>{relativeTime(value, now)}</time>
+    </SharedTooltip>
   );
 }
 
@@ -193,10 +200,13 @@ export function StaleBadge({
   intervalMinutes: number;
 }) {
   const now = useNow();
+  const detail = "The last successful scan is older than twice the scan interval.";
   return evidenceStale(lastSuccess, intervalMinutes, now) ? (
-    <Badge tone="warning" title="The last successful scan is older than twice the scan interval.">
-      Stale
-    </Badge>
+    <SharedTooltip content={detail}>
+      <Badge tone="warning">
+        Stale<span className="sr-only">. {detail}</span>
+      </Badge>
+    </SharedTooltip>
   ) : null;
 }
 
@@ -210,10 +220,12 @@ export function UpdateKindBadge({
   const badge = updateBadge(installed, candidate);
   return badge ? (
     <>
-      <Badge tone={badge.tone} title={badge.title}>
-        {badge.label}
-        {badge.title && <span className="sr-only">. {badge.title}</span>}
-      </Badge>
+      <SharedTooltip content={badge.title}>
+        <Badge tone={badge.tone}>
+          {badge.label}
+          {badge.title && <span className="sr-only">. {badge.title}</span>}
+        </Badge>
+      </SharedTooltip>
       {badge.prerelease && <Badge>Prerelease</Badge>}
     </>
   ) : null;
@@ -564,6 +576,7 @@ export function ScanProgress({
   kind,
   targetId,
   cancel,
+  live = false,
 }: {
   snapshot: MonitoringSnapshot | null;
   connected: boolean;
@@ -571,13 +584,19 @@ export function ScanProgress({
   targetId?: string;
   /** Stops the scan shown here; offered beside a running scan only. */
   cancel?: ReactNode;
+  /** Subscribe to 1 s live coordinator progress ticks (local PC views only). */
+  live?: boolean;
 }) {
+  const liveProgress = useMonitoringProgress();
   if (!snapshot) return null;
   const matches = (target: { kind: "pc" | "project"; targetId: string }) =>
     (!kind || target.kind === kind) && (!targetId || target.targetId === targetId);
-  const active = snapshot.scanProgress?.active;
+  const progress = live
+    ? (liveProgress?.scanProgress ?? snapshot.scanProgress)
+    : snapshot.scanProgress;
+  const active = progress?.active;
   const scan = active && matches(active) ? active : null;
-  const queued = snapshot.scanProgress?.queued.filter(matches) ?? [];
+  const queued = progress?.queued.filter(matches) ?? [];
   const last = snapshot.history.find(matches);
   const stage = scan ? scanStage(scan) : null;
   // Running, queued, and finished are one status line, so it stays one live region and a screen
