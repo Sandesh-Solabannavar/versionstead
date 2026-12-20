@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,7 @@ import {
   parseGdbusColorScheme,
   ShutdownStallGuard,
   ThemeSourceController,
+  appUserModelId,
 } from "../dist/startup.js";
 
 test("clearStaleGpuCachesSync removes GPU cache folders only when the Electron version changes", async () => {
@@ -99,4 +100,20 @@ test("ThemeSourceController resolves system via Linux portal while preserving ex
   controller.setSystemScheme(null);
   assert.equal(controller.effective(), "system");
   assert.deepEqual(applied, ["dark", "light", "dark", "system"]);
+});
+
+test("a source run never takes the installed app's Windows identity", () => {
+  const installed = appUserModelId(true);
+  assert.notEqual(appUserModelId(false), installed);
+  // The installer's shortcuts and its login-entry cleanup name the same ID.
+  for (const [file, setting] of [
+    ["scripts/dist-win.mjs", "appId: "],
+    ["apps/server/src/installer-hooks.ts", "LOGIN_VALUE = "],
+  ])
+    assert.ok(
+      readFileSync(new URL(`../../../${file}`, import.meta.url), "utf8").includes(
+        `${setting}"${installed}"`,
+      ),
+      file,
+    );
 });

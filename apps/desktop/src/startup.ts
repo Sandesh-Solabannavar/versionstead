@@ -239,3 +239,12 @@ export function watchLinuxColorScheme(onChange: (scheme: LinuxColorScheme) => vo
     },
   };
 }
+
+/**
+ * The Windows identity behind the taskbar icon, notifications and the open-at-login entry. Electron
+ * writes an Electron.lnk with this ID for a source run, so sharing the installed app's ID makes Windows
+ * show that shortcut's icon, blank once the checkout is gone, for the installed app too.
+ */
+export function appUserModelId(packaged: boolean): string {
+  return packaged ? "Versionstead.Desktop" : "Versionstead.Desktop.Source";
+}

@@ -105,6 +105,7 @@ import {
   wireWindowReveal,
 } from "./window.js";
 import {
+  appUserModelId,
   clearStaleGpuCachesSync,
   ShutdownStallGuard,
   ThemeSourceController,
@@ -252,7 +253,7 @@ function syncWindowAppearance() {
 }
 
 app.setName("Versionstead");
-app.setAppUserModelId("Versionstead.Desktop");
+app.setAppUserModelId(appUserModelId(app.isPackaged));
 if (app.isPackaged) usePackagedRuntime();
 if (process.env.VERSIONSTEAD_USER_DATA) app.setPath("userData", process.env.VERSIONSTEAD_USER_DATA);
 app.enableSandbox();

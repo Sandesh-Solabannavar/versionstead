@@ -34,7 +34,7 @@ No GitHub/GitLab token or Tailscale setup is needed for local monitoring; those 
 
 The package scripts and lockfile are authoritative for exact tool versions and command details. Commit lockfile changes with dependency changes. For a repeatable installation in CI, use `pnpm install --frozen-lockfile`.
 
-Desktop start and smoke commands invoke `install-electron`, which downloads the pinned runtime if needed. A network connection is required for that first download. `pnpm desktop` runs from the source checkout; it does not create an installer.
+Desktop start and smoke commands invoke `install-electron`, which downloads the pinned runtime if needed. A network connection is required for that first download. `pnpm desktop` runs from the source checkout; it does not create an installer. On Windows a source run has its own app ID, `Versionstead.Desktop.Source`, for its taskbar icon, notifications and open-at-login entry, so it never stands in for the installed app's. Builds up to 0.4.3 shared `Versionstead.Desktop`, and Electron's Start menu shortcut for them (`Electron.lnk`) left the installed app with a blank icon once the checkout was deleted: delete that shortcut. An open-at-login entry such a source build made can no longer be turned off from a checkout; remove it in Windows Startup apps.
 
 On Linux, Ubuntu 24.04 and newer restrict unprivileged user namespaces, so `pnpm desktop` needs Electron's `chrome-sandbox` helper (in `node_modules/.pnpm/electron@*/node_modules/electron/dist/`) to be root-owned with mode 4755, or an AppArmor profile that allows user namespaces for the Electron binary. Never work around this with `--no-sandbox`; the renderer sandbox is part of the desktop security model.
 
