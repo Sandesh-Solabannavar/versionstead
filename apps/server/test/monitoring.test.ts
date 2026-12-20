@@ -1254,7 +1254,7 @@ async function vendorScans(t) {
     updateCheckedAt: checkedAt,
     ...changes,
   });
-  const state = {};
+  const state: { result?: Record<string, unknown> } = {};
   const fetched = [];
   coordinator = new MonitoringCoordinator({
     dataDir: join(root, "state"),
@@ -1302,15 +1302,15 @@ async function vendorScans(t) {
 test("vendor-installed CLI rows keep their finding until their location is read again", async (t) => {
   const { checkedAt, fetched, pcScan, state, vendorRow } = await vendorScans(t);
   state.result = { installations: [vendorRow()] };
-  let scan = await pcScan();
-  assert.equal(scan.updates.length, 1);
+  let result = await pcScan();
+  assert.equal(result.updates.length, 1);
   assert.deepEqual(
     {
-      packageName: scan.updates[0].packageName,
-      name: scan.updates[0].name,
-      source: scan.updates[0].source,
-      description: scan.updates[0].description,
-      availableVersion: scan.updates[0].availableVersion,
+      packageName: result.updates[0].packageName,
+      name: result.updates[0].name,
+      source: result.updates[0].source,
+      description: result.updates[0].description,
+      availableVersion: result.updates[0].availableVersion,
     },
     {
       packageName: null,
@@ -1321,19 +1321,19 @@ test("vendor-installed CLI rows keep their finding until their location is read 
     },
   );
   assert.deepEqual(fetched, [], "No release-facts request is made for a vendor row");
-  const seen = scan.updates[0].lastSeenAt;
+  const seen = result.updates[0].lastSeenAt;
 
   state.result = { unreadVendorRoots: ["claude-root"], updateChecks: "partial" };
-  scan = await pcScan();
-  assert.equal(scan.rows.length, 1);
-  assert.equal(scan.rows[0].updateStatus, "unknown");
-  assert.equal(scan.rows[0].availableVersion, "2.1.0");
-  assert.equal(scan.updates.length, 1);
-  assert.equal(scan.updates[0].lastSeenAt, seen, "An unread row is not fresh evidence");
+  result = await pcScan();
+  assert.equal(result.rows.length, 1);
+  assert.equal(result.rows[0].updateStatus, "unknown");
+  assert.equal(result.rows[0].availableVersion, "2.1.0");
+  assert.equal(result.updates.length, 1);
+  assert.equal(result.updates[0].lastSeenAt, seen, "An unread row is not fresh evidence");
 
   state.result = { installations: [] };
-  scan = await pcScan();
-  assert.deepEqual([scan.rows.length, scan.updates.length], [0, 0]);
+  result = await pcScan();
+  assert.deepEqual([result.rows.length, result.updates.length], [0, 0]);
 
   state.result = { installations: [vendorRow()] };
   await pcScan();
@@ -1342,9 +1342,9 @@ test("vendor-installed CLI rows keep their finding until their location is read 
       vendorRow({ availableVersion: null, updateStatus: "unknown", updateCheckedAt: null }),
     ],
   };
-  scan = await pcScan();
-  assert.equal(scan.rows[0].availableVersion, "2.1.0", "A failed feed keeps the earlier answer");
-  assert.equal(scan.rows[0].updateCheckedAt, checkedAt);
+  result = await pcScan();
+  assert.equal(result.rows[0].availableVersion, "2.1.0", "A failed feed keeps the earlier answer");
+  assert.equal(result.rows[0].updateCheckedAt, checkedAt);
 
   // The same file stops being the vendor's own install: it must not carry an available version.
   const other = vendorRow({
@@ -1355,11 +1355,11 @@ test("vendor-installed CLI rows keep their finding until their location is read 
     updateCheckedAt: null,
   });
   state.result = { installations: [other] };
-  scan = await pcScan();
-  assert.equal(scan.rows[0].origin, "unknown");
-  assert.equal(scan.rows[0].availableVersion, null);
-  assert.equal(scan.rows[0].updateCheckedAt, null);
-  assert.equal(scan.updates.length, 0);
+  result = await pcScan();
+  assert.equal(result.rows[0].origin, "unknown");
+  assert.equal(result.rows[0].availableVersion, null);
+  assert.equal(result.rows[0].updateCheckedAt, null);
+  assert.equal(result.updates.length, 0);
   assert.deepEqual(fetched, []);
 });
 

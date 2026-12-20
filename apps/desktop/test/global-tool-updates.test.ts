@@ -579,15 +579,18 @@ test("quitting while a package is still being checked never starts its installer
   );
 });
 
-const vendorItem = /** @type {Installation} */ ({
+const vendorItem: Installation = {
   id: "d".repeat(32),
   rootId: "e".repeat(32),
   vendor: "claude",
   name: "Claude Code",
+  source: "Claude installer",
+  scope: "user",
+  channel: "Stable",
   version: "2.1.340",
   availableVersion: "2.1.353",
   updateStatus: "available",
-});
+};
 
 test("a vendor update resolves, executes, verifies and refreshes without holding back an npm update", async () => {
   const calls = [];
@@ -598,7 +601,7 @@ test("a vendor update resolves, executes, verifies and refreshes without holding
   const runner = new GlobalToolUpdateRunner({
     resolve: async (candidate) => {
       calls.push(`resolve ${candidate.name}`);
-      return /** @type {any} */ ({ command: candidate.vendor ? "claude update" : "npm" });
+      return { command: candidate.vendor ? "claude update" : "npm" } as any;
     },
     execute: async (plan) => {
       calls.push(`execute ${plan.command}`);
@@ -641,7 +644,7 @@ test("only a proven vendor install with an available update starts, and never th
     verify: async () => {},
     refresh: async () => {},
   });
-  for (const changes of /** @type {Partial<Installation>[]} */ ([
+  for (const changes of [
     { origin: "unknown" },
     { origin: "registry" },
     { updateStatus: "unknown" },
@@ -649,7 +652,7 @@ test("only a proven vendor install with an available update starts, and never th
     { availableVersion: null },
     { rootId: undefined },
     { vendor: undefined },
-  ]))
+  ] as Partial<Installation>[])
     assert.throws(
       () => runner.start({ ...vendorItem, ...changes }),
       /no verified update/,
@@ -685,7 +688,7 @@ test("an unexpected vendor failure names its command and keeps the raw error out
 
 test("quitting during a vendor update settles at once and does not scan the CLI being replaced", async () => {
   const runner = new GlobalToolUpdateRunner({
-    resolve: async () => /** @type {any} */ ({ command: "claude update" }),
+    resolve: async () => ({ command: "claude update" }) as any,
     // Like the real one: closing stops the wait, not the updater.
     execute: (_plan, signal) =>
       new Promise((_resolve, reject) =>

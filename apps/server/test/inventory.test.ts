@@ -599,29 +599,32 @@ test("npm and Bun rows reach the vendor search, and a checked vendor row softens
     JSON.stringify({ dependencies: { "copied-local": "file:../local" } }),
   );
   const listed = [];
-  /** @returns {(rows: readonly import("@versionstead/contracts/monitoring").Installation[]) => Promise<import("../dist/adapters/vendor-tools.js").VendorResult>} */
-  const vendor = (updateStatus) => async (rows) => {
-    listed.push(rows.map((row) => `${row.manager}:${row.name}`));
-    return {
-      installations: [
-        /** @type {import("@versionstead/contracts/monitoring").Installation} */ ({
-          id: "v",
-          name: "Codex",
-          version: "1.0.0",
-          vendor: "codex",
-          source: "Codex installer",
-          scope: "user",
-          channel: "Stable",
-          availableVersion: null,
-          updateStatus,
-          updateCheckedAt: null,
-        }),
-      ],
-      unreadRoots: [],
-      coverage: [],
-      errors: [],
+  const vendor =
+    (updateStatus: "available" | "current" | "unknown") =>
+    async (
+      rows: readonly import("@versionstead/contracts/monitoring").Installation[],
+    ): Promise<import("../dist/adapters/vendor-tools.js").VendorResult> => {
+      listed.push(rows.map((row) => `${row.manager}:${row.name}`));
+      return {
+        installations: [
+          {
+            id: "v",
+            name: "Codex",
+            version: "1.0.0",
+            vendor: "codex",
+            source: "Codex installer",
+            scope: "user",
+            channel: "Stable",
+            availableVersion: null,
+            updateStatus,
+            updateCheckedAt: null,
+          },
+        ],
+        unreadRoots: [],
+        coverage: [],
+        errors: [],
+      };
     };
-  };
   const sources = [source("npm", npm), source("bun", bun)];
   const inspect = (updateStatus) =>
     inspectInventory(

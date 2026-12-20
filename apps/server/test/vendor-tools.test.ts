@@ -277,7 +277,7 @@ test("Codex and Antigravity versions come from their own feeds", async (t) => {
   feeds.set(`${antigravityFeed}/windows_arm64.json`, '{"version":"1.6.1"}');
   assert.equal(await latestVendorVersion("codex", host), "0.179.0");
   /** @type {[NodeJS.Platform, string][]} */
-  const machines = [
+  const machines: readonly [NodeJS.Platform, string][] = [
     ["linux", "x64"],
     ["win32", "arm64"],
   ];
@@ -291,7 +291,7 @@ test("Codex and Antigravity versions come from their own feeds", async (t) => {
 
 test("anything but a plain x.y.z release fails the feed check", async (t) => {
   const { host, feeds } = await fixture(t);
-  const machine = { ...host, platform: /** @type {const} */ ("linux"), arch: "x64" };
+  const machine = { ...host, platform: "linux" as const, arch: "x64" };
   const large = " ".repeat(1024 * 1024);
   for (const body of ["<!doctype html><p>2.1.353</p>", "2.1.353-beta.1", "", `2.1.353${large}`]) {
     feeds.set(`${claudeFeed}/latest`, body);
@@ -560,8 +560,7 @@ test("a link to the proven Codex is not another copy", async (t) => {
   assert.deepEqual(result.coverage, []);
 });
 
-/** @type {Installation} */
-const npmCodex = {
+const npmCodex: import("@versionstead/contracts/monitoring").Installation = {
   id: "npm-codex",
   name: "@openai/codex",
   packageId: "@openai/codex",
@@ -641,4 +640,19 @@ test("an aborted scan is interrupted, not reported as a failed check", async (t)
     inspectVendorTools([], controller.signal, { ...host, fetcher }),
     interrupted,
   );
+  // Aborting during `--version` forwards the signal to `host.run` and interrupts immediately.
+  const runController = new AbortController();
+  let receivedSignal: AbortSignal | undefined;
+  await assert.rejects(
+    inspectVendorTools([], runController.signal, {
+      ...host,
+      run: async (_file, _args, options) => {
+        receivedSignal = options?.signal;
+        runController.abort();
+        throw new Error("aborted");
+      },
+    }),
+    interrupted,
+  );
+  assert.equal(receivedSignal, runController.signal);
 });

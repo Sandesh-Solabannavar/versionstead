@@ -144,7 +144,7 @@ export async function readSourceResponse(
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const signal = AbortSignal.any([AbortSignal.timeout(PER_ATTEMPT_TIMEOUT_MS), overallSignal]);
       response = await fetcher(currentUrl.toString(), {
-        headers: requestHeaders,
+        ...(Object.keys(requestHeaders).length > 0 ? { headers: requestHeaders } : {}),
         redirect: "manual",
         signal,
       });

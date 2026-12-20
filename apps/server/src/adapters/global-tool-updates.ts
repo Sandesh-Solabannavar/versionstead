@@ -254,7 +254,10 @@ function executeVendorUpdate(plan: GlobalToolUpdatePlan, signal: AbortSignal) {
       );
     };
     signal.addEventListener("abort", abort, { once: true });
-    child.once("error", () => reject(new InputError(`The updater could not start. ${seeWhy}`)));
+    child.once("error", () => {
+      signal.removeEventListener("abort", abort);
+      reject(new InputError(`The updater could not start. ${seeWhy}`));
+    });
     child.once("close", (code) => {
       signal.removeEventListener("abort", abort);
       if (code === 0) resolve();

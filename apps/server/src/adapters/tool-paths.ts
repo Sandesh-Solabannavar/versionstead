@@ -23,18 +23,19 @@ export const noAutoInstall = {
 export type ToolRunner = (
   file: string,
   args: string[],
-  options?: { timeout?: number; env?: NodeJS.ProcessEnv },
+  options?: { timeout?: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal },
 ) => Promise<string>;
 // Shell-free, bounded probes (`node -e`, `bun -e`, xcode-select, a CLI's `--version`). Each runs in a fresh
 // empty directory: outside any selected project, and with no bunfig.toml or .env for Bun to load from a
 // directory shared in tmpdir().
-export const runBounded: ToolRunner = async (file, args, { timeout = 5000, env } = {}) => {
+export const runBounded: ToolRunner = async (file, args, { timeout = 5000, env, signal } = {}) => {
   const cwd = await mkdtemp(join(tmpdir(), "versionstead-probe-"));
   try {
     const { stdout } = await exec(file, args, {
       cwd,
       env: { ...process.env, ...noAutoInstall, ...env, NODE_OPTIONS: "", BUN_OPTIONS: "" },
       timeout,
+      ...(signal ? { signal } : {}),
       maxBuffer: 4096,
       windowsHide: true,
       encoding: "utf8",

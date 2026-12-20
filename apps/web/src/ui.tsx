@@ -172,9 +172,11 @@ export function useNow() {
 function RelativeTime({ value }: { value: string }) {
   const now = useNow();
   const date = new Date(value);
-  // The shared clock ticks every 30 seconds: without this, a check that just finished is "in under a minute".
+  // The shared clock ticks every 30 seconds: catch up for a check that just finished so it does not
+  // read "in under a minute", without re-ticking on future schedules (nextScanAt / notificationNextAt).
   useLayoutEffect(() => {
-    if (Date.parse(value) > clock.now) tick();
+    const parsed = Date.parse(value);
+    if (!Number.isNaN(parsed) && parsed > clock.now && parsed <= Date.now()) tick();
   }, [value]);
   if (Number.isNaN(date.getTime())) return "Unknown time";
   return (

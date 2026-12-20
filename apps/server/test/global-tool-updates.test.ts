@@ -364,11 +364,14 @@ test(
  * `state.version` answers `--version`, and null makes it fail.
  * @param {import("@versionstead/contracts/monitoring").VendorTool} tool
  */
-async function vendorFixture(t, tool = "claude", env = {}) {
+async function vendorFixture(
+  t: TestContext,
+  tool: import("@versionstead/contracts/monitoring").VendorTool = "claude",
+  env: Record<string, string> = {},
+) {
   const base = await realpath(await mkdtemp(join(tmpdir(), "versionstead-vendor-update-")));
   t.after(() => rm(base, { recursive: true, force: true }));
-  /** @type {{ version: string | null }} */
-  const state = { version: "2.1.340" };
+  const state: { version: string | null } = { version: "2.1.340" };
   const host = vendorHost({
     home: base,
     env: { LOCALAPPDATA: join(base, "Local"), ...env },
@@ -388,9 +391,8 @@ async function vendorFixture(t, tool = "claude", env = {}) {
   await writeFile(file, "");
   await chmod(file, 0o755);
   if (file !== executable) await symlink(file, executable);
-  /** @type {import("@versionstead/contracts/monitoring").Installation} */
-  const item = {
-    ...(await readVendorInstallation(tool, host)),
+  const item: Installation = {
+    ...(await readVendorInstallation(tool, host))!,
     availableVersion: "2.1.353",
     updateStatus: "available",
   };
