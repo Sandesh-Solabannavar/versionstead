@@ -182,7 +182,7 @@ exit 1. Responses are decoded with the existing contracts schemas.
 - `status` reports installed/not installed, the task state from Task Scheduler, and the existing
   readiness lines.
 - If the old LocalService task (`Versionstead Monitoring (<SID>)`) is visible to the user, `service
-install` stops before changing anything and prints the one-time administrator command that removes
+  install` stops before changing anything and prints the one-time administrator command that removes
   it. If it is not visible, the existing "another coordinator owns the data directory" message covers
   the conflict.
 

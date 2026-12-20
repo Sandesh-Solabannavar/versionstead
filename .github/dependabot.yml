@@ -29,6 +29,8 @@ updates:
       # Node types follow the Node major in engines and in the bundled Electron, not the newest Node.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
-      # vite-plus moves with the vite-plus-core override in pnpm-workspace.yaml, and 1.10.0's native
-      # formatter and linter stop with SIGILL on CPUs without AVX. Upgrade it by hand.
+      # vite-plus moves with the vite-plus-core override in pnpm-workspace.yaml and the @vitest package
+      # below, whose version must be the one vite-plus bundles. From 1.9.0 its native formatter and linter
+      # stop with SIGILL on CPUs without AVX. Upgrade them together by hand.
       - dependency-name: vite-plus
+      - dependency-name: "@vitest/browser-playwright"

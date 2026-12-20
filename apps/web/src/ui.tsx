@@ -186,6 +186,16 @@ function RelativeTime({ value }: { value: string }) {
   );
 }
 
+/** How long something still running has taken, to the second. */
+function Elapsed({ since }: { since: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return scanDuration(since, new Date(now).toISOString());
+}
+
 /** How long ago (or until) a time is, with the exact local time as its tooltip. */
 export function timestamp(value: string | null): ReactNode {
   return value ? <RelativeTime value={value} /> : "Not yet";
@@ -656,8 +666,12 @@ export function ScanProgress({
             max={stage.max}
           />
           <p className="muted small">
-            {scanDuration(scan.startedAt, connected ? new Date().toISOString() : scan.updatedAt)} ·
-            Stage progress{!connected ? " · Last observed, current scan state unknown" : ""}
+            {connected ? (
+              <Elapsed key={scan.startedAt} since={scan.startedAt} />
+            ) : (
+              scanDuration(scan.startedAt, scan.updatedAt)
+            )}{" "}
+            · Stage progress{!connected ? " · Last observed, current scan state unknown" : ""}
           </p>
         </>
       )}

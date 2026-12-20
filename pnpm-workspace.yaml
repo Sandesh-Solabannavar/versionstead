@@ -7,7 +7,13 @@ onlyBuiltDependencies:
   - esbuild
 
 overrides:
-  vite: npm:@voidzero-dev/vite-plus-core@1.0.0
+  vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
+  # electron-builder 26.18 asks for releases with known flaws that were fixed only in these. Drop each
+  # one when it asks for a fixed release itself; semver also ships in the app, through electron-updater.
+  tar: ^8.0.2
+  semver@~7.7.3: ^7.8.6
+  # Unpacks Electron after its download. 1.0.10 and 1.0.11 stop with SIGILL on CPUs without AVX.
+  "@electron-internal/extract-zip": 1.0.8
 
 # Vite+ exposes Vite-compatible APIs under its own version.
 peerDependencyRules:
