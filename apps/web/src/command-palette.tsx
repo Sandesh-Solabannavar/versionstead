@@ -6,7 +6,11 @@ import {
   decodeMonitoringSettings,
 } from "@versionstead/contracts/monitoring";
 import { Input } from "./components/ui/input";
-import { useMonitoring } from "./monitoring";
+import { Kbd } from "./components/ui/kbd";
+import { defaultBindings, formatShortcut } from "./keybindings";
+import { announce } from "./lib/announce";
+import { useMonitoring, useMonitoringProgress } from "./monitoring";
+import { withProgress } from "./monitoring-poll";
 import { actionKeys } from "./monitoring-actions";
 import {
   activeIndex,
@@ -16,6 +20,8 @@ import {
   type PaletteItem,
 } from "./palette-items";
 import { hasDesktopSettings } from "./settings-navigation";
+import { useOptionalAppearance } from "./theme";
+import { builtInThemes } from "./theme-palettes";
 import { Dialog } from "./ui";
 
 /**
@@ -30,7 +36,12 @@ export function CommandPalette({
   close: () => void;
   open: (dialog: "add-project" | "export") => void;
 }) {
-  const { snapshot, connection, mutate } = useMonitoring();
+  const { snapshot: baseSnapshot, connection, mutate } = useMonitoring();
+  const progress = useMonitoringProgress();
+  const snapshot = useMemo(() => withProgress(baseSnapshot, progress), [baseSnapshot, progress]);
+  const appearance = useOptionalAppearance();
+  const bindings = appearance?.bindings ?? defaultBindings;
+  const themes = appearance?.themes ?? builtInThemes;
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
@@ -38,8 +49,15 @@ export function CommandPalette({
   const [activeId, setActiveId] = useState<string | null>(null);
   const listId = useId();
   const items = useMemo(
-    () => paletteItems(snapshot, deferredQuery, connection === "connected", hasDesktopSettings()),
-    [snapshot, deferredQuery, connection],
+    () =>
+      paletteItems(
+        snapshot,
+        deferredQuery,
+        connection === "connected",
+        hasDesktopSettings(),
+        themes,
+      ),
+    [snapshot, deferredQuery, connection, themes],
   );
   const selected = activeIndex(items, activeId);
   // The list follows a deferred value, so for a moment it shows the previous query's options.
@@ -61,7 +79,18 @@ export function CommandPalette({
         });
       else if (action.kind === "installation")
         void navigate({ to: "/pc", search: { item: action.installationId } });
-      else if (action.kind === "scan")
+      else if (action.kind === "theme-mode") {
+        appearance?.setTheme(action.theme);
+        announce(`Switched theme mode to ${action.theme}.`, "appearance");
+      } else if (action.kind === "theme-palette") {
+        if (appearance) {
+          appearance.setThemeHalf(appearance.resolvedTheme, action.paletteId);
+          announce(
+            `Switched ${appearance.resolvedTheme} palette to ${action.label}.`,
+            "appearance",
+          );
+        }
+      } else if (action.kind === "scan")
         void mutate(
           "/api/scans",
           { target: action.target, ...(action.projectId ? { projectId: action.projectId } : {}) },
@@ -139,20 +168,26 @@ export function CommandPalette({
         aria-label="Commands"
         tabIndex={-1}
       >
-        {items.map((item, index) => (
-          <button
-            type="button"
-            key={item.id}
-            id={`${listId}-${index}`}
-            role="option"
-            tabIndex={-1}
-            aria-selected={index === selected}
-            onClick={() => run(item)}
-          >
-            <span>{item.label}</span>
-            <small>{item.detail}</small>
-          </button>
-        ))}
+        {items.map((item, index) => {
+          const shortcut = item.command ? formatShortcut(bindings[item.command]) : "";
+          return (
+            <button
+              type="button"
+              key={item.id}
+              id={`${listId}-${index}`}
+              role="option"
+              tabIndex={-1}
+              aria-selected={index === selected}
+              onClick={() => run(item)}
+            >
+              <span>{item.label}</span>
+              <span className="inline-flex items-center gap-2">
+                <small>{item.detail}</small>
+                {shortcut && <Kbd>{shortcut}</Kbd>}
+              </span>
+            </button>
+          );
+        })}
       </div>
       <p className={items.length ? "sr-only" : "muted small"} role="status">
         {resultsNotice(items.length)}

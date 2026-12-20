@@ -1,3 +1,4 @@
+import type { AppUpdateState } from "@versionstead/contracts/desktop";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -29,7 +30,8 @@ import {
 } from "@tanstack/react-router";
 import { AddProjectDialog } from "./add-project";
 import { CommandPalette } from "./command-palette";
-import { Attention, ExportDialog, Projects, Service, ThisPc } from "./pages";
+import { Attention } from "./pages/attention-page";
+import { ExportDialog } from "./pages/shared";
 import { MonitoringProvider, useMonitoring } from "./monitoring";
 import { AppearanceProvider, useAppearance } from "./theme";
 import { ApplicationProvider, useApplication } from "./application";
@@ -45,20 +47,24 @@ import {
 import { CommandBlock, Button, Dialog, hasOpenModal } from "./ui";
 import { actionKeys } from "./monitoring-actions";
 import { Input } from "./components/ui/input";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./components/ui/tooltip";
+import { SharedTooltip, SharedTooltipProvider } from "./components/ui/shared-tooltip";
 import {
+  appUpdateProgress,
   attentionGroups,
   attentionSearch,
   bootHostBadge,
   platformLabel,
   plural,
   restartAdvice,
+  showsAppUpdater,
 } from "./monitoring-view";
 import { Toaster, toast } from "./components/ui/toast";
 import { RenderErrorBoundary, RootRouteErrorView } from "./error-boundary";
 import { InAppNotifications } from "./in-app-notifications";
 import { AppLogo } from "./components/app-logo";
-import { UpdateDrawer } from "./update-drawer";
+import { announce } from "./lib/announce";
+import { createWorkspaceFocusController, workspaceAreaProps } from "./lib/workspace-focus";
+import { UpdateDrawer, useAppUpdateState } from "./update-drawer";
 
 /** Hides its banner. The focused button is about to go, so keyboard focus moves into the page. */
 function DismissButton({ onDismiss }: { onDismiss: () => void }) {
@@ -262,7 +268,7 @@ function ShellContent() {
       <a className="skip-link" href="#content">
         Skip to content
       </a>
-      <header className="app-titlebar">
+      <header className="app-titlebar" {...workspaceAreaProps("titlebar", 0)}>
         <div className="titlebar-leading">
           <AppLogo />
           <Button
@@ -323,7 +329,7 @@ function ShellContent() {
           </div>
         </div>
       </header>
-      <aside className="sidebar" id="workspace-sidebar">
+      <aside className="sidebar" id="workspace-sidebar" {...workspaceAreaProps("sidebar", 1)}>
         <div className="sidebar-inner">
           {!settings && (
             <div className="device-summary">
@@ -407,7 +413,7 @@ function ShellContent() {
         </div>
       </aside>
       <div className="workspace">
-        <main id="content" tabIndex={-1} className="content">
+        <main id="content" className="content" {...workspaceAreaProps("content", 2)}>
           <ConnectionNotice />
           <div className="page">
             <RenderErrorBoundary resetKey={location.pathname}>
@@ -421,9 +427,12 @@ function ShellContent() {
 }
 
 function Shell() {
-  // Settings and paired-PC pages are a separate chunk. Fetch it once the shell is up, while whatever
-  // served the shell still answers, so those pages open even after monitoring stops.
+  // Secondary route pages are separate chunks. Fetch them once the shell is up, while whatever
+  // served the shell still answers, so every page opens even after monitoring stops.
   useEffect(() => {
+    void ThisPcPage.preload?.();
+    void ProjectsPage.preload?.();
+    void ServicePage.preload?.();
     void SettingsPage.preload?.();
     void ComputerPage.preload?.();
   }, []);
@@ -431,13 +440,15 @@ function Shell() {
     <MonitoringProvider>
       <ApplicationProvider>
         <AppearanceProvider>
-          <Toaster>
-            <WorkspaceChromeProvider>
-              <InAppNotifications />
-              <Shortcuts />
-              <ShellContent />
-            </WorkspaceChromeProvider>
-          </Toaster>
+          <SharedTooltipProvider>
+            <Toaster>
+              <WorkspaceChromeProvider>
+                <InAppNotifications />
+                <Shortcuts />
+                <ShellContent />
+              </WorkspaceChromeProvider>
+            </Toaster>
+          </SharedTooltipProvider>
         </AppearanceProvider>
       </ApplicationProvider>
     </MonitoringProvider>
@@ -452,9 +463,27 @@ function Shortcuts() {
   const navigate = useNavigate();
   // The command palette, or the dialog one of its actions opened.
   const [overlay, setOverlay] = useState<"palette" | "add-project" | "export" | null>(null);
+  const focusControllerRef = useRef<ReturnType<typeof createWorkspaceFocusController> | null>(null);
+  useEffect(() => {
+    const controller = createWorkspaceFocusController(document);
+    focusControllerRef.current = controller;
+    return () => {
+      controller.dispose();
+      focusControllerRef.current = null;
+    };
+  }, []);
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || hasOpenModal()) return;
+      // F6 / Shift+F6 cycles focus across visible workspace landmarks (titlebar, sidebar, content),
+      // yielding to Base UI's ToastViewport F6 focus shortcut whenever a toast is visible.
+      if (event.key === "F6" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (document.querySelector('[data-slot="toast"]') !== null) return;
+        if (focusControllerRef.current?.cycle(event.shiftKey ? -1 : 1)) {
+          event.preventDefault();
+        }
+        return;
+      }
       const chord = keyChord(event, isMac());
       const command = commands.find((c) => chord && bindings[c.id] === chord)?.id;
       if (!command) return;
@@ -726,45 +755,66 @@ function UtilityControls() {
   };
   const update = snapshot?.update;
   const available = update?.status === "available";
+  const bridge = useAppUpdateState();
+  // The coordinator's own release check still drives idle; a supported updater replaces the manual steps.
+  const appUpdate =
+    bridge.state && showsAppUpdater(bridge.state.status, available) ? bridge.state : null;
+  const downloading = appUpdate?.status === "downloading";
+  const readyToInstall = appUpdate?.status === "downloaded";
+  const prevUpdateStatus = useRef<AppUpdateState["status"] | null>(null);
+  useEffect(() => {
+    const status = appUpdate?.status ?? null;
+    if (status === prevUpdateStatus.current) return;
+    prevUpdateStatus.current = status;
+    if (appUpdate?.status === "downloading") {
+      announce("Downloading Versionstead update.", "app-update");
+    } else if (appUpdate?.status === "downloaded") {
+      announce(`Versionstead ${appUpdate.version} is ready to install.`, "app-update");
+    }
+  }, [appUpdate]);
+  const highlightUpdate = available || downloading || readyToInstall;
+  const updateTooltip = readyToInstall
+    ? `Versionstead ${appUpdate.version} ready to install`
+    : downloading
+      ? appUpdateProgress(appUpdate)
+      : available
+        ? `Versionstead ${update.latestVersion} available`
+        : "Versionstead updates";
   return (
     <>
       <div className="sidebar-utilities">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Link to="/settings/general" className="utility-button" aria-label="Settings" />
-            }
-          >
+        <SharedTooltip content="Settings">
+          <Link to="/settings/general" className="utility-button" aria-label="Settings">
             <Settings2 size={17} aria-hidden />
-          </TooltipTrigger>
-          <TooltipPopup>Settings</TooltipPopup>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                className={`utility-button ${available ? "update-available" : ""}`}
-                aria-label={available ? "Versionstead update available" : "Versionstead updates"}
-                onClick={() => {
-                  setOpen(true);
-                  if (update?.status === "idle") checkForUpdate();
-                }}
-              />
-            }
+          </Link>
+        </SharedTooltip>
+        <SharedTooltip content={updateTooltip}>
+          <Button
+            variant="ghost"
+            className={`utility-button ${highlightUpdate ? "update-available" : ""}`}
+            aria-label={updateTooltip}
+            onClick={() => {
+              setOpen(true);
+              if (update?.status === "idle") checkForUpdate();
+            }}
           >
             {update?.status === "checking" ? (
               <RefreshCw size={17} className="update-checking" aria-hidden />
             ) : (
               <Download size={17} aria-hidden />
             )}
-            {available && <span className="update-indicator" />}
-          </TooltipTrigger>
-          <TooltipPopup>
-            {available ? `Versionstead ${update.latestVersion} available` : "Versionstead updates"}
-          </TooltipPopup>
-        </Tooltip>
-        {update && <span className="muted small">v{update.currentVersion}</span>}
+            {highlightUpdate && <span className="update-indicator" />}
+          </Button>
+        </SharedTooltip>
+        {downloading ? (
+          <span className="muted small">{Math.round(appUpdate.percent)}%</span>
+        ) : readyToInstall ? (
+          <button type="button" className="text-link small" onClick={() => setOpen(true)}>
+            Restart to update
+          </button>
+        ) : (
+          update && <span className="muted small">v{update.currentVersion}</span>
+        )}
       </div>
       {open && (
         <UpdateDrawer
@@ -773,13 +823,17 @@ function UtilityControls() {
           checkDisabled={pending.has(actionKeys.update) || connection !== "connected"}
           onCheck={checkForUpdate}
           onClose={() => setOpen(false)}
+          bridge={bridge}
         />
       )}
     </>
   );
 }
 
-// Settings and paired-PC pages load outside the main bundle, fetched once the shell has rendered.
+// Secondary route pages load outside the main bundle, fetched once the shell has rendered.
+const ThisPcPage = lazyRouteComponent(() => import("./pages/this-pc-page"), "ThisPc");
+const ProjectsPage = lazyRouteComponent(() => import("./pages/projects-page"), "Projects");
+const ServicePage = lazyRouteComponent(() => import("./pages/service-page"), "Service");
 const SettingsPage = lazyRouteComponent(() => import("./settings"), "SettingsPage");
 const ComputerPage = lazyRouteComponent(() => import("./settings"), "ComputerPage");
 
@@ -808,7 +862,7 @@ const pcRoute = createRoute({
   // A link to one installation (the command palette) opens its evidence sheet.
   validateSearch: (search: Record<string, unknown>): { item?: string } =>
     typeof search.item === "string" && search.item.length <= 500 ? { item: search.item } : {},
-  component: ThisPc,
+  component: ThisPcPage,
 });
 const projectsRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -823,12 +877,12 @@ const projectsRoute = createRoute({
             : {}),
         }
       : {},
-  component: Projects,
+  component: ProjectsPage,
 });
 const serviceRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/service",
-  component: Service,
+  component: ServicePage,
 });
 const generalRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -876,6 +930,7 @@ const computerRoute = createRoute({
   component: ComputerPage,
 });
 export const router = createRouter({
+  defaultPreload: "intent",
   routeTree: rootRoute.addChildren([
     attentionRoute,
     pcRoute,

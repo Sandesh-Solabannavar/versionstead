@@ -19,6 +19,7 @@ function TooltipPopup({
   side = "top",
   variant = "default",
   anchor,
+  container,
   children,
   ...props
 }: TooltipPrimitive.Popup.Props & {
@@ -28,9 +29,11 @@ function TooltipPopup({
   /** `code` renders monospace content that breaks anywhere, for paths and commands. */
   variant?: "default" | "glass" | "code";
   anchor?: TooltipPrimitive.Positioner.Props["anchor"];
+  container?: TooltipPrimitive.Portal.Props["container"];
 }) {
+  const dialogContainer = useContext(DialogPortalContainer);
   return (
-    <TooltipPrimitive.Portal container={useContext(DialogPortalContainer)}>
+    <TooltipPrimitive.Portal container={container ?? dialogContainer}>
       <TooltipPrimitive.Positioner
         align={align}
         anchor={anchor}

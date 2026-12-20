@@ -1,6 +1,8 @@
 import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
+import type { Command } from "./keybindings.ts";
 import { failedTargetCount, uniqueRowLabels, workspaceLabel } from "./monitoring-view.ts";
 import { searchSettings, settingsSections, type SettingsPath } from "./settings-navigation.ts";
+import { builtInThemes } from "./theme-palettes.ts";
 
 /** At most this many options, so a large workspace stays quick to search and to read. */
 export const paletteLimit = 50;
@@ -12,48 +14,151 @@ export type PaletteAction =
   | { kind: "scan"; target: "pc" | "projects" | "all" | "failed"; projectId?: string }
   | { kind: "cancel"; scanId: string }
   | { kind: "pause"; paused: boolean }
+  | { kind: "theme-mode"; theme: "system" | "light" | "dark" }
+  | { kind: "theme-palette"; paletteId: string; label: string }
   | { kind: "add-project" }
   | { kind: "export" };
-export type PaletteItem = { id: string; label: string; detail: string; action: PaletteAction };
+export type PaletteItem = {
+  id: string;
+  label: string;
+  detail: string;
+  action: PaletteAction;
+  /** Optional keybinding command id whose formatted shortcut chip renders beside the item. */
+  command?: Command;
+};
 
 const pages = [
-  ["/", "Needs attention"],
-  ["/pc", "This PC"],
-  ["/projects", "Projects"],
-  ["/service", "Background service"],
+  ["/", "Needs attention", "attention"],
+  ["/pc", "This PC", "pc"],
+  ["/projects", "Projects", "projects"],
+  ["/service", "Background service", "service"],
 ] as const;
+
+const themeModes = [
+  ["system", "Theme: System", "Appearance · Follow OS light/dark mode"],
+  ["light", "Theme: Light", "Appearance · Switch to light mode"],
+  ["dark", "Theme: Dark", "Appearance · Switch to dark mode"],
+] as const;
+
+type IndexedEntry = {
+  readonly item: PaletteItem;
+  readonly labelLower: string;
+  readonly textLower: string;
+};
+
+type ProjectSearchIndex = {
+  readonly names: ReadonlyMap<string, string>;
+  readonly projects: readonly IndexedEntry[];
+  readonly dependencies: readonly IndexedEntry[];
+};
+
+// Key caches on the stable arrays (projects / installations) rather than the top-level snapshot
+// object, because `withProgress` creates a new snapshot wrapper on every 1 s scan-progress tick
+// while preserving the exact same `projects` and `inventory.installations` array references.
+const projectIndexCache = new WeakMap<MonitoringSnapshot["projects"], ProjectSearchIndex>();
+const installationIndexCache = new WeakMap<
+  MonitoringSnapshot["inventory"]["installations"],
+  readonly IndexedEntry[]
+>();
+
+function indexEntry(item: PaletteItem): IndexedEntry {
+  return {
+    item,
+    labelLower: item.label.toLowerCase(),
+    textLower: `${item.label} ${item.detail}`.toLowerCase(),
+  };
+}
+
+function getProjectIndex(projectsList: MonitoringSnapshot["projects"]): ProjectSearchIndex {
+  const cached = projectIndexCache.get(projectsList);
+  if (cached) return cached;
+  // Folders can share a name (two checkouts of one repository); the options number the ones that do.
+  const names = uniqueRowLabels(
+    projectsList,
+    (project) => project.name,
+    (project) => project.id,
+  );
+  const projects = projectsList.map((project) =>
+    indexEntry({
+      id: `project:${project.id}`,
+      label: names.get(project.id) ?? project.name,
+      detail: "Project",
+      action: { kind: "project", projectId: project.id },
+    }),
+  );
+  const dependencies: IndexedEntry[] = [];
+  for (const project of projectsList) {
+    const projectName = names.get(project.id) ?? project.name;
+    for (const dependency of project.dependencies) {
+      if (dependency.role === "transitive") continue;
+      dependencies.push(
+        indexEntry({
+          id: `dependency:${project.id}:${dependency.id}`,
+          label: dependency.name,
+          detail: `${dependency.resolved ?? dependency.requested ?? "Unresolved"} · ${projectName} (${workspaceLabel(dependency.importer)})`,
+          action: { kind: "project", projectId: project.id, dependencyId: dependency.id },
+        }),
+      );
+    }
+  }
+  const index: ProjectSearchIndex = { names, projects, dependencies };
+  projectIndexCache.set(projectsList, index);
+  return index;
+}
+
+function getInstallationIndex(
+  installationsList: MonitoringSnapshot["inventory"]["installations"],
+): readonly IndexedEntry[] {
+  const cached = installationIndexCache.get(installationsList);
+  if (cached) return cached;
+  const installations = installationsList.map((installation) =>
+    indexEntry({
+      id: `installation:${installation.id}`,
+      label: installation.name,
+      detail: `${installation.version} · This PC · ${installation.source}`,
+      action: { kind: "installation", installationId: installation.id },
+    }),
+  );
+  installationIndexCache.set(installationsList, installations);
+  return installations;
+}
+
+function getSearchIndex(snapshot: MonitoringSnapshot) {
+  const { names, projects, dependencies } = getProjectIndex(snapshot.projects);
+  const installations = getInstallationIndex(snapshot.inventory.installations);
+  return { names, projects, installations, dependencies };
+}
 
 /**
  * The palette's options: pages, settings rows (the settings search), projects, direct dependencies
- * and global tools (each opens its evidence sheet), and actions while connected. An empty query lists
- * pages and actions. Labels that start with the query come first; at most `paletteLimit`. `desktop`
- * adds settings rows only the desktop app has.
+ * and global tools (each opens its evidence sheet), appearance switches, and actions while connected.
+ * An empty query lists pages and actions. Labels that start with the query come first; at most
+ * `paletteLimit`. `desktop` adds settings rows only the desktop app has.
  */
 export function paletteItems(
   snapshot: MonitoringSnapshot | null,
   query: string,
   connected: boolean,
   desktop = false,
+  themes: readonly { id: string; label: string }[] = builtInThemes,
 ): PaletteItem[] {
   const text = query.trim().toLowerCase();
   const words = text.split(/\s+/).filter(Boolean);
-  // Folders can share a name (two checkouts of one repository); the options number the ones that do.
-  const names = uniqueRowLabels(
-    snapshot?.projects ?? [],
-    (project) => project.name,
-    (project) => project.id,
-  );
+  const index = snapshot ? getSearchIndex(snapshot) : null;
   const matches = (item: PaletteItem) =>
     words.every((word) => `${item.label} ${item.detail}`.toLowerCase().includes(word));
+  const matchesIndexed = (entry: IndexedEntry) =>
+    words.every((word) => entry.textLower.includes(word));
   // A package matches by its own name too, so a project's name does not list every package in it.
-  const packageMatches = (item: PaletteItem) =>
-    matches(item) && words.some((word) => item.label.toLowerCase().includes(word));
+  const matchesIndexedPackage = (entry: IndexedEntry) =>
+    matchesIndexed(entry) && words.some((word) => entry.labelLower.includes(word));
   const items: PaletteItem[] = pages
-    .map(([to, label]) => ({
+    .map(([to, label, command]) => ({
       id: `page:${to}`,
       label,
       detail: "Page",
       action: { kind: "go" as const, to },
+      command,
     }))
     .filter(matches);
   if (words.length) {
@@ -70,44 +175,52 @@ export function paletteItems(
           to: setting.path,
           ...(setting.target ? { hash: setting.target } : {}),
         },
+        ...(setting.path === "/settings/general" && setting.target === null
+          ? { command: "settings" as const }
+          : {}),
       });
-    for (const project of snapshot?.projects ?? []) {
+    for (const [mode, label, detail] of themeModes) {
       const item: PaletteItem = {
-        id: `project:${project.id}`,
-        label: names.get(project.id) ?? project.name,
-        detail: "Project",
-        action: { kind: "project", projectId: project.id },
+        id: `theme-mode:${mode}`,
+        label,
+        detail,
+        action: { kind: "theme-mode", theme: mode },
       };
       if (matches(item)) items.push(item);
     }
-    for (const installation of snapshot?.inventory.installations ?? []) {
+    for (const palette of themes) {
       const item: PaletteItem = {
-        id: `installation:${installation.id}`,
-        label: installation.name,
-        detail: `${installation.version} · This PC · ${installation.source}`,
-        action: { kind: "installation", installationId: installation.id },
+        id: `theme-palette:${palette.id}`,
+        label: `Palette: ${palette.label}`,
+        detail: "Appearance · Color theme",
+        action: { kind: "theme-palette", paletteId: palette.id, label: palette.label },
       };
-      if (packageMatches(item)) items.push(item);
+      if (matches(item)) items.push(item);
     }
-    // ponytail: one linear pass over every direct dependency per keystroke; index names if it lags.
-    for (const project of snapshot?.projects ?? [])
-      for (const dependency of project.dependencies) {
-        if (dependency.role === "transitive") continue;
-        const item: PaletteItem = {
-          id: `dependency:${project.id}:${dependency.id}`,
-          label: dependency.name,
-          detail: `${dependency.resolved ?? dependency.requested ?? "Unresolved"} · ${names.get(project.id) ?? project.name} (${workspaceLabel(dependency.importer)})`,
-          action: { kind: "project", projectId: project.id, dependencyId: dependency.id },
-        };
-        if (packageMatches(item)) items.push(item);
+    if (index) {
+      for (const entry of index.projects) {
+        if (matchesIndexed(entry)) items.push(entry.item);
       }
+      for (const entry of index.installations) {
+        if (matchesIndexedPackage(entry)) items.push(entry.item);
+      }
+      for (const entry of index.dependencies) {
+        if (matchesIndexedPackage(entry)) items.push(entry.item);
+      }
+    }
   }
-  if (connected && snapshot) {
-    const action = (id: string, label: string, run: PaletteAction): PaletteItem => ({
+  if (connected && snapshot && index) {
+    const action = (
+      id: string,
+      label: string,
+      run: PaletteAction,
+      command?: Command,
+    ): PaletteItem => ({
       id: `action:${id}`,
       label,
       detail: "Action",
       action: run,
+      ...(command ? { command } : {}),
     });
     const failed = failedTargetCount(snapshot);
     const active = snapshot.scanProgress?.active;
@@ -116,7 +229,7 @@ export function paletteItems(
       ...(snapshot.inventory.collector === "npm-bun-global-v1"
         ? [
             action("scan-pc", "Scan this PC", { kind: "scan", target: "pc" }),
-            action("scan-all", "Scan all sources", { kind: "scan", target: "all" }),
+            action("scan-all", "Scan all sources", { kind: "scan", target: "all" }, "scan"),
           ]
         : []),
       ...(failed
@@ -134,13 +247,14 @@ export function paletteItems(
         "pause",
         snapshot.settings.paused ? "Resume scheduled scans" : "Pause scheduled scans",
         { kind: "pause", paused: !snapshot.settings.paused },
+        "pause",
       ),
       action("add-project", "Add project", { kind: "add-project" }),
       action("export", "Export findings", { kind: "export" }),
       // One scan per project only for a query, so the empty palette stays short.
       ...(words.length
         ? snapshot.projects.map((project) =>
-            action(`scan:${project.id}`, `Scan ${names.get(project.id) ?? project.name}`, {
+            action(`scan:${project.id}`, `Scan ${index.names.get(project.id) ?? project.name}`, {
               kind: "scan",
               target: "projects",
               projectId: project.id,

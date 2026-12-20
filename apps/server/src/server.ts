@@ -536,8 +536,9 @@ export async function startServer(
       if (!found) throw new HttpError(404, "Not found");
       response.writeHead(200, {
         "Content-Type": found.contentType,
-        // Vite content-hashes everything under /assets/, so a changed file always has a new name.
-        ...(path.startsWith("/assets/")
+        // Only Vite content-hashed assets under /assets/ (not unhashed public files like theme-boot.js
+        // or icon.svg) may be cached immutably, because a changed hashed file always gets a new name.
+        ...(/^\/assets\/.+-[A-Za-z0-9_-]{8}\.[a-z0-9]+$/.test(path)
           ? { "Cache-Control": "public, max-age=31536000, immutable" }
           : {}),
       });

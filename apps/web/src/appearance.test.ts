@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   appearanceVariables,
@@ -99,4 +100,16 @@ test("appearance validates saved/imported settings and keeps independently selec
   assert.equal(variables["--panel-duration"], "250ms");
   assert.equal(variables["--content-width"], "1600px");
   assert.match(variables["--interface-font"]!, /Segoe UI/);
+});
+
+test("theme-boot.js canvas and text values stay in sync with builtInThemes", () => {
+  const boot = readFileSync(new URL("../public/assets/theme-boot.js", import.meta.url), "utf8");
+  for (const theme of builtInThemes) {
+    assert.ok(boot.includes(theme.id), `theme-boot.js missing theme id ${theme.id}`);
+    assert.ok(boot.includes(theme.light.canvas), `theme-boot.js missing ${theme.id} light canvas`);
+    assert.ok(boot.includes(theme.light.text), `theme-boot.js missing ${theme.id} light text`);
+    assert.ok(boot.includes(theme.dark.canvas), `theme-boot.js missing ${theme.id} dark canvas`);
+    assert.ok(boot.includes(theme.dark.text), `theme-boot.js missing ${theme.id} dark text`);
+  }
+  assert.ok(boot.includes("t3-chat"), "theme-boot.js maps legacy t3-chat palette id");
 });

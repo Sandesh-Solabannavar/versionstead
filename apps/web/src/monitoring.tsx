@@ -15,9 +15,10 @@ import {
   decodeMonitoringSnapshot,
   type MonitoringProgress,
   type MonitoringSnapshot,
+  type ScanProgress,
 } from "@versionstead/contracts/monitoring";
 import { actionKeys, settled, type ActionOptions } from "./monitoring-actions";
-import { etagRevision, snapshotRequest, withProgress } from "./monitoring-poll";
+import { etagRevision, sameScanTargets, snapshotRequest, withProgress } from "./monitoring-poll";
 import { reportError } from "./ui";
 
 type Connection = "connecting" | "connected" | "disconnected" | "unauthorized";
@@ -114,10 +115,13 @@ type MonitoringContext = {
 };
 
 const Context = createContext<MonitoringContext | null>(null);
+const ProgressContext = createContext<MonitoringProgress | null>(null);
+const ScanTargetsContext = createContext<ScanProgress | null>(null);
 
 export function MonitoringProvider({ children }: { children: ReactNode }) {
   const [snapshot, setSnapshot] = useState<MonitoringSnapshot | null>(null);
   const [progress, setProgress] = useState<MonitoringProgress | null>(null);
+  const [scanTargets, setScanTargets] = useState<ScanProgress | null>(null);
   const [connection, setConnection] = useState<Connection>("connecting");
   const [refreshing, setRefreshing] = useState(false);
   // One entry per running action, so overlapping actions with the same key stay pending together.
@@ -189,7 +193,15 @@ export function MonitoringProvider({ children }: { children: ReactNode }) {
       latest.current = { snapshot: nextSnapshot, etag, progress: nextProgress, progressText };
       // Unchanged progress text and revision leave state, and every consumer, untouched.
       if (nextSnapshot !== previous.snapshot) setSnapshot(nextSnapshot);
-      if (nextProgress !== previous.progress) setProgress(nextProgress);
+      if (nextProgress !== previous.progress) {
+        setProgress(nextProgress);
+        const nextTargets = nextProgress?.scanProgress ?? null;
+        setScanTargets((prev) =>
+          prev !== null && nextTargets !== null && sameScanTargets(prev, nextTargets)
+            ? prev
+            : nextTargets,
+        );
+      }
       setConnection("connected");
       setConnectionError(null);
     } catch (failure) {
@@ -294,7 +306,7 @@ export function MonitoringProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(
     () => ({
-      snapshot: display,
+      snapshot,
       connection,
       refreshing,
       busy,
@@ -306,7 +318,7 @@ export function MonitoringProvider({ children }: { children: ReactNode }) {
       authenticate,
     }),
     [
-      display,
+      snapshot,
       connection,
       refreshing,
       busy,
@@ -318,11 +330,45 @@ export function MonitoringProvider({ children }: { children: ReactNode }) {
       authenticate,
     ],
   );
-  return <Context value={value}>{children}</Context>;
+  return (
+    <Context value={value}>
+      <ScanTargetsContext value={scanTargets}>
+        <ProgressContext value={progress}>{children}</ProgressContext>
+      </ScanTargetsContext>
+    </Context>
+  );
 }
 
 export function useMonitoring() {
   const context = useContext(Context);
   if (!context) throw new Error("Monitoring provider is missing.");
   return context;
+}
+
+/**
+ * Live scan progress and notification delivery state updated on 1 s ticks during active scans.
+ * Returns null when no progress has arrived or outside `MonitoringProvider` (e.g. isolated tests).
+ */
+export function useMonitoringProgress() {
+  return useContext(ProgressContext);
+}
+
+/**
+ * Snapshot merged with live active/queued scan target membership (updates when targets start,
+ * finish, or queue even with an unchanged snapshot revision, without re-rendering on 1 s stage ticks).
+ */
+export function useScanTargetsSnapshot() {
+  const { snapshot } = useMonitoring();
+  const scanTargets = useContext(ScanTargetsContext);
+  return useMemo(
+    () => (snapshot && scanTargets ? { ...snapshot, scanProgress: scanTargets } : snapshot),
+    [snapshot, scanTargets],
+  );
+}
+
+/** Snapshot merged with live 1 s scan/notification progress; use only in views that render live progress. */
+export function useLiveMonitoringSnapshot() {
+  const { snapshot } = useMonitoring();
+  const progress = useMonitoringProgress();
+  return useMemo(() => withProgress(snapshot, progress), [snapshot, progress]);
 }

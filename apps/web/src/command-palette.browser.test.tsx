@@ -15,6 +15,7 @@ vi.mock("./monitoring", () => ({
     connection: "connected",
     mutate: spies.mutate,
   }),
+  useMonitoringProgress: () => null,
 }));
 vi.mock(import("@tanstack/react-router"), async (original) => ({
   ...(await original()),

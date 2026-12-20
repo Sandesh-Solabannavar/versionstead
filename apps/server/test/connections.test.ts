@@ -323,6 +323,24 @@ test("readSshConfig expands Includes in place, preserves Host/Match scope, suppo
     ["Include config.d/many.conf", "Host *", "  ProxyJump bastion"].join("\n"),
   );
   await assert.rejects(readSshConfig(home), /too many hosts/i);
+
+  // Exceeding the 32-file Include cap must throw instead of silently skipping later includes (which could drop ProxyJump).
+  const thirtyThree = Array.from(
+    { length: 33 },
+    (_, i) => `Host inc${i}\n  Include config.d/common.conf`,
+  ).join("\n");
+  await writeFile(join(home, ".ssh", "config"), thirtyThree);
+  await assert.rejects(readSshConfig(home), /too many files/i);
+
+  // Exceeding Include nesting depth (4) must also throw instead of silently skipping deeper files.
+  for (let d = 1; d <= 5; d++) {
+    await writeFile(
+      join(home, ".ssh", "config.d", `depth-${d}.conf`),
+      d < 5 ? `Include config.d/depth-${d + 1}.conf\n` : "ProxyJump bastion\n",
+    );
+  }
+  await writeFile(join(home, ".ssh", "config"), "Host deep\n  Include config.d/depth-1.conf\n");
+  await assert.rejects(readSshConfig(home), /nesting exceeds/i);
 });
 
 test("an aborted SSH attempt creates no subprocess or forwarding listener", async () => {

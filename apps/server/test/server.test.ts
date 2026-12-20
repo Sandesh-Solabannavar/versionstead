@@ -1255,7 +1255,9 @@ test("static serving exposes built routes/assets, never arbitrary workspace path
   const webRoot = await mkdtemp(join(tmpdir(), "versionstead-test-"));
   await mkdir(join(webRoot, "assets"));
   await writeFile(join(webRoot, "index.html"), "<main>Versionstead</main>");
-  await writeFile(join(webRoot, "assets", "app.js"), "export {};");
+  await writeFile(join(webRoot, "assets", "app-Ab12Cd34.js"), "export {};");
+  await writeFile(join(webRoot, "assets", "theme-boot.js"), "(() => {})();");
+  await writeFile(join(webRoot, "assets", "icon.svg"), "<svg/>");
   await writeFile(join(webRoot, "secret.txt"), "not public");
   const server = await startServer({ port: 0, webRoot });
   try {
@@ -1263,11 +1265,13 @@ test("static serving exposes built routes/assets, never arbitrary workspace path
       await (await fetch(`${server.origin}/coverage`)).text(),
       "<main>Versionstead</main>",
     );
-    assert.equal((await fetch(`${server.origin}/assets/app.js`)).status, 200);
-    // Vite content-hashes every built asset, so only those may be cached for good.
+    assert.equal((await fetch(`${server.origin}/assets/app-Ab12Cd34.js`)).status, 200);
+    // Only Vite content-hashed assets may be cached immutably; unhashed public assets stay no-store.
     const cache = async (path) =>
       (await fetch(`${server.origin}${path}`)).headers.get("cache-control");
-    assert.equal(await cache("/assets/app.js"), "public, max-age=31536000, immutable");
+    assert.equal(await cache("/assets/app-Ab12Cd34.js"), "public, max-age=31536000, immutable");
+    assert.equal(await cache("/assets/theme-boot.js"), "no-store");
+    assert.equal(await cache("/assets/icon.svg"), "no-store");
     assert.equal(await cache("/coverage"), "no-store");
     assert.equal(await cache("/assets/missing.js"), "no-store");
     assert.equal(await cache("/api/status"), "no-store");

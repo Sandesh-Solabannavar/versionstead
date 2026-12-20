@@ -8,6 +8,23 @@
   will-change: var(--visible-animation-will-change, auto);
 }
 
+@keyframes skeleton {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+@utility animate-skeleton {
+  animation: skeleton 1.8s ease-in-out infinite;
+}
+:root[data-reduced-motion="true"] .animate-skeleton {
+  animation: none;
+  opacity: 0.65;
+}
+
 .settings-page {
   max-width: 1000px;
   margin: 0 auto;

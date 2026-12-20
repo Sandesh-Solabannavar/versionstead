@@ -317,17 +317,15 @@ export async function readSshConfig(home: string = homedir()): Promise<HostEntry
       if (parsed.key === "include") {
         const current = entries.at(-1)!;
         // An Include inside an ignored Match/Host block never applies to unrelated hosts.
-        if (current.ignored || depth >= MAX_INCLUDE_DEPTH) continue;
+        if (current.ignored) continue;
         // Carry the active stanza's conditions into included entries, omitting redundant top-level "*".
         const activeConditions = current.conditions.filter(
           (group) => !(group.length === 1 && group[0] === "*"),
         );
         const beforeInclude = entries.length;
         for (const pattern of parsed.args) {
-          if (includedFiles >= MAX_INCLUDE_FILES) break;
           const candidates = await expandIncludeFiles(pattern, sshDir, sshDirReal, home);
           for (const candidate of candidates) {
-            if (includedFiles >= MAX_INCLUDE_FILES) break;
             let canonical: string;
             try {
               canonical = await realpath(candidate);
@@ -335,6 +333,12 @@ export async function readSshConfig(home: string = homedir()): Promise<HostEntry
               continue;
             }
             if (!insideDirectory(sshDirReal, canonical) || activeChain.has(canonical)) continue;
+            if (depth >= MAX_INCLUDE_DEPTH)
+              throw new InputError(
+                "SSH configuration Include nesting exceeds the supported limit.",
+              );
+            if (includedFiles >= MAX_INCLUDE_FILES)
+              throw new InputError("SSH configuration includes too many files.");
             let childText: string | null;
             try {
               childText = await readBoundedFile(canonical);

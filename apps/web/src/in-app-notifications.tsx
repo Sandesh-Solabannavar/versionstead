@@ -4,7 +4,7 @@ import {
   decodeNotificationSummary,
   type NotificationSummary,
 } from "@versionstead/contracts/monitoring";
-import { useMonitoring } from "./monitoring";
+import { useMonitoring, useMonitoringProgress } from "./monitoring";
 import { useApplication } from "./application";
 import { NotificationHistory } from "./notification-history";
 import { toast } from "./components/ui/toast";
@@ -21,6 +21,7 @@ function readHistory() {
 // neither gets a toast; a failed action is reported by `mutate` itself.
 export function InAppNotifications() {
   const { snapshot, connection, notice } = useMonitoring();
+  const progress = useMonitoringProgress();
   const { error: applicationError } = useApplication();
   const navigate = useNavigate();
   const history = useRef<NotificationHistory | null>(null);
@@ -62,8 +63,8 @@ export function InAppNotifications() {
         /* Session deduplication still works. */
       }
     };
-    if (connection === "connected" && snapshot?.notificationSummary)
-      show(snapshot.notificationSummary);
+    const summary = progress?.notificationSummary ?? snapshot?.notificationSummary;
+    if (connection === "connected" && summary) show(summary);
     return window.versionstead?.onNotificationSummary?.((input) => {
       try {
         show(decodeNotificationSummary(input));
@@ -71,6 +72,12 @@ export function InAppNotifications() {
         /* Ignore invalid desktop messages. */
       }
     });
-  }, [snapshot, connection, navigate]);
+  }, [
+    snapshot?.settings.notifyNewFindings,
+    progress?.notificationSummary,
+    snapshot?.notificationSummary,
+    connection,
+    navigate,
+  ]);
   return null;
 }
