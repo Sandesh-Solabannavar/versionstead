@@ -1,7 +1,7 @@
 import { lstat, readdir, rm, utimes } from "node:fs/promises";
 import module from "node:module";
 import { constants as osConstants, homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve, win32 } from "node:path";
 
 const MAX_IDLE_MS = 14 * 24 * 60 * 60 * 1_000;
 const ENGINE_DIRECTORY = /^v\d+\.\d+\.\d+-\w+-[a-f0-9]+(?:-\d+)?$/;
@@ -33,8 +33,9 @@ export function compileCacheDirectory(
   home: string = homedir(),
   temp: string = tmpdir(),
 ): string {
-  const root = platform === "linux" ? env.XDG_CACHE_HOME || join(home, ".cache") : temp;
-  return join(root, "versionstead", "compile-cache");
+  const pathApi = platform === "win32" ? win32 : posix;
+  const root = platform === "linux" ? env.XDG_CACHE_HOME || pathApi.join(home, ".cache") : temp;
+  return pathApi.join(root, "versionstead", "compile-cache");
 }
 
 export async function pruneIdleEngines(

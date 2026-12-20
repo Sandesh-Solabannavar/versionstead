@@ -105,8 +105,10 @@ function providerFixture() {
       ]);
     if (url.pathname.endsWith("/releases/latest"))
       return release ? response(release) : new Response("", { status: 404 });
-    if (url.pathname.includes("/commits/"))
+    if (url.pathname.includes("/commits/")) {
+      if (failFiles) return new Response("denied", { status: 403 });
       return response(kind === "github" ? { sha } : { id: sha });
+    }
     if (url.pathname.includes("/contents/") || url.pathname.includes("/repository/files/")) {
       assert.equal(
         url.searchParams.get("ref"),
@@ -2411,4 +2413,38 @@ test("refreshComputer classifies malformed evidence distinctly and preserves cla
   mode = "ssh";
   await app.refreshComputer(computer.id);
   assert.match(app.snapshot().computers[0]?.error ?? "", /SSH host key is not trusted yet/);
+});
+
+test("failed repository rescan retains previous evidence and commit even with immutable commit caching", async (t) => {
+  const keyring = fakeKeyring();
+  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  const fixture = providerFixture();
+  const app = await ApplicationService.create(
+    core,
+    fixture.fetcher,
+    undefined,
+    undefined,
+    keyring.options,
+  );
+  t.after(async () => {
+    await app.close();
+    await core.close();
+    await cleanupTemporary(t);
+  });
+  await app.connectProvider("github", "fixture-secret-token");
+  const added = await app.selectRepository("github", "1", undefined, "maintained");
+  await waitFor(
+    () =>
+      core.snapshot().projects[0]?.repository?.commit === sha &&
+      core.snapshot().scanProgress.active === null,
+  );
+  const evidence = core.snapshot().projects[0]!;
+  assert.equal(evidence.dependencies.length, 1);
+
+  fixture.fail();
+  core.requestScan({ target: "projects", projectId: added.id });
+  await waitFor(() => core.snapshot().projects[0]?.evidence.status === "failed");
+  assert.deepEqual(core.snapshot().projects[0]?.dependencies, evidence.dependencies);
+  assert.equal(core.snapshot().projects[0]?.evidence.lastSuccess, evidence.evidence.lastSuccess);
+  assert.equal(core.snapshot().projects[0]?.repository?.commit, sha);
 });

@@ -48,7 +48,7 @@ test("compileCacheDirectory keeps Linux caches in per-user XDG cache and uses tm
   );
   assert.equal(
     compileCacheDirectory("win32", {}, "C:\\Users\\u", "C:\\Temp"),
-    "C:\\Temp/versionstead/compile-cache".replace(/\//g, process.platform === "win32" ? "\\" : "/"),
+    "C:\\Temp\\versionstead\\compile-cache",
   );
 });
 
