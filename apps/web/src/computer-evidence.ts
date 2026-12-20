@@ -28,3 +28,28 @@ export function staleEvidence<T extends { id: string; snapshotDigest: string | n
       latestEvidence(computer, held, unreadable) === "loading",
   );
 }
+
+/**
+ * Pure polling step for `/api/application`: only records the response ETag after body read and
+ * schema decode succeed so a failed decode cannot leave the next poll stuck on HTTP 304.
+ */
+export async function pollApplicationSnapshot<T>(input: {
+  etag: string | null;
+  polledText: string | null;
+  fetchApplication: (ifNoneMatch: string | null) => Promise<{
+    etag: string | null;
+    text: () => Promise<string>;
+  } | null>;
+  decode: (text: string) => T;
+}): Promise<{ etag: string | null; polledText: string | null; snapshot?: T }> {
+  const response = await input.fetchApplication(input.etag);
+  if (response === null) {
+    return { etag: input.etag, polledText: input.polledText };
+  }
+  const text = await response.text();
+  if (text !== input.polledText) {
+    const snapshot = input.decode(text);
+    return { etag: response.etag, polledText: text, snapshot };
+  }
+  return { etag: response.etag, polledText: input.polledText };
+}

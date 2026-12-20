@@ -76,7 +76,7 @@ function providerFixture() {
     );
     requests.push({ url: url.href, headers: init.headers });
     assert(["api.github.com", "gitlab.com"].includes(url.hostname));
-    assert.equal(init.redirect, "error");
+    assert.equal(init.redirect, "manual");
     const kind = url.hostname === "api.github.com" ? "github" : "gitlab";
     if (url.pathname.endsWith("/user")) {
       if (holdAuth && kind === "github") await holdAuth;
@@ -581,7 +581,14 @@ test("two HTTPS coordinators pair once, retain remote evidence offline, and revo
   assert.equal(evidence().device.id, hostCore.snapshot().device.id);
   assert(!JSON.stringify(evidence()).includes(folder));
   assert.equal(host.snapshot().sharing.clients.length, 1);
-  await assert.rejects(client.pairComputer(invitation.invitation), /already connected/);
+  // Replaying an already-used one-time invitation still fails on the host.
+  await assert.rejects(client.pairComputer(invitation.invitation), /rejected access/);
+  // Re-pairing the same device with a fresh invitation updates credentials in place and retains evidence.
+  const freshInvitation = host.createInvitation();
+  const repaired = await client.pairComputer(freshInvitation.invitation);
+  assert.equal(repaired.computers.length, 1);
+  assert.equal(repaired.computers[0].id, remote.id);
+  assert.equal(host.snapshot().sharing.clients.length, 1);
   const decoded = JSON.parse(Buffer.from(invitation.invitation, "base64url").toString("utf8"));
   await assert.rejects(
     peerRequest(decoded.origin, decoded.fingerprint, "/pair", {
@@ -864,7 +871,7 @@ function pairingInvitation() {
   ).toString("base64url");
 }
 
-test("a PC removed or disabled while a poll awaits another never rejects the poll", async (t) => {
+test("concurrent polling does not let a stalled or failing PC block other PCs, and removal/disable never rejects the poll", async (t) => {
   const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
   core.changeSettings({ paused: true });
   const [first, removed, disabled, last] = ["first", "removed", "disabled", "last"].map(
@@ -873,15 +880,20 @@ test("a PC removed or disabled while a poll awaits another never rejects the pol
   seedApplication(core, { computers: [first, removed, disabled, last] });
   t.mock.timers.enable({ apis: ["setInterval"] });
   const app = await ApplicationService.create(core);
+  const refreshed: string[] = [];
+  let release: (() => void) | undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let lastFinished!: () => void;
+  const lastDone = new Promise<void>((resolve) => {
+    lastFinished = resolve;
+  });
   t.after(async () => {
+    release?.();
     await app.close();
     await core.close();
     await cleanupTemporary(t);
-  });
-  const refreshed = [];
-  let release;
-  const held = new Promise((resolve) => {
-    release = resolve;
   });
   const refresh = app.refreshComputer.bind(app);
   app.refreshComputer = async (id) => {
@@ -890,20 +902,22 @@ test("a PC removed or disabled while a poll awaits another never rejects the pol
       await held;
       throw new Error("unexpected refresh failure");
     }
-    return refresh(id);
+    try {
+      return await refresh(id);
+    } finally {
+      if (id === last.id) lastFinished();
+    }
   };
   t.mock.timers.tick(30000);
   const polling = (app as any).polling;
-  assert.deepEqual(refreshed, [first.id], "The poll is awaiting the first PC");
+  // Concurrency check: `last` finishes even while `first` is still held.
+  await lastDone;
+  assert.ok(refreshed.includes(first.id));
+  assert.ok(refreshed.includes(last.id));
   await app.removeComputer(removed.id);
   await app.changeComputer(disabled.id, false);
-  release();
+  release?.();
   await polling;
-  assert.deepEqual(
-    refreshed,
-    [first.id, last.id],
-    "Removed and disabled PCs are skipped, and one failing PC does not stop the next",
-  );
   const computers = app.snapshot().computers;
   assert.deepEqual(
     computers.map((c) => [c.label, c.enabled]),
@@ -914,7 +928,7 @@ test("a PC removed or disabled while a poll awaits another never rejects the pol
     ],
   );
   assert.match(
-    computers.find((c) => c.id === last.id).error,
+    computers.find((c) => c.id === last.id)!.error ?? "",
     /unreachable/,
     "refreshComputer still records per-PC failures for the UI",
   );
@@ -1565,7 +1579,8 @@ test("a refresh that brings the evidence already held is not saved, and a change
   const first = app.snapshot().computers[0];
   assert.match(first.snapshotDigest, /^[a-f0-9]{64}$/);
   assert(!("snapshot" in first), "The record the interface polls does not copy the evidence");
-  assert.equal(saved().snapshot.device.id, remote.device.id);
+  assert.equal(saved().snapshot, null, "application_state omits large inline peer snapshots");
+  assert.equal(core.readPeerSnapshot(computer.id)?.snapshot.device.id, remote.device.id);
   assert.equal(saved().checkedAt, first.checkedAt);
 
   await delay(20);
@@ -1580,7 +1595,7 @@ test("a refresh that brings the evidence already held is not saved, and a change
   remote.changeSettings({ pcIntervalMinutes: 17 });
   await app.refreshComputer(computer.id);
   assert.equal(writes.mock.callCount(), 2, "Changed evidence is saved");
-  assert.equal(saved().snapshot.settings.pcIntervalMinutes, 17);
+  assert.equal(core.readPeerSnapshot(computer.id)?.snapshot.settings.pcIntervalMinutes, 17);
   const changed = app.snapshot().computers[0];
   assert.notEqual(changed.snapshotDigest, first.snapshotDigest);
   assert.equal(saved().checkedAt, changed.checkedAt, "A save carries the latest check time");
@@ -1603,9 +1618,9 @@ test("a failure that repeats is saved once, and so is the recovery that follows 
   assert.deepEqual(failed.snapshot, received.snapshot, "Evidence is retained through the outage");
   assert.equal(failed.checkedAt, received.checkedAt, "so is the time it was received");
   assert.deepEqual(
-    (core.readApplication() as StoredApplication).computers[0].snapshot,
+    core.readPeerSnapshot(computer.id)?.snapshot,
     JSON.parse(JSON.stringify(received.snapshot)),
-    "and the saved copy is untouched by the failure",
+    "and the saved peer_snapshots copy is untouched by the failure",
   );
   peer.offline = false;
   await app.refreshComputer(computer.id);
@@ -1917,4 +1932,483 @@ test("changing the Git context preference refreshes the Git status, and no other
     0,
     "Only a change of the Git preference probes the tools",
   );
+});
+
+test("peer snapshot migration is atomic on write failure and prefers newer inline snapshots after a downgrade", async (t) => {
+  const { credentials } = await testCredentials(t);
+  const remote = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  remote.changeSettings({ paused: true, pcIntervalMinutes: 42 });
+  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  core.changeSettings({ paused: true });
+  t.after(async () => {
+    await core.close();
+    await remote.close();
+    await cleanupTemporary(t);
+  });
+  const legacyComputer = {
+    ...pairedComputer("legacy-pc"),
+    deviceId: remote.device.id,
+    snapshot: sharedEvidence(remote.snapshot()),
+  };
+  seedApplication(core, { computers: [legacyComputer] });
+
+  // Simulate a failure when inserting into peer_snapshots by adding a trigger that aborts the insert.
+  const db = (core as any).storage.database;
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS peer_snapshots (computer_id TEXT PRIMARY KEY, digest TEXT NOT NULL, value TEXT NOT NULL);
+    CREATE TRIGGER fail_peer_insert BEFORE INSERT ON peer_snapshots
+    BEGIN SELECT RAISE(ABORT, 'disk full'); END;
+  `);
+  await assert.rejects(
+    ApplicationService.create(core, undefined, undefined, undefined, credentials),
+    /disk full/,
+  );
+  // Atomic transaction rolled back: inline snapshot in application_state must still be intact!
+  const rolledBack = core.readApplication() as StoredApplication;
+  assert.equal(rolledBack.computers[0]?.snapshot?.settings.pcIntervalMinutes, 42);
+  assert.equal(core.readPeerSnapshot(legacyComputer.id), null);
+
+  // Drop the trigger and open normally: legacy inline snapshot migrates atomically into peer_snapshots.
+  db.exec("DROP TRIGGER fail_peer_insert");
+  const migrated = await ApplicationService.create(
+    core,
+    undefined,
+    undefined,
+    undefined,
+    credentials,
+  );
+  assert.equal(
+    migrated.computerSnapshot(legacyComputer.id)?.snapshot?.settings.pcIntervalMinutes,
+    42,
+  );
+  assert.equal((core.readApplication() as StoredApplication).computers[0]?.snapshot, null);
+  assert.equal(core.readPeerSnapshot(legacyComputer.id)?.snapshot.settings.pcIntervalMinutes, 42);
+  await migrated.close();
+
+  // Downgrade + re-upgrade: if an older build wrote a newer inline snapshot into application_state,
+  // re-opening on this build must prefer the non-null inline snapshot over the older peer_snapshots row.
+  remote.changeSettings({ pcIntervalMinutes: 99 });
+  const newerInline = sharedEvidence(remote.snapshot());
+  const existing = core.readApplication() as StoredApplication;
+  core.writeApplication({
+    ...existing,
+    computers: existing.computers.map((c) => ({ ...c, snapshot: newerInline })),
+  });
+  const reupgraded = await ApplicationService.create(
+    core,
+    undefined,
+    undefined,
+    undefined,
+    credentials,
+  );
+  t.after(() => reupgraded.close());
+  assert.equal(
+    reupgraded.computerSnapshot(legacyComputer.id)?.snapshot?.settings.pcIntervalMinutes,
+    99,
+  );
+  assert.equal(core.readPeerSnapshot(legacyComputer.id)?.snapshot.settings.pcIntervalMinutes, 99);
+});
+
+test("in-place re-pairing retains evidence, resets host update permission, and ignores late 401s from stale polls", async (t) => {
+  const keyring = fakeKeyring();
+  const hostCore = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  const clientCore = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  hostCore.changeSettings({ paused: true });
+  clientCore.changeSettings({ paused: true });
+  const host = await ApplicationService.create(
+    hostCore,
+    undefined,
+    undefined,
+    undefined,
+    keyring.options,
+  );
+  const port = await freePort();
+  await host.changeSharing(true, "127.0.0.1", port);
+
+  let holdEvidence: (() => void) | null = null;
+  let releaseEvidence: (() => void) | null = null;
+  let holdOnce = false;
+  const client = await ApplicationService.create(
+    clientCore,
+    undefined,
+    async (origin, fingerprint, path, options = {}) => {
+      if (path === "/evidence" && holdOnce) {
+        holdOnce = false;
+        const gate = new Promise<void>((resolve) => {
+          releaseEvidence = resolve;
+        });
+        holdEvidence?.();
+        await gate;
+      }
+      return peerRequest(origin, fingerprint, path, options);
+    },
+    undefined,
+    keyring.options,
+  );
+  t.after(async () => {
+    releaseEvidence?.();
+    await client.close();
+    await host.close();
+    await clientCore.close();
+    await hostCore.close();
+    await cleanupTemporary(t);
+  });
+
+  const inv1 = host.createInvitation();
+  const firstPair = await client.pairComputer(inv1.invitation);
+  const remoteId = firstPair.computers[0]!.id;
+  const clientRecordId = host.snapshot().sharing.clients[0]!.id;
+  host.changeClientUpdates(clientRecordId, true);
+  assert.equal(host.snapshot().sharing.clients[0]?.canUpdate, true);
+  assert.equal(client.computerSnapshot(remoteId)?.snapshot?.device.id, hostCore.device.id);
+
+  // Start an in-flight poll using the old token, then re-pair while it is paused.
+  holdOnce = true;
+  let inFlightStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    inFlightStarted = resolve;
+  });
+  holdEvidence = inFlightStarted;
+  const stalePoll = client.refreshComputer(remoteId);
+  await started;
+
+  const inv2 = host.createInvitation();
+  const repaired = await client.pairComputer(inv2.invitation);
+  assert.equal(repaired.computers.length, 1);
+  assert.equal(repaired.computers[0]?.id, remoteId);
+  assert.equal(repaired.computers[0]?.error, null);
+  // Host replaced the client entry and reset canUpdate to off (least privilege).
+  assert.equal(host.snapshot().sharing.clients.length, 1);
+  assert.equal(host.snapshot().sharing.clients[0]?.canUpdate, undefined);
+
+  // Let the stale poll finish with 401 from the replaced token: it must NOT mark the re-paired PC blocked.
+  releaseEvidence?.();
+  await stalePoll;
+  assert.equal(client.snapshot().computers[0]?.error, null);
+  assert.equal((client as any).peerSupervisor.read(remoteId).phase, "connected");
+});
+
+test("CLI token refresh recovers from 401, coalesces concurrent 401s, rejects wrong accounts, and respects disconnect/reconnect races", async (t) => {
+  const keyring = fakeKeyring();
+  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  core.changeSettings({ paused: true });
+
+  let validToken = "token-v1";
+  let accountForToken = (tok: string) => (tok === "token-other" ? "other-user" : "fixture-owner");
+  let cliReads = 0;
+  let cliGate: Promise<void> | null = null;
+  let nextCliToken = "token-v2";
+
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const auth = new Headers(init?.headers).get("authorization") ?? "";
+    const tok = auth.replace(/^Bearer /, "");
+    if (url.pathname.endsWith("/user")) {
+      if (
+        tok === validToken ||
+        tok === nextCliToken ||
+        tok === "manual-token" ||
+        tok === "token-other"
+      ) {
+        return response({ login: accountForToken(tok) });
+      }
+      return new Response("unauthorized", { status: 401 });
+    }
+    if (url.pathname.endsWith("/user/repos")) {
+      if (tok !== validToken) return new Response("unauthorized", { status: 401 });
+      return response([
+        { id: 1, full_name: "fixture-owner/app", default_branch: "main", private: true },
+      ]);
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  const app = await ApplicationService.create(
+    core,
+    fetcher,
+    undefined,
+    async () => ({
+      git: { available: false, version: null },
+      github: { available: true, version: "gh 2.0" },
+      gitlab: { available: false, version: null },
+      tailscale: { available: true, version: "1.80.0" },
+      ssh: { available: false, version: null },
+    }),
+    keyring.options,
+    {
+      probeTailscale: async () => ({
+        running: true,
+        ip: "100.64.9.9",
+        dnsName: "box.tail.ts.net",
+        error: null,
+      }),
+      readCliToken: async () => {
+        cliReads++;
+        if (cliGate) await cliGate;
+        return nextCliToken;
+      },
+    },
+  );
+  t.after(async () => {
+    await app.close();
+    await core.close();
+    await cleanupTemporary(t);
+  });
+
+  // Tailscale probe wiring in discover() populates ApplicationSnapshot.tailscale.
+  assert.equal((await app.readSnapshot()).tailscale?.ip, "100.64.9.9");
+
+  // Connect via CLI with token-v1.
+  nextCliToken = "token-v1";
+  await app.connectProvider("github", undefined, true);
+  assert.equal(cliReads, 1);
+
+  // Expire token-v1 -> token-v2; two concurrent 401 calls coalesce into ONE CLI refresh and both succeed.
+  validToken = "token-v2";
+  nextCliToken = "token-v2";
+  cliReads = 0;
+  let releaseGate!: () => void;
+  cliGate = new Promise<void>((resolve) => {
+    releaseGate = resolve;
+  });
+  const call1 = app.repositories("github");
+  const call2 = app.repositories("github");
+  await delay(10);
+  releaseGate();
+  cliGate = null;
+  const [r1, r2] = await Promise.all([call1, call2]);
+  assert.equal(r1.length, 1);
+  assert.equal(r2.length, 1);
+  assert.equal(cliReads, 1, "Concurrent 401s must coalesce into one CLI refresh");
+
+  // If the CLI switched to a different account, refresh refuses to overwrite the saved credential.
+  validToken = "token-v3";
+  nextCliToken = "token-other";
+  await assert.rejects(app.repositories("github"), /Repository discovery failed/);
+
+  // Disconnecting while a CLI refresh is in flight must NOT save the refreshed token back.
+  nextCliToken = "token-v3";
+  let releaseDisconnectGate!: () => void;
+  cliGate = new Promise<void>((resolve) => {
+    releaseDisconnectGate = resolve;
+  });
+  const duringDisconnect = app.repositories("github").catch(() => null);
+  await delay(10);
+  await app.changeProvider("github", false, true);
+  releaseDisconnectGate();
+  cliGate = null;
+  await duringDisconnect;
+  assert.equal(app.snapshot().providers.find((p) => p.kind === "github")?.account, null);
+  assert.equal(
+    (core.readApplication() as StoredApplication).secrets.some((s) => s.key === "provider:github"),
+    false,
+  );
+
+  // Reconnecting with a manual token while a CLI refresh is in flight must NOT be overwritten by the CLI token.
+  validToken = "token-v4";
+  nextCliToken = "token-v4";
+  await app.connectProvider("github", undefined, true);
+  validToken = "token-v5";
+  nextCliToken = "token-v5";
+  let releaseManualGate!: () => void;
+  cliGate = new Promise<void>((resolve) => {
+    releaseManualGate = resolve;
+  });
+  const duringManual = app.repositories("github").catch(() => null);
+  await delay(10);
+  await app.connectProvider("github", "manual-token", false);
+  releaseManualGate();
+  cliGate = null;
+  await duringManual;
+  assert.equal(await (app as any).secret("provider:github"), "manual-token");
+});
+
+test("CLI token refresh rechecks after keyring store resolves and retries late 401s with the already-saved token", async (t) => {
+  const keyring = fakeKeyring();
+  let holdStoreFor: string | null = null;
+  let onStorePaused: (() => void) | null = null;
+  let releaseStore: (() => void) | null = null;
+  const wrappedRun: typeof keyring.options.run = async (file, args, input = "") => {
+    const result = await keyring.options.run!(file, args, input);
+    if (
+      args[0] === "store" &&
+      holdStoreFor &&
+      input === Buffer.from(holdStoreFor).toString("base64")
+    ) {
+      holdStoreFor = null;
+      const gate = new Promise<void>((resolve) => {
+        releaseStore = resolve;
+      });
+      onStorePaused?.();
+      await gate;
+    }
+    return result;
+  };
+  const credentials = { ...keyring.options, run: wrappedRun };
+
+  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  core.changeSettings({ paused: true });
+
+  let validToken = "token-v1";
+  let nextCliToken = "token-v1";
+  let cliReads = 0;
+  let holdFirst401 = false;
+  let on401Held: (() => void) | null = null;
+  let release401: (() => void) | null = null;
+
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const auth = new Headers(init?.headers).get("authorization") ?? "";
+    const tok = auth.replace(/^Bearer /, "");
+    if (url.pathname.endsWith("/user")) {
+      if (tok === validToken || tok === nextCliToken || tok === "manual-token") {
+        return response({ login: "fixture-owner" });
+      }
+      return new Response("unauthorized", { status: 401 });
+    }
+    if (url.pathname.endsWith("/user/repos")) {
+      if (tok !== validToken) {
+        if (holdFirst401) {
+          holdFirst401 = false;
+          const gate = new Promise<void>((resolve) => {
+            release401 = resolve;
+          });
+          on401Held?.();
+          await gate;
+        }
+        return new Response("unauthorized", { status: 401 });
+      }
+      return response([
+        { id: 1, full_name: "fixture-owner/app", default_branch: "main", private: true },
+      ]);
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  const app = await ApplicationService.create(
+    core,
+    fetcher,
+    undefined,
+    async () => ({
+      git: { available: false, version: null },
+      github: { available: true, version: "gh 2.0" },
+      gitlab: { available: false, version: null },
+      tailscale: { available: false, version: null },
+      ssh: { available: false, version: null },
+    }),
+    credentials,
+    {
+      readCliToken: async () => {
+        cliReads++;
+        return nextCliToken;
+      },
+    },
+  );
+  t.after(async () => {
+    releaseStore?.();
+    release401?.();
+    await app.close();
+    await core.close();
+    await cleanupTemporary(t);
+  });
+
+  // 1. Disconnect while protectSecret() / keyring store is in flight: must NOT write back or succeed.
+  await app.connectProvider("github", undefined, true);
+  validToken = "token-v2";
+  nextCliToken = "token-v2";
+  holdStoreFor = "token-v2";
+  let storePaused!: () => void;
+  const paused1 = new Promise<void>((resolve) => {
+    storePaused = resolve;
+  });
+  onStorePaused = storePaused;
+  const duringDisconnect = app.repositories("github");
+  await paused1;
+  await app.changeProvider("github", false, true);
+  releaseStore?.();
+  await assert.rejects(duringDisconnect, /Repository discovery failed/);
+  assert.equal(app.snapshot().providers.find((p) => p.kind === "github")?.account, null);
+  assert.equal(
+    (core.readApplication() as StoredApplication).secrets.some((s) => s.key === "provider:github"),
+    false,
+  );
+  assert.equal(keyring.items.size, 0, "Discarded keyring handle must be cleaned up");
+
+  // 2. Manual reconnect while protectSecret() / keyring store is in flight: manual token must win.
+  validToken = "token-v3";
+  nextCliToken = "token-v3";
+  await app.connectProvider("github", undefined, true);
+  validToken = "token-v4";
+  nextCliToken = "token-v4";
+  holdStoreFor = "token-v4";
+  let storePaused2!: () => void;
+  const paused2 = new Promise<void>((resolve) => {
+    storePaused2 = resolve;
+  });
+  onStorePaused = storePaused2;
+  const duringManual = app.repositories("github");
+  await paused2;
+  await app.connectProvider("github", "manual-token", false);
+  releaseStore?.();
+  await assert.rejects(duringManual, /Repository discovery failed/);
+  assert.equal(await (app as any).secret("provider:github"), "manual-token");
+  assert.equal(keyring.items.size, 1, "Only the manual token handle should remain in the keyring");
+
+  // 3. Late-arriving 401 after another request already finished refreshing retries with the saved token.
+  validToken = "token-v5";
+  nextCliToken = "token-v5";
+  await app.connectProvider("github", undefined, true);
+  validToken = "token-v6";
+  nextCliToken = "token-v6";
+  cliReads = 0;
+  holdFirst401 = true;
+  let held401!: () => void;
+  const firstHeld = new Promise<void>((resolve) => {
+    held401 = resolve;
+  });
+  on401Held = held401;
+  const slowRequest = app.repositories("github");
+  await firstHeld;
+  // Fast request gets 401, refreshes CLI token to token-v6, and completes before slowRequest sees 401.
+  const fastRepos = await app.repositories("github");
+  assert.equal(fastRepos.length, 1);
+  assert.equal(cliReads, 1);
+  // Release slowRequest's stale 401: it should retry with the already-saved token-v6 without re-reading CLI.
+  release401?.();
+  const slowRepos = await slowRequest;
+  assert.equal(slowRepos.length, 1);
+  assert.equal(cliReads, 1);
+});
+
+test("refreshComputer classifies malformed evidence distinctly and preserves classified SSH diagnostics", async (t) => {
+  const { credentials } = await testCredentials(t);
+  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  core.changeSettings({ paused: true });
+  const computer = pairedComputer("bad-peer");
+  seedApplication(core, { computers: [computer] });
+  const { SshConnectionError } = await import("../dist/adapters/ssh-connections.js");
+  let mode: "malformed" | "ssh" = "malformed";
+  const app = await ApplicationService.create(
+    core,
+    undefined,
+    async () => {
+      if (mode === "malformed") return { nonce: "n", snapshot: { broken: true } };
+      throw new SshConnectionError("SSH host key is not trusted yet.");
+    },
+    undefined,
+    credentials,
+  );
+  t.after(async () => {
+    await app.close();
+    await core.close();
+    await cleanupTemporary(t);
+  });
+  (app as any).plainSecrets.set(`computer:${computer.id}`, "fixture-token");
+
+  await app.refreshComputer(computer.id);
+  assert.match(app.snapshot().computers[0]?.error ?? "", /could not read/i);
+
+  mode = "ssh";
+  await app.refreshComputer(computer.id);
+  assert.match(app.snapshot().computers[0]?.error ?? "", /SSH host key is not trusted yet/);
 });

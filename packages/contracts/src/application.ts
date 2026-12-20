@@ -11,6 +11,13 @@ export const ApplicationPreferences = Schema.Struct({
 });
 export type ApplicationPreferences = typeof ApplicationPreferences.Type;
 export const ToolStatus = Schema.Struct({ available: Schema.Boolean, version: NullableString });
+export const TailscaleStatus = Schema.Struct({
+  running: Schema.Boolean,
+  ip: NullableString,
+  dnsName: NullableString,
+  error: NullableString,
+});
+export type TailscaleStatus = typeof TailscaleStatus.Type;
 export const Repository = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -104,6 +111,7 @@ export const ApplicationSnapshot = Schema.Struct({
     ssh: Schema.optional(ToolStatus),
   }),
   networkAddresses: Schema.Array(Schema.String),
+  tailscale: Schema.optional(Schema.NullOr(TailscaleStatus)),
   credentialStorageAvailable: Schema.Boolean,
   // What is missing when credentials cannot be stored ("Install libsecret-tools…"); absent from older coordinators.
   credentialStorageIssue: Schema.optional(NullableString),
@@ -202,6 +210,14 @@ export function parsePairingInvitation(value: string) {
   } catch {
     throw new Error("Paste a valid Versionstead pairing link or code from the other PC.");
   }
+}
+
+export function isTailscalePeerAddress(value: string) {
+  const parts = value.split(".");
+  if (parts.length !== 4 || parts.some((p) => !/^(0|[1-9]\d{0,2})$/.test(p) || Number(p) > 255))
+    return false;
+  const [a, b] = parts.map(Number);
+  return a === 100 && b! >= 64 && b! <= 127;
 }
 
 export function privatePeerAddress(value: string) {

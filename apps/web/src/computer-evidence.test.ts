@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { latestEvidence, staleEvidence } from "./computer-evidence.ts";
+import { latestEvidence, pollApplicationSnapshot, staleEvidence } from "./computer-evidence.ts";
 
 const computer = (id: string, snapshotDigest: string | null) => ({ id, snapshotDigest });
 const held = (entries: Record<string, string>) =>
@@ -41,4 +41,53 @@ test("a failed read waits for Retry or newer evidence, and older evidence held m
   assert.equal(latestEvidence(pc, held({ a: "d1" }), failed), "failed");
   // Once the latest arrives (after a Retry), the earlier failure no longer counts.
   assert.equal(latestEvidence(pc, held({ a: "d2" }), failed), "current");
+});
+
+test("pollApplicationSnapshot does not store an ETag when body decoding fails, preventing a stuck 304 loop", async () => {
+  let state = { etag: null as string | null, polledText: null as string | null };
+  const sentHeaders: (string | null)[] = [];
+
+  // First response has a valid ETag header, but a corrupt body that fails decode.
+  await assert.rejects(
+    pollApplicationSnapshot({
+      etag: state.etag,
+      polledText: state.polledText,
+      fetchApplication: async (ifNoneMatch) => {
+        sentHeaders.push(ifNoneMatch);
+        return { etag: '"tag-1"', text: async () => "{corrupt" };
+      },
+      decode: (text) => JSON.parse(text),
+    }),
+  );
+  // ETag was NOT saved because decode threw, so the next poll sends no If-None-Match and receives 200.
+  assert.equal(state.etag, null);
+
+  const ok = await pollApplicationSnapshot({
+    etag: state.etag,
+    polledText: state.polledText,
+    fetchApplication: async (ifNoneMatch) => {
+      sentHeaders.push(ifNoneMatch);
+      return { etag: '"tag-1"', text: async () => '{"ok":true}' };
+    },
+    decode: (text) => JSON.parse(text) as { ok: boolean },
+  });
+  state = { etag: ok.etag, polledText: ok.polledText };
+  assert.equal(state.etag, '"tag-1"');
+  assert.deepEqual(ok.snapshot, { ok: true });
+
+  // Third poll sends If-None-Match and accepts 304 without re-decoding.
+  const notModified = await pollApplicationSnapshot({
+    etag: state.etag,
+    polledText: state.polledText,
+    fetchApplication: async (ifNoneMatch) => {
+      sentHeaders.push(ifNoneMatch);
+      return null;
+    },
+    decode: () => {
+      throw new Error("should not decode on 304");
+    },
+  });
+  assert.equal(notModified.snapshot, undefined);
+  assert.equal(notModified.etag, '"tag-1"');
+  assert.deepEqual(sentHeaders, [null, null, '"tag-1"']);
 });

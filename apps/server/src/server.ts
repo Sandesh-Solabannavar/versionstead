@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -46,6 +46,22 @@ import {
   RemoteUpdateResult,
   decodeRemoteUpdateDelivery,
 } from "@versionstead/contracts/global-tool-updates";
+
+/** RFC 9110 §13.1.2 `If-None-Match` weak comparison (`*`, weak `W/` tags, comma-separated tag lists). */
+export function matchesIfNoneMatch(
+  ifNoneMatch: string | string[] | undefined,
+  etag: string | undefined,
+): boolean {
+  if (ifNoneMatch === undefined || etag === undefined) return false;
+  const header = Array.isArray(ifNoneMatch) ? ifNoneMatch.join(",") : ifNoneMatch;
+  const target = etag.trim().replace(/^W\//i, "");
+  if (target.length === 0) return false;
+  if (header.trim() === "*") return true;
+  for (const [, tag] of header.matchAll(/(?:^|,)[ \t]*(?:W\/)?("[^"]*")[ \t]*(?=,|$)/gi)) {
+    if (tag === target) return true;
+  }
+  return false;
+}
 
 class HttpError extends Error {
   status: number;
@@ -187,8 +203,23 @@ export async function startServer(
         if (!authenticate(request, options.authToken))
           throw new HttpError(401, "Enter the owner access code to connect");
         if (application && path.startsWith("/api/application")) {
-          if (path === "/api/application" && request.method === "GET") {
-            json(decodeApplicationSnapshot(await application.readSnapshot()));
+          if (
+            path === "/api/application" &&
+            (request.method === "GET" || request.method === "HEAD")
+          ) {
+            const body = JSON.stringify(
+              decodeApplicationSnapshot(await application.readSnapshot()),
+            );
+            const tag = `"${createHash("sha256").update(body).digest("hex").slice(0, 24)}"`;
+            if (matchesIfNoneMatch(request.headers["if-none-match"], tag)) {
+              response.writeHead(304, { ETag: tag }).end();
+              return;
+            }
+            response.writeHead(200, {
+              "Content-Type": "application/json; charset=utf-8",
+              ETag: tag,
+            });
+            response.end(request.method === "HEAD" ? undefined : body);
             return;
           }
           if (path === "/api/application/preferences" && request.method === "PATCH") {
@@ -350,7 +381,7 @@ export async function startServer(
         // The coordinator validates both reads; the snapshot's stable part is cached per revision.
         if (path === "/api/monitoring" && (request.method === "GET" || request.method === "HEAD")) {
           const tag = `"${coordinator.revision}"`;
-          if (request.headers["if-none-match"]?.includes(tag)) {
+          if (matchesIfNoneMatch(request.headers["if-none-match"], tag)) {
             response.writeHead(304, { ETag: tag }).end();
             return;
           }

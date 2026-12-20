@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID, X509Certificate } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, connect, type Socket } from "node:net";
@@ -18,7 +18,10 @@ import {
   startPeerServer,
 } from "../dist/adapters/paired-computers.js";
 import {
+  classifySshError,
+  configuredHost,
   parseSshConfig,
+  readSshConfig,
   sshTunnelArguments,
   validateSshTarget,
   startSshTunnel,
@@ -118,15 +121,47 @@ test("SSH parsing and tunnel arguments never evaluate config programs or execute
   assert.equal(args[args.indexOf("-p") + 1], "2222");
   assert(!args.includes("-A"));
   for (const directive of [
-    "Match exec test",
-    "Include ~/.ssh/other",
     "ProxyCommand unsafe",
+    "ProxyJump bastion",
     "KnownHostsCommand unsafe",
     "LocalCommand unsafe",
     "PKCS11Provider unsafe",
-    "IdentityAgent unsafe",
-  ])
-    assert.throws(() => parseSshConfig(directive), /not supported/);
+    "SecurityKeyProvider unsafe",
+  ]) {
+    const parsed = parseSshConfig(directive);
+    assert.throws(() => configuredHost(parsed, "studio"), /not supported/);
+  }
+  // Match, IdentityAgent, Include, negated patterns, and unrelated ProxyJump hosts must not break clean hosts.
+  const mixed = parseSshConfig(
+    [
+      "Include config.d/*",
+      "Host *",
+      "  IdentityAgent ~/.1password/agent.sock",
+      "Match exec test",
+      "  HostName wrong.invalid",
+      "Host work",
+      "  ProxyJump bastion",
+      "Host studio *.lan !blocked.lan",
+      "  HostName pc.example.com",
+      '  IdentityFile "~/my #1 key"',
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    { ...configuredHost(mixed, "studio") },
+    {
+      hostname: "pc.example.com",
+      identityfile: "~/my #1 key",
+    },
+  );
+  assert.deepEqual(
+    { ...configuredHost(mixed, "nas.lan") },
+    {
+      hostname: "pc.example.com",
+      identityfile: "~/my #1 key",
+    },
+  );
+  assert.deepEqual({ ...configuredHost(mixed, "blocked.lan") }, {});
+  assert.throws(() => configuredHost(mixed, "work"), /not supported/);
   for (const target of [
     { host: "-oProxyCommand=unsafe" },
     { host: "pc;unsafe" },
@@ -159,6 +194,135 @@ test("SSH parsing and tunnel arguments never evaluate config programs or execute
     userknownhostsfile: "~/known hosts",
   });
   assert(files.some((arg) => /^UserKnownHostsFile=".+\/known hosts"$/.test(arg)));
+
+  // classifySshError maps stderr to path-free, owner-actionable diagnostics.
+  assert.match(
+    classifySshError(
+      "@@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! Offending ED25519 key in /home/alice/.ssh/known_hosts:4",
+    ),
+    /host key changed/,
+  );
+  assert.doesNotMatch(
+    classifySshError("Offending ED25519 key in /home/alice/.ssh/known_hosts:4"),
+    /alice/,
+  );
+  assert.match(classifySshError("Host key verification failed."), /not trusted yet/);
+  assert.match(classifySshError("Permission denied (publickey)."), /authentication failed/);
+  assert.match(
+    classifySshError("sign_and_send_pubkey: signing failed: agent refused operation"),
+    /agent refused signing/,
+  );
+  assert.match(
+    classifySshError("ssh: connect to host 10.0.0.9 port 22: Connection refused"),
+    /Could not reach/,
+  );
+});
+
+test("readSshConfig expands Includes in place, preserves Host/Match scope, supports ProxyJump none, and skips unusual Host patterns", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "vs-ssh-inc-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(join(home, ".ssh", "config.d"), { recursive: true });
+  await writeFile(join(home, "outside.conf"), "Host leaked\n  HostName 10.0.0.99\n");
+  await writeFile(
+    join(home, ".ssh", "config.d", "studio.conf"),
+    "Host studio\n  HostName 10.0.0.2\n  User alice\n  Port 2222\n  ProxyJump none\n",
+  );
+  await writeFile(join(home, ".ssh", "config.d", "corp.conf"), "Host *\n  User bob\n  Port 2200\n");
+  await writeFile(join(home, ".ssh", "config.d", "match-only.conf"), "Host *\n  User matchuser\n");
+  await writeFile(
+    join(home, ".ssh", "config"),
+    [
+      "Include config.d/studio.conf",
+      "Include ../outside.conf",
+      "Host fe80::1 _weird",
+      "  HostName 10.0.0.77",
+      "Host *.corp",
+      "  Include config.d/corp.conf",
+      "Match exec true",
+      "  Include config.d/match-only.conf",
+      "Host *",
+      "  User defaultuser",
+      "  Port 22",
+      "  ProxyJump bastion",
+    ].join("\n"),
+  );
+  const entries = await readSshConfig(home);
+  // In-place Include above Host * wins first-value precedence AND ProxyJump none overrides Host * ProxyJump.
+  assert.deepEqual(
+    { ...configuredHost(entries, "studio") },
+    { hostname: "10.0.0.2", user: "alice", port: "2222" },
+  );
+  assert.throws(() => configuredHost(entries, "app.corp"), /proxyjump/i);
+  assert.equal(
+    entries.some((e) => e.patterns.includes("leaked")),
+    false,
+  );
+  // Scoped Include inside Host *.corp applies only to *.corp; Match-scoped Include never leaks.
+  await writeFile(
+    join(home, ".ssh", "config"),
+    [
+      "Include config.d/studio.conf",
+      "Host *.corp",
+      "  Include config.d/corp.conf",
+      "Match exec true",
+      "  Include config.d/match-only.conf",
+      "Host *",
+      "  User defaultuser",
+      "  Port 22",
+    ].join("\n"),
+  );
+  const scoped = await readSshConfig(home);
+  assert.deepEqual(
+    { ...configuredHost(scoped, "studio") },
+    { hostname: "10.0.0.2", user: "alice", port: "2222" },
+  );
+  assert.deepEqual({ ...configuredHost(scoped, "app.corp") }, { user: "bob", port: "2200" });
+  assert.deepEqual({ ...configuredHost(scoped, "other") }, { user: "defaultuser", port: "22" });
+
+  // Same Include file referenced under two separate Host blocks must apply to both (cycles only on active chain).
+  await writeFile(
+    join(home, ".ssh", "config.d", "common.conf"),
+    "User deploy\nPort 2222\nProxyJump bastion\n",
+  );
+  await writeFile(join(home, ".ssh", "config.d", "shared.conf"), "User deploy\nPort 2222\n");
+  await writeFile(
+    join(home, ".ssh", "config.d", "cycle-a.conf"),
+    "Include config.d/cycle-b.conf\nUser from-a\n",
+  );
+  await writeFile(
+    join(home, ".ssh", "config.d", "cycle-b.conf"),
+    "Include config.d/cycle-a.conf\nPort 2201\n",
+  );
+  await writeFile(
+    join(home, ".ssh", "config"),
+    [
+      "Host a",
+      "  Include config.d/common.conf",
+      "Host b",
+      "  Include config.d/common.conf",
+      "Host c",
+      "  Include config.d/shared.conf",
+      "Host d",
+      "  Include config.d/shared.conf",
+      "Host cyc",
+      "  Include config.d/cycle-a.conf",
+    ].join("\n"),
+  );
+  const reused = await readSshConfig(home);
+  assert.throws(() => configuredHost(reused, "a"), /proxyjump/i);
+  assert.throws(() => configuredHost(reused, "b"), /proxyjump/i);
+  assert.deepEqual({ ...configuredHost(reused, "c") }, { user: "deploy", port: "2222" });
+  assert.deepEqual({ ...configuredHost(reused, "d") }, { user: "deploy", port: "2222" });
+  assert.deepEqual({ ...configuredHost(reused, "cyc") }, { user: "from-a", port: "2201" });
+
+  // Hitting the 200-host limit inside an Include must throw instead of attaching later lines to the wrong block.
+  const manyHosts = Array.from({ length: 198 }, (_, i) => `Host h${i}\n  User u${i}`).join("\n");
+  await writeFile(join(home, ".ssh", "config.d", "many.conf"), manyHosts);
+  await writeFile(
+    join(home, ".ssh", "config"),
+    ["Include config.d/many.conf", "Host *", "  ProxyJump bastion"].join("\n"),
+  );
+  await assert.rejects(readSshConfig(home), /too many hosts/i);
 });
 
 test("an aborted SSH attempt creates no subprocess or forwarding listener", async () => {

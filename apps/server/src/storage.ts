@@ -113,6 +113,7 @@ export class MonitoringStorage implements SourceStore {
   private readonly statements = new Map<string, StatementSync>();
   private sourceTableReady = false;
   private applicationTableReady = false;
+  private peerSnapshotsTableReady = false;
   // What each row holds, so a write replaces only the rows whose JSON changed.
   private written: Rows | null = null;
 
@@ -237,11 +238,37 @@ export class MonitoringStorage implements SourceStore {
     }
   }
 
-  writeApplication(value: unknown) {
+  writeApplication(
+    value: unknown,
+    peerSnapshots?: {
+      write: readonly { id: string; digest: string; snapshot: MonitoringSnapshot }[];
+      activeIds: readonly string[];
+    },
+  ) {
     this.applicationTable();
-    this.stmt(
-      "INSERT INTO application_state(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
-    ).run(JSON.stringify(value));
+    if (!peerSnapshots) {
+      this.stmt(
+        "INSERT INTO application_state(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
+      ).run(JSON.stringify(value));
+      return;
+    }
+    this.peerSnapshots();
+    // Commit application_state, peer_snapshots upserts, and pruning in one atomic transaction so
+    // an interrupted migration or write failure can never clear inline snapshots without saving rows.
+    this.transaction(() => {
+      this.stmt(
+        "INSERT INTO application_state(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
+      ).run(JSON.stringify(value));
+      const upsert = this.stmt(
+        "INSERT INTO peer_snapshots(computer_id,digest,value) VALUES(?,?,?) ON CONFLICT(computer_id) DO UPDATE SET digest=excluded.digest,value=excluded.value",
+      );
+      for (const item of peerSnapshots.write) {
+        upsert.run(item.id, item.digest, JSON.stringify(item.snapshot));
+      }
+      this.stmt(
+        "DELETE FROM peer_snapshots WHERE computer_id NOT IN (SELECT value FROM json_each(?))",
+      ).run(JSON.stringify(peerSnapshots.activeIds));
+    });
   }
 
   // Writes the rows whose JSON changed and deletes removed subjects, all in one transaction.
@@ -252,6 +279,32 @@ export class MonitoringStorage implements SourceStore {
     const next = rows(state);
     this.transaction(() => this.save(next));
     this.written = next;
+  }
+
+  private peerSnapshots() {
+    if (!this.peerSnapshotsTableReady) {
+      this.database.exec(
+        "CREATE TABLE IF NOT EXISTS peer_snapshots (computer_id TEXT PRIMARY KEY, digest TEXT NOT NULL, value TEXT NOT NULL)",
+      );
+      this.peerSnapshotsTableReady = true;
+    }
+    return this.database;
+  }
+
+  readPeerSnapshot(computerId: string): { digest: string; snapshot: MonitoringSnapshot } | null {
+    this.peerSnapshots();
+    const row = this.stmt("SELECT digest, value FROM peer_snapshots WHERE computer_id=?").get(
+      computerId,
+    );
+    if (!row) return null;
+    try {
+      return {
+        digest: String(row.digest),
+        snapshot: decodeMonitoringSnapshot(JSON.parse(String(row.value))),
+      };
+    } catch {
+      return null;
+    }
   }
 
   // ponytail: public-source documents share one key/value table created on first use; it is not part

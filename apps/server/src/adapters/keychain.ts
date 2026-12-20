@@ -7,11 +7,9 @@ export const KEYCHAIN_SERVICE = "dev.versionstead";
 export const unsupportedCredentialStorage =
   "Protected credential storage is not supported on this platform.";
 const SECURITY = "/usr/bin/security";
-// Fixed locations, as for systemctl and loginctl in background-host.ts: the tool holds every credential, so
-// a PATH entry must not be able to stand in for it.
-// ponytail: a distro that installs libsecret-tools elsewhere reads as having no tool; list its location
-// here when one is reported.
-const SECRET_TOOLS = ["/usr/bin/secret-tool", "/bin/secret-tool"];
+// Fixed trusted system locations, as for systemctl and loginctl in background-host.ts: the tool
+// holds every credential, so an arbitrary PATH entry must not be able to stand in for it.
+const SECRET_TOOLS = ["/usr/bin/secret-tool", "/bin/secret-tool", "/usr/local/bin/secret-tool"];
 // `security -i` reads each command line into a 4096-byte buffer (MAX_LINE_LEN in Apple's
 // SecurityTool/macOS/security.c); a longer line would be cut and its rest run as another command.
 const MAX_SECURITY_LINE = 4000;
@@ -197,8 +195,19 @@ async function storeHandle(handle: string, value: string, options: CredentialOpt
     if (result.code !== 0) throw unavailable(options, result);
   }
   // `security -i` carries on after a failed command, so a store counts only once it reads back.
-  if ((await readHandle(handle, options)) !== value)
+  let stored: string | null;
+  try {
+    stored = await readHandle(handle, options);
+  } catch (error) {
+    // On Linux, `store` already succeeded before read-back threw; remove the written item best-effort.
+    if (platform === "linux") await deleteHandle(handle, options).catch(() => {});
+    throw error;
+  }
+  if (stored !== value) {
+    // On Linux, remove the written item if read-back returned a mismatched value.
+    if (platform === "linux") await deleteHandle(handle, options).catch(() => {});
     throw new CredentialStorageUnavailable(lockedMessage(options));
+  }
 }
 
 export const isKeychainReference = (value: string) => value.startsWith("keychain:v1:");
@@ -261,9 +270,8 @@ export async function keychainIssue(options: CredentialOptions = {}): Promise<st
   try {
     await storeHandle(handle, randomBytes(12).toString("base64url"), probe);
   } catch (error) {
-    // A store that failed left nothing to delete, and the keyring that just failed (a hung unlock prompt)
-    // would only make the delete wait as long again.
-    // ponytail: a store that wrote but could not read back leaves its probe item; delete it as well if that is ever seen.
+    // A store that failed left nothing to delete (and Linux cleans up any read-back failure above);
+    // a hung unlock prompt would otherwise make a redundant delete wait just as long again.
     return error instanceof CredentialStorageUnavailable ? error.message : lockedMessage(options);
   }
   await deleteHandle(handle, probe).catch(() => {});

@@ -5,7 +5,11 @@ import { networkInterfaces } from "node:os";
 import type { IncomingMessage } from "node:http";
 import type { ActiveScan, Finding, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { decodeMonitoringSnapshot } from "@versionstead/contracts/monitoring";
-import { normalizePeerOrigin, privatePeerAddress } from "@versionstead/contracts/application";
+import {
+  isTailscalePeerAddress,
+  normalizePeerOrigin,
+  privatePeerAddress,
+} from "@versionstead/contracts/application";
 import {
   decodeGlobalToolUpdateBatchRequest,
   type GlobalToolUpdateRequest,
@@ -17,18 +21,74 @@ import { InputError, object } from "./projects.ts";
 
 export { createPeerCertificate } from "./certificate.ts";
 
+export type PeerErrorKind =
+  | "unauthorized"
+  | "cert-mismatch"
+  | "cert-expired"
+  | "rate-limited"
+  | "not-found"
+  | "malformed"
+  | "transient";
+
+/** Classified paired-PC request error so the supervisor can distinguish permanent blocks from transient network failures. */
+export class PeerRequestError extends InputError {
+  readonly kind: PeerErrorKind;
+  constructor(kind: PeerErrorKind, message: string) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
 export const privateAddress = privatePeerAddress;
 
-export function networkAddresses() {
+// Container, VM, and host-only virtual bridges excluded from LAN address suggestions.
+// Linux `veth*` is matched case-sensitively so Windows `vEthernet (External Switch)` is preserved;
+// only known-virtual Hyper-V switches (`WSL`, `Default Switch`) are excluded.
+const VIRTUAL_INTERFACE =
+  /^(?:docker\d*|br-[0-9a-f]{12}$|veth|virbr\d*|vmnet\d*|vboxnet\d*|VirtualBox|VMware|cni\d*|flannel|kube-|podman)/;
+const VIRTUAL_WINDOWS_SWITCH = /^vEthernet \((?:WSL|Default Switch)\b/i;
+const MACOS_BRIDGE = /^bridge\d+$/;
+
+function isVirtualSuggestionInterface(name: string, platform: NodeJS.Platform): boolean {
+  if (VIRTUAL_INTERFACE.test(name) || VIRTUAL_WINDOWS_SWITCH.test(name)) return true;
+  if (platform === "darwin" && MACOS_BRIDGE.test(name)) return true;
+  return false;
+}
+
+/** All non-internal private LAN and Tailscale IPv4 addresses assigned to this host (used for bind validation). */
+export function allPrivateNetworkAddresses(
+  interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces(),
+): string[] {
   return [
     ...new Set(
-      Object.values(networkInterfaces()).flatMap((rows) =>
+      Object.values(interfaces).flatMap((rows) =>
         (rows ?? [])
           .filter((row) => !row.internal && privateAddress(row.address))
           .map((row) => row.address),
       ),
     ),
   ];
+}
+
+/** Filters host network interfaces for UI suggestions, excluding container/VM virtual bridges while preserving real LAN and Tailscale IPs. */
+export function filterNetworkAddresses(
+  interfaces: ReturnType<typeof networkInterfaces>,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  const preferred: string[] = [];
+  for (const [name, rows] of Object.entries(interfaces)) {
+    const virtual = isVirtualSuggestionInterface(name, platform);
+    for (const row of rows ?? []) {
+      if (row.internal || !privateAddress(row.address)) continue;
+      if (virtual && !isTailscalePeerAddress(row.address)) continue;
+      preferred.push(row.address);
+    }
+  }
+  return [...new Set(preferred)];
+}
+
+export function networkAddresses() {
+  return filterNetworkAddresses(networkInterfaces());
 }
 
 export function peerOrigin(value: string) {
@@ -418,13 +478,15 @@ export async function peerRequest(
     socket.once("secureConnect", () => {
       const certificate = socket.getPeerCertificate();
       const actual = certificate.fingerprint256?.replaceAll(":", "").toLowerCase();
-      if (
-        actual !== fingerprint ||
+      if (actual !== fingerprint) {
+        socket.destroy();
+        complete(new PeerRequestError("cert-mismatch", "Certificate pin mismatch."));
+      } else if (
         Date.parse(certificate.valid_to) < Date.now() ||
         Date.parse(certificate.valid_from) > Date.now()
       ) {
         socket.destroy();
-        complete(new Error("Certificate pin mismatch or expiry."));
+        complete(new PeerRequestError("cert-expired", "Certificate expired or not yet valid."));
       } else complete(null);
     });
     socket.once("error", (error) => complete(error));
@@ -459,8 +521,17 @@ export async function peerRequest(
           response.on("error", reject);
           response.on("end", () => {
             if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
+              const kind: PeerErrorKind =
+                response.statusCode === 401
+                  ? "unauthorized"
+                  : response.statusCode === 404
+                    ? "not-found"
+                    : response.statusCode === 429
+                      ? "rate-limited"
+                      : "transient";
               reject(
-                new InputError(
+                new PeerRequestError(
+                  kind,
                   response.statusCode === 404 && options.notFound !== undefined
                     ? options.notFound
                     : path === "/updates" || path === "/updates/stop"
@@ -476,17 +547,25 @@ export async function peerRequest(
             try {
               resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
             } catch {
-              reject(new InputError("The paired PC returned malformed evidence."));
+              reject(
+                new PeerRequestError("malformed", "The paired PC returned malformed evidence."),
+              );
             }
           });
         },
       );
       req.on("timeout", () => req.destroy(new Error("Timeout")));
-      req.on("error", () =>
+      req.on("error", (error) =>
         reject(
-          new InputError(
-            "Could not reach the paired PC or verify its certificate. Check its network route, firewall, and pairing.",
-          ),
+          error instanceof PeerRequestError
+            ? new PeerRequestError(
+                error.kind,
+                "Could not reach the paired PC or verify its certificate. Check its network route, firewall, and pairing.",
+              )
+            : new PeerRequestError(
+                "transient",
+                "Could not reach the paired PC or verify its certificate. Check its network route, firewall, and pairing.",
+              ),
         ),
       );
       req.end(options.body === undefined ? undefined : JSON.stringify(options.body));
