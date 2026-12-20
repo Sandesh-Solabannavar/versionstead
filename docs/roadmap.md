@@ -94,7 +94,7 @@ Acceptance:
 
 Stage 1 is built and unverified on hardware: a per-user Windows installer (unsigned NSIS, x64) with upgrade and uninstall hooks, the `versionstead` command from the installed app, and a CI workflow that builds, smoke-tests and drafts a release from a version tag. CI built it and passed its smoke on a Windows runner on December 19, 2026; no real PC has run it. The first release, [v0.1.0](https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.1.0), was published on December 19, 2026. See [development](development.md#windows-installer-and-releases).
 
-Stage 2, the in-app updater, is built: the update drawer downloads the release's installer (electron-updater, only in the installed Windows app) and, on Restart to install, runs it silently and relaunches. It is verified only by unit tests and the installer smoke (`app-update.yml`). It has not run inside Electron on Windows, and no real N to N+1 update (planned: 0.4.0 to 0.4.1) has run on a PC. Installs of 0.1.0 to 0.3.0 need one manual install of the first release that has it.
+Stage 2, the in-app updater, is built: the update drawer downloads the release's installer (electron-updater, only in the installed Windows app) and, on Restart to install, runs it silently and relaunches. It is verified by unit tests, the installer smoke (`app-update.yml`), and a real update between published releases on the owner's Windows PC, reported on December 20, 2026. Installs of 0.1.0 to 0.3.0 need one manual install of the first release that has it.
 
 Stage 3: code signing, so an update can be checked against a publisher as well as the SHA-512 in `latest.yml`. Not started.
 
