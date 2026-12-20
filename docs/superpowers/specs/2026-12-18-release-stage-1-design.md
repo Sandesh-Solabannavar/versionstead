@@ -19,7 +19,7 @@ app's backend on Electron's own Node, a command on PATH pointing at the installe
 2. On a fresh install's first launch the app puts `versionstead` on PATH (per-user, as
    `versionstead install` does today). Removing it in Settings sticks across launches.
 3. Background monitoring stays opt-in: Settings › Background service shows `versionstead service
-install` with a Copy button; the sign-in task it creates runs the coordinator from the installed app.
+   install` with a Copy button; the sign-in task it creates runs the coordinator from the installed app.
 4. Uninstalling from "Apps & features" also removes the sign-in task and the PATH entry, and keeps the
    monitoring data (as `versionstead uninstall` does today).
 5. Installing a newer version over an older one keeps the sign-in task, the command and the data, and
@@ -181,7 +181,7 @@ New `.github/workflows/release.yml`:
 - **Version check**: the tag must equal `v` + the desktop package version; otherwise fail before
   building.
 - **Build job** (`windows-latest`): install, `pnpm check`, stage, electron-builder (`--win nsis
---publish never`), producing `Versionstead-Setup-<version>.exe`, its `.blockmap`, and `latest.yml`.
+  --publish never`), producing `Versionstead-Setup-<version>.exe`, its `.blockmap`, and `latest.yml`.
 - **Installer smoke** (same runner, before upload): silent per-user install (`/S`), then:
   the installed `versionstead.cmd help` works in a new process; the installed coordinator starts on a
   throwaway data directory and answers its status endpoint; `versionstead service install` and

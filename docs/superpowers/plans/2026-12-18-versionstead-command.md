@@ -257,7 +257,7 @@ Behavior and exact owner-facing lines (Windows):
   exits 0 (listing every task could exceed the 256 KiB output bound):
   `An older Versionstead boot task is installed. Remove it once from an administrator PowerShell with: schtasks /Delete /TN "<that name>" /F. Then run versionstead service install again.`
   Otherwise `requireBuild`, `stopForInstall`, write the XML (`encodeTaskXml`) to a temp file, `/Create /XML
-<file> /TN <name> /F`, delete the temp file, `clearStop`, `/Run /TN <name>`, `afterStart(..., true)`, then
+  <file> /TN <name> /F`, delete the temp file, `clearStop`, `/Run /TN <name>`, `afterStart(..., true)`, then
   `Versionstead sign-in task installed. It starts when you sign in and stops when you sign out.`
 - `start`/`restart`: (`restart` first `tryStop`) `clearStop`, `/Run`, `afterStart(..., false)`, then
   `The sign-in task is running.`

@@ -119,16 +119,29 @@ Expected: PASS.
 
 ```ts
 export class RemoteUpdateRefused extends Error {
-  constructor(readonly status: 403 | 409 | 429 | 504, message: string);
+  constructor(
+    readonly status: 403 | 409 | 429 | 504,
+    message: string,
+  );
 }
 export class RemoteUpdateBroker {
-  constructor(timings?: Partial<{ holdMs: number; ackMs: number; presenceMs: number; cooldownMs: number }>, now?: () => number);
+  constructor(
+    timings?: Partial<{ holdMs: number; ackMs: number; presenceMs: number; cooldownMs: number }>,
+    now?: () => number,
+  );
   next(signal?: AbortSignal): Promise<RemoteUpdateDelivery | null>; // null after holdMs
   present(): boolean;
-  start(client: { id: string; label: string }, hostLabel: string, items: readonly GlobalToolUpdateRequest[]): Promise<void>;
-  result(result: RemoteUpdateResult): void;      // unknown requestId is ignored
-  progress(batch: GlobalToolUpdateBatch): void;  // kept only while a remote batch is current
-  read(clientId: string, hostLabel: string): { appRunning: boolean; batch: GlobalToolUpdateBatch | null };
+  start(
+    client: { id: string; label: string },
+    hostLabel: string,
+    items: readonly GlobalToolUpdateRequest[],
+  ): Promise<void>;
+  result(result: RemoteUpdateResult): void; // unknown requestId is ignored
+  progress(batch: GlobalToolUpdateBatch): void; // kept only while a remote batch is current
+  read(
+    clientId: string,
+    hostLabel: string,
+  ): { appRunning: boolean; batch: GlobalToolUpdateBatch | null };
   stop(clientId: string): void;
 }
 ```
