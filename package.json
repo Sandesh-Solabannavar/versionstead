@@ -23,17 +23,17 @@
     "test:e2e": "e2e run"
   },
   "devDependencies": {
-    "@ai-sdk/openai": "^4.0.0",
-    "@ai-sdk/openai-compatible": "^3.0.0",
-    "@e2e-dev/web": "^0.13.0",
-    "@types/node": "24.19.1",
-    "ai": "^7.0.0",
-    "e2e": "^0.18.0",
+    "@ai-sdk/openai": "^4.0.134",
+    "@ai-sdk/openai-compatible": "^3.0.105",
+    "@e2e-dev/web": "^0.17.2",
+    "@types/node": "24.19.5",
+    "ai": "^7.1.5",
+    "e2e": "^0.26.1",
     "electron-builder": "26.18.0",
     "typescript": "7.0.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@1.0.0",
     "vite-plus": "1.0.0",
-    "zod": "^4.1.8"
+    "zod": "^4.6.7"
   },
   "engines": {
     "node": ">=24.13.1 <25"
