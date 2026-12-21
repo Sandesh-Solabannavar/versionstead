@@ -183,60 +183,64 @@ export async function runSmoke() {
     if (empty !== true) throw new Error("First PC view must invite an explicit scan");
     await clickButton("Scan this PC");
   } else {
-    const defaultFilter: unknown = await window.webContents.executeJavaScript(`(() => {
-      const filter = document.querySelector('button[aria-label="Global tool update filter"]');
-      return { filter: filter?.textContent.trim(), rows: document.querySelectorAll('tbody tr').length };
-    })()`);
-    const defaults = defaultFilter as { filter?: string; rows: number };
-    if (
-      defaults.filter !== "Updates available" ||
-      defaults.rows !==
-        firstPage(
-          initialPc?.installations.filter((item) => item.updateStatus === "available").length,
-        )
-    )
-      throw new Error("This PC must default to confirmed update rows");
-    await selectOption("Global tool update filter", "All global tools");
-    const allRows: unknown = await window.webContents.executeJavaScript(`
-      [...document.querySelectorAll('tbody tr')].map(row => ({ available: row.cells[2].textContent.trim(), check: row.cells[4].textContent.trim() }))
-    `);
-    const observations = allRows as { available: string; check: string }[];
-    if (!initialPc || observations.length !== firstPage(initialPc.installations.length))
-      throw new Error("All global tools filter must retain every installation");
-    initialPc.installations.forEach((item, index) => {
-      if (item.updateStatus === "unknown" && !item.availableVersion) {
-        if (observations[index]?.available || observations[index]?.check)
-          throw new Error("Unverified update cells must remain blank");
-      }
-    });
-    await selectOption("Global tool source", "Bun");
-    const managerState: unknown = await window.webContents.executeJavaScript(`(() => {
-      const managers = document.querySelector('section[aria-label="Global package managers"]');
-      return { managerCards: managers?.querySelectorAll('h2').length, rows: document.querySelectorAll('tbody tr').length, text: managers?.textContent };
-    })()`);
-    const managerView = managerState as {
-      managerCards: number;
-      rows: number;
-      text: string;
+    const installations = initialPc?.installations ?? [];
+    // Each source has its own table, so the first-page limit applies to each.
+    const pageRows = (items: typeof installations) =>
+      [
+        items.filter((item) => item.vendor),
+        items.filter((item) => item.manager === "npm"),
+        items.filter((item) => item.manager === "bun"),
+        items.filter((item) => !item.vendor && !item.manager),
+      ].reduce((total, group) => total + firstPage(group.length), 0);
+    const readList = async () => {
+      if (!window) throw new Error("Smoke window unavailable");
+      return (await window.webContents.executeJavaScript(`(() => ({
+        filter: document.querySelector('[aria-label="Global tool update filter"] [aria-pressed="true"]')?.textContent.trim() ?? '',
+        checks: [...document.querySelectorAll('.tool-group tbody tr')].map(row => row.cells[2].textContent.trim()),
+        groups: [...document.querySelectorAll('.tool-group')].map(group => ({ name: group.querySelector('h2')?.textContent, text: group.textContent })),
+      }))()`)) as {
+        filter: string;
+        checks: string[];
+        groups: { name: string; text: string }[];
+      };
     };
+    const all = await readList();
+    if (!all.filter.startsWith("All tools") || all.checks.length !== pageRows(installations))
+      throw new Error("This PC must open on every installation");
+    const unknown = installations.filter((item) => item.updateStatus === "unknown");
     if (
-      managerView.managerCards !== initialPc.managers?.length ||
-      managerView.rows !==
-        firstPage(initialPc.installations.filter((item) => item.manager === "bun").length)
+      all.checks.length === installations.length &&
+      all.checks.filter((check) => check.startsWith("Unverified")).length !== unknown.length
     )
-      throw new Error("Native manager status and Bun filter must reflect actual inventory");
-    for (const manager of initialPc.managers ?? []) {
+      throw new Error("Exactly the tools without a verified update result must say Unverified");
+    for (const manager of initialPc?.managers ?? []) {
       const label =
         manager.status === "detected"
           ? "Detected"
           : manager.status === "not-installed"
             ? "Not installed"
             : "Unavailable";
-      if (!managerView.text.includes(label))
+      const group = all.groups.find(
+        (item) => item.name === (manager.manager === "npm" ? "npm" : "Bun"),
+      );
+      if (!group?.text.includes(label))
         throw new Error("Native package manager detection must show its actual state");
     }
+    await selectOption("Global tool source", "Bun");
+    if (
+      (await readList()).checks.length !==
+      pageRows(installations.filter((item) => item.manager === "bun"))
+    )
+      throw new Error("The Bun source must list only Bun's tools");
     await selectOption("Global tool source", "All sources");
-    await selectOption("Global tool update filter", "Updates available");
+    await clickButton("Updates available");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    if (
+      (await readList()).checks.length !==
+      pageRows(installations.filter((item) => item.updateStatus === "available"))
+    )
+      throw new Error("Updates available must list exactly the confirmed updates");
+    await clickButton("All tools");
     await clickButton("Scan now");
   }
   const progress: unknown = await window.webContents

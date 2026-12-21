@@ -2011,26 +2011,237 @@ input {
   max-width: 100%;
   width: 180px;
 }
-.inventory-summary {
-  margin-bottom: 18px;
+.tools-toolbar {
+  gap: 12px;
+}
+@media (max-width: 1100px) {
+  .tools-toolbar {
+    flex-wrap: wrap;
+  }
+  .tools-toolbar .tabs {
+    flex-basis: 100%;
+  }
+}
+.tools-summary {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 22px;
+}
+.tools-summary-icon {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  color: var(--muted);
+}
+.tools-summary[data-tone="success"] .tools-summary-icon {
+  color: var(--success);
+}
+.tools-summary[data-tone="info"] .tools-summary-icon {
+  color: var(--info);
+}
+.tools-summary[data-tone="warning"] .tools-summary-icon {
+  color: var(--warning);
+}
+.tools-summary-title {
+  font-size: calc(16px * var(--interface-scale, 1));
+  font-weight: 600;
+}
+.tools-summary p + p {
+  margin-top: 4px;
+}
+.tool-icon {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--background);
+  color: var(--foreground);
+}
+.tool-icon svg {
+  width: 20px;
+  height: 20px;
+}
+.tool-icon .tool-icon-package {
+  width: 17px;
+  height: 17px;
+  color: var(--muted);
+}
+.tool-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.tool-heading h3 {
+  margin: 0;
+}
+.tool-group {
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.tool-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 16px;
+  font-size: calc(11px * var(--interface-scale, 1));
+}
+.tool-group-head h2 {
   font-size: calc(12px * var(--interface-scale, 1));
+  font-weight: 600;
 }
-.inventory-summary p + p {
-  margin-top: 5px;
+.tool-group-count,
+.tool-group-state {
+  color: var(--muted);
 }
-.inventory-filters {
+.tool-group-head > :last-child:not(.tool-group-count) {
+  margin-left: auto;
+}
+.tool-group-note {
+  padding: 0 16px 14px;
+  color: var(--muted);
+  font-size: calc(11px * var(--interface-scale, 1));
+}
+.tool-group-note.error-text {
+  color: var(--error);
+}
+.tool-group table {
+  table-layout: fixed;
+}
+/* Column names are for screen readers only; the empty header row still sets the column widths. */
+.tool-group th {
+  height: 0;
+  padding: 0;
+  border: 0;
+}
+.tool-group th:nth-child(1) {
+  width: 36%;
+}
+.tool-group th:nth-child(2) {
+  width: 20%;
+}
+.tool-group th:nth-child(3) {
+  width: 25%;
+}
+.tool-row {
+  position: relative;
+}
+.tool-row td {
+  padding: 11px 8px;
+  border-top: 1px solid var(--border);
+  border-bottom: 0;
+}
+.tool-row td:first-child {
+  padding-left: 16px;
+}
+.tool-row td:last-child {
+  padding-right: 14px;
+}
+.tool-row:hover {
+  background: var(--hover);
+}
+.tool-row-name > * {
+  display: inline-block;
+  vertical-align: middle;
+}
+.tool-row-name > .tool-icon {
+  display: inline-grid;
+  margin-right: 12px;
+}
+.tool-row-name > div {
+  max-width: calc(100% - 52px);
+}
+.tool-row .item-label {
+  font-size: calc(13px * var(--interface-scale, 1));
+}
+.tool-row .item-label::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+.tool-row-version svg {
+  display: inline;
+  width: 13px;
+  height: 13px;
+  margin: 0 6px;
+  color: var(--muted);
+}
+.tool-row-action > div {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+/* Above the stretched name button: these have their own click or tooltip. */
+.tool-row-action button,
+.tool-row-status [data-slot="badge"] {
+  position: relative;
+  z-index: 1;
+}
+.tool-row-chevron {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+}
+.tool-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.tool-status svg {
+  width: 14px;
+  height: 14px;
+}
+.tool-status[data-tone="success"] svg {
+  color: var(--success);
+}
+/* Four columns no longer fit: the version and status move under the name. */
+@media (max-width: 850px) {
+  .tool-group tbody,
+  .tool-group table {
+    display: block;
+  }
+  .tool-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    border-top: 1px solid var(--border);
+    padding: 11px 0;
+  }
+  .tool-row td {
+    width: auto;
+    max-width: none;
+    padding: 0 8px;
+    border: 0;
+  }
+  .tool-row td.tool-row-version {
+    padding: 8px 8px 0 64px;
+  }
+  .tool-row td.tool-row-status {
+    padding: 8px 14px 0 8px;
+  }
+  .tool-row td.tool-row-action {
+    grid-row: 1;
+    grid-column: 2;
+    align-self: center;
+  }
+  .tool-row-status .package-checks {
+    justify-content: flex-end;
+  }
+}
+.tool-location {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px 16px;
-  min-width: 0;
-}
-.manager-statuses {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
-  gap: 16px;
-  margin-bottom: 18px;
-}
-.manager-statuses .mono {
+  gap: 4px 12px;
+  margin-top: 12px;
   overflow-wrap: anywhere;
 }
 .filter-control {
