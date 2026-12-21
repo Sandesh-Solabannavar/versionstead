@@ -1,6 +1,7 @@
 import type { Installation, VendorTool } from "@versionstead/contracts/monitoring";
-import { Package } from "lucide-react";
 import type { FC, SVGProps } from "react";
+import { projectIdentity } from "../project-icons";
+import { markFill, toolMark } from "./tool-marks";
 
 type Icon = FC<SVGProps<SVGSVGElement>>;
 
@@ -40,12 +41,29 @@ const packageIcons: Record<string, Icon> = {
   "@openai/codex": OpenAiIcon,
 };
 
-/** The tool's own mark, or a package glyph. Decorative: the name always stands beside it. */
-export function ToolIcon({ item }: { item: Pick<Installation, "vendor" | "packageId"> }) {
+/** The tool's own mark, or its initials. Decorative: the name always stands beside it. */
+export function ToolIcon({ item }: { item: Pick<Installation, "name" | "vendor" | "packageId"> }) {
   const Brand = item.vendor ? vendorIcons[item.vendor] : packageIcons[item.packageId ?? ""];
+  const mark = Brand ? undefined : toolMark(item.packageId);
+  if (Brand || mark)
+    return (
+      <span className="tool-icon" aria-hidden="true">
+        {Brand ? (
+          <Brand />
+        ) : (
+          mark && (
+            <svg viewBox="0 0 24 24" style={{ fill: markFill(mark.color) }}>
+              <path d={mark.path} />
+            </svg>
+          )
+        )}
+      </span>
+    );
+  // A scope says who published it, not what it is.
+  const { monogram, color } = projectIdentity(item.name.replace(/^@[^/]+\//, ""));
   return (
-    <span className="tool-icon" aria-hidden="true">
-      {Brand ? <Brand /> : <Package className="tool-icon-package" />}
+    <span className={`tool-icon tool-icon-monogram project-color-${color}`} aria-hidden="true">
+      {monogram}
     </span>
   );
 }

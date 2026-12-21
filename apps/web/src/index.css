@@ -2065,10 +2065,12 @@ input {
   width: 20px;
   height: 20px;
 }
-.tool-icon .tool-icon-package {
-  width: 17px;
-  height: 17px;
-  color: var(--muted);
+/* The same tint and text mix as a project's badge. */
+.tool-icon-monogram {
+  color: color-mix(in srgb, var(--project-color) 45%, var(--foreground));
+  background: color-mix(in srgb, var(--project-color) 12%, var(--surface));
+  font-size: 12px;
+  font-weight: 700;
 }
 .tool-heading {
   display: flex;

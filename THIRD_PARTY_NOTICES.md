@@ -99,6 +99,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Simple Icons
+
+Source: https://github.com/simple-icons/simple-icons
+
+The marks in `apps/web/src/components/tool-marks.ts` are copied from `simple-icons` 16.41.0, released under CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/).
+
 ## Trademarks
 
-Claude and Claude Code are trademarks of Anthropic, OpenAI and Codex of OpenAI, and Antigravity of Google. Their names and marks belong to them. Versionstead shows them only to identify the tools installed on a PC; it is not affiliated with, sponsored by, or endorsed by these companies. The licenses above cover the drawings, not the trademarks.
+Claude and Claude Code are trademarks of Anthropic, OpenAI and Codex of OpenAI, and Antigravity of Google. The names and marks of these and of the other tools shown belong to their respective owners. Versionstead shows them only to identify the tools installed on a PC; it is not affiliated with, sponsored by, or endorsed by these companies. The licenses above cover the drawings, not the trademarks.

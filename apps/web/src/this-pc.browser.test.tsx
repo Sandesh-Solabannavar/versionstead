@@ -151,7 +151,11 @@ test("This PC opens on every tool, grouped with updates first, and a click anywh
   const names = () =>
     [...document.querySelectorAll(".tool-row .item-label")].map((item) => item.textContent);
   expect(names()).toEqual(["Claude Code", "zeta", "alpha"]);
-  expect(document.querySelectorAll(".tool-row .tool-icon svg").length).toBe(3);
+  // Claude's mark, then initials for tools that have none.
+  expect(document.querySelectorAll(".tool-row .tool-icon svg").length).toBe(1);
+  expect(
+    [...document.querySelectorAll(".tool-icon-monogram")].map((item) => item.textContent),
+  ).toEqual(["ZA", "AA"]);
   await expect.element(page.getByText("1 update available")).toBeVisible();
 
   // An unreadable manager stays in view under a filter that leaves it no rows.
