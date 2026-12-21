@@ -97,6 +97,16 @@ test("desktop upgrades a legacy session without losing evidence and preserves ba
       assert(Date.now() < deadline, "Temporary coordinator must release its descriptor");
       await delay(100);
     }
+    // The descriptor goes before the lock does, and the next fixture needs the lock.
+    while (true) {
+      try {
+        acquireCoordinatorLock(dataDir)();
+        return;
+      } catch (error) {
+        if (Date.now() >= deadline) throw error;
+        await delay(100);
+      }
+    }
   }
 
   try {
