@@ -1,5 +1,5 @@
-import { createHash, timingSafeEqual } from "node:crypto";
-import { createServer, type IncomingMessage } from "node:http";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { decodeStatus } from "@versionstead/contracts/status";
@@ -96,15 +96,22 @@ function sameToken(value: string | undefined, expected: string | undefined): boo
   const token = Buffer.from(expected);
   return candidate.length === token.length && timingSafeEqual(candidate, token);
 }
-function authenticate(request: IncomingMessage, token: string | undefined): boolean {
+function authenticateBearer(request: IncomingMessage, token: string | undefined): boolean {
   const authorization = request.headers.authorization;
-  if (authorization?.startsWith("Bearer ") && sameToken(authorization.slice(7), token)) return true;
+  return Boolean(authorization?.startsWith("Bearer ") && sameToken(authorization.slice(7), token));
+}
+function authenticate(
+  request: IncomingMessage,
+  token: string | undefined,
+  sessionToken: string | undefined,
+): boolean {
+  if (authenticateBearer(request, token)) return true;
   const cookie = request.headers.cookie
     ?.split(";")
     .map((part) => part.trim())
     .find((part) => part.startsWith("versionstead_session="))
     ?.slice("versionstead_session=".length);
-  return sameToken(cookie, token);
+  return sameToken(cookie, sessionToken);
 }
 function decode<S extends Schema.ConstraintDecoder<unknown>>(schema: S, body: unknown): S["Type"] {
   try {
@@ -132,6 +139,98 @@ export async function startServer(
   const application =
     options.application ??
     (options.monitoring ? await ApplicationService.create(options.monitoring) : null);
+  // Browser cookies hold a distinct per-server session secret rather than the raw coordinator capability.
+  const sessionToken = options.authToken ? randomBytes(32).toString("base64url") : undefined;
+  if (sessionToken) options.logger?.addSecret(sessionToken);
+  const MAX_SSE_CLIENTS = 16;
+  const SSE_DURABLE_COALESCE_MS = 25;
+  const SSE_PROGRESS_THROTTLE_MS = 500;
+  const sseClients = new Set<ServerResponse>();
+  let pendingDurable = { monitoring: false, application: false };
+  let pendingProgress = false;
+  let flushDurableTimer: ReturnType<typeof setTimeout> | null = null;
+  let flushProgressTimer: ReturnType<typeof setTimeout> | null = null;
+  const writeSse = (frame: string) => {
+    for (const client of sseClients) {
+      if (client.destroyed || client.writableEnded) {
+        sseClients.delete(client);
+        continue;
+      }
+      client.write(frame);
+    }
+  };
+  const scheduleSse = (kind: "monitoring" | "progress" | "application") => {
+    if (closing || sseClients.size === 0) return;
+    if (kind === "progress") {
+      // Progress ticks are throttled separately so busy scans do not flood clients with reads.
+      if (pendingDurable.monitoring) return;
+      pendingProgress = true;
+      if (flushProgressTimer) return;
+      flushProgressTimer = setTimeout(() => {
+        flushProgressTimer = null;
+        if (!pendingProgress || closing || sseClients.size === 0) {
+          pendingProgress = false;
+          return;
+        }
+        pendingProgress = false;
+        const revision = options.monitoring?.revision ?? null;
+        writeSse(`event: progress\ndata: ${JSON.stringify({ revision })}\n\n`);
+      }, SSE_PROGRESS_THROTTLE_MS);
+      flushProgressTimer.unref();
+      return;
+    }
+    pendingDurable[kind] = true;
+    if (kind === "monitoring") {
+      // A durable monitoring update already causes clients to read fresh progress too.
+      pendingProgress = false;
+      if (flushProgressTimer) {
+        clearTimeout(flushProgressTimer);
+        flushProgressTimer = null;
+      }
+    }
+    if (flushDurableTimer) return;
+    flushDurableTimer = setTimeout(() => {
+      flushDurableTimer = null;
+      const batch = pendingDurable;
+      pendingDurable = { monitoring: false, application: false };
+      if (closing || sseClients.size === 0) return;
+      const revision = options.monitoring?.revision ?? null;
+      let frames = "";
+      if (batch.monitoring) {
+        frames += `event: monitoring\ndata: ${JSON.stringify({ revision })}\n\n`;
+      }
+      if (batch.application) {
+        frames += `event: application\ndata: {}\n\n`;
+      }
+      if (frames) writeSse(frames);
+    }, SSE_DURABLE_COALESCE_MS);
+    flushDurableTimer.unref();
+  };
+  const unsubMonitoring = options.monitoring?.subscribe((kind) => scheduleSse(kind));
+  const unsubApplication = application?.subscribe(() => scheduleSse("application"));
+  const sseKeepalive = setInterval(() => {
+    if (!closing && sseClients.size > 0) writeSse(": keepalive\n\n");
+  }, 20_000);
+  sseKeepalive.unref();
+  const stopSse = () => {
+    clearInterval(sseKeepalive);
+    if (flushDurableTimer) {
+      clearTimeout(flushDurableTimer);
+      flushDurableTimer = null;
+    }
+    if (flushProgressTimer) {
+      clearTimeout(flushProgressTimer);
+      flushProgressTimer = null;
+    }
+    pendingDurable = { monitoring: false, application: false };
+    pendingProgress = false;
+    unsubMonitoring?.();
+    unsubApplication?.();
+    for (const client of sseClients) {
+      if (!client.destroyed && !client.writableEnded) client.end();
+    }
+    sseClients.clear();
+  };
   let localOrigin = "";
   let localHost = "";
   let closing = false;
@@ -195,13 +294,37 @@ export async function startServer(
             throw new HttpError(401, "Access code is invalid");
           response.setHeader(
             "Set-Cookie",
-            `versionstead_session=${options.authToken}; HttpOnly; SameSite=Strict; Path=/`,
+            `versionstead_session=${sessionToken}; HttpOnly; SameSite=Strict; Path=/`,
           );
           json({ accepted: true });
           return;
         }
-        if (!authenticate(request, options.authToken))
+        if (!authenticate(request, options.authToken, sessionToken))
           throw new HttpError(401, "Enter the owner access code to connect");
+        if (path === "/api/events") {
+          if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
+          if (closing || sseClients.size >= MAX_SSE_CLIENTS) {
+            throw new HttpError(503, "Live event stream is unavailable");
+          }
+          request.socket.setTimeout(0);
+          response.writeHead(200, {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            Connection: "keep-alive",
+            "X-Accel-Buffering": "no",
+          });
+          sseClients.add(response);
+          const detach = () => {
+            sseClients.delete(response);
+          };
+          request.once("close", detach);
+          response.once("close", detach);
+          response.once("error", detach);
+          response.write(
+            `event: ready\ndata: ${JSON.stringify({ revision: coordinator.revision })}\n\n`,
+          );
+          return;
+        }
         if (application && path.startsWith("/api/application")) {
           if (
             path === "/api/application" &&
@@ -465,6 +588,8 @@ export async function startServer(
           return;
         }
         if (application && path === "/api/remote-updates/next" && request.method === "GET") {
+          if (!authenticateBearer(request, options.authToken))
+            throw new HttpError(403, "This route requires the local bearer capability");
           const controller = new AbortController();
           const abort = () => controller.abort();
           request.once("close", abort);
@@ -478,11 +603,15 @@ export async function startServer(
           return;
         }
         if (application && path === "/api/remote-updates/result" && request.method === "POST") {
+          if (!authenticateBearer(request, options.authToken))
+            throw new HttpError(403, "This route requires the local bearer capability");
           application.remoteUpdates.result(decode(RemoteUpdateResult, await readJson(request)));
           json({ accepted: true });
           return;
         }
         if (application && path === "/api/remote-updates/progress" && request.method === "POST") {
+          if (!authenticateBearer(request, options.authToken))
+            throw new HttpError(403, "This route requires the local bearer capability");
           application.remoteUpdates.progress(
             decode(GlobalToolUpdateBatch, await readJson(request, 2 * 1024 * 1024)),
           );
@@ -523,6 +652,8 @@ export async function startServer(
           return;
         }
         if (path === "/api/shutdown" && request.method === "POST" && options.onShutdown) {
+          if (!authenticateBearer(request, options.authToken))
+            throw new HttpError(403, "This route requires the local bearer capability");
           decode(Schema.Struct({}), await readJson(request));
           json({ accepted: true });
           setImmediate(options.onShutdown);
@@ -575,6 +706,7 @@ export async function startServer(
       });
     });
   } catch (failure) {
+    stopSse();
     await application?.close();
     throw failure;
   }
@@ -588,6 +720,7 @@ export async function startServer(
     origin: localOrigin,
     close: async () => {
       closing = true;
+      stopSse();
       // Release any active /api/remote-updates/next long-poll before closing so shutdown never stalls.
       application?.remoteUpdates.close();
       await new Promise<void>((resolve, reject) => {

@@ -1506,3 +1506,168 @@ test("removeRuntime checks ownerId when present so PID reuse cannot remove anoth
   await removeRuntime(dir, "owner-new");
   assert.equal(await readRuntime(dir), null);
 });
+
+test("browser session cookies are distinct from the bearer token and cannot call shutdown or remote-updates", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "vs-session-scope-"));
+  const coordinator = new MonitoringCoordinator({ dataDir, lookup: false });
+  const token = randomBytes(32).toString("base64url");
+  let shutdowns = 0;
+  const server = await startServer({
+    port: 0,
+    monitoring: coordinator,
+    authToken: token,
+    onShutdown: () => {
+      shutdowns++;
+    },
+  });
+  t.after(async () => {
+    await server.close();
+    await coordinator.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const session = await fetch(`${server.origin}/api/session`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  assert.equal(session.status, 200);
+  const setCookie = session.headers.get("set-cookie") ?? "";
+  assert.match(setCookie, /^versionstead_session=[^;]+; HttpOnly; SameSite=Strict; Path=\//);
+  const cookiePair = setCookie.split(";")[0]!;
+  const cookieValue = cookiePair.slice("versionstead_session=".length);
+  assert.notEqual(cookieValue, token, "Browser cookie must not contain the raw bearer capability");
+
+  // Browser cookie can read monitoring state, but cannot shut down or drive remote updates.
+  assert.equal(
+    (await fetch(`${server.origin}/api/monitoring`, { headers: { Cookie: cookiePair } })).status,
+    200,
+  );
+  assert.equal(
+    (
+      await fetch(`${server.origin}/api/shutdown`, {
+        method: "POST",
+        headers: { Cookie: cookiePair, "Content-Type": "application/json" },
+        body: "{}",
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (await fetch(`${server.origin}/api/remote-updates/next`, { headers: { Cookie: cookiePair } }))
+      .status,
+    403,
+  );
+  assert.equal(shutdowns, 0);
+  // Bearer token still authorizes shutdown.
+  assert.equal(
+    (
+      await fetch(`${server.origin}/api/shutdown`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: "{}",
+      })
+    ).status,
+    200,
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(shutdowns, 1);
+});
+
+test("GET /api/events streams ready, monitoring, and application SSE events and closes cleanly on shutdown", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "vs-sse-events-"));
+  const coordinator = new MonitoringCoordinator({ dataDir, lookup: false });
+  coordinator.changeSettings({ paused: true });
+  const application = await ApplicationService.create(coordinator);
+  const token = randomBytes(32).toString("base64url");
+  const server = await startServer({
+    port: 0,
+    monitoring: coordinator,
+    application,
+    authToken: token,
+  });
+  t.after(async () => {
+    await coordinator.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  assert.equal((await fetch(`${server.origin}/api/events`)).status, 401);
+  const controller = new AbortController();
+  const response = await fetch(`${server.origin}/api/events`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: controller.signal,
+  });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /text\/event-stream/);
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const waitForEvent = async (needle: string) => {
+    const deadline = Date.now() + 5_000;
+    while (!buffer.includes(needle)) {
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for ${needle} in:\n${buffer}`);
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+    }
+    assert.ok(buffer.includes(needle), `expected ${needle} in SSE stream`);
+  };
+
+  await waitForEvent("event: ready\n");
+  coordinator.changeSettings({ projectIntervalMinutes: 30 });
+  await waitForEvent("event: monitoring\n");
+  await application.changePreferences({ gitEnabled: false });
+  await waitForEvent("event: application\n");
+
+  // Shutting down the server with an open SSE stream must end the stream promptly without stalling.
+  const startedClose = Date.now();
+  await server.close();
+  assert.ok(Date.now() - startedClose < 2_000, "SSE stream must not stall server shutdown");
+  controller.abort();
+});
+
+test("GET /api/events throttles bursts of progress signals instead of flooding clients", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "vs-sse-throttle-"));
+  const coordinator = new MonitoringCoordinator({ dataDir, lookup: false });
+  coordinator.changeSettings({ paused: true });
+  const token = randomBytes(32).toString("base64url");
+  const server = await startServer({
+    port: 0,
+    monitoring: coordinator,
+    authToken: token,
+  });
+  t.after(async () => {
+    await server.close();
+    await coordinator.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  const controller = new AbortController();
+  const response = await fetch(`${server.origin}/api/events`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: controller.signal,
+  });
+  assert.equal(response.status, 200);
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const readUntil = async (needle: string) => {
+    const deadline = Date.now() + 3_000;
+    while (!buffer.includes(needle)) {
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for ${needle}`);
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+    }
+  };
+  await readUntil("event: ready\n");
+
+  // Emit 20 rapid progress ticks over ~100 ms; throttling (500 ms) must coalesce them into 1 frame.
+  for (let i = 0; i < 20; i++) {
+    (coordinator as any).emit("progress");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  await readUntil("event: progress\n");
+  const progressCount = buffer.split("event: progress\n").length - 1;
+  assert.equal(progressCount, 1, `expected coalesced progress frames, got ${progressCount}`);
+  controller.abort();
+});

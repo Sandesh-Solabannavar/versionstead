@@ -1,8 +1,15 @@
-import { memo, useCallback, useDeferredValue, useMemo, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Clock3, Folder, Laptop, Package as PackageIcon, Search } from "lucide-react";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { type Finding, type FindingRule, type Project } from "@versionstead/contracts/monitoring";
-import { useMonitoring, useScanTargetsSnapshot } from "../monitoring";
+import {
+  decodeAcceptedResponse,
+  decodeFindingRule,
+  type Finding,
+  type FindingRule,
+  type Project,
+} from "@versionstead/contracts/monitoring";
+import { plainText } from "../exports";
+import { RequestError, request, useMonitoring, useScanTargetsSnapshot } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import { useApplication } from "../application";
 import { latestEvidence } from "../computer-evidence";
@@ -21,6 +28,7 @@ import {
   suppressedCount,
   uniqueRowLabels,
 } from "../monitoring-view";
+import { toast } from "../components/ui/toast";
 import {
   Badge,
   Button,
@@ -153,6 +161,66 @@ function FindingDetails({ finding, close }: { finding: Finding; close: () => voi
 const sameFindings = (a: readonly Finding[], b: readonly Finding[]) =>
   a.length === b.length && a.every((finding, index) => finding === b[index]);
 
+const EMPTY_SELECTION: ReadonlySet<string> = new Set();
+
+function BulkIgnoreDialog({
+  findings,
+  saving,
+  error,
+  onSubmit,
+  close,
+}: {
+  findings: readonly Finding[];
+  saving: boolean;
+  error: string | null;
+  onSubmit: (reason: string) => void;
+  close: () => void;
+}) {
+  const [reason, setReason] = useState("");
+  const trimmed = plainText(reason);
+  return (
+    <Dialog
+      title={`Ignore ${plural(findings.length, "finding")}?`}
+      description="Selected findings leave Needs attention, counts, and notifications until you stop ignoring them. Find them under Snoozed & ignored."
+      onClose={close}
+      dismissible={!saving}
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (trimmed.length < 3) return;
+          onSubmit(trimmed);
+        }}
+      >
+        <label className="field">
+          <span>Reason (3 to 200 characters)</span>
+          <Input
+            value={reason}
+            maxLength={200}
+            minLength={3}
+            required
+            autoComplete="off"
+            onChange={(event) => setReason(event.target.value)}
+          />
+        </label>
+        {error && (
+          <p className="error-text" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="form-actions">
+          <Button disabled={saving} onClick={close}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" disabled={saving || trimmed.length < 3}>
+            {saving ? "Ignoring…" : `Ignore ${plural(findings.length, "finding")}`}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 // Collapsed groups stay mounted so browser find can reach their rows, and scan progress reaches
 // the page every second. Skipping a re-render unless this table's own findings change keeps both
 // cheap, and rows page 200 at a time so entering the page has a ceiling. Give it a new `key` when
@@ -165,6 +233,10 @@ const FindingsTable = memo(
     retained,
     cooldownDays,
     rules,
+    selectable,
+    selectedIds,
+    onToggleSelect,
+    onToggleGroup,
     select,
     ignore,
   }: {
@@ -174,6 +246,10 @@ const FindingsTable = memo(
     retained: boolean;
     cooldownDays: number;
     rules: ReadonlyMap<string, FindingRule>;
+    selectable: boolean;
+    selectedIds: ReadonlySet<string>;
+    onToggleSelect: (findingId: string) => void;
+    onToggleGroup: (findingIds: readonly string[], checked: boolean) => void;
     select: (findingId: string) => void;
     ignore: (finding: Finding) => void;
   }) {
@@ -186,6 +262,17 @@ const FindingsTable = memo(
         ),
       [findings],
     );
+    const allIds = useMemo(() => findings.map((finding) => finding.id), [findings]);
+    const selectedCount = useMemo(
+      () => findings.reduce((count, finding) => count + (selectedIds.has(finding.id) ? 1 : 0), 0),
+      [findings, selectedIds],
+    );
+    const allSelected = findings.length > 0 && selectedCount === findings.length;
+    const someSelected = selectedCount > 0 && selectedCount < findings.length;
+    const headerCheckboxRef = useRef<HTMLInputElement>(null);
+    useEffect(() => {
+      if (headerCheckboxRef.current) headerCheckboxRef.current.indeterminate = someSelected;
+    }, [someSelected]);
     const handleRuleApplied = useCallback(
       (findingId: string) => {
         const removedIndex = findings.findIndex((item) => item.id === findingId);
@@ -204,6 +291,17 @@ const FindingsTable = memo(
         label={label}
         head={
           <tr>
+            {selectable && (
+              <th scope="col" className="table-select-col">
+                <input
+                  ref={headerCheckboxRef}
+                  type="checkbox"
+                  aria-label={`Select all findings in ${label}`}
+                  checked={allSelected}
+                  onChange={(event) => onToggleGroup(allIds, event.target.checked)}
+                />
+              </th>
+            )}
             <th scope="col">Affected package</th>
             <th scope="col">Version evidence</th>
             <th scope="col">Finding</th>
@@ -217,6 +315,16 @@ const FindingsTable = memo(
         rows={findings}
         renderRow={(finding) => (
           <tr key={finding.id} data-finding-row={finding.id} tabIndex={-1}>
+            {selectable && (
+              <td className="table-select-col">
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${names.get(finding.id) ?? finding.name}`}
+                  checked={selectedIds.has(finding.id)}
+                  onChange={() => onToggleSelect(finding.id)}
+                />
+              </td>
+            )}
             <td>
               <div className="package-label">
                 <PackageIcon size={14} aria-hidden="true" />
@@ -272,6 +380,10 @@ const FindingsTable = memo(
     previous.retained === next.retained &&
     previous.cooldownDays === next.cooldownDays &&
     previous.rules === next.rules &&
+    previous.selectable === next.selectable &&
+    previous.selectedIds === next.selectedIds &&
+    previous.onToggleSelect === next.onToggleSelect &&
+    previous.onToggleGroup === next.onToggleGroup &&
     previous.select === next.select &&
     previous.ignore === next.ignore &&
     sameFindings(previous.findings, next.findings),
@@ -322,7 +434,7 @@ function ResolvedTable({
 }
 
 export function Attention() {
-  const { connection, pending } = useMonitoring();
+  const { connection, pending, refresh } = useMonitoring();
   const snapshot = useScanTargetsSnapshot();
   const { snapshot: application, computerEvidence, unreadableEvidence } = useApplication();
   const { filter = "all" } = useSearch({ from: "/" });
@@ -332,6 +444,11 @@ export function Attention() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [ignoring, setIgnoring] = useState<Finding | null>(null);
   const [adding, setAdding] = useState(false);
+  const [triageIds, setTriageIds] = useState<ReadonlySet<string>>(EMPTY_SELECTION);
+  // Frozen snapshot of findings when opening BulkIgnoreDialog so background pushes cannot mutate it mid-save.
+  const [bulkIgnoring, setBulkIgnoring] = useState<readonly Finding[] | null>(null);
+  const [bulkIgnoreError, setBulkIgnoreError] = useState<string | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const findings = snapshot?.findings ?? [];
   const cooldownDays = snapshot?.settings.releaseCooldownDays ?? 3;
   const allGroups = useMemo(() => (snapshot ? attentionGroups(snapshot) : []), [snapshot]);
@@ -356,6 +473,166 @@ export function Attention() {
     () => (snapshot ? attentionGroups(snapshot, filter, search) : []),
     [snapshot, filter, search],
   );
+  const bulkSelectable = filter !== "suppressed" && filter !== "resolved";
+  const selectableFindings = useMemo(
+    () =>
+      bulkSelectable
+        ? groups.flatMap((group) => group.findings.filter((finding) => finding.kind !== "coverage"))
+        : [],
+    [bulkSelectable, groups],
+  );
+  const activeSelection = useMemo(() => {
+    if (!bulkSelectable || triageIds.size === 0) return [];
+    return selectableFindings.filter((finding) => triageIds.has(finding.id));
+  }, [bulkSelectable, selectableFindings, triageIds]);
+  const activeSelectionSet = useMemo<ReadonlySet<string>>(
+    () =>
+      activeSelection.length === 0 ? EMPTY_SELECTION : new Set(activeSelection.map((f) => f.id)),
+    [activeSelection],
+  );
+  const toggleSelectFinding = useCallback((findingId: string) => {
+    setTriageIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(findingId)) next.delete(findingId);
+      else next.add(findingId);
+      return next.size === 0 ? EMPTY_SELECTION : next;
+    });
+  }, []);
+  const toggleSelectGroup = useCallback((findingIds: readonly string[], checked: boolean) => {
+    setTriageIds((previous) => {
+      const next = new Set(previous);
+      for (const id of findingIds) {
+        if (checked) next.add(id);
+        else next.delete(id);
+      }
+      return next.size === 0 ? EMPTY_SELECTION : next;
+    });
+  }, []);
+  const applyBulkRule = async (
+    targets: readonly Finding[],
+    payload: { mode: "snooze"; days: 7 | 30 | 90 } | { mode: "ignore"; reason: string },
+  ) => {
+    if (targets.length === 0 || bulkBusy) return;
+    setBulkBusy(true);
+    setBulkIgnoreError(null);
+    const visibleIds = groups.flatMap((group) => group.findings.map((item) => item.id));
+    const removedIndices = targets
+      .map((finding) => visibleIds.indexOf(finding.id))
+      .filter((index) => index !== -1);
+    const firstRemovedIndex = removedIndices.length > 0 ? Math.min(...removedIndices) : 0;
+
+    // Deduplicate surviving rule IDs by canonical rule scope: multiple selected findings (e.g.
+    // the same package in two workspaces) share one rule scope, so addFindingRule replaces the
+    // earlier rule ID on the server. Keeping the last ID per scope ensures Undo deletes every
+    // surviving rule without reporting false 404 failures.
+    const ruleIdByScope = new Map<string, string>();
+    const succeededIds = new Set<string>();
+    const failedIds: string[] = [];
+    let firstError: string | null = null;
+    let unauthorized = false;
+    try {
+      for (const finding of targets) {
+        if (unauthorized) {
+          failedIds.push(finding.id);
+          continue;
+        }
+        try {
+          const rule = await request("/api/findings/rules", decodeFindingRule, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ findingId: finding.id, ...payload }),
+            signal: AbortSignal.timeout(15_000),
+          });
+          const scopeKey = JSON.stringify(
+            Object.entries(rule.scope).sort(([a], [b]) => a.localeCompare(b)),
+          );
+          ruleIdByScope.set(scopeKey, rule.id);
+          succeededIds.add(finding.id);
+        } catch (error) {
+          failedIds.push(finding.id);
+          if (error instanceof RequestError && error.status === 401) {
+            unauthorized = true;
+          }
+          if (!firstError) {
+            firstError =
+              error instanceof Error ? error.message : "Selected findings could not be updated.";
+          }
+        }
+      }
+      const undoRuleIds = [...ruleIdByScope.values()];
+      // Keep any failed findings selected so the owner can see and retry them.
+      setTriageIds(failedIds.length > 0 ? new Set(failedIds) : EMPTY_SELECTION);
+      if (succeededIds.size > 0 || unauthorized) await refresh();
+      if (succeededIds.size === 0) {
+        if (unauthorized) {
+          setBulkIgnoring(null);
+          return;
+        }
+        if (payload.mode === "ignore") {
+          setBulkIgnoreError(firstError ?? "Selected findings could not be ignored.");
+          return;
+        }
+        toast.add({
+          id: "action-feedback",
+          title: firstError ?? "Selected findings could not be updated.",
+          type: "error",
+        });
+        return;
+      }
+      setBulkIgnoring(null);
+      const remainingIds = visibleIds.filter((id) => !succeededIds.has(id));
+      window.requestAnimationFrame(() => {
+        focusNeighborRow(document, remainingIds, firstRemovedIndex, "");
+      });
+      const verb = payload.mode === "snooze" ? "snoozed" : "ignored";
+      const toastId = `bulk-finding-rule-${Date.now()}-${undoRuleIds[0]}`;
+      toast.add({
+        id: toastId,
+        title:
+          failedIds.length > 0
+            ? `${plural(succeededIds.size, "finding")} ${verb}; ${plural(failedIds.length, "finding")} failed.${firstError ? ` ${firstError}` : ""}`
+            : `${plural(succeededIds.size, "finding")} ${verb}. Listed under Snoozed & ignored.`,
+        type: failedIds.length > 0 ? "warning" : "success",
+        timeout: 6000,
+        actionProps: {
+          children: "Undo",
+          onClick: () => {
+            toast.close(toastId);
+            void (async () => {
+              let undoFailed = 0;
+              for (const ruleId of undoRuleIds) {
+                try {
+                  await request(
+                    `/api/findings/rules/${encodeURIComponent(ruleId)}`,
+                    decodeAcceptedResponse,
+                    {
+                      method: "DELETE",
+                      headers: { "Content-Type": "application/json" },
+                      body: "{}",
+                      signal: AbortSignal.timeout(15_000),
+                    },
+                  );
+                } catch {
+                  undoFailed++;
+                }
+              }
+              await refresh();
+              toast.add({
+                id: "action-feedback",
+                title:
+                  undoFailed > 0
+                    ? `Undid ${plural(undoRuleIds.length - undoFailed, "rule")}; ${plural(undoFailed, "rule")} could not be removed.`
+                    : `${payload.mode === "snooze" ? "Snooze" : "Ignore"} undone for ${plural(succeededIds.size, "finding")}.`,
+                type: undoFailed > 0 ? "warning" : "success",
+              });
+            })();
+          },
+        },
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
   // A rule and a resolved history live on the PC that made them, so Snoozed & ignored and Resolved
   // list only this PC's own findings: a connected PC's evidence carries neither, and its row would
   // read "0 targets need attention" for data that was never shared.
@@ -501,6 +778,9 @@ export function Attention() {
               >
                 Select project folders
               </Button>
+              <Button variant="ghost" render={<Link to="/welcome" />}>
+                Open setup checklist
+              </Button>
             </>
           }
         >
@@ -566,6 +846,63 @@ export function Attention() {
             <span>{plural(groups.length, "target")} shown</span>
             <ExpandCollapseAll ids={groups.map((group) => group.id)} expansion={expansion} />
           </div>
+          {activeSelection.length > 0 && (
+            <section className="bulk-triage-bar" aria-label="Bulk finding actions">
+              <span
+                className="bulk-triage-count"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+              >
+                {plural(activeSelection.length, "finding")} selected
+              </span>
+              <div className="row-actions">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={bulkBusy || connection !== "connected"}
+                  onClick={() => void applyBulkRule(activeSelection, { mode: "snooze", days: 7 })}
+                >
+                  Snooze 7 days
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={bulkBusy || connection !== "connected"}
+                  onClick={() => void applyBulkRule(activeSelection, { mode: "snooze", days: 30 })}
+                >
+                  Snooze 30 days
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={bulkBusy || connection !== "connected"}
+                  onClick={() => void applyBulkRule(activeSelection, { mode: "snooze", days: 90 })}
+                >
+                  Snooze 90 days
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={bulkBusy || connection !== "connected"}
+                  onClick={() => {
+                    setBulkIgnoreError(null);
+                    setBulkIgnoring([...activeSelection]);
+                  }}
+                >
+                  Ignore…
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={bulkBusy}
+                  onClick={() => setTriageIds(EMPTY_SELECTION)}
+                >
+                  Clear
+                </Button>
+              </div>
+            </section>
+          )}
           {groups.length === 0 ? (
             <EmptyState
               title={
@@ -797,6 +1134,10 @@ export function Attention() {
                             retained={findingsRetained(group.evidence.status)}
                             cooldownDays={cooldownDays}
                             rules={rules}
+                            selectable={bulkSelectable}
+                            selectedIds={activeSelectionSet}
+                            onToggleSelect={toggleSelectFinding}
+                            onToggleGroup={toggleSelectGroup}
                             select={setSelectedId}
                             ignore={setIgnoring}
                           />
@@ -858,6 +1199,18 @@ export function Attention() {
               focusNeighborRow(document, remainingIds, removedIndex, findingId);
             });
           }}
+        />
+      )}
+      {bulkIgnoring && bulkIgnoring.length > 0 && (
+        <BulkIgnoreDialog
+          findings={bulkIgnoring}
+          saving={bulkBusy}
+          error={bulkIgnoreError}
+          close={() => {
+            setBulkIgnoring(null);
+            setBulkIgnoreError(null);
+          }}
+          onSubmit={(reason) => void applyBulkRule(bulkIgnoring, { mode: "ignore", reason })}
         />
       )}
       {adding && <AddProjectDialog close={() => setAdding(false)} added={() => {}} />}

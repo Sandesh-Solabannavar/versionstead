@@ -173,6 +173,25 @@ export class ApplicationService {
   // check above remembers). Polls, scans and the sharing retry leave it alone for a minute, as they
   // would otherwise run the keychain tool, a Linux probe or DPAPI for it every 30 seconds.
   private readonly unreadable = new Map<string, number>();
+  private readonly listeners = new Set<() => void>();
+
+  /** Subscribes to application settings, provider, peer, and release-check state changes. */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emitChange() {
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch {
+        // Never let a subscriber failure disrupt application state updates.
+      }
+    }
+  }
 
   private constructor(
     coordinator: MonitoringCoordinator,
@@ -382,6 +401,7 @@ export class ApplicationService {
       if (!activeIds.includes(id)) this.writtenPeerDigests.delete(id);
     }
     this.saved = durable;
+    this.emitChange();
   }
   private provider(kind: ProviderKind) {
     return this.state.providers.find((p) => p.kind === kind)!;
@@ -678,6 +698,7 @@ export class ApplicationService {
       this.tools = tools;
       this.tailscaleStatus = tailscale;
       this.discovered = discovery;
+      this.emitChange();
     }
     if (refreshAuthentication) {
       await Promise.all(
@@ -897,6 +918,7 @@ export class ApplicationService {
       };
     }
     this.nextUpdate = Date.now() + 86400000;
+    this.emitChange();
     return this.snapshot();
   }
   async changeSharing(enabled: boolean, address?: string, port?: number) {
@@ -1301,7 +1323,13 @@ export class ApplicationService {
         c.id === id && c.enabled !== false ? { ...c, error: message } : c,
       );
     }
-    if (!this.shutdown.signal.aborted && !isStale()) this.save();
+    if (!this.shutdown.signal.aborted && !isStale()) {
+      const prevSaved = this.saved;
+      this.save();
+      // `checkedAt` is excluded from durable persistence, so notify live SSE clients even when
+      // a successful poll confirmed the existing digest without changing durable fields.
+      if (this.saved === prevSaved) this.emitChange();
+    }
     return this.snapshot();
   }
   async scanComputer(id: string) {

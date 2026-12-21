@@ -9,7 +9,7 @@ import {
   paletteLimit,
   resultsNotice,
 } from "./palette-items.ts";
-import { searchSettings } from "./settings-navigation.ts";
+import { searchSettings, workspaceHref } from "./settings-navigation.ts";
 
 const evidence = (status: ScanEvidence["status"]): ScanEvidence => ({
   status,
@@ -189,6 +189,11 @@ test("a query reaches settings through the settings search, projects, direct pac
   );
   // Every tool's detail says "This PC", so a tool is found by its own name, not by that.
   assert.ok(!labels("pc").includes("typescript"));
+  // The reopenable /welcome setup checklist is searchable from the command palette and valid for Back to workspace.
+  const welcome = paletteItems(snapshot, "welcome", true);
+  assert.equal(welcome[0]?.label, "Welcome checklist");
+  assert.deepEqual(welcome[0]?.action, { kind: "go", to: "/welcome" });
+  assert.equal(workspaceHref("/welcome"), "/welcome");
 });
 
 test("palette keys move and choose, wrap at the ends, and leave IME composition alone", () => {

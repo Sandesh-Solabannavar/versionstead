@@ -61,9 +61,10 @@ export async function forwardRequest(
   url: string,
   init: RequestInit,
   signal: AbortSignal,
-  timeoutMs = 120_000,
+  timeoutMs: number | null = 120_000,
 ): Promise<Response | null> {
-  const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+  const bounded =
+    timeoutMs === null ? signal : AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
   try {
     return await fetcher(url, { ...init, signal: bounded });
   } catch {
