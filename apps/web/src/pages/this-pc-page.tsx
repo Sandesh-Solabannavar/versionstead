@@ -1,5 +1,15 @@
 import { useDeferredValue, useEffect, useState } from "react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
+import {
+  ArrowRight,
+  ArrowUpCircle,
+  ChevronRight,
+  CircleCheck,
+  CircleDashed,
+  TriangleAlert,
+} from "lucide-react";
+import type { Installation } from "@versionstead/contracts/monitoring";
+import { ToolIcon } from "../components/tool-icons";
 import { useMonitoring } from "../monitoring";
 import {
   GlobalToolUpdateButton,
@@ -11,9 +21,11 @@ import {
 import {
   filterInstallations,
   globalToolSourceState,
+  groupInstallations,
   installationCandidate,
   installationFindings,
   installationUpdate,
+  pcHeadline,
   pcUpdateState,
   plural,
   restartAdvice,
@@ -41,13 +53,40 @@ import {
   ScanButton,
   SelectControl,
 } from "./shared";
+const filters: { value: InventoryFilter; label: string }[] = [
+  { value: "all", label: "All tools" },
+  { value: "updates", label: "Updates available" },
+  { value: "current", label: "Up to date" },
+  { value: "unverified", label: "Unverified" },
+];
+const groupNames = { vendor: "AI tools", npm: "npm", bun: "Bun", other: "Other tools" } as const;
+const headlineIcons = {
+  success: CircleCheck,
+  info: ArrowUpCircle,
+  warning: TriangleAlert,
+  neutral: CircleDashed,
+} as const;
+
+/** The line under a tool's name: only what its group heading does not already say. */
+const toolDetail = (item: Installation) =>
+  [
+    item.manager
+      ? item.origin === "registry"
+        ? "Public registry"
+        : item.origin === "local"
+          ? "Local or linked"
+          : "Unknown origin"
+      : item.source,
+    ...(item.channel.toLowerCase() === "stable" ? [] : [item.channel]),
+  ].join(" · ");
+
 export function ThisPc() {
   const { snapshot, connection } = useMonitoring();
   const updater = useGlobalToolUpdates();
   const [query, setQuery] = useState("");
   const search = useDeferredValue(query);
   const [source, setSource] = useState("all");
-  const [filter, setFilter] = useState<InventoryFilter>("updates");
+  const [filter, setFilter] = useState<InventoryFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // A link to one installation (the command palette) opens its evidence sheet once, then the address
   // goes back to plain /pc.
@@ -72,9 +111,21 @@ export function ThisPc() {
   const managers = snapshot?.inventory.managers ?? [];
   const visible = filterInstallations(installations, filter, source, search);
   const unscanned = snapshot?.inventory.evidence.lastAttempt === null && installations.length === 0;
-  const updates = installations.filter((item) => item.updateStatus === "available").length;
   const unverified = installations.filter((item) => item.updateStatus === "unknown").length;
   const emptyUpdateState = snapshot ? pcUpdateState(snapshot.inventory) : null;
+  const headline = snapshot ? pcHeadline(snapshot.inventory) : null;
+  const HeadlineIcon = headlineIcons[headline?.tone ?? "neutral"];
+  const narrowed = source !== "all" || search.trim() !== "";
+  const groups = groupInstallations(visible).flatMap((group) => {
+    const manager = managers.find((item) => item.manager === group.source);
+    // An unreadable manager always shows, whatever the filter: its tools are missing, not absent.
+    const show =
+      group.items.length > 0 ||
+      (manager &&
+        (source === "all" || source === manager.manager) &&
+        (manager.status === "unavailable" || (filter === "all" && !search.trim())));
+    return show ? [{ ...group, manager }] : [];
+  });
   const previous = snapshot?.inventory.updateEvidence?.status === "failed";
   const lastChecked =
     (snapshot?.inventory.updateEvidence ?? snapshot?.inventory.evidence)?.lastSuccess ?? null;
@@ -139,105 +190,61 @@ export function ThisPc() {
         </EmptyState>
       ) : snapshot ? (
         <>
-          <section className="manager-statuses" aria-label="Global package managers">
-            {managers.map((manager) => {
-              const state = globalToolSourceState(manager);
-              return (
-                <div className="panel panel-body" key={manager.manager}>
-                  <div className="coverage-row">
-                    <h2>{manager.manager === "npm" ? "npm" : "Bun"}</h2>
-                    <Badge tone={state.tone}>{state.label}</Badge>
-                  </div>
-                  <p className="muted small">{state.description}</p>
-                  {manager.status === "detected" && (
-                    <p className="small">
-                      {plural(
-                        installations.filter((item) => item.manager === manager.manager).length,
-                        "global tool",
-                      )}{" "}
-                      collected
-                    </p>
-                  )}
-                  {manager.error && manager.status !== "unavailable" && (
-                    <p className="small error-text">{manager.error}</p>
-                  )}
-                  {manager.root && (
-                    <details className="inventory-coverage">
-                      <summary>Configured global location</summary>
-                      <p className="mono small">{manager.root}</p>
-                      <p className="muted small">Source evidence: {timestamp(manager.checkedAt)}</p>
-                    </details>
-                  )}
-                </div>
-              );
-            })}
-          </section>
-          <div className="inventory-summary">
-            <p>
-              <strong>
-                {snapshot.inventory.updateEvidence?.status === "complete" ||
-                snapshot.inventory.updateEvidence?.status === "partial"
-                  ? `${plural(updates, "global tool update")} available`
-                  : previous
-                    ? plural(updates, "previously recorded global tool update")
-                    : snapshot.inventory.evidence.status === "scanning"
-                      ? "Checking global tool updates"
-                      : snapshot.inventory.updateEvidence?.status === "not-scanned"
-                        ? "Ready to check for updates"
-                        : "Update checks unavailable"}
-              </strong>{" "}
-              · {plural(installations.length, "global installation")}
-              {unverified > 0 ? ` · ${unverified} unverified` : ""}
-              {lastChecked && (
-                <>
-                  {" "}
-                  · Last successful check {timestamp(lastChecked)}{" "}
-                  <StaleBadge
-                    lastSuccess={lastChecked}
-                    intervalMinutes={snapshot.settings.pcIntervalMinutes}
-                  />
-                </>
+          <div className="tools-summary" data-tone={headline?.tone}>
+            <HeadlineIcon className="tools-summary-icon" aria-hidden="true" />
+            <div>
+              <p className="tools-summary-title">{headline?.text}</p>
+              <p className="muted small">
+                {plural(installations.length, "tool")} installed
+                {unverified > 0 ? ` · ${unverified} unverified` : ""}
+                {lastChecked && (
+                  <>
+                    {" "}
+                    · Last checked {timestamp(lastChecked)}{" "}
+                    <StaleBadge
+                      lastSuccess={lastChecked}
+                      intervalMinutes={snapshot.settings.pcIntervalMinutes}
+                    />
+                  </>
+                )}
+              </p>
+              {unverified > 0 && (
+                <p className="muted small">
+                  Unverified means no confirmed update result, as for private, linked and
+                  unsupported packages. See the scan evidence below.
+                </p>
               )}
-            </p>
-            <p className="muted small">
-              Blank update cells mean no verified result. Review source coverage below before
-              treating a check as complete.
-            </p>
-            {!updater.desktop && updates > 0 && (
-              <p className="muted small">Updates run in the Versionstead desktop app.</p>
-            )}
-          </div>
-          <div className="table-toolbar">
-            <div className="inventory-filters">
-              <label className="filter-control">
-                <span>Show</span>
-                <SelectControl
-                  label="Global tool update filter"
-                  value={filter}
-                  onChange={(value) => setFilter(value as InventoryFilter)}
-                  items={[
-                    { value: "updates", label: "Updates available" },
-                    { value: "all", label: "All global tools" },
-                    { value: "current", label: "Up to date at checked source" },
-                    { value: "unverified", label: "Unverified" },
-                  ]}
-                />
-              </label>
-              <label className="filter-control">
-                <span>Source</span>
-                <SelectControl
-                  label="Global tool source"
-                  value={source}
-                  onChange={setSource}
-                  items={[
-                    { value: "all", label: "All sources" },
-                    { value: "npm", label: "npm" },
-                    { value: "bun", label: "Bun" },
-                    { value: "vendor", label: "AI tools" },
-                  ]}
-                />
-              </label>
+              {!updater.desktop &&
+                installations.some((item) => item.updateStatus === "available") && (
+                  <p className="muted small">Updates run in the Versionstead desktop app.</p>
+                )}
             </div>
+          </div>
+          <div className="table-toolbar tools-toolbar">
+            <div className="tabs" role="group" aria-label="Global tool update filter">
+              {filters.map(({ value, label }) => (
+                <button
+                  key={value}
+                  className="tab"
+                  aria-pressed={filter === value}
+                  onClick={() => setFilter(value)}
+                >
+                  {label}{" "}
+                  <span>{filterInstallations(installations, value, source, search).length}</span>
+                </button>
+              ))}
+            </div>
+            <SelectControl
+              label="Global tool source"
+              value={source}
+              onChange={setSource}
+              items={[
+                { value: "all", label: "All sources" },
+                { value: "vendor", label: "AI tools" },
+                { value: "npm", label: "npm" },
+                { value: "bun", label: "Bun" },
+              ]}
+            />
             <label className="search-control">
               <span className="sr-only">Search global tools</span>
               <Input
@@ -248,95 +255,138 @@ export function ThisPc() {
               />
             </label>
           </div>
-          {visible.length === 0 ? (
+          {visible.length === 0 && (
             <EmptyState
               title={
-                source !== "all" || search.trim() || filter !== "updates"
+                installations.length > 0 && (narrowed || filter !== "updates")
                   ? "No global tools match this filter"
                   : (emptyUpdateState?.title ?? "Global tool checking unavailable")
               }
               action={<ScanButton target="pc" />}
             >
               <p>
-                {source !== "all" || search.trim() || filter !== "updates"
+                {installations.length > 0 && (narrowed || filter !== "updates")
                   ? "Change the update filter, source, or search to see other collected global tools."
                   : emptyUpdateState?.description}
               </p>
             </EmptyState>
-          ) : (
-            <>
-              <PagedTable
-                key={`${filter}:${source}:${search}`}
-                label="Globally installed tools"
-                head={
-                  <tr>
-                    <th scope="col">Global tool</th>
-                    <th scope="col">Installed</th>
-                    <th scope="col">Available</th>
-                    <th scope="col">Manager / channel</th>
-                    <th scope="col">Update check</th>
-                    <th scope="col">
-                      <span className="sr-only">Update package</span>
-                    </th>
-                  </tr>
-                }
-                rows={visible}
-                renderRow={(item) => (
-                  <tr key={item.id}>
-                    <td>
-                      <button className="item-label" onClick={() => setSelectedId(item.id)}>
-                        {item.name}
-                      </button>
-                      <span className="table-subtext">
-                        {item.manager ? `${item.manager} global installation` : item.source}
-                      </span>
-                    </td>
-                    <td className="mono">{item.version}</td>
-                    <td className="mono">{installationCandidate(item, previous)}</td>
-                    <td>
-                      {item.source}
-                      <span className="table-subtext">{item.channel}</span>
-                    </td>
-                    <td>
-                      <div className="package-checks">
-                        {item.updateStatus !== "unknown" && (
-                          <>
-                            <Badge tone={item.updateStatus === "available" ? "info" : "neutral"}>
-                              {previous
-                                ? "Previous result"
-                                : item.updateStatus === "available"
-                                  ? "Update available"
-                                  : "Current at source"}
-                            </Badge>
-                            {item.updateStatus === "available" && !previous && (
-                              <UpdateKindBadge
-                                installed={item.version}
-                                candidate={item.availableVersion}
-                              />
-                            )}
-                          </>
-                        )}
-                        <PackageSignals
-                          findings={installationFindings(findings, deviceId, item)}
-                          cooldownDays={cooldownDays}
-                        />
-                      </div>
-                    </td>
-                    <td>
-                      <GlobalToolUpdateButton item={item} updater={updater} />
-                    </td>
-                  </tr>
-                )}
-              />
-              <p className="table-note">
-                A tool installed through both npm and Bun appears separately. Installed versions
-                come from each global location; private, linked, and unsupported packages remain
-                unverified.
-              </p>
-            </>
           )}
+          {groups.map(({ source: name, items, manager }) => {
+            const state = manager && globalToolSourceState(manager);
+            return (
+              <section className="tool-group" key={name} aria-labelledby={`tools-${name}`}>
+                <div className="tool-group-head">
+                  <h2 id={`tools-${name}`}>{groupNames[name]}</h2>
+                  <span className="tool-group-count">
+                    {items.length > 0
+                      ? plural(items.length, "tool")
+                      : manager?.status === "detected"
+                        ? "No global tools installed"
+                        : null}
+                  </span>
+                  {state &&
+                    (state.tone === "warning" ? (
+                      <Badge tone="warning">{state.label}</Badge>
+                    ) : (
+                      <span className="tool-group-state">{state.label}</span>
+                    ))}
+                </div>
+                {items.length > 0 && (
+                  <PagedTable
+                    key={`${filter}:${source}:${search}`}
+                    label={`${groupNames[name]}, globally installed`}
+                    head={
+                      <tr>
+                        {["Global tool", "Version", "Update check", "Update"].map((column) => (
+                          <th scope="col" key={column}>
+                            <span className="sr-only">{column}</span>
+                          </th>
+                        ))}
+                      </tr>
+                    }
+                    rows={items}
+                    renderRow={(item) => (
+                      <tr key={item.id} className="tool-row">
+                        <td className="tool-row-name">
+                          <ToolIcon item={item} />
+                          <div className="min-w-0">
+                            {/* Stretched over the row by CSS, so a click anywhere opens the details. */}
+                            <button className="item-label" onClick={() => setSelectedId(item.id)}>
+                              {item.name}
+                            </button>
+                            <span className="table-subtext">{toolDetail(item)}</span>
+                          </div>
+                        </td>
+                        <td className="tool-row-version mono">
+                          {item.version}
+                          {item.availableVersion && (
+                            <>
+                              <ArrowRight aria-hidden="true" />
+                              <span className="sr-only"> to </span>
+                              <strong>{installationCandidate(item, previous)}</strong>
+                            </>
+                          )}
+                        </td>
+                        <td className="tool-row-status">
+                          <div className="package-checks">
+                            {item.updateStatus === "unknown" ? (
+                              <span className="tool-status">
+                                <CircleDashed aria-hidden="true" />
+                                Unverified
+                              </span>
+                            ) : previous ? (
+                              <Badge>Previous result</Badge>
+                            ) : item.updateStatus === "available" ? (
+                              <>
+                                <Badge tone="info">Update available</Badge>
+                                <UpdateKindBadge
+                                  installed={item.version}
+                                  candidate={item.availableVersion}
+                                />
+                              </>
+                            ) : (
+                              <span className="tool-status" data-tone="success">
+                                <CircleCheck aria-hidden="true" />
+                                Up to date
+                              </span>
+                            )}
+                            <PackageSignals
+                              findings={installationFindings(findings, deviceId, item)}
+                              cooldownDays={cooldownDays}
+                            />
+                          </div>
+                        </td>
+                        <td className="tool-row-action">
+                          <div>
+                            <GlobalToolUpdateButton item={item} updater={updater} />
+                            <ChevronRight className="tool-row-chevron" aria-hidden="true" />
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  />
+                )}
+                {state && manager.status !== "detected" && (
+                  <p className="tool-group-note">{state.description}</p>
+                )}
+                {manager?.error && manager.status !== "unavailable" && (
+                  <p className="tool-group-note error-text">{manager.error}</p>
+                )}
+              </section>
+            );
+          })}
           <details className="inventory-coverage">
             <summary>Source coverage & scan evidence</summary>
+            {managers.map(
+              (manager) =>
+                manager.root && (
+                  <p className="tool-location small" key={manager.manager}>
+                    <strong>{groupNames[manager.manager]} global location</strong>
+                    <span className="mono">{manager.root}</span>
+                    <span className="muted">Read {timestamp(manager.checkedAt)}</span>
+                  </p>
+                ),
+            )}
             <Evidence evidence={snapshot.inventory.evidence} title="Inventory collection" />
             {snapshot.inventory.updateEvidence && (
               <Evidence
@@ -353,7 +403,10 @@ export function ThisPc() {
       )}
       {selected && (
         <Dialog title="Installation evidence" onClose={() => setSelectedId(null)} drawer>
-          <h3>{selected.name}</h3>
+          <div className="tool-heading">
+            <ToolIcon item={selected} />
+            <h3>{selected.name}</h3>
+          </div>
           <GlobalToolUpdateDetails key={selected.id} item={selected} updater={updater} />
           <dl className="details-list">
             <dt>Installation identity</dt>

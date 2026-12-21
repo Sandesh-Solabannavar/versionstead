@@ -35,6 +35,7 @@ import {
   evidenceStale,
   failedTargetCount,
   filterInstallations,
+  groupInstallations,
   findingCounts,
   findingSummary,
   findingTotal,
@@ -54,6 +55,7 @@ import {
   lifecycleRows,
   localOnlyFilter,
   noun,
+  pcHeadline,
   pcUpdateState,
   pcUpdateHold,
   pcUpdatesUnverified,
@@ -464,7 +466,7 @@ test("global tool views combine update, manager, and search filters without trea
   assert.equal(current.title, "No confirmed updates found");
   assert.equal(
     current.description,
-    "1 installed tool without a confirmed update is hidden. Choose All global tools to see it. No updates were found at the checked sources. Private, linked and unsupported packages, and other copies, remain unverified; review source coverage below.",
+    "1 installed tool without a confirmed update is hidden. Choose All tools to see it. No updates were found at the checked sources. Private, linked and unsupported packages, and other copies, remain unverified; review source coverage below.",
   );
   assert.deepEqual(noUpdates({ ...vendorRow, origin: "unknown" }), current);
   assert.match(
@@ -473,12 +475,78 @@ test("global tool views combine update, manager, and search filters without trea
       installations: [vendorRow, { ...vendorRow, id: "codex" }],
       updateEvidence: { ...evidence, status: "partial" },
     }).description,
-    /^2 installed tools without a confirmed update are hidden\. Choose All global tools to see them\. Some checks/,
+    /^2 installed tools without a confirmed update are hidden\. Choose All tools to see them\. Some checks/,
   );
   assert.notEqual(
     pcUpdateState({ ...empty, managers: [{ ...manager, status: "unavailable" }] }).title,
     "No global tools found",
   );
+});
+
+test("global tools group by source with updates first, and only a full check says up to date", () => {
+  const row = (id: string, over: Partial<Installation> = {}): Installation => ({
+    id,
+    name: id,
+    version: "1.0.0",
+    source: "npm global",
+    manager: "npm",
+    scope: "user",
+    channel: "Stable",
+    availableVersion: null,
+    updateStatus: "current",
+    ...over,
+  });
+  const update = { availableVersion: "2.0.0", updateStatus: "available" as const };
+  const vendor = row("codex", { manager: undefined, vendor: "codex" });
+  const rows = [row("b"), row("z", update), row("a"), row("bun-tool", { manager: "bun" }), vendor];
+  assert.deepEqual(
+    groupInstallations(rows).map(({ source, items }) => [source, items.map((item) => item.id)]),
+    [
+      ["vendor", ["codex"]],
+      ["npm", ["z", "a", "b"]],
+      ["bun", ["bun-tool"]],
+      ["other", []],
+    ],
+  );
+  assert.deepEqual(
+    groupInstallations([row("old", { manager: undefined })])
+      .at(-1)
+      ?.items.map((item) => item.id),
+    ["old"],
+  );
+
+  const evidence: ScanEvidence = {
+    status: "complete",
+    lastAttempt: "2026-10-02T01:00:00Z",
+    lastSuccess: "2026-10-02T01:00:00Z",
+    coverage: [],
+    errors: [],
+  };
+  const headline = (
+    installations: Installation[],
+    status: ScanEvidence["status"] = "complete",
+    inventoryStatus: ScanEvidence["status"] = "complete",
+  ) =>
+    pcHeadline({
+      installations,
+      evidence: { ...evidence, status: inventoryStatus },
+      updateEvidence: { ...evidence, status },
+    });
+  assert.deepEqual(headline([row("a"), vendor]), {
+    tone: "success",
+    text: "All 2 tools are up to date",
+  });
+  assert.equal(headline([row("a"), row("z", update)]).text, "1 update available");
+  const unverified = row("b", { updateStatus: "unknown" });
+  for (const result of [
+    headline([row("a"), unverified]),
+    headline([row("a")], "partial"),
+    headline([row("a")], "complete", "partial"),
+    headline([]),
+  ])
+    assert.deepEqual(result, { tone: "neutral", text: "No confirmed updates" });
+  assert.equal(headline([row("z", update)], "failed").tone, "warning");
+  assert.equal(headline([], "not-scanned").text, "Ready to check for updates");
 });
 
 test("a vendor update's finding offers the vendor's own command", () => {

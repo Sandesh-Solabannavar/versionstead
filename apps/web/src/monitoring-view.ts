@@ -1012,6 +1012,63 @@ export function filterInstallations(
   );
 }
 
+export type InstallationGroup = {
+  source: "vendor" | "npm" | "bun" | "other";
+  items: Installation[];
+};
+
+/** The list by where each tool came from, always in this order; within a group, updates come first. */
+export function groupInstallations(installations: readonly Installation[]): InstallationGroup[] {
+  const groups: InstallationGroup[] = [
+    { source: "vendor", items: [] },
+    { source: "npm", items: [] },
+    { source: "bun", items: [] },
+    { source: "other", items: [] },
+  ];
+  for (const item of installations) {
+    const source = item.vendor ? "vendor" : (item.manager ?? "other");
+    groups.find((group) => group.source === source)!.items.push(item);
+  }
+  const rank = (item: Installation) => (item.updateStatus === "available" ? 0 : 1);
+  for (const { items } of groups)
+    items.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, "en"));
+  return groups;
+}
+
+/** This PC's one-line result. "Up to date" only when every tool was checked and is current. */
+export function pcHeadline(inventory: MonitoringSnapshot["inventory"]): {
+  tone: "success" | "info" | "neutral" | "warning";
+  text: string;
+} {
+  const { installations, evidence, updateEvidence } = inventory;
+  const updates = installations.filter((item) => item.updateStatus === "available").length;
+  if (updateEvidence?.status === "failed")
+    return { tone: "warning", text: plural(updates, "previously recorded global tool update") };
+  if (updateEvidence?.status !== "complete" && updateEvidence?.status !== "partial")
+    return {
+      tone: "neutral",
+      text:
+        evidence.status === "scanning"
+          ? "Checking global tool updates"
+          : updateEvidence?.status === "not-scanned"
+            ? "Ready to check for updates"
+            : "Update checks unavailable",
+    };
+  if (updates > 0) return { tone: "info", text: `${plural(updates, "update")} available` };
+  const count = installations.length;
+  if (
+    count > 0 &&
+    evidence.status === "complete" &&
+    updateEvidence.status === "complete" &&
+    installations.every((item) => item.updateStatus === "current")
+  )
+    return {
+      tone: "success",
+      text: count === 1 ? "Your tool is up to date" : `All ${count} tools are up to date`,
+    };
+  return { tone: "neutral", text: "No confirmed updates" };
+}
+
 /**
  * Whether Update now (or its command) applies to a global tool. A registry package updates on
  * this PC or a paired one; a vendor CLI updates itself, only from the desktop app on this PC.
@@ -1076,18 +1133,18 @@ export function pcUpdateState(inventory: MonitoringSnapshot["inventory"]): {
     return {
       title: "Global tool update checking unavailable",
       description:
-        "Global tools have been collected, but this source has no verified update result. Choose All global tools to inspect them and review coverage below.",
+        "Global tools have been collected, but this source has no verified update result. Choose All tools to inspect them and review coverage below.",
     };
   if (evidence.status === "not-scanned")
     return {
       title: "Scan this PC to check for updates",
       description:
-        "No update check has completed yet. Choose All global tools to inspect retained inventory.",
+        "No update check has completed yet. Choose All tools to inspect retained inventory.",
     };
-  // The page shows this under its default filter, which leaves out every tool without an update.
+  // The page shows this under Updates available, which leaves out every tool without an update.
   const count = inventory.installations.length;
   const hidden = count
-    ? `${plural(count, "installed tool")} without a confirmed update ${noun(count, "is", "are")} hidden. Choose All global tools to see ${noun(count, "it", "them")}. `
+    ? `${plural(count, "installed tool")} without a confirmed update ${noun(count, "is", "are")} hidden. Choose All tools to see ${noun(count, "it", "them")}. `
     : "";
   const result =
     evidence.status === "complete"
