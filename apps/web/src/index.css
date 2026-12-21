@@ -1556,6 +1556,35 @@ tbody tr:hover {
   color: var(--muted);
   font-size: calc(11px * var(--interface-scale, 1));
 }
+.bulk-triage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 9px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.bulk-triage-count {
+  font-size: calc(12px * var(--interface-scale, 1));
+  font-weight: 600;
+  color: var(--ink);
+}
+.table-select-col {
+  width: 36px;
+  text-align: center;
+}
+.table-select-col input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+  margin: 4px;
+  vertical-align: middle;
+  cursor: pointer;
+}
 .target-groups {
   display: grid;
   gap: 11px;

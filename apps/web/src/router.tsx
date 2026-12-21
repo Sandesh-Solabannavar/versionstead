@@ -243,7 +243,9 @@ function ShellContent() {
           ? "Projects"
           : path === "/service"
             ? "Background service"
-            : "Needs attention";
+            : path === "/welcome"
+              ? "Welcome"
+              : "Needs attention";
   // A route change is announced by the page title and by moving focus to the new page's content. The
   // first load is not a change, and a link to one setting (a hash) focuses that setting itself.
   const previousPath = useRef(path);
@@ -834,6 +836,7 @@ function UtilityControls() {
 const ThisPcPage = lazyRouteComponent(() => import("./pages/this-pc-page"), "ThisPc");
 const ProjectsPage = lazyRouteComponent(() => import("./pages/projects-page"), "Projects");
 const ServicePage = lazyRouteComponent(() => import("./pages/service-page"), "Service");
+const WelcomePage = lazyRouteComponent(() => import("./pages/welcome-page"), "Welcome");
 const SettingsPage = lazyRouteComponent(() => import("./settings"), "SettingsPage");
 const ComputerPage = lazyRouteComponent(() => import("./settings"), "ComputerPage");
 
@@ -883,6 +886,11 @@ const serviceRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/service",
   component: ServicePage,
+});
+const welcomeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/welcome",
+  component: WelcomePage,
 });
 const generalRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -936,6 +944,7 @@ export const router = createRouter({
     pcRoute,
     projectsRoute,
     serviceRoute,
+    welcomeRoute,
     generalRoute,
     appearanceRoute,
     keybindingsRoute,

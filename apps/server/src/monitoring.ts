@@ -138,6 +138,7 @@ export class MonitoringCoordinator {
   private readonly timer: ReturnType<typeof setInterval>;
   private closed = false;
   private readonly lookup: DependencyLookup | null;
+  private readonly listeners = new Set<(kind: "monitoring" | "progress") => void>();
   private readonly inventoryLookup: typeof inspectInventory;
   private readonly sourceFetch: typeof fetch | null;
   // When each endoflife.date product last failed; a failed product waits an hour.
@@ -349,6 +350,24 @@ export class MonitoringCoordinator {
   }
   get device(): MonitoringSnapshot["device"] {
     return { ...this.state.device };
+  }
+
+  /** Subscribes to durable monitoring state changes and live scan progress/queue changes. */
+  subscribe(listener: (kind: "monitoring" | "progress") => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(kind: "monitoring" | "progress") {
+    for (const listener of this.listeners) {
+      try {
+        listener(kind);
+      } catch {
+        // Never let a subscriber failure disrupt monitoring persistence or scheduling.
+      }
+    }
   }
 
   /** Validated live fields; computed per request because summaries freeze when presented. */
@@ -721,7 +740,10 @@ export class MonitoringCoordinator {
       throw new InputError(
         "The scan stopped before it finished; previous successful evidence is retained.",
       );
-    if (this.progress) this.progress = { ...this.progress, writing: true };
+    if (this.progress) {
+      this.progress = { ...this.progress, writing: true };
+      this.emit("progress");
+    }
   }
   private nextDue(evidence: ScanEvidence, interval: number) {
     return evidence.lastAttempt ? Date.parse(evidence.lastAttempt) + interval * 60000 : Date.now();
@@ -740,7 +762,12 @@ export class MonitoringCoordinator {
         ? null
         : new Date(Math.min(...values)).toISOString();
     // nextScanAt is in the cached snapshot; eligibility can change it outside persist().
-    if (next !== this.state.runtime.nextScanAt) this.changes += 1;
+    if (next !== this.state.runtime.nextScanAt) {
+      this.changes += 1;
+      this.state.runtime.nextScanAt = next;
+      this.emit("monitoring");
+      return;
+    }
     this.state.runtime.nextScanAt = next;
   }
   private persist() {
@@ -748,6 +775,7 @@ export class MonitoringCoordinator {
     this.changes += 1;
     this.updateNextDue();
     this.storage.write({ snapshot: this.state, due: this.due, notified: [...this.notified] });
+    this.emit("monitoring");
   }
   /** Findings with the id of the snooze or ignore rule that hides each one now. */
   private annotatedFindings(): Finding[] {
@@ -830,7 +858,10 @@ export class MonitoringCoordinator {
   }
   private enqueue(id: string, manual = false) {
     // An owner's request for the target now scanning runs again afterwards; scheduled ones do not.
-    if (id !== this.active || manual) this.queue.set(id, manual || this.queue.get(id) === true);
+    if (id !== this.active || manual) {
+      this.queue.set(id, manual || this.queue.get(id) === true);
+      this.emit("progress");
+    }
   }
   private schedule() {
     if (this.closed) return;
@@ -866,6 +897,7 @@ export class MonitoringCoordinator {
         this.active = null;
         this.progress = null;
         this.settledAt = this.now();
+        this.emit("progress");
         // A request made while this worker was finishing would otherwise stay queued until
         // something else starts a worker.
         this.runQueue();
@@ -1603,7 +1635,10 @@ export class MonitoringCoordinator {
   }
 
   private reportProgress(progress: Pick<ActiveScan, "stage" | "completed" | "total">) {
-    if (this.progress) this.progress = { ...this.progress, ...progress, updatedAt: timestamp() };
+    if (this.progress) {
+      this.progress = { ...this.progress, ...progress, updatedAt: timestamp() };
+      this.emit("progress");
+    }
   }
 
   private pruneNotifications() {

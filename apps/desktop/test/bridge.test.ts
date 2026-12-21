@@ -37,6 +37,7 @@ test("preload.cjs executes inside a sandboxed VM using only electron and exposes
   assert.doesNotMatch(source, /\bimport\s*\(/, "preload must not use dynamic import()");
   const exposed: Record<string, unknown> = {};
   const required = [];
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
   const fakeRequire = (id) => {
     required.push(id);
     if (id !== "electron") throw new Error(`Unexpected require in sandboxed preload: ${id}`);
@@ -48,8 +49,17 @@ test("preload.cjs executes inside a sandboxed VM using only electron and exposes
       },
       ipcRenderer: {
         invoke: async () => null,
-        on: () => {},
-        off: () => {},
+        on: (channel: string, listener: (...args: unknown[]) => void) => {
+          let set = listeners.get(channel);
+          if (!set) {
+            set = new Set();
+            listeners.set(channel, set);
+          }
+          set.add(listener);
+        },
+        removeListener: (channel: string, listener: (...args: unknown[]) => void) => {
+          listeners.get(channel)?.delete(listener);
+        },
       },
     };
   };
@@ -64,10 +74,23 @@ test("preload.cjs executes inside a sandboxed VM using only electron and exposes
   const bridge = exposed.versionstead as Record<string, unknown>;
   assert.ok(bridge && typeof bridge === "object", "preload must expose window.versionstead");
   assert.equal(bridge.platform, process.platform);
+  assert.equal("ipcRenderer" in bridge, false, "preload must never leak raw ipcRenderer");
   for (const method of [
     "selectProjectDirectory",
     "setWindowTheme",
     "onNotificationSummary",
+    "runProjectAction",
+    "projectActionStatus",
+    "stopProjectAction",
+    "projectActionShell",
+    "commandItem",
+    "setCommandItem",
+    "updateGlobalTool",
+    "globalToolUpdateCommand",
+    "globalToolUpdateStatus",
+    "updateAllGlobalTools",
+    "stopGlobalToolUpdates",
+    "globalToolUpdateBatch",
     "appUpdate",
     "downloadAppUpdate",
     "installAppUpdate",
@@ -81,4 +104,14 @@ test("preload.cjs executes inside a sandboxed VM using only electron and exposes
       `window.versionstead.${method} must be exposed`,
     );
   }
+  // Event subscriptions must register and cleanly unregister their IPC listener.
+  const received: unknown[] = [];
+  const offSummary = (bridge.onNotificationSummary as (fn: (v: unknown) => void) => () => void)(
+    (v) => received.push(v),
+  );
+  assert.equal(listeners.get(desktopChannels.notificationSummary)?.size, 1);
+  for (const fn of listeners.get(desktopChannels.notificationSummary) ?? []) fn({}, { id: "s1" });
+  assert.deepEqual(received, [{ id: "s1" }]);
+  offSummary();
+  assert.equal(listeners.get(desktopChannels.notificationSummary)?.size, 0);
 });

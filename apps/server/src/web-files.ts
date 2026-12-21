@@ -24,7 +24,7 @@ const contentTypes: Record<string, string> = {
  */
 export async function readWebFile(webRoot: string | undefined, path: string) {
   const file =
-    ["/", "/pc", "/projects", "/service", "/coverage", "/about"].includes(path) ||
+    ["/", "/pc", "/projects", "/service", "/welcome", "/coverage", "/about"].includes(path) ||
     /^\/settings\/(general|project|appearance|keybindings|source-control|connections)$/.test(
       path,
     ) ||

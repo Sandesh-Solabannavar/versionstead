@@ -71,6 +71,7 @@ jobs:
         run: |
           pnpm --filter @versionstead/web exec playwright install --with-deps chromium
           pnpm test:browser
+          pnpm --filter @versionstead/web verify:boot
       # Vitest saves a screenshot of the page for each failed browser test.
       - name: Browser test screenshots after a failure
         if: failure() && steps.browser.outcome == 'failure'

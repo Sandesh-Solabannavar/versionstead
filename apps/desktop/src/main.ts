@@ -966,6 +966,7 @@ if (!app.requestSingleInstanceLock()) {
           return new Response("Request too large", { status: 413 });
         // Only the renderer's revision tag is forwarded; 304 and ETag pass back unchanged.
         const ifNoneMatch = request.headers.get("If-None-Match");
+        const isEventStream = request.method === "GET" && url.pathname === "/api/events";
         const response = await forwardRequest(
           (target, init) => net.fetch(target, init),
           `${runtime.origin}${url.pathname}${url.search}`,
@@ -975,10 +976,12 @@ if (!app.requestSingleInstanceLock()) {
               Authorization: `Bearer ${runtime.token}`,
               ...(body ? { "Content-Type": "application/json" } : {}),
               ...(ifNoneMatch ? { "If-None-Match": ifNoneMatch } : {}),
+              ...(isEventStream ? { Accept: "text/event-stream" } : {}),
             },
             ...(body ? { body } : {}),
           },
           request.signal,
+          isEventStream ? null : 120_000,
         );
         if (!response) {
           runtime = null;

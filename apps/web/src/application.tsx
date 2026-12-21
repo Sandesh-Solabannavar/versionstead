@@ -5,6 +5,7 @@ import {
   useCallback,
   useMemo,
   useState,
+  useSyncExternalStore,
   useRef,
   type ReactNode,
 } from "react";
@@ -16,6 +17,7 @@ import {
 } from "@versionstead/contracts/application";
 import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { pollApplicationSnapshot, staleEvidence } from "./computer-evidence";
+import { coordinatorEvents } from "./lib/coordinator-events";
 import { decodeBody, request, send, useMonitoring, usePageVisible } from "./monitoring";
 import type { ActionOptions } from "./monitoring-actions";
 import { toast } from "./components/ui/toast";
@@ -60,8 +62,12 @@ export function ApplicationProvider({ children }: { children: ReactNode }) {
   const polled = useRef<string | null>(null);
   const etag = useRef<string | null>(null);
   const pollGeneration = useRef(0);
+  const refreshSeq = useRef(0);
+  const refreshInFlight = useRef(false);
+  const refreshDirty = useRef(false);
   const invalidatePoll = useCallback(() => {
     pollGeneration.current++;
+    refreshSeq.current++;
     polled.current = null;
     etag.current = null;
   }, []);
@@ -102,8 +108,15 @@ export function ApplicationProvider({ children }: { children: ReactNode }) {
     })();
     return discovery.current;
   }, [invalidatePoll]);
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async function runRefresh() {
+    if (refreshInFlight.current) {
+      refreshDirty.current = true;
+      return;
+    }
+    refreshInFlight.current = true;
+    refreshDirty.current = false;
     const startGeneration = pollGeneration.current;
+    const seq = ++refreshSeq.current;
     try {
       const next = await pollApplicationSnapshot({
         etag: etag.current,
@@ -118,32 +131,59 @@ export function ApplicationProvider({ children }: { children: ReactNode }) {
         },
         decode: (text) => decodeBody(text, decodeApplicationSnapshot),
       });
-      if (pollGeneration.current !== startGeneration) return;
+      if (pollGeneration.current !== startGeneration || seq !== refreshSeq.current) return;
       etag.current = next.etag;
       polled.current = next.polledText;
       if (next.snapshot !== undefined) setSnapshot(next.snapshot);
       setError(null);
     } catch (failure) {
-      if (pollGeneration.current !== startGeneration) return;
+      if (pollGeneration.current !== startGeneration || seq !== refreshSeq.current) return;
       setError(
         failure instanceof Error ? failure.message : "Application settings could not be read.",
       );
+    } finally {
+      refreshInFlight.current = false;
+      if (refreshDirty.current) {
+        refreshDirty.current = false;
+        void runRefresh();
+      }
     }
   }, []);
-  // Polling pauses while the page is hidden and reads at once when it becomes visible again.
+  const sseConnected = useSyncExternalStore(
+    coordinatorEvents.subscribeStatus,
+    coordinatorEvents.isConnected,
+  );
+  useEffect(
+    () => () => {
+      refreshSeq.current++;
+      refreshDirty.current = false;
+    },
+    [],
+  );
+  // React immediately to coordinator application push events and ready catch-ups while visible.
+  useEffect(() => {
+    if (connection !== "connected" || !visible) return;
+    return coordinatorEvents.subscribe((kind) => {
+      if (kind === "ready" || kind === "application") void refresh();
+    });
+  }, [connection, refresh, visible]);
+  // Polling pauses while the page is hidden and slows to a 30 s safety net while SSE is live.
   useEffect(() => {
     if (connection !== "connected" || !visible) return;
     const initial = window.setTimeout(() => {
       void refresh();
     }, 0);
-    const timer = window.setInterval(() => {
-      void refresh();
-    }, 5000);
+    const timer = window.setInterval(
+      () => {
+        void refresh();
+      },
+      sseConnected ? 30_000 : 5_000,
+    );
     return () => {
       window.clearTimeout(initial);
       window.clearInterval(timer);
     };
-  }, [connection, refresh, visible]);
+  }, [connection, refresh, sseConnected, visible]);
   // When the coordinator connection recovers, clear unreadable peer evidence on the next tick so it retries immediately;
   // while connected and visible, retry unreadable peer evidence on a bounded 30-second timer.
   const prevConnection = useRef(connection);

@@ -8,7 +8,11 @@ import { builtInThemes } from "./theme-palettes.ts";
 export const paletteLimit = 50;
 
 export type PaletteAction =
-  | { kind: "go"; to: "/" | "/pc" | "/projects" | "/service" | SettingsPath; hash?: string }
+  | {
+      kind: "go";
+      to: "/" | "/pc" | "/projects" | "/service" | "/welcome" | SettingsPath;
+      hash?: string;
+    }
   | { kind: "project"; projectId: string; dependencyId?: string }
   | { kind: "installation"; installationId: string }
   | { kind: "scan"; target: "pc" | "projects" | "all" | "failed"; projectId?: string }
@@ -188,6 +192,13 @@ export function paletteItems(
       };
       if (matches(item)) items.push(item);
     }
+    const welcomeItem: PaletteItem = {
+      id: "page:/welcome",
+      label: "Welcome checklist",
+      detail: "Page · Quick start setup",
+      action: { kind: "go", to: "/welcome" },
+    };
+    if (matches(welcomeItem)) items.push(welcomeItem);
     for (const palette of themes) {
       const item: PaletteItem = {
         id: `theme-palette:${palette.id}`,

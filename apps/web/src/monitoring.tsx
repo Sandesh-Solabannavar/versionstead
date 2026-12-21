@@ -19,6 +19,7 @@ import {
 } from "@versionstead/contracts/monitoring";
 import { actionKeys, settled, type ActionOptions } from "./monitoring-actions";
 import { etagRevision, sameScanTargets, snapshotRequest, withProgress } from "./monitoring-poll";
+import { coordinatorEvents } from "./lib/coordinator-events";
 import { reportError } from "./ui";
 
 type Connection = "connecting" | "connected" | "disconnected" | "unauthorized";
@@ -131,6 +132,7 @@ export function MonitoringProvider({ children }: { children: ReactNode }) {
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const readController = useRef<AbortController | null>(null);
+  const readDirty = useRef(false);
   const sequence = useRef(0);
   const latest = useRef<{
     snapshot: MonitoringSnapshot | null;
@@ -141,18 +143,29 @@ export function MonitoringProvider({ children }: { children: ReactNode }) {
   // Set when an older coordinator has no progress endpoint; an explicit refresh probes again.
   const legacy = useRef(false);
   const visible = usePageVisible();
+  const sseConnected = useSyncExternalStore(
+    coordinatorEvents.subscribeStatus,
+    coordinatorEvents.isConnected,
+  );
   const display = useMemo(() => withProgress(snapshot, progress), [snapshot, progress]);
-  const pollInterval =
+  const activeScan = Boolean(
     display?.scanProgress?.active ||
     display?.scanProgress?.queued.length ||
     display?.inventory.evidence.status === "scanning" ||
-    display?.projects.some((project) => project.evidence.status === "scanning")
-      ? 1_000
-      : 5_000;
+    display?.projects.some((project) => project.evidence.status === "scanning"),
+  );
+  // While the SSE push stream is live, slow fallback polling to a 30 s safety net; active scans
+  // still update immediately via SSE (and poll at 1 s when SSE is unavailable).
+  const pollInterval = activeScan ? (sseConnected ? 5_000 : 1_000) : sseConnected ? 30_000 : 5_000;
 
   // Polls read live progress and fetch the large snapshot only when its revision changes.
-  const reload = useCallback(async (force: boolean) => {
-    if (!force && readController.current) return;
+  const reload = useCallback(async function runReload(force: boolean) {
+    if (!force && readController.current) {
+      // Queue one follow-up read so SSE events arriving mid-read are never dropped.
+      readDirty.current = true;
+      return;
+    }
+    readDirty.current = false;
     readController.current?.abort();
     const controller = new AbortController();
     readController.current = controller;
@@ -221,17 +234,40 @@ export function MonitoringProvider({ children }: { children: ReactNode }) {
       if (current === sequence.current) {
         readController.current = null;
         if (force) setRefreshing(false);
+        if (readDirty.current) {
+          readDirty.current = false;
+          void runReload(false);
+        }
       }
     }
   }, []);
   const refresh = useCallback(() => reload(true), [reload]);
   const cancelRead = useCallback(() => {
     sequence.current++;
+    readDirty.current = false;
     readController.current?.abort();
     readController.current = null;
   }, []);
 
   useEffect(() => cancelRead, [cancelRead]);
+
+  // Keep a single shared SSE stream open while connected and visible for instant push updates.
+  useEffect(() => {
+    const unsubEvents = coordinatorEvents.subscribe((kind) => {
+      if (kind === "ready" || kind === "monitoring" || kind === "progress") {
+        void reload(false);
+      }
+    });
+    if (connection === "connected" && visible) {
+      coordinatorEvents.start();
+    } else {
+      coordinatorEvents.stop();
+    }
+    return () => {
+      coordinatorEvents.stop();
+      unsubEvents();
+    };
+  }, [connection, reload, visible]);
 
   // Polling pauses while the page is hidden; it reads at once on load and when visible again.
   useEffect(() => {
