@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useLocation } from "@tanstack/react-router";
+import { Link, useLocation, useMatch } from "@tanstack/react-router";
 import { type ProviderKind } from "@versionstead/contracts/application";
 import {
   decodeCommandItemState,
@@ -1010,7 +1010,8 @@ function SourceControlSettings() {
 }
 
 export function SettingsPage() {
-  const path = useLocation({ select: (l) => l.pathname });
+  // This page's own route: the address changes first, and a section's route hooks would then throw.
+  const path = useMatch({ strict: false, select: (match) => match.pathname });
   const { snapshot, error, refresh } = useApplication();
   const section = settingsSections.find((s) => s.path === path) ?? settingsSections[0];
   // Appearance and Keybindings live in this device's storage, so they need no coordinator.
