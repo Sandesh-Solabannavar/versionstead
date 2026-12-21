@@ -12,7 +12,6 @@ import {
   type MonitoringSnapshot,
   type Project,
   type ScanEvidence,
-  type ScanProgress,
 } from "@versionstead/contracts/monitoring";
 import { dependencyUpgradeCommand, globalUpgradeCommand } from "./upgrade-commands.ts";
 import { parseSemver, versionAtLeast } from "./versions.ts";
@@ -78,6 +77,24 @@ const severities = {
 export function severityPresentation(severity: Finding["severity"]) {
   const { label, tone } = severities[severity];
   return { label, tone };
+}
+
+/** A severity on its own, where the surroundings already say it is an advisory. */
+export const severityName = (severity: Finding["severity"]) =>
+  severity === "unknown"
+    ? severities.unknown.label
+    : severities[severity].label.replace(" advisory", "");
+
+/** How many advisories there are at each severity in use, most severe first. */
+export function severitySegments(
+  advisories: readonly Pick<Finding, "severity">[],
+): { severity: Finding["severity"]; count: number }[] {
+  return (Object.keys(severities) as Finding["severity"][])
+    .sort((a, b) => severities[a].rank - severities[b].rank)
+    .flatMap((severity) => {
+      const count = advisories.filter((finding) => finding.severity === severity).length;
+      return count ? [{ severity, count }] : [];
+    });
 }
 
 /** Most severe first, then by name. */
@@ -717,23 +734,6 @@ export function findingUpgradeCommands(
   return [...options.values()];
 }
 
-export function dependencyNeedsAttention(
-  dependency: Dependency,
-  findings: readonly Finding[] = [],
-): boolean {
-  return (
-    dependencyFindings(dependency, findings).length > 0 ||
-    dependency.availableVersion !== null ||
-    dependency.latestVersion !== null ||
-    dependency.advisoryIds.length > 0 ||
-    dependency.versionStatus === "failed" ||
-    dependency.advisoryStatus === "failed" ||
-    (dependency.origin === "registry" &&
-      (dependency.advisoryStatus === "not-checked" ||
-        (dependency.role !== "transitive" && dependency.versionStatus === "not-checked")))
-  );
-}
-
 function incompleteEvidence(evidence: ScanEvidence): boolean {
   return evidence.status !== "complete" && evidence.status !== "scanning";
 }
@@ -751,21 +751,6 @@ export function latestScanNotice(status: ScanEvidence["status"]): string | null 
   return findingsRetained(status)
     ? `The latest scan ${status === "failed" ? "failed" : "is unsupported"}.`
     : null;
-}
-
-export function projectNeedsAttention(
-  project: Project,
-  findings: readonly Finding[],
-  scanProgress?: ScanProgress,
-): boolean {
-  return (
-    incompleteEvidence(project.evidence) ||
-    project.evidence.status === "scanning" ||
-    findings.some((finding) => finding.subjectId === project.id) ||
-    project.dependencies.some((dependency) => dependencyNeedsAttention(dependency)) ||
-    scanProgress?.active?.targetId === project.id ||
-    (scanProgress?.queued.some((target) => target.targetId === project.id) ?? false)
-  );
 }
 
 const retryable = (evidence: ScanEvidence | undefined) =>

@@ -1,436 +1,72 @@
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Clock3, Folder, Laptop, Package as PackageIcon, Search } from "lucide-react";
+import { useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
+import { ArrowUp, CalendarClock, ChevronRight, CircleDashed, Info, Search } from "lucide-react";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
   decodeAcceptedResponse,
   decodeFindingRule,
   type Finding,
-  type FindingRule,
-  type Project,
 } from "@versionstead/contracts/monitoring";
-import { plainText } from "../exports";
+import {
+  attentionQueue,
+  gapSummary,
+  majorUpdates,
+  type FindingSection,
+  type PackageItem,
+} from "../attention-queue";
 import { RequestError, request, useMonitoring, useScanTargetsSnapshot } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import { useApplication } from "../application";
 import { latestEvidence } from "../computer-evidence";
 import { AddProjectDialog } from "../add-project";
-import { ProjectBadge } from "../project-icons";
+import { ToolIcon } from "../components/tool-icons";
 import {
-  advisoryTone,
-  findingSummary,
-  findingsRetained,
-  isEffectiveDay,
-  plural,
   attentionGroups,
+  findingsRetained,
   findingTotal,
   localOnlyFilter,
-  ruleLabel,
+  plural,
   suppressedCount,
   uniqueRowLabels,
+  type AttentionFilter,
+  type AttentionGroup,
 } from "../monitoring-view";
 import { toast } from "../components/ui/toast";
-import {
-  Badge,
-  Button,
-  Collapsible,
-  CollapsiblePanel,
-  CollapsibleTrigger,
-  Dialog,
-  EmptyState,
-  Evidence,
-  EvidenceBadge,
-  FindingBadge,
-  PageHeading,
-  ReleaseFacts,
-  RowActions,
-  safeExternalUrl,
-  ScanProgress,
-  StaleBadge,
-  Input,
-  timestamp,
-} from "../ui";
+import { Badge, Button, EmptyState, Input, PageHeading, ScanProgress, timestamp } from "../ui";
+import { FindingSections, GapDetail, PackageDetail, TargetIcon } from "./attention-detail";
+import { BulkIgnoreDialog, EMPTY_SELECTION, FindingDetails, ResolvedTable } from "./finding-views";
 import {
   CancelScanButton,
-  ExpandCollapseAll,
   ExportButton,
-  FindingCounts,
-  FindingMenuItems,
   IgnoreFindingDialog,
-  PagedTable,
   RetryFailedButton,
-  RuleMenuItems,
   ScanButton,
-  useGroupExpansion,
+  SelectControl,
   WorkspaceSkeleton,
 } from "./shared";
+import { Severity, SplitGroup, SplitRow, SplitView, useSplitView } from "./split-view";
 import { focusNeighborRow } from "../lib/workspace-focus";
-function FindingDetails({ finding, close }: { finding: Finding; close: () => void }) {
-  const { snapshot } = useMonitoring();
-  const cooldownDays = snapshot?.settings.releaseCooldownDays ?? 3;
-  const project = snapshot?.projects.find((item) => item.id === finding.subjectId);
-  const evidence =
-    project?.evidence ??
-    (finding.kind === "update"
-      ? (snapshot?.inventory.updateEvidence ?? snapshot?.inventory.evidence)
-      : snapshot?.inventory.evidence);
-  const url = safeExternalUrl(finding.advisoryUrl);
-  const lifecycle = finding.kind === "lifecycle";
-  const runtime = lifecycle && finding.packageName === null;
-  return (
-    <Dialog title="Finding evidence" onClose={close} drawer>
-      <FindingBadge finding={finding} cooldownDays={cooldownDays} />
-      <h3 className="detail-title">{finding.name}</h3>
-      <p>{finding.description}</p>
-      <dl className="details-list">
-        <dt>Affected target</dt>
-        <dd>{finding.subjectLabel}</dd>
-        <dt>{runtime ? "Declared or installed version" : "Observed version"}</dt>
-        <dd className="mono">{finding.installedVersion ?? "Unknown"}</dd>
-        {runtime ? (
-          <>
-            <dt>Effective date</dt>
-            <dd>
-              {/* A day, not a moment: a local-time tooltip would show the evening before west of UTC. */}
-              {isEffectiveDay(finding.effectiveDate) ? (
-                <time dateTime={finding.effectiveDate}>{finding.effectiveDate}</time>
-              ) : (
-                "No date announced"
-              )}
-            </dd>
-          </>
-        ) : (
-          // npm publishes no date for a deprecation, so there is nothing to show for one.
-          !lifecycle && (
-            <>
-              <dt>
-                {finding.kind === "advisory"
-                  ? "Provider-listed fixed boundary"
-                  : "Candidate version"}
-              </dt>
-              <dd className="mono">{finding.availableVersion ?? "Not established"}</dd>
-            </>
-          )
-        )}
-        <dt>Source</dt>
-        <dd>{finding.source}</dd>
-        <dt>First detected</dt>
-        <dd>{timestamp(finding.detectedAt)}</dd>
-        <dt>Last seen</dt>
-        <dd>{timestamp(finding.lastSeenAt)}</dd>
-        {finding.kind === "update" && (
-          <ReleaseFacts finding={finding} cooldownDays={cooldownDays} />
-        )}
-      </dl>
-      {evidence && (
-        <Evidence
-          level={3}
-          evidence={evidence}
-          {...(project ? { inputFingerprint: project.inputFingerprint ?? null } : {})}
-        />
-      )}
-      {finding.kind === "advisory" && (
-        <p className="notice warning">
-          A provider-listed fixed boundary does not establish that a candidate release resolves
-          every advisory. Review affected ranges, release branches, and all findings before
-          updating.
-        </p>
-      )}
-      <section className="detail-section">
-        <h3>What you can do next</h3>
-        <p className="muted">
-          {finding.kind === "other"
-            ? "A newer Versionstead reported this kind of finding. Review its description and source, or update this app to see it in full."
-            : finding.kind === "coverage"
-              ? "Review the missing input or access limitation, then request a new read-only scan. Previous evidence remains visible."
-              : runtime
-                ? "Plan a move to a release line with longer support. Versionstead does not change runtimes or project files."
-                : lifecycle
-                  ? "Read the publisher's message and plan a replacement or a supported version. Versionstead does not change project files."
-                  : "Review the source evidence before choosing an update. Versionstead does not install software or change project files during monitoring."}
-        </p>
-        {url && (
-          <a className="text-link" href={url} target="_blank" rel="noreferrer">
-            Open advisory source ↗
-          </a>
-        )}
-      </section>
-    </Dialog>
-  );
-}
 
-const sameFindings = (a: readonly Finding[], b: readonly Finding[]) =>
-  a.length === b.length && a.every((finding, index) => finding === b[index]);
+const indirectLimit = 5;
+const gapKey = (group: Pick<AttentionGroup, "id">) => `gap:${group.id}`;
+const queueKind = (filter: AttentionFilter) =>
+  filter === "updates" || filter === "advisories" || filter === "lifecycle" || filter === "coverage"
+    ? filter
+    : null;
+const chevron = <ChevronRight className="split-chevron" aria-hidden="true" />;
+const sectionNotes = {
+  updates: "Newer releases with no advisory behind them. Copy a command from a row's menu.",
+  lifecycle: "Runtimes near or past end of support, and packages their publisher deprecated.",
+  other: "Reported by a newer Versionstead than this one.",
+} as const;
 
-const EMPTY_SELECTION: ReadonlySet<string> = new Set();
-
-function BulkIgnoreDialog({
-  findings,
-  saving,
-  error,
-  onSubmit,
-  close,
-}: {
-  findings: readonly Finding[];
-  saving: boolean;
-  error: string | null;
-  onSubmit: (reason: string) => void;
-  close: () => void;
-}) {
-  const [reason, setReason] = useState("");
-  const trimmed = plainText(reason);
-  return (
-    <Dialog
-      title={`Ignore ${plural(findings.length, "finding")}?`}
-      description="Selected findings leave Needs attention, counts, and notifications until you stop ignoring them. Find them under Snoozed & ignored."
-      onClose={close}
-      dismissible={!saving}
-    >
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (trimmed.length < 3) return;
-          onSubmit(trimmed);
-        }}
-      >
-        <label className="field">
-          <span>Reason (3 to 200 characters)</span>
-          <Input
-            value={reason}
-            maxLength={200}
-            minLength={3}
-            required
-            autoComplete="off"
-            onChange={(event) => setReason(event.target.value)}
-          />
-        </label>
-        {error && (
-          <p className="error-text" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="form-actions">
-          <Button disabled={saving} onClick={close}>
-            Cancel
-          </Button>
-          <Button variant="primary" type="submit" disabled={saving || trimmed.length < 3}>
-            {saving ? "Ignoring…" : `Ignore ${plural(findings.length, "finding")}`}
-          </Button>
-        </div>
-      </form>
-    </Dialog>
-  );
-}
-
-// Collapsed groups stay mounted so browser find can reach their rows, and scan progress reaches
-// the page every second. Skipping a re-render unless this table's own findings change keeps both
-// cheap, and rows page 200 at a time so entering the page has a ceiling. Give it a new `key` when
-// the filter or search changes.
-const FindingsTable = memo(
-  function FindingsTable({
-    label,
-    findings,
-    project,
-    retained,
-    cooldownDays,
-    rules,
-    selectable,
-    selectedIds,
-    onToggleSelect,
-    onToggleGroup,
-    select,
-    ignore,
-  }: {
-    label: string;
-    findings: readonly Finding[];
-    project: Project | null;
-    retained: boolean;
-    cooldownDays: number;
-    rules: ReadonlyMap<string, FindingRule>;
-    selectable: boolean;
-    selectedIds: ReadonlySet<string>;
-    onToggleSelect: (findingId: string) => void;
-    onToggleGroup: (findingIds: readonly string[], checked: boolean) => void;
-    select: (findingId: string) => void;
-    ignore: (finding: Finding) => void;
-  }) {
-    const names = useMemo(
-      () =>
-        uniqueRowLabels(
-          findings,
-          (finding) => `${finding.name}, ${findingSummary(finding)}`,
-          (finding) => finding.id,
-        ),
-      [findings],
-    );
-    const allIds = useMemo(() => findings.map((finding) => finding.id), [findings]);
-    const selectedCount = useMemo(
-      () => findings.reduce((count, finding) => count + (selectedIds.has(finding.id) ? 1 : 0), 0),
-      [findings, selectedIds],
-    );
-    const allSelected = findings.length > 0 && selectedCount === findings.length;
-    const someSelected = selectedCount > 0 && selectedCount < findings.length;
-    const headerCheckboxRef = useRef<HTMLInputElement>(null);
-    useEffect(() => {
-      if (headerCheckboxRef.current) headerCheckboxRef.current.indeterminate = someSelected;
-    }, [someSelected]);
-    const handleRuleApplied = useCallback(
-      (findingId: string) => {
-        const removedIndex = findings.findIndex((item) => item.id === findingId);
-        if (removedIndex === -1) return;
-        const remainingIds = findings
-          .filter((item) => item.id !== findingId)
-          .map((item) => item.id);
-        window.requestAnimationFrame(() => {
-          focusNeighborRow(document, remainingIds, removedIndex, findingId);
-        });
-      },
-      [findings],
-    );
-    return (
-      <PagedTable
-        label={label}
-        head={
-          <tr>
-            {selectable && (
-              <th scope="col" className="table-select-col">
-                <input
-                  ref={headerCheckboxRef}
-                  type="checkbox"
-                  aria-label={`Select all findings in ${label}`}
-                  checked={allSelected}
-                  onChange={(event) => onToggleGroup(allIds, event.target.checked)}
-                />
-              </th>
-            )}
-            <th scope="col">Affected package</th>
-            <th scope="col">Version evidence</th>
-            <th scope="col">Finding</th>
-            <th scope="col">Source</th>
-            <th scope="col">Last seen</th>
-            <th scope="col">
-              <span className="sr-only">Actions</span>
-            </th>
-          </tr>
-        }
-        rows={findings}
-        renderRow={(finding) => (
-          <tr key={finding.id} data-finding-row={finding.id} tabIndex={-1}>
-            {selectable && (
-              <td className="table-select-col">
-                <input
-                  type="checkbox"
-                  aria-label={`Select ${names.get(finding.id) ?? finding.name}`}
-                  checked={selectedIds.has(finding.id)}
-                  onChange={() => onToggleSelect(finding.id)}
-                />
-              </td>
-            )}
-            <td>
-              <div className="package-label">
-                <PackageIcon size={14} aria-hidden="true" />
-                <button className="item-label" onClick={() => select(finding.id)}>
-                  {finding.name}
-                </button>
-              </div>
-              {finding.packageName && finding.packageName !== finding.name && (
-                <span className="table-subtext mono">{finding.packageName}</span>
-              )}
-            </td>
-            <td className="mono">
-              {finding.installedVersion ?? "Unknown"}
-              {finding.availableVersion &&
-                (finding.kind === "advisory" ? (
-                  <span className="table-subtext">
-                    Provider boundary: {finding.availableVersion}
-                  </span>
-                ) : (
-                  <> → {finding.availableVersion}</>
-                ))}
-              {finding.kind === "lifecycle" && isEffectiveDay(finding.effectiveDate) && (
-                <span className="table-subtext">Effective {finding.effectiveDate}</span>
-              )}
-              {retained && <span className="table-subtext">Previous, unverified</span>}
-            </td>
-            <td>
-              <FindingBadge finding={finding} cooldownDays={cooldownDays} />
-              {finding.ruleId !== undefined && rules.get(finding.ruleId) && (
-                <span className="table-subtext">{ruleLabel(rules.get(finding.ruleId)!)}</span>
-              )}
-            </td>
-            <td className="muted">{finding.source}</td>
-            <td className="muted">{timestamp(finding.lastSeenAt)}</td>
-            <td>
-              <RowActions label={`Actions for ${names.get(finding.id)}`}>
-                <FindingMenuItems
-                  finding={finding}
-                  project={project}
-                  ignore={ignore}
-                  onRuleApplied={handleRuleApplied}
-                />
-              </RowActions>
-            </td>
-          </tr>
-        )}
-      />
-    );
-  },
-  (previous, next) =>
-    previous.label === next.label &&
-    previous.project === next.project &&
-    previous.retained === next.retained &&
-    previous.cooldownDays === next.cooldownDays &&
-    previous.rules === next.rules &&
-    previous.selectable === next.selectable &&
-    previous.selectedIds === next.selectedIds &&
-    previous.onToggleSelect === next.onToggleSelect &&
-    previous.onToggleGroup === next.onToggleGroup &&
-    previous.select === next.select &&
-    previous.ignore === next.ignore &&
-    sameFindings(previous.findings, next.findings),
-);
-
-/** Findings a later successful check stopped reporting, with when; read-only. */
-function ResolvedTable({
-  label,
-  findings,
-  resolvedAt,
-}: {
-  label: string;
-  findings: readonly Finding[];
-  resolvedAt: ReadonlyMap<string, string>;
-}) {
-  return (
-    <PagedTable
-      label={label}
-      head={
-        <tr>
-          <th scope="col">Affected package</th>
-          <th scope="col">Version evidence</th>
-          <th scope="col">Reported as</th>
-          <th scope="col">Resolved</th>
-        </tr>
-      }
-      rows={findings}
-      renderRow={(finding) => (
-        <tr key={finding.id} tabIndex={-1}>
-          <td>
-            {finding.name}
-            {finding.packageName && finding.packageName !== finding.name && (
-              <span className="table-subtext mono">{finding.packageName}</span>
-            )}
-          </td>
-          <td className="mono">
-            {finding.installedVersion ?? "Unknown"}
-            {finding.kind === "update" && finding.availableVersion && (
-              <> → {finding.availableVersion}</>
-            )}
-          </td>
-          <td>{findingSummary(finding)}</td>
-          <td className="muted">{timestamp(resolvedAt.get(finding.id) ?? null)}</td>
-        </tr>
-      )}
-    />
-  );
+/** "Node.js, Electron and 3 more" */
+function findingNames(sections: readonly FindingSection[]): string {
+  const names = [
+    ...new Set(sections.flatMap(({ findings }) => findings.map((finding) => finding.name))),
+  ];
+  return names.length > 3
+    ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`
+    : names.join(", ");
 }
 
 export function Attention() {
@@ -441,6 +77,20 @@ export function Attention() {
   const navigate = useNavigate({ from: "/" });
   const [query, setQuery] = useState("");
   const search = useDeferredValue(query);
+  const searching = search.trim() !== "";
+  const [targetId, setTargetId] = useState("all");
+  const [selection, setSelection] = useState({ key: "", index: 0 });
+  const [showAll, setShowAll] = useState(false);
+  const page = useRef<HTMLDivElement>(null);
+  // Updates, Advisories, Lifecycle, and Incomplete checks are links into the open queue.
+  const kind = queueKind(filter);
+  const view = kind ? "all" : filter;
+  const [shownKind, setShownKind] = useState(kind);
+  const split = useSplitView(kind !== null);
+  if (kind !== shownKind) {
+    setShownKind(kind);
+    if (kind) split.setOpen(true);
+  }
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [ignoring, setIgnoring] = useState<Finding | null>(null);
   const [adding, setAdding] = useState(false);
@@ -451,13 +101,12 @@ export function Attention() {
   const [bulkBusy, setBulkBusy] = useState(false);
   const findings = snapshot?.findings ?? [];
   const cooldownDays = snapshot?.settings.releaseCooldownDays ?? 3;
-  const allGroups = useMemo(() => (snapshot ? attentionGroups(snapshot) : []), [snapshot]);
   // These tabs count what they list, from the same views.
   const changes = useMemo(() => {
     if (!snapshot) return { new: 0, resolved: 0 };
-    const total = (view: "new" | "resolved") =>
+    const total = (change: "new" | "resolved") =>
       findingTotal(
-        attentionGroups(snapshot, view).flatMap((group) => group.findings),
+        attentionGroups(snapshot, change).flatMap((group) => group.findings),
         snapshot.device.id,
       );
     return { new: total("new"), resolved: total("resolved") };
@@ -469,11 +118,24 @@ export function Attention() {
       ),
     [snapshot?.resolvedFindings],
   );
+  const target =
+    targetId === snapshot?.device.id || snapshot?.projects.some((item) => item.id === targetId)
+      ? targetId
+      : "all";
   const groups = useMemo(
-    () => (snapshot ? attentionGroups(snapshot, filter, search) : []),
-    [snapshot, filter, search],
+    () =>
+      snapshot
+        ? attentionGroups(snapshot, view, search).filter(
+            (group) => target === "all" || group.id === target,
+          )
+        : [],
+    [snapshot, view, search, target],
   );
-  const bulkSelectable = filter !== "suppressed" && filter !== "resolved";
+  const bulkSelectable = !localOnlyFilter(view);
+  const queue = useMemo(
+    () => attentionQueue(bulkSelectable ? groups : [], view === "all" && !searching),
+    [bulkSelectable, groups, view, searching],
+  );
   const selectableFindings = useMemo(
     () =>
       bulkSelectable
@@ -508,6 +170,30 @@ export function Attention() {
       return next.size === 0 ? EMPTY_SELECTION : next;
     });
   }, []);
+  /** The rows on screen, in order; a package row stands for one finding per advisory. */
+  const visibleRows = () =>
+    [...(page.current?.querySelectorAll<HTMLElement>("[data-finding-row]") ?? [])].flatMap(
+      (row) => row.dataset.findingRow ?? [],
+    );
+  const recoverFocus = (
+    rows: readonly string[],
+    removed: (row: string) => boolean,
+    only?: string,
+  ) => {
+    const index = rows.findIndex(removed);
+    if (index === -1 && only !== undefined) return;
+    window.requestAnimationFrame(() => {
+      focusNeighborRow(
+        page.current,
+        rows.filter((row) => !removed(row)),
+        Math.max(0, index),
+        only,
+      );
+      // In a narrow window the queue is hidden beside its detail and cannot take focus.
+      if (document.activeElement === document.body)
+        split.detail.current?.focus({ preventScroll: true });
+    });
+  };
   const applyBulkRule = async (
     targets: readonly Finding[],
     payload: { mode: "snooze"; days: 7 | 30 | 90 } | { mode: "ignore"; reason: string },
@@ -515,11 +201,13 @@ export function Attention() {
     if (targets.length === 0 || bulkBusy) return;
     setBulkBusy(true);
     setBulkIgnoreError(null);
-    const visibleIds = groups.flatMap((group) => group.findings.map((item) => item.id));
-    const removedIndices = targets
-      .map((finding) => visibleIds.indexOf(finding.id))
-      .filter((index) => index !== -1);
-    const firstRemovedIndex = removedIndices.length > 0 ? Math.min(...removedIndices) : 0;
+    const rows = visibleRows();
+    const packages = new Map(
+      [...queue.fixable, ...queue.unresolved, ...queue.indirect].map((item) => [
+        item.key,
+        item.ruleTargets.map((finding) => finding.id),
+      ]),
+    );
 
     // Deduplicate surviving rule IDs by canonical rule scope: multiple selected findings (e.g.
     // the same package in two workspaces) share one rule scope, so addFindingRule replaces the
@@ -561,7 +249,10 @@ export function Attention() {
       }
       const undoRuleIds = [...ruleIdByScope.values()];
       // Keep any failed findings selected so the owner can see and retry them.
-      setTriageIds(failedIds.length > 0 ? new Set(failedIds) : EMPTY_SELECTION);
+      setTriageIds((previous) => {
+        const next = new Set([...previous].filter((id) => !succeededIds.has(id)));
+        return next.size === 0 ? EMPTY_SELECTION : next;
+      });
       if (succeededIds.size > 0 || unauthorized) await refresh();
       if (succeededIds.size === 0) {
         if (unauthorized) {
@@ -580,10 +271,7 @@ export function Attention() {
         return;
       }
       setBulkIgnoring(null);
-      const remainingIds = visibleIds.filter((id) => !succeededIds.has(id));
-      window.requestAnimationFrame(() => {
-        focusNeighborRow(document, remainingIds, firstRemovedIndex, "");
-      });
+      recoverFocus(rows, (row) => (packages.get(row) ?? [row]).every((id) => succeededIds.has(id)));
       const verb = payload.mode === "snooze" ? "snoozed" : "ignored";
       const toastId = `bulk-finding-rule-${Date.now()}-${undoRuleIds[0]}`;
       toast.add({
@@ -653,43 +341,104 @@ export function Attention() {
       ),
     [application, computerEvidence, filter, search],
   );
-  const expansion = useGroupExpansion();
   const rules = useMemo(
     () => new Map((snapshot?.findingRules ?? []).map((rule) => [rule.id, rule])),
     [snapshot?.findingRules],
   );
+  const projectLabels = uniqueRowLabels(
+    snapshot?.projects ?? [],
+    (project) => project.name,
+    (project) => project.id,
+  );
   const hidden = snapshot ? suppressedCount(snapshot) : 0;
   const selected = findings.find((finding) => finding.id === selectedId);
-  const counts = allGroups.reduce(
-    (total, group) => ({
-      packages: total.packages + group.counts.packages,
-      updates: total.updates + group.counts.updates,
-      advisories: total.advisories + group.counts.advisories,
-      lifecycle: total.lifecycle + group.counts.lifecycle,
-      other: total.other + group.counts.other,
-      incomplete: total.incomplete + group.counts.incomplete,
-    }),
-    { packages: 0, updates: 0, advisories: 0, lifecycle: 0, other: 0, incomplete: 0 },
+  const queueRows = [
+    ...queue.fixable.map((item) => item.key),
+    ...queue.unresolved.map((item) => item.key),
+    ...queue.indirect.map((item) => item.key),
+    ...(["updates", "lifecycle", "other"] as const).filter((key) => queue[key].length > 0),
+    ...queue.incomplete.map(gapKey),
+  ];
+  // A row that leaves hands over to the one now in its place. A link to a kind with nothing in it
+  // says so, instead of showing something else.
+  const kept = queueRows.includes(selection.key)
+    ? selection.key
+    : (queueRows[Math.min(selection.index, queueRows.length - 1)] ?? null);
+  const firstOf = {
+    updates: queueRows.find((key) => key === "updates"),
+    lifecycle: queueRows.find((key) => key === "lifecycle"),
+    advisories: queueRows.find((key) => key.startsWith("package:")),
+    coverage: queueRows.find((key) => key.startsWith("gap:")),
+  };
+  const current = kind ? (firstOf[kind] ?? null) : kept;
+  const choose = (key: string) => {
+    setSelection({ key, index: queueRows.indexOf(key) });
+    if (kind) void navigate({ search: {} });
+    split.show();
+  };
+  const packages = [...queue.fixable, ...queue.unresolved, ...queue.indirect];
+  const currentPackage = packages.find((item) => item.key === current);
+  const currentGap = queue.incomplete.find((group) => gapKey(group) === current);
+  const currentSection =
+    current === "updates" || current === "lifecycle" || current === "other" ? current : null;
+  const table = {
+    cooldownDays,
+    rules,
+    selectable: bulkSelectable,
+    selectedIds: activeSelectionSet,
+    onToggleSelect: toggleSelectFinding,
+    onToggleGroup: toggleSelectGroup,
+    select: setSelectedId,
+    ignore: setIgnoring,
+  };
+  const updateCount = queue.updates.reduce((total, { group }) => total + group.counts.updates, 0);
+  const majorCount = majorUpdates(queue.updates);
+  const lifecycleCount = queue.lifecycle.reduce(
+    (total, { group }) => total + group.counts.lifecycle,
+    0,
   );
-  const tabCounts = {
-    all: counts.updates + counts.advisories + counts.lifecycle + counts.other + counts.incomplete,
-    new: changes.new,
-    updates: counts.updates,
-    advisories: counts.advisories,
-    lifecycle: counts.lifecycle,
-    coverage: counts.incomplete,
-    suppressed: hidden,
-    resolved: changes.resolved,
+  const otherCount = queue.other.reduce((total, { group }) => total + group.counts.other, 0);
+  // A selected row never hides behind Show more.
+  const indirectOpen =
+    showAll ||
+    searching ||
+    queue.indirect.findIndex((item) => item.key === current) >= indirectLimit;
+  const packageRow = (item: PackageItem) => {
+    const ids = item.ruleTargets.map((finding) => finding.id);
+    return (
+      <SplitRow
+        key={item.key}
+        current={item.key === current}
+        onSelect={() => choose(item.key)}
+        icon={<ToolIcon item={{ name: item.name, packageId: item.packageName ?? item.name }} />}
+        title={item.name}
+        detail={item.subjectLabel}
+        trailing={
+          <>
+            <Severity severity={item.advisories[0]!.severity} />
+            <span className="split-row-detail">
+              {plural(item.advisories.length, "advisory", "advisories")}
+            </span>
+          </>
+        }
+        select={{
+          label: `Select ${item.name} in ${item.subjectLabel}`,
+          checked: ids.every((id) => activeSelectionSet.has(id)),
+          onChange: (checked) => toggleSelectGroup(ids, checked),
+        }}
+        rowProps={{ "data-finding-row": item.key }}
+      />
+    );
   };
   const collected =
     !!snapshot &&
     (snapshot.inventory.evidence.lastAttempt !== null ||
       snapshot.projects.some((project) => project.evidence.lastAttempt !== null));
   return (
-    <>
+    <div ref={page}>
       <PageHeading
         title="Needs attention"
-        description="Review updates, advisories, lifecycle findings, and incomplete checks, grouped by your PC and selected projects."
+        description="What you can fix now, what can wait, and what was not checked."
         actions={
           <>
             <ExportButton initialScope={{ kind: "all" }} />
@@ -791,60 +540,56 @@ export function Attention() {
         </EmptyState>
       ) : (
         <>
-          <FindingCounts counts={counts} />
           <div className="monitoring-toolbar">
             <div className="tabs" role="group" aria-label="Filter findings">
               {(
                 [
-                  "all",
-                  "new",
-                  "updates",
-                  "advisories",
-                  "lifecycle",
-                  "coverage",
-                  "suppressed",
-                  "resolved",
+                  ["all", "Open", null],
+                  ["new", "New", changes.new],
+                  ["suppressed", "Snoozed & ignored", hidden],
+                  ["resolved", "Resolved", changes.resolved],
                 ] as const
-              ).map((item) => (
+              ).map(([item, label, count]) => (
                 <Button
                   key={item}
-                  variant={filter === item ? "secondary" : "ghost"}
+                  variant={view === item ? "secondary" : "ghost"}
                   size="sm"
-                  aria-pressed={filter === item}
+                  aria-pressed={view === item}
                   onClick={() => {
+                    if (item !== view) split.setOpen(false);
                     void navigate({ search: item === "all" ? {} : { filter: item } });
                   }}
                 >
-                  {
-                    {
-                      all: "All findings",
-                      new: "New since last scan",
-                      updates: "Updates",
-                      advisories: "Advisories",
-                      lifecycle: "Lifecycle",
-                      coverage: "Incomplete checks",
-                      suppressed: "Snoozed & ignored",
-                      resolved: "Resolved",
-                    }[item]
-                  }
-                  <Badge>{tabCounts[item]}</Badge>
+                  {label}
+                  {count !== null && <Badge>{count}</Badge>}
                 </Button>
               ))}
             </div>
-            <label className="monitoring-search">
-              <Search size={14} aria-hidden="true" />
-              <span className="sr-only">Search findings and targets</span>
-              <Input
-                type="search"
-                placeholder="Search packages or projects…"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
+            <div className="toolbar-filters">
+              <SelectControl
+                label="Show findings for"
+                value={target}
+                items={[
+                  { value: "all", label: "All targets" },
+                  { value: snapshot.device.id, label: "This PC" },
+                  ...snapshot.projects.map((project) => ({
+                    value: project.id,
+                    label: projectLabels.get(project.id) ?? project.name,
+                  })),
+                ]}
+                onChange={setTargetId}
               />
-            </label>
-          </div>
-          <div className="monitoring-summary">
-            <span>{plural(groups.length, "target")} shown</span>
-            <ExpandCollapseAll ids={groups.map((group) => group.id)} expansion={expansion} />
+              <label className="monitoring-search">
+                <Search size={14} aria-hidden="true" />
+                <span className="sr-only">Search findings and targets</span>
+                <Input
+                  type="search"
+                  placeholder="Search packages or projects…"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              </label>
+            </div>
           </div>
           {activeSelection.length > 0 && (
             <section className="bulk-triage-bar" aria-label="Bulk finding actions">
@@ -903,285 +648,256 @@ export function Attention() {
               </div>
             </section>
           )}
-          {groups.length === 0 ? (
+          {(bulkSelectable ? queueRows.length === 0 && kind === null : groups.length === 0) ? (
             <EmptyState
               title={
-                filter === "new" && !search.trim()
-                  ? "Nothing new since each target's previous scan"
-                  : filter === "resolved" && !search.trim()
-                    ? "No resolved findings recorded"
-                    : filter === "all" && !search.trim()
-                      ? "No recorded findings"
-                      : "No findings match this view"
+                searching || target !== "all"
+                  ? "No findings match this view"
+                  : groups.length > 0
+                    ? "Collection is in progress"
+                    : view === "new"
+                      ? "Nothing new since each target's previous scan"
+                      : view === "resolved"
+                        ? "No resolved findings recorded"
+                        : "No recorded findings"
               }
             >
               <p>
                 Change your filters to inspect other evidence. Missing or unsupported checks cannot
                 establish safety.
               </p>
-              {filter === "new" && (
+              {view === "new" && (
                 <p>
                   New means first detected after the target's previous successful scan. Targets last
                   scanned by an older version start comparing at their next successful scan.
                 </p>
               )}
-              {filter === "resolved" && (
+              {view === "resolved" && (
                 <p>
                   A finding is listed for 30 days after a successful check stops reporting it.
                   Resolutions from before this version, and on connected PCs, are not listed.
                 </p>
               )}
-              {filter !== "suppressed" && filter !== "resolved" && hidden > 0 && (
+              {bulkSelectable && hidden > 0 && (
                 <p>
                   {plural(hidden, "snoozed or ignored finding")} {hidden === 1 ? "is" : "are"}{" "}
                   hidden; review {hidden === 1 ? "it" : "them"} under Snoozed &amp; ignored.
                 </p>
               )}
             </EmptyState>
-          ) : (
-            <div className="target-groups">
-              {groups.map((group) => {
-                const packageFindings = group.findings.filter(
-                  (finding) => finding.kind !== "coverage",
-                );
-                const coverageFindings = group.findings.filter(
-                  (finding) => finding.kind === "coverage",
-                );
-                return (
-                  <Collapsible
-                    key={group.id}
-                    className="target-group"
-                    open={expansion.isOpen(group.id)}
-                    onOpenChange={(open) => expansion.setOpen(group.id, open)}
-                  >
-                    <div className="target-group-header">
-                      <h2 className="target-group-heading">
-                        <CollapsibleTrigger className="target-group-trigger">
-                          <ChevronDown className="target-chevron" size={15} aria-hidden="true" />
-                          <span className="target-group-icon">
-                            {group.kind === "pc" ? (
-                              <Laptop size={19} aria-hidden="true" />
-                            ) : group.project ? (
-                              <ProjectBadge project={group.project} />
-                            ) : (
-                              <Folder size={19} aria-hidden="true" />
-                            )}
-                          </span>
-                          <span className="target-group-title">
-                            <strong>{group.kind === "pc" ? "This PC" : group.label}</strong>
-                            <span>
-                              {group.project
-                                ? group.project.packageManager +
-                                  " · " +
-                                  (group.project.mode === "maintained"
-                                    ? "Maintained by me"
-                                    : "Watch only")
-                                : "Global tools · " + group.label}
-                            </span>
-                          </span>
-                          <span className="target-group-badges">
-                            {filter === "resolved" ? (
-                              // These findings are gone: live counts would read as open problems.
-                              <Badge>{plural(packageFindings.length, "resolved finding")}</Badge>
-                            ) : filter === "suppressed" ? (
-                              // A rule hides these: live counts would read as open problems.
-                              <Badge>
-                                {plural(group.findings.length, "snoozed or ignored finding")}
-                              </Badge>
-                            ) : (
-                              <>
-                                {group.counts.updates > 0 && (
-                                  <Badge tone="info">
-                                    {plural(
-                                      group.counts.updates,
-                                      "update available",
-                                      "updates available",
-                                    )}
-                                  </Badge>
-                                )}
-                                {group.counts.advisories > 0 && (
-                                  <Badge
-                                    tone={advisoryTone(
-                                      packageFindings.filter(
-                                        (finding) => finding.kind === "advisory",
-                                      ),
-                                    )}
-                                  >
-                                    {plural(group.counts.advisories, "advisory", "advisories")}
-                                  </Badge>
-                                )}
-                                {group.counts.lifecycle > 0 && (
-                                  <Badge
-                                    tone={advisoryTone(
-                                      packageFindings.filter(
-                                        (finding) => finding.kind === "lifecycle",
-                                      ),
-                                    )}
-                                  >
-                                    {plural(group.counts.lifecycle, "lifecycle finding")}
-                                  </Badge>
-                                )}
-                              </>
-                            )}
-                            <EvidenceBadge status={group.evidence.status} />
-                            <StaleBadge
-                              lastSuccess={group.evidence.lastSuccess}
-                              intervalMinutes={
-                                group.kind === "pc"
-                                  ? snapshot.settings.pcIntervalMinutes
-                                  : snapshot.settings.projectIntervalMinutes
-                              }
-                            />
-                            {group.queued && <Badge tone="info">Queued</Badge>}
-                          </span>
-                          <span className="target-group-time">
-                            <Clock3 size={12} aria-hidden="true" />
-                            <span>
-                              Last success
-                              <br />
-                              {timestamp(group.evidence.lastSuccess)}
-                            </span>
-                          </span>
-                        </CollapsibleTrigger>
-                      </h2>
-                      <div className="target-group-actions">
-                        <ScanButton
-                          compact
-                          target={group.kind === "pc" ? "pc" : "projects"}
-                          {...(group.project ? { projectId: group.id } : {})}
-                          subject={group.kind === "pc" ? "this PC" : group.label}
+          ) : bulkSelectable ? (
+            <SplitView
+              view={split}
+              listLabel="Findings"
+              detailLabel="Selected finding"
+              back="All findings"
+              list={
+                <>
+                  {queue.fixable.length > 0 && (
+                    <SplitGroup
+                      title="Fix now"
+                      count={queue.fixable.length}
+                      note="You can update these yourself"
+                    >
+                      {queue.fixable.map(packageRow)}
+                    </SplitGroup>
+                  )}
+                  {queue.unresolved.length > 0 && (
+                    <SplitGroup
+                      title="No direct fix"
+                      count={queue.unresolved.length}
+                      note="No update command to offer"
+                    >
+                      {queue.unresolved.map(packageRow)}
+                    </SplitGroup>
+                  )}
+                  {queue.indirect.length > 0 && (
+                    <SplitGroup
+                      title="Indirect"
+                      count={queue.indirect.length}
+                      note="Another package brings these in"
+                    >
+                      {(indirectOpen ? queue.indirect : queue.indirect.slice(0, indirectLimit)).map(
+                        packageRow,
+                      )}
+                      {queue.indirect.length > indirectLimit && (showAll || !indirectOpen) && (
+                        <button
+                          type="button"
+                          className="text-link split-more"
+                          aria-expanded={showAll}
+                          onClick={() => setShowAll(!showAll)}
+                        >
+                          {showAll
+                            ? "Show fewer"
+                            : `Show ${queue.indirect.length - indirectLimit} more`}
+                        </button>
+                      )}
+                    </SplitGroup>
+                  )}
+                  {(updateCount > 0 || lifecycleCount > 0 || otherCount > 0) && (
+                    <SplitGroup title="Later">
+                      {updateCount > 0 && (
+                        <SplitRow
+                          current={current === "updates"}
+                          onSelect={() => choose("updates")}
+                          icon={<ArrowUp className="split-glyph" aria-hidden="true" />}
+                          title={plural(updateCount, "routine update")}
+                          detail={
+                            majorCount
+                              ? `${majorCount} ${majorCount === 1 ? "is a major version" : "are major versions"}`
+                              : "None is a major version"
+                          }
+                          trailing={chevron}
                         />
-                      </div>
+                      )}
+                      {lifecycleCount > 0 && (
+                        <SplitRow
+                          current={current === "lifecycle"}
+                          onSelect={() => choose("lifecycle")}
+                          icon={<CalendarClock className="split-glyph" aria-hidden="true" />}
+                          title={plural(lifecycleCount, "lifecycle notice")}
+                          detail={findingNames(queue.lifecycle)}
+                          trailing={chevron}
+                        />
+                      )}
+                      {otherCount > 0 && (
+                        <SplitRow
+                          current={current === "other"}
+                          onSelect={() => choose("other")}
+                          icon={<Info className="split-glyph" aria-hidden="true" />}
+                          title={plural(otherCount, "other finding")}
+                          detail={findingNames(queue.other)}
+                          trailing={chevron}
+                        />
+                      )}
+                    </SplitGroup>
+                  )}
+                  {queue.incomplete.length > 0 && (
+                    <SplitGroup
+                      title="Not checked"
+                      count={queue.incomplete.length}
+                      note="Could hide a problem"
+                    >
+                      {queue.incomplete.map((group) => (
+                        <SplitRow
+                          key={group.id}
+                          current={gapKey(group) === current}
+                          onSelect={() => choose(gapKey(group))}
+                          icon={<CircleDashed className="split-glyph" aria-hidden="true" />}
+                          title={group.kind === "pc" ? "This PC" : group.label}
+                          detail={gapSummary(group)}
+                          trailing={chevron}
+                          rowProps={{ "data-finding-row": gapKey(group) }}
+                        />
+                      ))}
+                    </SplitGroup>
+                  )}
+                </>
+              }
+            >
+              {currentPackage ? (
+                <PackageDetail
+                  key={currentPackage.key}
+                  item={currentPackage}
+                  checkedAt={
+                    groups.find((group) => group.id === currentPackage.subjectId)?.evidence
+                      .lastSuccess ?? null
+                  }
+                  alsoIn={packages.filter(
+                    (item) => item.name === currentPackage.name && item !== currentPackage,
+                  )}
+                  busy={bulkBusy}
+                  openPackage={choose}
+                  openFinding={setSelectedId}
+                  snooze={(targets, days) => void applyBulkRule(targets, { mode: "snooze", days })}
+                  ignore={(targets) => {
+                    setBulkIgnoreError(null);
+                    setBulkIgnoring(targets);
+                  }}
+                />
+              ) : currentGap ? (
+                <GapDetail
+                  key={currentGap.id}
+                  group={currentGap}
+                  ignore={setIgnoring}
+                  openFinding={setSelectedId}
+                  onRuleApplied={() =>
+                    recoverFocus(visibleRows(), (row) => row === gapKey(currentGap))
+                  }
+                />
+              ) : currentSection ? (
+                <>
+                  <div className="split-detail-head">
+                    <div>
+                      <h2>
+                        {
+                          {
+                            updates: "Routine updates",
+                            lifecycle: "Lifecycle notices",
+                            other: "Other findings",
+                          }[currentSection]
+                        }
+                      </h2>
+                      <p className="muted">{sectionNotes[currentSection]}</p>
                     </div>
-                    <CollapsiblePanel className="target-group-panel" hiddenUntilFound>
-                      <div className="target-group-body">
-                        {group.project && (
-                          <div className="group-context">
-                            <span className="mono path">{group.project.path}</span>
-                            <Link className="text-link" to="/projects">
-                              Manage selected projects →
-                            </Link>
-                          </div>
-                        )}
-                        {coverageFindings.length > 0 ? (
-                          <section className="notice warning group-coverage">
-                            <h3>Incomplete checks</h3>
-                            {coverageFindings.map((finding) => (
-                              <div key={finding.id} data-finding-row={finding.id} tabIndex={-1}>
-                                <p>{finding.description}</p>
-                                {finding.ruleId !== undefined && rules.get(finding.ruleId) && (
-                                  <p>{ruleLabel(rules.get(finding.ruleId)!)}</p>
-                                )}
-                                <div className="action-row">
-                                  <Button
-                                    variant="ghost"
-                                    size="compact"
-                                    onClick={() => setSelectedId(finding.id)}
-                                  >
-                                    View scan details
-                                  </Button>
-                                  <RowActions
-                                    label={`Snooze options for ${group.kind === "pc" ? "this PC" : group.label} incomplete checks`}
-                                  >
-                                    <RuleMenuItems
-                                      finding={finding}
-                                      ignore={setIgnoring}
-                                      onRuleApplied={(findingId) => {
-                                        const visibleIds = group.findings.map((item) => item.id);
-                                        const removedIndex = visibleIds.indexOf(findingId);
-                                        if (removedIndex === -1) return;
-                                        const remainingIds = visibleIds.filter(
-                                          (id) => id !== findingId,
-                                        );
-                                        window.requestAnimationFrame(() => {
-                                          focusNeighborRow(
-                                            document,
-                                            remainingIds,
-                                            removedIndex,
-                                            findingId,
-                                          );
-                                        });
-                                      }}
-                                    />
-                                  </RowActions>
-                                </div>
-                              </div>
-                            ))}
-                          </section>
-                        ) : group.evidence.errors.length > 0 ? (
-                          <section className="notice warning group-coverage">
-                            <h3>Incomplete checks</h3>
-                            <ul>
-                              {group.evidence.errors.map((error) => (
-                                <li key={error}>{error}</li>
-                              ))}
-                            </ul>
-                          </section>
-                        ) : null}
-                        {packageFindings.length > 0 && filter === "resolved" ? (
-                          <ResolvedTable
-                            key={search}
-                            label={group.label + " resolved findings"}
-                            findings={packageFindings}
-                            resolvedAt={resolvedAt}
-                          />
-                        ) : packageFindings.length > 0 ? (
-                          <FindingsTable
-                            key={`${filter}:${search}`}
-                            label={group.label + " findings"}
-                            findings={packageFindings}
-                            project={group.project}
-                            retained={findingsRetained(group.evidence.status)}
-                            cooldownDays={cooldownDays}
-                            rules={rules}
-                            selectable={bulkSelectable}
-                            selectedIds={activeSelectionSet}
-                            onToggleSelect={toggleSelectFinding}
-                            onToggleGroup={toggleSelectGroup}
-                            select={setSelectedId}
-                            ignore={setIgnoring}
-                          />
-                        ) : coverageFindings.length === 0 && group.evidence.errors.length === 0 ? (
-                          <EmptyState
-                            level={3}
-                            title={
-                              group.evidence.status === "not-scanned"
-                                ? "No evidence collected for this target"
-                                : group.active || group.queued
-                                  ? "Collection is in progress"
-                                  : "No package findings in this view"
-                            }
-                          >
-                            <p>
-                              {group.evidence.status === "not-scanned"
-                                ? "Request a read-only scan to inspect supported inputs. No findings have been established yet."
-                                : "Review scan coverage and timestamps before drawing a conclusion."}
-                            </p>
-                          </EmptyState>
-                        ) : null}
-                        <details className="group-evidence">
-                          <summary>Scan evidence & coverage</summary>
-                          <Evidence
-                            level={3}
-                            evidence={group.evidence}
-                            {...(group.project
-                              ? { inputFingerprint: group.project.inputFingerprint ?? null }
-                              : {})}
-                          />
-                          {group.kind === "pc" && snapshot.inventory.updateEvidence && (
-                            <Evidence
-                              level={3}
-                              evidence={snapshot.inventory.updateEvidence}
-                              title="Global tool upgrade checks"
-                            />
-                          )}
-                        </details>
-                      </div>
-                    </CollapsiblePanel>
-                  </Collapsible>
-                );
-              })}
-            </div>
+                  </div>
+                  <FindingSections
+                    key={currentSection}
+                    sections={queue[currentSection]}
+                    tableKey={`${view}:${search}`}
+                    compact
+                    retained={(group) =>
+                      findingsRetained(
+                        (currentSection === "updates" && group.kind === "pc"
+                          ? (snapshot.inventory.updateEvidence ?? group.evidence)
+                          : group.evidence
+                        ).status,
+                      )
+                    }
+                    {...table}
+                  />
+                </>
+              ) : (
+                kind && (
+                  <EmptyState
+                    title={
+                      {
+                        updates: "No updates in recorded evidence",
+                        advisories: "No advisories in recorded evidence",
+                        lifecycle: "No lifecycle notices in recorded evidence",
+                        coverage: "No incomplete checks recorded",
+                      }[kind]
+                    }
+                  >
+                    <p>Missing or unsupported checks cannot establish safety.</p>
+                  </EmptyState>
+                )
+              )}
+            </SplitView>
+          ) : view === "resolved" ? (
+            groups.map((group) => (
+              <section className="finding-section finding-card" key={group.id}>
+                <div className="finding-section-head">
+                  <TargetIcon group={group} />
+                  <h2>{group.kind === "pc" ? "This PC" : group.label}</h2>
+                  <Badge>{plural(group.findings.length, "resolved finding")}</Badge>
+                </div>
+                <ResolvedTable
+                  key={search}
+                  label={`${group.label} resolved findings`}
+                  findings={group.findings}
+                  resolvedAt={resolvedAt}
+                />
+              </section>
+            ))
+          ) : (
+            <FindingSections
+              sections={groups.map((group) => ({ group, findings: group.findings }))}
+              tableKey={`${view}:${search}`}
+              level={2}
+              retained={(group) => findingsRetained(group.evidence.status)}
+              {...table}
+            />
           )}
         </>
       )}
@@ -1191,13 +907,7 @@ export function Attention() {
           finding={ignoring}
           close={() => setIgnoring(null)}
           onIgnored={(findingId) => {
-            const visibleIds = groups.flatMap((group) => group.findings.map((item) => item.id));
-            const removedIndex = visibleIds.indexOf(findingId);
-            if (removedIndex === -1) return;
-            const remainingIds = visibleIds.filter((id) => id !== findingId);
-            window.requestAnimationFrame(() => {
-              focusNeighborRow(document, remainingIds, removedIndex, findingId);
-            });
+            recoverFocus(visibleRows(), (row) => row === findingId, findingId);
           }}
         />
       )}
@@ -1214,6 +924,6 @@ export function Attention() {
         />
       )}
       {adding && <AddProjectDialog close={() => setAdding(false)} added={() => {}} />}
-    </>
+    </div>
   );
 }

@@ -556,10 +556,11 @@ test("Attention bulk multi-select triage snoozes multiple findings and Undo dele
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
 
+  // Wide enough for the queue and its detail side by side.
+  await page.viewport(1280, 900);
   root.render(<RouterProvider router={testRouter} />);
 
-  // Expand the collapsed target group and select all findings via the group checkbox.
-  await userEvent.click(page.getByRole("button", { name: "Expand all" }));
+  // Updates are the only thing in the queue, so they are open; select them all in their table.
   const selectAll = page.getByRole("checkbox", { name: /Select all findings/ });
   await userEvent.click(selectAll);
 
@@ -807,10 +808,12 @@ test("Attention bulk triage deduplicates shared-scope rules for Undo, keeps fail
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
 
+  // Wide enough for the queue and its detail side by side.
+  await page.viewport(1280, 900);
   root.render(<RouterProvider router={testRouter} />);
 
-  await userEvent.click(page.getByRole("button", { name: "Expand all" }));
   // Select the two lodash findings that share a rule scope.
+  await expect.element(page.getByRole("checkbox", { name: /Select zod/ })).toBeVisible();
   const lodashBoxes = page.getByRole("checkbox", { name: /Select lodash/ }).all();
   expect(lodashBoxes.length).toBe(2);
   await userEvent.click(lodashBoxes[0]!);

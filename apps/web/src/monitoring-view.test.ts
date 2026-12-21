@@ -30,7 +30,6 @@ import {
   compareFindings,
   deliveryStatus,
   dependencyFindings,
-  dependencyNeedsAttention,
   dependencyUpgradeOption,
   evidenceStale,
   failedTargetCount,
@@ -61,14 +60,15 @@ import {
   pcUpdatesUnverified,
   plural,
   platformLabel,
-  projectNeedsAttention,
   relativeTime,
   restartAdvice,
   ruleLabel,
   runtimeNotices,
   scanDuration,
   scanStage,
+  severityName,
   severityPresentation,
+  severitySegments,
   snoozeChoices,
   supportStateLabel,
   suppressedCount,
@@ -227,9 +227,6 @@ test("attention groups retain incomplete targets, source/version identities, and
   assert.equal(attentionGroups(snapshot)[2]!.evidence.lastSuccess, evidence.lastSuccess);
   assert.equal(attentionGroups(snapshot)[1]!.counts.packages, 0);
   assert.equal(attentionGroups(snapshot)[1]!.counts.incomplete, 1);
-  assert.equal(projectNeedsAttention(clean, snapshot.findings), false);
-  for (const status of ["not-scanned", "partial", "failed", "unsupported", "scanning"] as const)
-    assert.equal(projectNeedsAttention({ ...clean, evidence: { ...evidence, status } }, []), true);
   snapshot = {
     ...snapshot,
     scanProgress: {
@@ -237,7 +234,6 @@ test("attention groups retain incomplete targets, source/version identities, and
       queued: [{ targetId: clean.id, targetLabel: clean.name, kind: "project" }],
     },
   };
-  assert.equal(projectNeedsAttention(clean, [], snapshot.scanProgress), true);
   assert.deepEqual(ids("all"), ["affected", "clean", "unscanned", "failed"]);
   assert.equal(attentionGroups(snapshot)[1]!.queued, true);
   assert.deepEqual(ids("advisories"), ["affected"]);
@@ -272,16 +268,6 @@ test("attention groups retain incomplete targets, source/version identities, and
   assert.equal(attentionGroups(snapshot)[0]!.evidence.status, "failed");
   assert.equal(attentionGroups(snapshot)[0]!.counts.packages, 0);
 
-  assert.equal(dependencyNeedsAttention(current), false);
-  assert.equal(dependencyNeedsAttention({ ...current, advisoryStatus: "failed" }), true);
-  assert.equal(
-    dependencyNeedsAttention({ ...current, role: "production", versionStatus: "failed" }),
-    true,
-  );
-  assert.equal(
-    dependencyNeedsAttention({ ...current, origin: "workspace", advisoryStatus: "unsupported" }),
-    false,
-  );
   assert.deepEqual(
     dependencyFindings(dependency, snapshot.findings).map((finding) => finding.id),
     ["update-one", "advisory-one", "update-two"],
@@ -2652,4 +2638,16 @@ test("showsAppUpdater gates the drawer on a supported bridge and a release or no
   assert.equal(showsAppUpdater("idle", true), true);
   assert.equal(showsAppUpdater("downloading", false), true);
   assert.equal(showsAppUpdater("current", false), true);
+});
+
+test("severity segments list each severity once, worst first, and leave out the ones with none", () => {
+  assert.deepEqual(
+    severitySegments([{ severity: "low" }, { severity: "critical" }, { severity: "low" }]),
+    [
+      { severity: "critical", count: 1 },
+      { severity: "low", count: 2 },
+    ],
+  );
+  assert.deepEqual(severitySegments([]), []);
+  assert.equal(severityName("critical"), "Critical");
 });

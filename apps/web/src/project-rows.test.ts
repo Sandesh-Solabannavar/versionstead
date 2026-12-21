@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Dependency, Finding } from "@versionstead/contracts/monitoring";
+import { compareProjects, dependencyRows } from "./project-rows.ts";
+
+const dependency = (id: string, changes: Partial<Dependency> = {}): Dependency => ({
+  id,
+  name: "zod",
+  packageName: "zod",
+  requested: "^1.0.0",
+  resolved: "1.0.0",
+  origin: "registry",
+  role: "production",
+  importer: ".",
+  availableVersion: null,
+  latestVersion: null,
+  versionStatus: "checked",
+  advisoryStatus: "checked",
+  advisoryIds: [],
+  ...changes,
+});
+const views = (item: Dependency, findings: Finding[] = []) => [
+  ...dependencyRows({ dependencies: [item] }, findings)[0]!.views,
+];
+const finding = (severity: Finding["severity"], kind: Finding["kind"] = "advisory"): Finding => ({
+  id: `${kind}-${severity}`,
+  kind,
+  severity,
+  subjectId: "app",
+  subjectLabel: "app",
+  name: "zod",
+  packageName: "zod",
+  installedVersion: "1.0.0",
+  availableVersion: null,
+  source: "OSV",
+  description: "Problem",
+  detectedAt: "2026-12-10T00:00:00Z",
+  lastSeenAt: "2026-12-20T00:00:00Z",
+  advisoryUrl: null,
+});
+
+test("workspaces that read alike share a row, and a different result keeps its own", () => {
+  const rows = dependencyRows(
+    {
+      dependencies: [
+        dependency("a"),
+        dependency("b", { importer: "apps/web", requested: "^1.0.0-beta" }),
+        dependency("c", { importer: "apps/api", resolved: "1.2.0" }),
+        dependency("d", { importer: "apps/old", versionStatus: "failed" }),
+        // A range that holds the newer release back shows the same version and candidate.
+        dependency("e", { name: "pinned", requested: "1.0.0", latestVersion: "1.1.0" }),
+        dependency("f", { name: "pinned", availableVersion: "1.1.0", latestVersion: "1.1.0" }),
+      ],
+    },
+    [],
+  );
+  assert.deepEqual(
+    rows.map((row) => row.items.map((item) => item.id)),
+    [["a", "b"], ["c"], ["d"], ["e", "f"]],
+  );
+});
+
+test("a row's views say what it needs, and an unknown result is never clean", () => {
+  assert.deepEqual(views(dependency("a")), ["all"]);
+  assert.deepEqual(views(dependency("a", { availableVersion: "1.1.0" })), ["all", "compatible"]);
+  assert.deepEqual(views(dependency("a", { latestVersion: "2.0.0" })), ["all", "major"]);
+  assert.deepEqual(views(dependency("a", { advisoryIds: ["GHSA-1"] })), ["all", "security"]);
+  assert.deepEqual(views(dependency("a"), [finding("moderate", "lifecycle")]), [
+    "all",
+    "deprecated",
+  ]);
+  assert.deepEqual(views(dependency("a", { versionStatus: "failed" })), ["all", "unchecked"]);
+  assert.deepEqual(views(dependency("a", { advisoryStatus: "not-checked" })), ["all", "unchecked"]);
+  // Versions are looked up only for direct packages, and a workspace package has no registry.
+  assert.deepEqual(views(dependency("a", { role: "transitive", versionStatus: "not-checked" })), [
+    "all",
+  ]);
+  assert.deepEqual(views(dependency("a", { origin: "workspace", advisoryStatus: "unsupported" })), [
+    "all",
+  ]);
+});
+
+test("projects sort by their worst advisory, then by how much they have", () => {
+  const entry = (name: string, open: Finding[]) => ({ project: { name }, open });
+  const sorted = [
+    entry("clean", []),
+    entry("updates", [finding("info", "update")]),
+    entry("low", [finding("low"), finding("low"), finding("low")]),
+    entry("critical", [finding("critical")]),
+    entry("a-clean", []),
+  ].sort(compareProjects);
+  assert.deepEqual(
+    sorted.map((item) => item.project.name),
+    ["critical", "low", "updates", "a-clean", "clean"],
+  );
+});

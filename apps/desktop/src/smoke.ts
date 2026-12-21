@@ -419,18 +419,20 @@ export async function runSmoke() {
       );
     }
   }
+  // The queue's updates row is selected, or the page says there are none; never another finding.
+  const updatesOpen =
+    "([...document.querySelectorAll('.tabs button[aria-pressed=\"true\"]')].some(button=>button.textContent==='Open') && /^(Routine updates|No updates in recorded evidence)$/.test(document.querySelector('.split-detail h2')?.textContent ?? ''))";
   await window.loadURL("versionstead://app/?filter=updates");
   const notificationFilter: unknown = await window.webContents
     .executeJavaScript(`new Promise((resolve, reject) => {
     const deadline = Date.now() + 15000;
     const check = () => {
-      const tab = [...document.querySelectorAll('button[aria-pressed="true"]')].find(button => button.textContent?.includes('Updates'));
-      if (tab) resolve(true);
-      else if (Date.now() > deadline) reject(new Error('Notification destination did not select Updates: ' + JSON.stringify({ heading: document.querySelector('h1')?.textContent, connection: document.querySelector('[data-testid="connection-state"]')?.getAttribute('data-state'), filters: [...document.querySelectorAll('.tabs button')].map(button => ({ label: button.textContent, pressed: button.getAttribute('aria-pressed') })) })));
+      if (${updatesOpen}) resolve(true);
+      else if (Date.now() > deadline) reject(new Error('Notification destination did not open updates: ' + JSON.stringify({ heading: document.querySelector('h1')?.textContent, connection: document.querySelector('[data-testid="connection-state"]')?.getAttribute('data-state'), filters: [...document.querySelectorAll('.tabs button')].map(button => ({ label: button.textContent, pressed: button.getAttribute('aria-pressed') })) })));
       else setTimeout(check, 100);
     }; check();
   })`);
-  if (notificationFilter !== true) throw new Error("Summary click route must filter updates");
+  if (notificationFilter !== true) throw new Error("Summary click route must open updates");
   // Export opens over Needs attention with its scope and format choices; the smoke cancels its download before anything is saved.
   await clickButton("Export");
   const exportDialog: unknown = await window.webContents
@@ -628,17 +630,18 @@ export async function runSmoke() {
   let nativeUpgradeCommands = false;
   let nativeVersionDrift = false;
   if (projects.length > 0) {
-    await clickButton("All projects");
-    const projectGroups: unknown = await window.webContents
+    const projectRow = (id = "") =>
+      `document.querySelector('.split-list [data-project-id${id ? `=${JSON.stringify(id)}` : ""}] .split-row-button')`;
+    const projectRows: unknown = await window.webContents
       .executeJavaScript(`new Promise(resolve => setTimeout(() => {
-      resolve(document.querySelectorAll('[data-testid="project-group"]').length);
+      resolve(document.querySelectorAll('[data-testid="project-row"]').length);
     }, 100))`);
-    if (projectGroups !== projects.length)
-      throw new Error("All projects must retain selected folders");
+    if (projectRows !== projects.length)
+      throw new Error("Projects must list every selected folder");
     await expectOutline("Projects");
     // A button's accessible name starts with the text it shows, as speech control needs.
     const scanNames: unknown = await window.webContents.executeJavaScript(`(() => {
-      const buttons = [...document.querySelectorAll('[data-testid="project-group"] .target-group-actions button')];
+      const buttons = [...document.querySelectorAll('.project-detail :is(.split-detail-actions, .next-steps) button')].filter(button => button.textContent.trim());
       return buttons.length > 0 && buttons.every(button => {
         const name = (button.getAttribute('aria-label') ?? '').toLowerCase();
         const shown = (button.textContent ?? '').trim().replace(/…$/, '').toLowerCase();
@@ -646,50 +649,47 @@ export async function runSmoke() {
       });
     })()`);
     if (scanNames !== true)
-      throw new Error("A scan button's accessible name must start with its visible text");
-    const initiallyClosed = await window.webContents.executeJavaScript(
-      "[...document.querySelectorAll('[data-testid=\"project-disclosure\"]')].every(trigger=>trigger.getAttribute('aria-expanded')==='false')",
+      throw new Error("A project button's accessible name must start with its visible text");
+    // Enter on a row opens that project beside the list.
+    await clickButton("Version drift");
+    await waitSettings("document.querySelector('.split-detail h2')?.textContent==='Version drift'");
+    const driftView: unknown = await window.webContents.executeJavaScript(
+      "new Promise(resolve => setTimeout(() => resolve(Boolean(document.querySelector('.table-wrap[aria-label=\"Version drift\"]') || document.body.textContent.includes('No version drift in collected evidence'))), 250))",
     );
-    if (!initiallyClosed) throw new Error("Project accordions must start closed");
-    const wasOpen: unknown = await window.webContents.executeJavaScript(`(() => {
-      const trigger = document.querySelector('[data-testid="project-disclosure"]');
-      trigger.focus(); return trigger.getAttribute('aria-expanded') === 'true';
-    })()`);
+    if (driftView !== true)
+      throw new Error("Version drift must show its table or say there is none");
+    await expectOutline("Version drift");
+    nativeVersionDrift = true;
+    await window.webContents.executeJavaScript(`${projectRow(projects[0]!.id)}.focus()`);
     window.focus();
     window.webContents.focus();
     window.webContents.sendInputEvent({ type: "keyDown", keyCode: "Enter" });
     window.webContents.sendInputEvent({ type: "char", keyCode: "Enter" });
     window.webContents.sendInputEvent({ type: "keyUp", keyCode: "Enter" });
-    const toggled: unknown = await window.webContents
-      .executeJavaScript(`new Promise(resolve => setTimeout(() => {
-      resolve(document.querySelector('[data-testid="project-disclosure"]').getAttribute('aria-expanded') === 'true');
-    }, 250))`);
-    if (toggled === wasOpen) {
-      const focus: unknown = await window.webContents.executeJavaScript(
-        "({ documentFocused: document.hasFocus(), disclosureFocused: document.activeElement?.getAttribute('data-testid') === 'project-disclosure' })",
-      );
-      throw new Error(`Enter must toggle project disclosure (${JSON.stringify(focus)})`);
-    }
-    if (!toggled) {
-      window.webContents.sendInputEvent({ type: "keyDown", keyCode: "Enter" });
-      window.webContents.sendInputEvent({ type: "char", keyCode: "Enter" });
-      window.webContents.sendInputEvent({ type: "keyUp", keyCode: "Enter" });
-    }
+    await waitSettings(
+      `${projectRow(projects[0]!.id)}.getAttribute('aria-current')==='true' && document.querySelector('.project-detail')?.dataset.projectId===${JSON.stringify(projects[0]!.id)}`,
+    );
     const firstProject = projects[0];
     if (firstProject?.dependencies.length) {
-      await clickButton("All dependencies");
-      const rows: unknown = await window.webContents
-        .executeJavaScript(`new Promise(resolve => setTimeout(() => {
-        resolve(document.querySelector('[data-testid="project-group"]').querySelectorAll('tbody tr').length);
-      }, 250))`);
-      if (rows !== firstPage(firstProject.dependencies.length))
-        throw new Error("All dependencies must expose retained dependency records");
-      const remaining = firstProject.dependencies.length - 200;
+      // Workspaces that read alike share a row, so the tab's count is what its table must show.
+      const all: unknown = await window.webContents.executeJavaScript(`new Promise(resolve => {
+        const tab = document.querySelector('.project-detail [data-view="all"]');
+        tab.click();
+        setTimeout(() => resolve({
+          total: Number(tab.querySelector('[data-slot="badge"]').textContent),
+          rows: document.querySelectorAll('.project-detail tbody tr').length,
+        }), 250);
+      })`);
+      const { total, rows } = all as { total: number; rows: number };
+      const names = new Set(firstProject.dependencies.map((item) => item.name)).size;
+      if (total < names || total > firstProject.dependencies.length || rows !== firstPage(total))
+        throw new Error(`All must expose every collected package (${JSON.stringify(all)})`);
+      const remaining = total - 200;
       if (remaining > 0) {
         const label = `Show ${firstPage(remaining)} more (${remaining} remaining)`;
         const nextPage: unknown = await window.webContents
           .executeJavaScript(`new Promise(resolve => {
-          const group = document.querySelector('[data-testid="project-group"]');
+          const group = document.querySelector('.project-detail');
           [...group.querySelectorAll('button')].find(button => button.textContent === ${JSON.stringify(label)})?.click();
           setTimeout(() => {
             const rows = group.querySelectorAll('tbody tr');
@@ -697,7 +697,7 @@ export async function runSmoke() {
           }, 250);
         })`);
         const page = nextPage as { rows: number; focused: boolean };
-        if (page.rows !== Math.min(firstProject.dependencies.length, 400) || !page.focused)
+        if (page.rows !== Math.min(total, 400) || !page.focused)
           throw new Error("Show more must reveal the next rows and focus the first revealed row");
       }
       await window.webContents.executeJavaScript(`(() => {
@@ -727,7 +727,7 @@ export async function runSmoke() {
       nativeEvidenceSheet = true;
     }
     if (firstProject?.dependencies.length) {
-      await clickButton("Upgrade commands");
+      await clickButton(`Details: upgrade commands for ${firstProject.name}`);
       await waitSettings(
         "document.querySelector('dialog[open] [aria-label=\"Include major updates\"]')",
       );
@@ -740,14 +740,6 @@ export async function runSmoke() {
       await waitSettings("!document.querySelector('dialog[open]')");
       nativeUpgradeCommands = true;
     }
-    await clickButton("Version drift");
-    const driftView: unknown = await window.webContents.executeJavaScript(
-      "new Promise(resolve => setTimeout(() => resolve(Boolean(document.querySelector('[aria-label=\"Version drift\"]') || document.body.textContent.includes('No version drift in collected evidence'))), 250))",
-    );
-    if (driftView !== true)
-      throw new Error("Version drift must show its table or say there is none");
-    await expectOutline("Version drift");
-    nativeVersionDrift = true;
     nativeGroupedProjects = true;
   }
   window.close();
@@ -784,14 +776,7 @@ export async function runSmoke() {
         }; check();
       })`);
       if (name === "projects" && projects.length > 0) {
-        await clickButton("All projects");
-        await window.webContents.executeJavaScript(
-          "document.querySelector('[data-testid=\"project-disclosure\"]').click()",
-        );
-        await waitSettings(
-          "document.querySelector('[data-testid=\"project-disclosure\"]')?.getAttribute('aria-expanded')==='true'",
-        );
-        if (projects[0]?.dependencies.length) await clickButton("All dependencies");
+        await waitSettings("document.querySelector('.project-detail')");
         await window.webContents.executeJavaScript(
           "new Promise(resolve => setTimeout(resolve, 250))",
         );
@@ -1621,7 +1606,7 @@ export async function runSmoke() {
   if (linked) {
     await window.loadURL(`versionstead://app/projects?project=${encodeURIComponent(linked.id)}`);
     await waitSettings(
-      `location.search==='' && document.querySelector('[data-project-id=${JSON.stringify(linked.id)}] [data-testid="project-disclosure"]')?.getAttribute('aria-expanded')==='true'`,
+      `location.search==='' && document.querySelector('.split-list [data-project-id=${JSON.stringify(linked.id)}] button')?.getAttribute('aria-current')==='true'`,
     );
   }
   // Exercise the shared title bar/settings shell in the real sandboxed renderer.
@@ -1838,13 +1823,8 @@ export async function runSmoke() {
   );
   console.log("Desktop smoke: checking notification Review destination");
   await waitSettings(
-    "location.pathname==='/' && location.search==='?filter=updates' && [...document.querySelectorAll('.tabs button')].some(button=>button.textContent.includes('Updates') && button.getAttribute('aria-pressed')==='true')",
+    `location.pathname==='/' && location.search==='?filter=updates' && ${updatesOpen}`,
   );
-  await clickButton("All findings");
-  const attentionClosed = await window.webContents.executeJavaScript(
-    "[...document.querySelectorAll('.target-group-trigger')].every(trigger=>trigger.getAttribute('aria-expanded')==='false')",
-  );
-  if (!attentionClosed) throw new Error("Needs attention accordions must start closed");
   await expectOutline("Needs attention");
   await window.loadURL("versionstead://app/settings/general");
   await waitSettings(

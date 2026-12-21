@@ -179,7 +179,7 @@ const temporaryPaths = new WeakMap();
 async function cleanupTemporary(t) {
   for (const path of temporaryPaths.get(t) ?? []) {
     assert(path.startsWith(join(tmpdir(), "versionstead-application-")));
-    await rm(path, { recursive: true, force: true });
+    await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 }
 async function temporary(t) {

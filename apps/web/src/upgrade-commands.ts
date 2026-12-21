@@ -127,6 +127,27 @@ export function dependencyUpgradeCommand(
     : addCommand(project, dependency.importer, dependency.role, [spec]);
 }
 
+/**
+ * The command that shows which packages bring a dependency in, or null for a name or package manager
+ * it is not known for. Read-only: it prints the installed tree. bun why needs Bun 1.2.19 or newer.
+ */
+export function dependencyWhyCommand(
+  project: Pick<Project, "packageManager">,
+  packageName: string | null,
+): string | null {
+  if (packageName === null || !validName(packageName)) return null;
+  switch (project.packageManager) {
+    case "npm":
+      return `npm explain ${packageName}`;
+    case "pnpm":
+      return `pnpm why -r ${packageName}`;
+    case "bun":
+      return `bun why ${packageName}`;
+    default:
+      return null;
+  }
+}
+
 export type UpgradeScope = "compatible" | "major";
 export type ProjectUpgradeCommand = {
   where: string;
