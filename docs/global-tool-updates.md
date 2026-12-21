@@ -8,7 +8,7 @@ The control uses the compact outline button, download/spinner icons, per-install
 
 ## AI coding CLIs
 
-A PC scan also finds Claude Code, Codex, and Antigravity installed by their vendors, and checks each against the vendor's own release feed. They appear on This PC under the **AI tools** manager filter. Their rows have no npm or Bun package behind them, so there is no registry, advisory, or release-age lookup for them.
+A PC scan also finds Claude Code, Codex, and Antigravity installed by their vendors, and checks each against the vendor's own release feed. They appear on This PC under the **AI tools** source filter. The page opens on **Updates available**, which hides tools that are up to date or unverified; when that leaves the list empty, the page says how many tools are hidden and to choose **All global tools**. Their rows have no npm or Bun package behind them, so there is no registry, advisory, or release-age lookup for them.
 
 | Tool        | Counts as the vendor's install when                                                                                                                           | Latest version from                                                                                                                                              | Update now runs                                                 |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
@@ -41,7 +41,7 @@ If the desktop app and the coordinator see different `CODEX_HOME` or `XDG_DATA_H
 
 The scan, feed checks, and `--version` run in the coordinator (`apps/server/src/adapters/vendor-tools.ts`, which only reads). The code that runs an update lives in `global-tool-updates.ts`, which scans do not import.
 
-Verified: on one Linux machine, detection and the feed checks of all three tools (each installed by its vendor, each up to date), and the Claude channel from administrator settings in a stand-in. Not verified: any real update (`claude update`, `codex update`, `agy update` have never been run by Versionstead), whether any of the three opens a visible console window on Windows, and everything on Windows and macOS. Automated tests use stand-in files and feeds.
+Verified: on one Linux machine, detection and the feed checks of all three tools (each installed by its vendor, each up to date), and the Claude channel from administrator settings in a stand-in; on one Windows 11 PC (December 21, 2026, version 0.4.5), the same detection and feed checks in the installed app's scan, again with all three up to date. Not verified: any real update (`claude update`, `codex update`, `agy update` have never been run by Versionstead), whether any of the three opens a visible console window on Windows, other install layouts on Windows, and everything on macOS. Automated tests use stand-in files and feeds.
 
 ## Discovery and ownership
 

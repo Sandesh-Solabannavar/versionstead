@@ -1084,13 +1084,16 @@ export function pcUpdateState(inventory: MonitoringSnapshot["inventory"]): {
       description:
         "No update check has completed yet. Choose All global tools to inspect retained inventory.",
     };
-  return {
-    title: "No confirmed updates found",
-    description:
-      evidence.status === "complete"
-        ? "No updates were found at the checked sources. Private, linked and unsupported packages, and other copies, remain unverified; review source coverage below."
-        : "Some checks could not complete. No update candidates are confirmed in the collected results; review coverage below.",
-  };
+  // The page shows this under its default filter, which leaves out every tool without an update.
+  const count = inventory.installations.length;
+  const hidden = count
+    ? `${plural(count, "installed tool")} without a confirmed update ${noun(count, "is", "are")} hidden. Choose All global tools to see ${noun(count, "it", "them")}. `
+    : "";
+  const result =
+    evidence.status === "complete"
+      ? "No updates were found at the checked sources. Private, linked and unsupported packages, and other copies, remain unverified; review source coverage below."
+      : "Some checks could not complete. No update candidates are confirmed in the collected results; review coverage below.";
+  return { title: "No confirmed updates found", description: hidden + result };
 }
 
 export function globalToolSourceState(source: GlobalToolSource): {

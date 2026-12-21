@@ -464,9 +464,17 @@ test("global tool views combine update, manager, and search filters without trea
   assert.equal(current.title, "No confirmed updates found");
   assert.equal(
     current.description,
-    "No updates were found at the checked sources. Private, linked and unsupported packages, and other copies, remain unverified; review source coverage below.",
+    "1 installed tool without a confirmed update is hidden. Choose All global tools to see it. No updates were found at the checked sources. Private, linked and unsupported packages, and other copies, remain unverified; review source coverage below.",
   );
   assert.deepEqual(noUpdates({ ...vendorRow, origin: "unknown" }), current);
+  assert.match(
+    pcUpdateState({
+      ...empty,
+      installations: [vendorRow, { ...vendorRow, id: "codex" }],
+      updateEvidence: { ...evidence, status: "partial" },
+    }).description,
+    /^2 installed tools without a confirmed update are hidden\. Choose All global tools to see them\. Some checks/,
+  );
   assert.notEqual(
     pcUpdateState({ ...empty, managers: [{ ...manager, status: "unavailable" }] }).title,
     "No global tools found",
