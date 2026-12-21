@@ -4,6 +4,7 @@ import type { Dependency, Finding } from "@versionstead/contracts/monitoring";
 import { heldDependencies } from "./monitoring-view.ts";
 import {
   dependencyUpgradeCommand,
+  dependencyWhyCommand,
   globalUpgradeCommand,
   npmPackageUrl,
   projectUpgradeCommands,
@@ -652,4 +653,15 @@ test("an empty Upgrade commands dialog never reads as no updates while a package
   assert.equal(upgradeEmptyText(1, true), "No checked package has a command to copy.");
   assert.equal(upgradeEmptyText(0, false), "No compatible update to copy.");
   assert.equal(upgradeEmptyText(0, true), "No update to copy.");
+});
+
+test("the command that explains an indirect package exists per manager and never quotes a bad name", () => {
+  const why = (packageManager: Manager, name: string | null = "@scope/ws") =>
+    dependencyWhyCommand({ packageManager }, name);
+  assert.equal(why("npm"), "npm explain @scope/ws");
+  assert.equal(why("pnpm"), "pnpm why -r @scope/ws");
+  assert.equal(why("bun"), "bun why @scope/ws");
+  assert.equal(why("unknown"), null);
+  assert.equal(why("npm", null), null);
+  assert.equal(why("npm", "ws; rm -rf ."), null);
 });

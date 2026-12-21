@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { MonitoringSnapshot, Project, ScanRecord } from "@versionstead/contracts/monitoring";
+import { scanTimeline } from "./scan-timeline.ts";
+
+const now = Date.parse("2026-12-20T12:00:00Z");
+const at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
+const evidence = (lastAttempt: string | null) => ({
+  status: "complete" as const,
+  lastAttempt,
+  lastSuccess: lastAttempt,
+  coverage: [],
+  errors: [],
+});
+const project = (id: string, lastAttempt: string | null): Project => ({
+  id,
+  name: id,
+  path: `/${id}`,
+  mode: "maintained",
+  packageManager: "pnpm",
+  manifestPath: null,
+  lockfilePath: null,
+  evidence: evidence(lastAttempt),
+  dependencies: [],
+  createdAt: at(-9_000),
+});
+const scan = (
+  targetId: string,
+  minutes: number,
+  changes: Partial<ScanRecord> = {},
+): ScanRecord => ({
+  id: `${targetId}:${minutes}`,
+  kind: targetId === "pc" ? "pc" : "project",
+  targetId,
+  targetLabel: targetId,
+  startedAt: at(minutes),
+  finishedAt: at(minutes),
+  status: "complete",
+  coverage: [],
+  errors: [],
+  ...changes,
+});
+const snapshot = (
+  changes: Partial<Pick<MonitoringSnapshot, "history" | "projects">> = {},
+  settings: Partial<MonitoringSnapshot["settings"]> = {},
+) => ({
+  device: { id: "pc", label: "PC", platform: "linux" },
+  settings: {
+    paused: false,
+    pcIntervalMinutes: 360,
+    projectIntervalMinutes: 60,
+    notifyNewFindings: true,
+    ...settings,
+  },
+  inventory: { evidence: evidence(at(-100)), installations: [] },
+  projects: [project("app", at(-20))],
+  history: [],
+  ...changes,
+});
+const minutes = (times: number[]) => times.map((time) => (time - now) / 60_000);
+
+test("planned scans follow each target's last attempt, move to now when overdue, and stop when paused", () => {
+  const { rows, step } = scanTimeline(snapshot(), now);
+  assert.equal(step, 3_600_000);
+  // This PC is next due in 260 minutes, past the end of the window.
+  assert.deepEqual(minutes(rows[0]!.planned), []);
+  assert.deepEqual(minutes(rows[1]!.planned), [40, 100]);
+  const overdue = scanTimeline(snapshot({ projects: [project("app", at(-500))] }), now);
+  assert.deepEqual(minutes(overdue.rows[1]!.planned), [0, 60, 120]);
+  assert.deepEqual(scanTimeline(snapshot({}, { paused: true }), now).rows[1]!.planned, []);
+  assert.deepEqual(scanTimeline(snapshot(), now, () => false).rows[1]!.planned, []);
+  assert.deepEqual(
+    scanTimeline(snapshot({ projects: [project("app", null)] }), now).rows[1]!.planned,
+    [],
+  );
+});
+
+test("joining near scans never hides a failed one, and the latest scan keeps its own outcome", () => {
+  const { rows } = scanTimeline(
+    snapshot({
+      history: [
+        scan("app", -10),
+        scan("app", -12, { status: "failed" }),
+        scan("app", -90, { status: "partial" }),
+        scan("app", -95, { cancelled: true, status: "failed" }),
+        // Before the window: kept only as history.
+        scan("app", -900),
+        scan("pc", -900, { status: "partial" }),
+      ],
+    }),
+    now,
+  );
+  assert.deepEqual(
+    rows[1]!.marks.map(({ at: time, outcome, count }) => [(time - now) / 60_000, outcome, count]),
+    [
+      [-90, "partial", 2],
+      [-10, "failed", 2],
+    ],
+  );
+  assert.equal(rows[1]!.latest!.outcome, "complete");
+  assert.deepEqual(rows[0]!.marks, []);
+  assert.equal(rows[0]!.latest!.outcome, "partial");
+});
+
+test("an interval of zero ends instead of looping", () => {
+  const { step } = scanTimeline(
+    snapshot({}, { projectIntervalMinutes: 0, pcIntervalMinutes: 0 }),
+    now,
+  );
+  assert.equal(step, 60_000);
+});

@@ -1,0 +1,405 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Package as PackageIcon } from "lucide-react";
+import type { Finding, FindingRule, Project } from "@versionstead/contracts/monitoring";
+import { plainText } from "../exports";
+import { useMonitoring } from "../monitoring";
+import {
+  findingSummary,
+  isEffectiveDay,
+  plural,
+  ruleLabel,
+  uniqueRowLabels,
+} from "../monitoring-view";
+import {
+  Button,
+  Dialog,
+  Evidence,
+  FindingBadge,
+  Input,
+  ReleaseFacts,
+  RowActions,
+  safeExternalUrl,
+  timestamp,
+} from "../ui";
+import { FindingMenuItems, PagedTable } from "./shared";
+import { focusNeighborRow } from "../lib/workspace-focus";
+
+export function FindingDetails({ finding, close }: { finding: Finding; close: () => void }) {
+  const { snapshot } = useMonitoring();
+  const cooldownDays = snapshot?.settings.releaseCooldownDays ?? 3;
+  const project = snapshot?.projects.find((item) => item.id === finding.subjectId);
+  const evidence =
+    project?.evidence ??
+    (finding.kind === "update"
+      ? (snapshot?.inventory.updateEvidence ?? snapshot?.inventory.evidence)
+      : snapshot?.inventory.evidence);
+  const url = safeExternalUrl(finding.advisoryUrl);
+  const lifecycle = finding.kind === "lifecycle";
+  const runtime = lifecycle && finding.packageName === null;
+  return (
+    <Dialog title="Finding evidence" onClose={close} drawer>
+      <FindingBadge finding={finding} cooldownDays={cooldownDays} />
+      <h3 className="detail-title">{finding.name}</h3>
+      <p>{finding.description}</p>
+      <dl className="details-list">
+        <dt>Affected target</dt>
+        <dd>{finding.subjectLabel}</dd>
+        <dt>{runtime ? "Declared or installed version" : "Observed version"}</dt>
+        <dd className="mono">{finding.installedVersion ?? "Unknown"}</dd>
+        {runtime ? (
+          <>
+            <dt>Effective date</dt>
+            <dd>
+              {/* A day, not a moment: a local-time tooltip would show the evening before west of UTC. */}
+              {isEffectiveDay(finding.effectiveDate) ? (
+                <time dateTime={finding.effectiveDate}>{finding.effectiveDate}</time>
+              ) : (
+                "No date announced"
+              )}
+            </dd>
+          </>
+        ) : (
+          // npm publishes no date for a deprecation, so there is nothing to show for one.
+          !lifecycle && (
+            <>
+              <dt>
+                {finding.kind === "advisory"
+                  ? "Provider-listed fixed boundary"
+                  : "Candidate version"}
+              </dt>
+              <dd className="mono">{finding.availableVersion ?? "Not established"}</dd>
+            </>
+          )
+        )}
+        <dt>Source</dt>
+        <dd>{finding.source}</dd>
+        <dt>First detected</dt>
+        <dd>{timestamp(finding.detectedAt)}</dd>
+        <dt>Last seen</dt>
+        <dd>{timestamp(finding.lastSeenAt)}</dd>
+        {finding.kind === "update" && (
+          <ReleaseFacts finding={finding} cooldownDays={cooldownDays} />
+        )}
+      </dl>
+      {evidence && (
+        <Evidence
+          level={3}
+          evidence={evidence}
+          {...(project ? { inputFingerprint: project.inputFingerprint ?? null } : {})}
+        />
+      )}
+      {finding.kind === "advisory" && (
+        <p className="notice warning">
+          A provider-listed fixed boundary does not establish that a candidate release resolves
+          every advisory. Review affected ranges, release branches, and all findings before
+          updating.
+        </p>
+      )}
+      <section className="detail-section">
+        <h3>What you can do next</h3>
+        <p className="muted">
+          {finding.kind === "other"
+            ? "A newer Versionstead reported this kind of finding. Review its description and source, or update this app to see it in full."
+            : finding.kind === "coverage"
+              ? "Review the missing input or access limitation, then request a new read-only scan. Previous evidence remains visible."
+              : runtime
+                ? "Plan a move to a release line with longer support. Versionstead does not change runtimes or project files."
+                : lifecycle
+                  ? "Read the publisher's message and plan a replacement or a supported version. Versionstead does not change project files."
+                  : "Review the source evidence before choosing an update. Versionstead does not install software or change project files during monitoring."}
+        </p>
+        {url && (
+          <a className="text-link" href={url} target="_blank" rel="noreferrer">
+            Open advisory source ↗
+          </a>
+        )}
+      </section>
+    </Dialog>
+  );
+}
+
+const sameFindings = (a: readonly Finding[], b: readonly Finding[]) =>
+  a.length === b.length && a.every((finding, index) => finding === b[index]);
+
+export const EMPTY_SELECTION: ReadonlySet<string> = new Set();
+
+export function BulkIgnoreDialog({
+  findings,
+  saving,
+  error,
+  onSubmit,
+  close,
+}: {
+  findings: readonly Finding[];
+  saving: boolean;
+  error: string | null;
+  onSubmit: (reason: string) => void;
+  close: () => void;
+}) {
+  const [reason, setReason] = useState("");
+  const trimmed = plainText(reason);
+  return (
+    <Dialog
+      title={`Ignore ${plural(findings.length, "finding")}?`}
+      description="Selected findings leave Needs attention, counts, and notifications until you stop ignoring them. Find them under Snoozed & ignored."
+      onClose={close}
+      dismissible={!saving}
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (trimmed.length < 3) return;
+          onSubmit(trimmed);
+        }}
+      >
+        <label className="field">
+          <span>Reason (3 to 200 characters)</span>
+          <Input
+            value={reason}
+            maxLength={200}
+            minLength={3}
+            required
+            autoComplete="off"
+            onChange={(event) => setReason(event.target.value)}
+          />
+        </label>
+        {error && (
+          <p className="error-text" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="form-actions">
+          <Button disabled={saving} onClick={close}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" disabled={saving || trimmed.length < 3}>
+            {saving ? "Ignoring…" : `Ignore ${plural(findings.length, "finding")}`}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+// Scan progress reaches the page every second. Skipping a re-render unless this table's own findings
+// change keeps that cheap, and rows page 200 at a time so opening it has a ceiling. Give it a new
+// `key` when the filter or search changes.
+export const FindingsTable = memo(
+  function FindingsTable({
+    label,
+    findings,
+    project,
+    retained,
+    cooldownDays,
+    rules,
+    selectable,
+    compact = false,
+    selectedIds,
+    onToggleSelect,
+    onToggleGroup,
+    select,
+    ignore,
+  }: {
+    label: string;
+    findings: readonly Finding[];
+    project: Project | null;
+    retained: boolean;
+    cooldownDays: number;
+    rules: ReadonlyMap<string, FindingRule>;
+    selectable: boolean;
+    /** Beside the queue, source and last seen stay in the evidence sheet. */
+    compact?: boolean;
+    selectedIds: ReadonlySet<string>;
+    onToggleSelect: (findingId: string) => void;
+    onToggleGroup: (findingIds: readonly string[], checked: boolean) => void;
+    select: (findingId: string) => void;
+    ignore: (finding: Finding) => void;
+  }) {
+    const names = useMemo(
+      () =>
+        uniqueRowLabels(
+          findings,
+          (finding) => `${finding.name}, ${findingSummary(finding)}`,
+          (finding) => finding.id,
+        ),
+      [findings],
+    );
+    const allIds = useMemo(() => findings.map((finding) => finding.id), [findings]);
+    const selectedCount = useMemo(
+      () => findings.reduce((count, finding) => count + (selectedIds.has(finding.id) ? 1 : 0), 0),
+      [findings, selectedIds],
+    );
+    const allSelected = findings.length > 0 && selectedCount === findings.length;
+    const someSelected = selectedCount > 0 && selectedCount < findings.length;
+    const headerCheckboxRef = useRef<HTMLInputElement>(null);
+    useEffect(() => {
+      if (headerCheckboxRef.current) headerCheckboxRef.current.indeterminate = someSelected;
+    }, [someSelected]);
+    const handleRuleApplied = useCallback(
+      (findingId: string) => {
+        const removedIndex = findings.findIndex((item) => item.id === findingId);
+        if (removedIndex === -1) return;
+        const remainingIds = findings
+          .filter((item) => item.id !== findingId)
+          .map((item) => item.id);
+        window.requestAnimationFrame(() => {
+          focusNeighborRow(document, remainingIds, removedIndex, findingId);
+        });
+      },
+      [findings],
+    );
+    return (
+      <PagedTable
+        label={label}
+        head={
+          <tr>
+            {selectable && (
+              <th scope="col" className="table-select-col">
+                <input
+                  ref={headerCheckboxRef}
+                  type="checkbox"
+                  aria-label={`Select all findings in ${label}`}
+                  checked={allSelected}
+                  onChange={(event) => onToggleGroup(allIds, event.target.checked)}
+                />
+              </th>
+            )}
+            <th scope="col">Affected package</th>
+            <th scope="col">Version evidence</th>
+            <th scope="col">Finding</th>
+            {!compact && (
+              <>
+                <th scope="col">Source</th>
+                <th scope="col">Last seen</th>
+              </>
+            )}
+            <th scope="col">
+              <span className="sr-only">Actions</span>
+            </th>
+          </tr>
+        }
+        rows={findings}
+        renderRow={(finding) => (
+          <tr key={finding.id} data-finding-row={finding.id} tabIndex={-1}>
+            {selectable && (
+              <td className="table-select-col">
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${names.get(finding.id) ?? finding.name}`}
+                  checked={selectedIds.has(finding.id)}
+                  onChange={() => onToggleSelect(finding.id)}
+                />
+              </td>
+            )}
+            <td>
+              <div className="package-label">
+                <PackageIcon size={14} aria-hidden="true" />
+                <button className="item-label" onClick={() => select(finding.id)}>
+                  {finding.name}
+                </button>
+              </div>
+              {finding.packageName && finding.packageName !== finding.name && (
+                <span className="table-subtext mono">{finding.packageName}</span>
+              )}
+            </td>
+            <td className="mono">
+              {finding.installedVersion ?? "Unknown"}
+              {finding.availableVersion &&
+                (finding.kind === "advisory" ? (
+                  <span className="table-subtext">
+                    Provider boundary: {finding.availableVersion}
+                  </span>
+                ) : (
+                  <> → {finding.availableVersion}</>
+                ))}
+              {finding.kind === "lifecycle" && isEffectiveDay(finding.effectiveDate) && (
+                <span className="table-subtext">Effective {finding.effectiveDate}</span>
+              )}
+              {retained && <span className="table-subtext">Previous, unverified</span>}
+            </td>
+            <td>
+              <FindingBadge finding={finding} cooldownDays={cooldownDays} />
+              {finding.ruleId !== undefined && rules.get(finding.ruleId) && (
+                <span className="table-subtext">{ruleLabel(rules.get(finding.ruleId)!)}</span>
+              )}
+            </td>
+            {!compact && (
+              <>
+                <td className="muted">{finding.source}</td>
+                <td className="muted">{timestamp(finding.lastSeenAt)}</td>
+              </>
+            )}
+            <td>
+              <RowActions label={`Actions for ${names.get(finding.id)}`}>
+                <FindingMenuItems
+                  finding={finding}
+                  project={project}
+                  ignore={ignore}
+                  onRuleApplied={handleRuleApplied}
+                />
+              </RowActions>
+            </td>
+          </tr>
+        )}
+      />
+    );
+  },
+  (previous, next) =>
+    previous.label === next.label &&
+    previous.project === next.project &&
+    previous.retained === next.retained &&
+    previous.cooldownDays === next.cooldownDays &&
+    previous.rules === next.rules &&
+    previous.selectable === next.selectable &&
+    previous.compact === next.compact &&
+    previous.selectedIds === next.selectedIds &&
+    previous.onToggleSelect === next.onToggleSelect &&
+    previous.onToggleGroup === next.onToggleGroup &&
+    previous.select === next.select &&
+    previous.ignore === next.ignore &&
+    sameFindings(previous.findings, next.findings),
+);
+
+/** Findings a later successful check stopped reporting, with when; read-only. */
+export function ResolvedTable({
+  label,
+  findings,
+  resolvedAt,
+}: {
+  label: string;
+  findings: readonly Finding[];
+  resolvedAt: ReadonlyMap<string, string>;
+}) {
+  return (
+    <PagedTable
+      label={label}
+      head={
+        <tr>
+          <th scope="col">Affected package</th>
+          <th scope="col">Version evidence</th>
+          <th scope="col">Reported as</th>
+          <th scope="col">Resolved</th>
+        </tr>
+      }
+      rows={findings}
+      renderRow={(finding) => (
+        <tr key={finding.id} tabIndex={-1}>
+          <td>
+            {finding.name}
+            {finding.packageName && finding.packageName !== finding.name && (
+              <span className="table-subtext mono">{finding.packageName}</span>
+            )}
+          </td>
+          <td className="mono">
+            {finding.installedVersion ?? "Unknown"}
+            {finding.kind === "update" && finding.availableVersion && (
+              <> → {finding.availableVersion}</>
+            )}
+          </td>
+          <td>{findingSummary(finding)}</td>
+          <td className="muted">{timestamp(resolvedAt.get(finding.id) ?? null)}</td>
+        </tr>
+      )}
+    />
+  );
+}

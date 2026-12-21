@@ -1,0 +1,119 @@
+import type { MonitoringSnapshot, Project, ScanRecord } from "@versionstead/contracts/monitoring";
+
+export type TimelineOutcome = "complete" | "partial" | "failed" | "cancelled" | "scanning";
+export type TimelineMark = { at: number; outcome: TimelineOutcome; count: number };
+export type TimelineRow = {
+  id: string;
+  label: string;
+  project: Project | null;
+  /** The newest recorded attempt, inside the window or not. */
+  latest: { at: number; outcome: TimelineOutcome } | null;
+  marks: TimelineMark[];
+  planned: number[];
+};
+export type ScanTimeline = {
+  start: number;
+  end: number;
+  /** Distance between ticks: the shortest schedule in use. */
+  step: number;
+  ticks: number[];
+  rows: TimelineRow[];
+};
+
+const minute = 60_000;
+// Most in need of a look first, so joining near marks never hides one behind a clean scan.
+const ranks: readonly TimelineOutcome[] = [
+  "failed",
+  "partial",
+  "scanning",
+  "cancelled",
+  "complete",
+];
+
+const outcome = (scan: Pick<ScanRecord, "status" | "cancelled">): TimelineOutcome =>
+  scan.cancelled
+    ? "cancelled"
+    : scan.status === "complete" || scan.status === "scanning" || scan.status === "failed"
+      ? scan.status
+      : "partial";
+
+/**
+ * Recent and planned scans for each current target, over about three schedule steps back and two
+ * ahead. Planned times are the last attempt plus the target's interval, as the coordinator counts
+ * them: an estimate, moved to now when overdue, and absent while schedules are paused.
+ */
+export function scanTimeline(
+  snapshot: Pick<MonitoringSnapshot, "device" | "settings" | "projects" | "inventory" | "history">,
+  now: number,
+  automatic: (project: Project) => boolean = () => true,
+): ScanTimeline {
+  const { settings, projects } = snapshot;
+  // At least a minute, so a bad interval can never loop forever.
+  const interval = (minutes: number) => Math.max(1, minutes) * minute;
+  const step = interval(
+    projects.length
+      ? Math.min(settings.pcIntervalMinutes, settings.projectIntervalMinutes)
+      : settings.pcIntervalMinutes,
+  );
+  const start = now - 3.2 * step;
+  const end = now + 2 * step;
+  // Ticks sit on round local times, so an hourly schedule reads 9:00 and not 9:17.
+  const offset = new Date(now).getTimezoneOffset() * minute;
+  const ticks: number[] = [];
+  for (let at = Math.ceil((start - offset) / step) * step + offset; at <= end; at += step)
+    ticks.push(at);
+  const near = (end - start) * 0.03;
+  const row = (
+    id: string,
+    label: string,
+    project: Project | null,
+    lastAttempt: string | null,
+    every: number,
+  ): TimelineRow => {
+    const scans = snapshot.history
+      .filter((scan) => scan.targetId === id)
+      .map((scan) => ({ at: Date.parse(scan.startedAt), outcome: outcome(scan) }))
+      .filter((scan) => !Number.isNaN(scan.at))
+      .sort((a, b) => a.at - b.at);
+    const marks: TimelineMark[] = [];
+    for (const scan of scans) {
+      if (scan.at < start || scan.at > now) continue;
+      const previous = marks.at(-1);
+      if (previous && scan.at - previous.at < near) {
+        previous.at = scan.at;
+        previous.count += 1;
+        if (ranks.indexOf(scan.outcome) < ranks.indexOf(previous.outcome))
+          previous.outcome = scan.outcome;
+      } else marks.push({ ...scan, count: 1 });
+    }
+    const planned: number[] = [];
+    const last = lastAttempt ? Date.parse(lastAttempt) : Number.NaN;
+    if (!settings.paused && !Number.isNaN(last) && (!project || automatic(project)))
+      for (let at = Math.max(now, last + every); at <= end; at += every) planned.push(at);
+    return { id, label, project, latest: scans.at(-1) ?? null, marks, planned };
+  };
+  return {
+    start,
+    end,
+    step,
+    ticks,
+    rows: [
+      row(
+        snapshot.device.id,
+        "This PC",
+        null,
+        snapshot.inventory.evidence.lastAttempt,
+        interval(settings.pcIntervalMinutes),
+      ),
+      ...projects.map((project) =>
+        row(
+          project.id,
+          project.name,
+          project,
+          project.evidence.lastAttempt,
+          interval(settings.projectIntervalMinutes),
+        ),
+      ),
+    ],
+  };
+}

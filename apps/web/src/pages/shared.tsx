@@ -1,14 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import {
-  CalendarClock,
-  Clock3,
-  Copy,
-  FileDown,
-  Package as PackageIcon,
-  RefreshCw,
-  ShieldAlert,
-} from "lucide-react";
+import { Copy, FileDown, RefreshCw } from "lucide-react";
 import {
   decodeAcceptedResponse,
   decodeFindingRule,
@@ -34,13 +26,10 @@ import { toast } from "../components/ui/toast";
 import { npmPackageUrl } from "../upgrade-commands";
 import {
   advisoryTone,
-  dependencyUpgradeOption,
   failedTargetCount,
   findingSummary,
   findingUpgradeCommands,
-  noun,
   canIgnore,
-  findingCounts,
   snoozeChoices,
   uniqueRowLabels,
   type UpgradeOption,
@@ -119,39 +108,6 @@ export function SelectControl({
   );
 }
 
-export function useGroupExpansion() {
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  return {
-    isOpen: (id: string) => expanded[id] ?? false,
-    setOpen: (id: string, open: boolean) =>
-      setExpanded((previous) => ({ ...previous, [id]: open })),
-    setAll: (ids: readonly string[], open: boolean) =>
-      setExpanded((previous) => ({
-        ...previous,
-        ...Object.fromEntries(ids.map((id) => [id, open])),
-      })),
-  };
-}
-
-export function ExpandCollapseAll({
-  ids,
-  expansion,
-}: {
-  ids: readonly string[];
-  expansion: ReturnType<typeof useGroupExpansion>;
-}) {
-  return (
-    <div className="action-row">
-      <Button variant="ghost" size="compact" onClick={() => expansion.setAll(ids, true)}>
-        Expand all
-      </Button>
-      <Button variant="ghost" size="compact" onClick={() => expansion.setAll(ids, false)}>
-        Collapse all
-      </Button>
-    </div>
-  );
-}
-
 const pageSize = 200;
 
 /** Shows rows 200 at a time; give it a new `key` when its filters or search change. */
@@ -207,38 +163,6 @@ export const matchesProject = (project: Project, search: string) =>
 export const matchesDependency = (item: Dependency, search: string) =>
   `${item.name} ${item.packageName} ${item.importer} ${item.origin}`.toLowerCase().includes(search);
 export const noFindings: readonly Finding[] = [];
-
-export function FindingCounts({ counts }: { counts: ReturnType<typeof findingCounts> }) {
-  return (
-    <div className="monitoring-stats" aria-label="Findings summary">
-      <div>
-        <PackageIcon size={16} aria-hidden="true" />
-        <strong>{counts.packages}</strong>
-        <span>{noun(counts.packages, "package with findings", "packages with findings")}</span>
-      </div>
-      <div>
-        <RefreshCw size={15} aria-hidden="true" />
-        <strong>{counts.updates}</strong>
-        <span>{noun(counts.updates, "update available", "updates available")}</span>
-      </div>
-      <div>
-        <ShieldAlert size={16} aria-hidden="true" />
-        <strong>{counts.advisories}</strong>
-        <span>{noun(counts.advisories, "advisory finding", "advisory findings")}</span>
-      </div>
-      <div>
-        <CalendarClock size={15} aria-hidden="true" />
-        <strong>{counts.lifecycle}</strong>
-        <span>{noun(counts.lifecycle, "lifecycle finding", "lifecycle findings")}</span>
-      </div>
-      <div>
-        <Clock3 size={15} aria-hidden="true" />
-        <strong>{counts.incomplete}</strong>
-        <span>{noun(counts.incomplete, "incomplete check", "incomplete checks")}</span>
-      </div>
-    </div>
-  );
-}
 
 /** Where a package can be copied or opened from; items mount only while the menu is open. */
 export function PackageMenuItems({
@@ -323,23 +247,6 @@ export function FindingMenuItems({
         {...(onRuleApplied ? { onRuleApplied } : {})}
       />
     </>
-  );
-}
-
-export function DependencyMenuItems({
-  dependency,
-  project,
-}: {
-  dependency: Dependency;
-  project: Project;
-}) {
-  const upgrade = dependencyUpgradeOption(project, dependency);
-  return (
-    <PackageMenuItems
-      packageName={dependency.origin === "registry" ? dependency.packageName : null}
-      upgrades={upgrade ? [upgrade] : []}
-      project={project}
-    />
   );
 }
 
@@ -563,12 +470,14 @@ export function ScanButton({
   projectId,
   label = "Scan now",
   compact = false,
+  variant = compact ? "outline" : "primary",
   subject,
 }: {
   target: "pc" | "projects" | "all";
   projectId?: string;
   label?: string;
   compact?: boolean;
+  variant?: "outline" | "primary";
   /** What a repeated button scans, so each one has its own accessible name. */
   subject?: string;
 }) {
@@ -601,7 +510,7 @@ export function ScanButton({
   const text = scanning ? "Scanning…" : queued ? "Queued…" : label;
   return (
     <Button
-      variant={compact ? "outline" : "primary"}
+      variant={variant}
       size={compact ? "compact" : "sm"}
       // The name starts with the visible text, as speech-control users say what they see.
       aria-label={subject ? `${text.replace("…", "")}: ${subject}` : undefined}

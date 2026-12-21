@@ -1,0 +1,255 @@
+import type { Dependency, Finding, Project } from "@versionstead/contracts/monitoring";
+import {
+  compareFindings,
+  dependencyFindings,
+  dependencyUpgradeOption,
+  findingsRetained,
+  workspaceLabel,
+  type AttentionGroup,
+  type UpgradeOption,
+} from "./monitoring-view.ts";
+import { dependencyUpgradeCommand } from "./upgrade-commands.ts";
+import { parseSemver, updateKind, versionAtLeast } from "./versions.ts";
+
+/** One installed version of a package and the version its advisories list as fixed. */
+export type FixStep = { from: string; to: string };
+export type PackageFix = {
+  steps: FixStep[];
+  /** One exact-version command per workspace. Copy only. */
+  commands: UpgradeOption[];
+  /** Advisories whose listed fixed version these commands reach. */
+  covered: number;
+  /** A newer checked release than the fix, when one is known. */
+  newer: string | null;
+};
+/** A package with known advisories in one target: one entry, however many advisories it has. */
+export type PackageItem = {
+  key: string;
+  subjectId: string;
+  subjectLabel: string;
+  project: Project | null;
+  name: string;
+  packageName: string | null;
+  /** One per advisory and installed version, most severe first. */
+  advisories: Finding[];
+  /** One per advisory: a snooze or ignore rule covers every installed version of it. */
+  ruleTargets: Finding[];
+  /** Direct records with an advisory; empty when only other packages bring it in. */
+  direct: Dependency[];
+  fix: PackageFix | null;
+  /** The last scan did not confirm these findings. */
+  retained: boolean;
+};
+
+const unique = <T>(items: readonly T[], key: (item: T) => string): T[] => [
+  ...new Map(items.toReversed().map((item) => [key(item), item])).values(),
+];
+const advisoryId = (finding: Finding) => finding.advisoryUrl ?? finding.id;
+
+/** The highest of the listed fixed versions, or null when none can be compared. */
+export function highestVersion(versions: readonly (string | null)[]): string | null {
+  return versions.reduce<string | null>(
+    (highest, version) =>
+      parseSemver(version) && (highest === null || versionAtLeast(version, highest))
+        ? version
+        : highest,
+    null,
+  );
+}
+
+/**
+ * Commands that move each direct copy to the highest fixed version its advisories list. That is the
+ * provider's boundary, so a reached boundary is reported as "listed fix", never as safe. A copy that
+ * needs an alias, another source, or a path that cannot be quoted gets no command.
+ */
+function packageFix(
+  project: Project,
+  direct: readonly Dependency[],
+  advisories: readonly Finding[],
+): PackageFix | null {
+  const steps = new Map<string, FixStep>();
+  const commands = new Map<string, UpgradeOption>();
+  const newer: (string | null)[] = [];
+  for (const dependency of direct) {
+    const to = highestVersion(
+      dependencyFindings(dependency, advisories).map((finding) => finding.availableVersion),
+    );
+    const command = dependencyUpgradeCommand(project, dependency, to);
+    if (!to || !command || !dependency.resolved) continue;
+    steps.set(dependency.resolved, { from: dependency.resolved, to });
+    commands.set(command, { where: workspaceLabel(dependency.importer), command, version: to });
+    const option = dependencyUpgradeOption(project, dependency);
+    if (option && option.version !== to && versionAtLeast(option.version, to))
+      newer.push(option.version);
+  }
+  if (!commands.size) return null;
+  return {
+    steps: [...steps.values()],
+    commands: [...commands.values()],
+    covered: advisories.filter((finding) =>
+      versionAtLeast(steps.get(finding.installedVersion ?? "")?.to, finding.availableVersion),
+    ).length,
+    newer: highestVersion(newer),
+  };
+}
+
+/** Packages with advisories, most severe first; among equals, the one with most advisories. */
+export function packageItems(
+  target: Pick<AttentionGroup, "id" | "label" | "project"> & { retained: boolean },
+  findings: readonly Finding[],
+): PackageItem[] {
+  const byName = new Map<string, Finding[]>();
+  for (const finding of findings) {
+    if (finding.kind !== "advisory") continue;
+    const group = byName.get(finding.name);
+    if (group) group.push(finding);
+    else byName.set(finding.name, [finding]);
+  }
+  const dependencies = new Map<string, Dependency[]>();
+  for (const dependency of target.project?.dependencies ?? []) {
+    if (dependency.role === "transitive" || !byName.has(dependency.name)) continue;
+    const group = dependencies.get(dependency.name);
+    if (group) group.push(dependency);
+    else dependencies.set(dependency.name, [dependency]);
+  }
+  return [...byName].map(([name, all]) => {
+    const advisories = unique(all, (finding) =>
+      JSON.stringify([advisoryId(finding), finding.installedVersion]),
+    ).sort(compareFindings);
+    const direct = (dependencies.get(name) ?? []).filter(
+      (dependency) => dependencyFindings(dependency, advisories).length > 0,
+    );
+    return {
+      key: `package:${target.id}:${name}`,
+      subjectId: target.id,
+      subjectLabel: target.label,
+      project: target.project,
+      name,
+      packageName: advisories[0]!.packageName,
+      advisories,
+      ruleTargets: unique(advisories, advisoryId).sort(compareFindings),
+      direct,
+      fix: target.project ? packageFix(target.project, direct, advisories) : null,
+      retained: target.retained,
+    };
+  });
+}
+
+export const comparePackages = (a: PackageItem, b: PackageItem) =>
+  compareFindings({ ...a.advisories[0]!, name: "" }, { ...b.advisories[0]!, name: "" }) ||
+  b.advisories.length - a.advisories.length ||
+  a.name.localeCompare(b.name, "en") ||
+  a.subjectLabel.localeCompare(b.subjectLabel, "en");
+
+export type FindingSection = { group: AttentionGroup; findings: Finding[] };
+export type AttentionQueue = {
+  /** Direct dependencies with a command that reaches a listed fix. */
+  fixable: PackageItem[];
+  /** Direct dependencies with no listed fix, or none a command can safely reach. */
+  unresolved: PackageItem[];
+  /** Packages only other packages bring in. */
+  indirect: PackageItem[];
+  updates: FindingSection[];
+  lifecycle: FindingSection[];
+  other: FindingSection[];
+  /** Targets whose checks have gaps. Never empty because a filter hid them. */
+  incomplete: AttentionGroup[];
+};
+
+/**
+ * Needs attention as a queue: what the owner can fix now, what needs another route, what can wait,
+ * and what was not checked. `gaps` adds targets that are incomplete without a finding of their own;
+ * New and a search leave those out, because they list only what matched.
+ */
+export function attentionQueue(groups: readonly AttentionGroup[], gaps: boolean): AttentionQueue {
+  const packages = groups
+    .flatMap((group) =>
+      packageItems({ ...group, retained: findingsRetained(group.evidence.status) }, group.findings),
+    )
+    .sort(comparePackages);
+  const sections = (kind: Finding["kind"]) =>
+    groups.flatMap((group) => {
+      const findings = group.findings.filter((finding) => finding.kind === kind);
+      return findings.length ? [{ group, findings }] : [];
+    });
+  return {
+    fixable: packages.filter((item) => item.fix !== null),
+    unresolved: packages.filter((item) => item.fix === null && item.direct.length > 0),
+    indirect: packages.filter((item) => item.direct.length === 0),
+    updates: sections("update"),
+    lifecycle: sections("lifecycle"),
+    other: sections("other"),
+    incomplete: groups.filter(
+      (group) =>
+        group.findings.some((finding) => finding.kind === "coverage") ||
+        (gaps && group.counts.incomplete > 0),
+    ),
+  };
+}
+
+/** Updates in a section that cross a major version, counted once per package and version. */
+export const majorUpdates = (sections: readonly FindingSection[]): number =>
+  new Set(
+    sections.flatMap(({ findings }) =>
+      findings
+        .filter(
+          (finding) => updateKind(finding.installedVersion, finding.availableVersion) === "major",
+        )
+        .map((finding) =>
+          JSON.stringify([
+            finding.subjectId,
+            finding.packageName ?? finding.name,
+            finding.source,
+            finding.installedVersion,
+            finding.availableVersion,
+          ]),
+        ),
+    ),
+  ).size;
+
+/** Each installed version of a package with its advisory count and highest listed fix, oldest first. */
+export function installedCopies(
+  advisories: readonly Finding[],
+): { version: string | null; advisories: number; fix: string | null; unlisted: number }[] {
+  const copies = new Map<string | null, Finding[]>();
+  for (const finding of advisories)
+    copies.set(finding.installedVersion, [
+      ...(copies.get(finding.installedVersion) ?? []),
+      finding,
+    ]);
+  return [...copies]
+    .map(([version, findings]) => ({
+      version,
+      advisories: findings.length,
+      fix: highestVersion(findings.map((finding) => finding.availableVersion)),
+      unlisted: findings.filter((finding) => finding.availableVersion === null).length,
+    }))
+    .sort((a, b) => (versionAtLeast(a.version, b.version) ? 1 : -1));
+}
+
+/** Direct packages whose version or advisory lookup failed, out of all direct packages. */
+export function missedLookups(project: Project): { missed: number; total: number } {
+  const direct = project.dependencies.filter((dependency) => dependency.role !== "transitive");
+  const names = (dependencies: readonly Dependency[]) =>
+    new Set(dependencies.map((dependency) => dependency.packageName)).size;
+  return {
+    missed: names(
+      direct.filter(
+        (dependency) =>
+          dependency.versionStatus === "failed" || dependency.advisoryStatus === "failed",
+      ),
+    ),
+    total: names(direct),
+  };
+}
+
+/** One line on what a target's checks missed. */
+export function gapSummary({ evidence, project }: Pick<AttentionGroup, "evidence" | "project">) {
+  if (evidence.status === "failed") return "The last check failed";
+  if (evidence.status === "not-scanned") return "Not scanned yet";
+  if (evidence.status === "unsupported") return "No supported inputs found";
+  const lookups = project && missedLookups(project);
+  return lookups?.missed
+    ? `${lookups.missed} of ${lookups.total} packages not looked up`
+    : "Some checks did not finish";
+}

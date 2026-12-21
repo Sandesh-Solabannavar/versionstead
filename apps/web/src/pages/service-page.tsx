@@ -1,3 +1,4 @@
+import { LogIn } from "lucide-react";
 import { decodeMonitoringSettings } from "@versionstead/contracts/monitoring";
 import { useLiveMonitoringSnapshot, useMonitoring } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
@@ -8,6 +9,7 @@ import {
   lifecycleRows,
   plural,
   backgroundSetup,
+  scanDuration,
 } from "../monitoring-view";
 import {
   Badge,
@@ -17,25 +19,29 @@ import {
   EvidenceBadge,
   PageHeading,
   ScanProgress,
-  Table,
   timestamp,
+  useNow,
 } from "../ui";
 import {
   CancelScanButton,
   intervalOptions,
+  PagedTable,
   ScanButton,
   SelectControl,
   WorkspaceSkeleton,
 } from "./shared";
+import { ScanTimeline } from "./scan-timeline-view";
+
 export function Service() {
   const { connection, pending, refreshing, refresh, mutate } = useMonitoring();
   const snapshot = useLiveMonitoringSnapshot();
+  const now = useNow();
   if (!snapshot)
     return (
       <>
         <PageHeading
           title="Background service"
-          description="Process health, schedules, startup configuration, and pending notifications."
+          description="When scans run, how they ended, and what starts them."
           actions={
             <Button
               disabled={refreshing}
@@ -72,14 +78,18 @@ export function Service() {
   // The host's platform decides what startup and sign-out can mean; only the desktop has a tray.
   const platform = snapshot.runtime.platform;
   const setup = backgroundSetup(platform, snapshot.runtime.packaged === true);
+  const boot = snapshot.runtime.host === "boot-task";
+  const last = snapshot.history[0];
+  const next = snapshot.runtime.nextScanAt;
   return (
     <>
       <PageHeading
         title="Background service"
-        description="Monitoring continues independently of the main window; scan freshness remains visible."
+        description="When scans run, how they ended, and what starts them."
         actions={
           <>
             <Button
+              size="sm"
               disabled={unavailable("paused")}
               onClick={() =>
                 changeSetting(
@@ -98,51 +108,65 @@ export function Service() {
         }
       />
       <ScanProgress snapshot={snapshot} connected={connected} live cancel={<CancelScanButton />} />
-      <section className="service-status">
-        <span className={`status-dot ${connected ? "" : "unknown"}`} aria-hidden="true" />
+      <dl className="service-facts">
         <div>
-          <h2>{connected ? "Coordinator running" : "Coordinator health unknown"}</h2>
-          <p className="muted">
-            {connected
-              ? settings.paused
-                ? "Schedules paused; scan-now remains available."
-                : "Scheduled read-only monitoring enabled."
-              : "Showing the last received settings and evidence. Current process state is unverified."}
-          </p>
+          <dt>Coordinator</dt>
+          <dd>
+            <span className={`status-dot ${connected ? "" : "unknown"}`} aria-hidden="true" />
+            {connected ? "Running" : "Unknown"}
+          </dd>
+          <dd>
+            {!connected
+              ? "Disconnected. Showing the last received evidence."
+              : boot
+                ? "Starts when you sign in"
+                : "Only while Versionstead runs, window open or closed"}
+          </dd>
         </div>
-        <Badge tone={connected ? "success" : "warning"}>
-          {connected ? "Connected" : "Disconnected"}
-        </Badge>
-      </section>
+        <div>
+          <dt>Next scan</dt>
+          <dd>
+            {settings.paused
+              ? "Paused"
+              : connected && next !== null && Date.parse(next) <= now
+                ? "Due now"
+                : timestamp(next)}
+          </dd>
+          <dd>
+            {settings.paused
+              ? "Scan now still works"
+              : connected
+                ? "Overdue work runs after a restart"
+                : "Last-known schedule, unverified"}
+          </dd>
+        </div>
+        <div>
+          <dt>Last scan</dt>
+          <dd>{last ? timestamp(last.startedAt) : "Not yet"}</dd>
+          <dd>
+            {last ? (
+              <>
+                {last.targetLabel}{" "}
+                {last.cancelled ? <Badge>Cancelled</Badge> : <EvidenceBadge status={last.status} />}
+              </>
+            ) : (
+              "No scans have been attempted"
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>Notifications waiting</dt>
+          <dd>{delivery.pending ? "1 summary" : "None"}</dd>
+          <dd>
+            {delivery.text}
+            {snapshot.notificationNextAt && (
+              <> Next eligible summary: {timestamp(snapshot.notificationNextAt)}.</>
+            )}
+          </dd>
+        </div>
+      </dl>
+      <ScanTimeline snapshot={snapshot} connected={connected} />
       <div className="settings-grid">
-        <section className="settings-section">
-          <h2>Lifecycle & access</h2>
-          {lifecycleRows(
-            platform,
-            snapshot.runtime.host,
-            Boolean(window.versionstead),
-            snapshot.runtime.packaged === true,
-          ).map((row) => (
-            <div className="setting-row" key={row.title}>
-              <div>
-                <h3>{row.title}</h3>
-                <p>{row.text}</p>
-              </div>
-              {row.badge && <Badge tone={row.badge.tone}>{row.badge.label}</Badge>}
-            </div>
-          ))}
-          <p className="settings-note">
-            {lifecycleNote(platform, snapshot.runtime.packaged === true)}
-          </p>
-          {setup && (
-            <details className="startup-help">
-              <summary>{setup.summary}</summary>
-              <p>{setup.intro}</p>
-              <CommandBlock className="mt-2.5" command={setup.command} label={setup.label} />
-              <p>{setup.note}</p>
-            </details>
-          )}
-        </section>
         <div>
           <section className="settings-section">
             <h2>Scan schedule</h2>
@@ -183,19 +207,6 @@ export function Service() {
                 }
               />
             </div>
-            <div className="setting-row">
-              <div>
-                <h3>Next scheduled work</h3>
-                <p>
-                  {connected
-                    ? "Schedules reconcile overdue work after restart."
-                    : "Last-known schedule; current state is unverified."}
-                </p>
-              </div>
-              <span className="small muted">
-                {settings.paused ? "Paused" : timestamp(snapshot.runtime.nextScanAt)}
-              </span>
-            </div>
           </section>
           <section className="settings-section">
             <h2>Notifications</h2>
@@ -219,22 +230,51 @@ export function Service() {
                 }
               />
             </div>
-            <div className="setting-row">
-              <div>
-                <h3>Waiting for delivery</h3>
-                <p>{delivery.text}</p>
-                {snapshot.notificationNextAt && (
-                  <p>Next eligible summary: {timestamp(snapshot.notificationNextAt)}</p>
-                )}
-              </div>
-              <Badge tone={delivery.pending ? "info" : "neutral"}>
-                {delivery.pending ? "1 summary pending" : "None pending"}
-              </Badge>
-            </div>
             <p className="settings-note">
               Findings collected while the desktop is closed stay saved. Reopening delivers one
               summary of the backlog; it does not replay an alert for each package.
             </p>
+          </section>
+        </div>
+        <div>
+          {!boot && setup && (
+            <section className="service-setup">
+              <h2>
+                <LogIn size={15} aria-hidden="true" />
+                Keep scanning after you quit
+              </h2>
+              <p>{setup.intro}</p>
+              <CommandBlock command={setup.command} label={setup.label} />
+              <p>{setup.note}</p>
+            </section>
+          )}
+          <section className="settings-section">
+            <h2>Lifecycle & access</h2>
+            {lifecycleRows(
+              platform,
+              snapshot.runtime.host,
+              Boolean(window.versionstead),
+              snapshot.runtime.packaged === true,
+            ).map((row) => (
+              <div className="setting-row" key={row.title}>
+                <div>
+                  <h3>{row.title}</h3>
+                  <p>{row.text}</p>
+                </div>
+                {row.badge && <Badge tone={row.badge.tone}>{row.badge.label}</Badge>}
+              </div>
+            ))}
+            <p className="settings-note">
+              {lifecycleNote(platform, snapshot.runtime.packaged === true)}
+            </p>
+            {boot && setup && (
+              <details className="startup-help">
+                <summary>{setup.summary}</summary>
+                <p>{setup.intro}</p>
+                <CommandBlock className="mt-2.5" command={setup.command} label={setup.label} />
+                <p>{setup.note}</p>
+              </details>
+            )}
           </section>
         </div>
       </div>
@@ -246,56 +286,62 @@ export function Service() {
         {snapshot.history.length === 0 ? (
           <p className="muted">No scans have been attempted yet.</p>
         ) : (
-          <Table label="Scan history">
-            <thead>
+          <PagedTable
+            label="Scan history"
+            head={
               <tr>
                 <th scope="col">Target</th>
-                <th scope="col">Started / finished</th>
+                <th scope="col">Started</th>
+                <th scope="col">Duration</th>
                 <th scope="col">Outcome</th>
-                <th scope="col">Coverage & errors</th>
+                <th scope="col">Coverage and errors</th>
               </tr>
-            </thead>
-            <tbody>
-              {snapshot.history.map((scan) => (
-                <tr key={scan.id}>
-                  <td>
-                    {scan.targetLabel}
-                    <span className="table-subtext">
-                      {scan.kind === "pc" ? "This PC" : "Project"}
+            }
+            rows={snapshot.history}
+            renderRow={(scan) => (
+              <tr key={scan.id}>
+                <td>
+                  {scan.targetLabel}
+                  <span className="table-subtext">
+                    {scan.kind === "pc" ? "This PC" : "Project"}
+                  </span>
+                </td>
+                <td>{timestamp(scan.startedAt)}</td>
+                <td>
+                  {scan.finishedAt
+                    ? scanDuration(scan.startedAt, scan.finishedAt).replace(" elapsed", "")
+                    : "Not finished"}
+                </td>
+                <td>
+                  {scan.cancelled ? (
+                    <Badge>Cancelled</Badge>
+                  ) : (
+                    <EvidenceBadge status={scan.status} />
+                  )}
+                </td>
+                <td className="wrap-cell">
+                  {scan.errors.map((error, index) => (
+                    <span
+                      className={
+                        scan.cancelled && index === 0 ? "table-subtext" : "table-subtext error-text"
+                      }
+                      key={error}
+                    >
+                      {error}
                     </span>
-                  </td>
-                  <td>
-                    {timestamp(scan.startedAt)}
-                    <span className="table-subtext">
-                      {scan.finishedAt ? timestamp(scan.finishedAt) : "Not finished"}
-                    </span>
-                  </td>
-                  <td>
-                    {scan.cancelled ? (
-                      <Badge>Cancelled</Badge>
-                    ) : (
-                      <EvidenceBadge status={scan.status} />
-                    )}
-                  </td>
-                  <td className="wrap-cell">
-                    {scan.coverage.join(" · ") || "No coverage recorded"}
-                    {scan.errors.map((error, index) => (
-                      <span
-                        className={
-                          scan.cancelled && index === 0
-                            ? "table-subtext"
-                            : "table-subtext error-text"
-                        }
-                        key={error}
-                      >
-                        {error}
-                      </span>
-                    ))}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </Table>
+                  ))}
+                  {scan.coverage.length > 0 ? (
+                    <details className="scan-coverage">
+                      <summary>{plural(scan.coverage.length, "check")} covered</summary>
+                      {scan.coverage.join(" · ")}
+                    </details>
+                  ) : (
+                    <span className="muted">No coverage recorded</span>
+                  )}
+                </td>
+              </tr>
+            )}
+          />
         )}
       </section>
     </>
