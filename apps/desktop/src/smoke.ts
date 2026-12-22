@@ -1760,6 +1760,11 @@ export async function runSmoke() {
     filter: "updates",
   };
   console.log("Desktop smoke: checking validated notification summary");
+  // The notification switches live on the Notifications page.
+  await window.loadURL("versionstead://app/settings/notifications");
+  await waitSettings(
+    "document.querySelector('[data-testid=\"connection-state\"]')?.dataset.state==='online' && document.querySelector('[aria-label=\"Notify about new findings\"]')",
+  );
   window.webContents.send(desktopChannels.notificationSummary, {
     ...summary,
     filter: "invalid",
@@ -1793,7 +1798,7 @@ export async function runSmoke() {
     "document.querySelector('[data-slot=\"toast-viewport\"]')?.contains(document.activeElement)",
   );
   key("Escape");
-  await waitSettings(`location.pathname==='/settings/general' && ${summarySelector}.length===1`);
+  await waitSettings(`location.pathname==='/settings/notifications' && ${summarySelector}.length===1`);
   if (screenshotDirectory) {
     window.setMinimumSize(320, 500);
     window.setContentSize(390, 900);
@@ -1817,7 +1822,7 @@ export async function runSmoke() {
     `location.pathname==='/' && location.search==='?filter=updates' && ${updatesOpen}`,
   );
   await expectOutline("Needs attention");
-  await window.loadURL("versionstead://app/settings/general");
+  await window.loadURL("versionstead://app/settings/notifications");
   await waitSettings(
     "document.querySelector('[data-testid=\"connection-state\"]')?.dataset.state==='online'",
   );
