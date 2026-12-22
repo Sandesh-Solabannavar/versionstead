@@ -219,12 +219,16 @@ export class ApplicationService {
     this.readCliTokenFn =
       options.readCliToken ??
       ((kind) =>
-        runTool(kind === "github" ? "gh" : "glab", [
-          "auth",
-          "token",
-          "--hostname",
-          kind === "github" ? "github.com" : "gitlab.com",
-        ]));
+        // The CLI may renew an expiring token here, which rotates the one it stored. Stopping it in the
+        // middle can sign the owner out, so it gets far longer than a routine check.
+        runTool(
+          kind === "github" ? "gh" : "glab",
+          ["auth", "token", "--hostname", kind === "github" ? "github.com" : "gitlab.com"],
+          undefined,
+          undefined,
+          false,
+          120_000,
+        ));
     const saved = coordinator.readApplication();
     const stored: Stored = saved
       ? decodeStoredApplication(saved)
@@ -603,8 +607,8 @@ export class ApplicationService {
     this.cliRefreshInFlight.set(kind, task);
     return task;
   }
-  /** Runs a provider API call with the saved token; on 401 for an interactive CLI-connected provider
-   * (such as glab's 2-hour OAuth2 tokens), refreshes from the CLI once and retries. */
+  /** Runs a provider API call with the saved token; on 401 for a CLI-connected provider
+   * (such as glab's 2-hour OAuth2 tokens or gh's expiring ones), refreshes from the CLI once and retries. */
   private async withProviderToken<T>(
     kind: ProviderKind,
     work: (token: string) => Promise<T>,
@@ -619,7 +623,6 @@ export class ApplicationService {
       if (
         error instanceof SourceHttpError &&
         error.httpStatus === 401 &&
-        this.coordinator.mode === "interactive" &&
         this.isCliProvider(kind)
       ) {
         const currentEncrypted = this.state.secrets.find((s) => s.key === key)?.encrypted;
@@ -753,13 +756,8 @@ export class ApplicationService {
     return this.state.preferences.gitEnabled === gitEnabled ? this.snapshot() : this.discover();
   }
   async connectProvider(kind: ProviderKind, token?: string, useCli = false) {
-    if (useCli) {
-      if (this.coordinator.mode !== "interactive")
-        throw new InputError(
-          "The background host cannot read your signed-in CLI credentials. Connect with a read-only token instead.",
-        );
-      token = await this.readCliToken(kind);
-    }
+    // The background host runs as the owner too, so it reads the same CLI sign-in as the app session.
+    if (useCli) token = await this.readCliToken(kind);
     if (!token || token.length > 4096 || /[^\x21-\x7e]/.test(token))
       throw new InputError("Enter a valid read-only provider token.");
     const account = await providerAccount(kind, token, this.fetcher);

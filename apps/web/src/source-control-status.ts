@@ -16,10 +16,15 @@ export function providerPresentation(
   const executable = provider.kind === "github" ? "gh" : "glab";
   return {
     status: "attention" as const,
-    badge: "Not authenticated",
-    description: tool.available
-      ? `Available. Connect with a read-only token or your signed-in ${executable} CLI.`
-      : `${executable} CLI is not installed on this PC. Connect with a read-only token to scan selected repositories.`,
+    // Not "Not authenticated": the CLI may well be signed in while Versionstead has no account.
+    badge: "Not connected",
+    description: !tool.available
+      ? `${executable} CLI is not installed on this PC. Connect with a read-only token to scan selected repositories.`
+      : tool.signedIn === true
+        ? `${executable} CLI is signed in on this PC. Connect to let Versionstead use that sign-in.`
+        : tool.signedIn === false
+          ? `${executable} CLI is not signed in on this PC. Run ${executable} auth login, or connect with a read-only token.`
+          : `Available. Connect with a read-only token or your signed-in ${executable} CLI.`,
   };
 }
 
