@@ -17,13 +17,14 @@ export const USAGE = `Usage: versionstead <command>
   pair                            Print a pairing link for another PC (needs Network access on)
   status [--json]                 Show network access, paired clients and the background service
   doctor [--compact] [--json]     Check database integrity, lock ownership, and log files
+  mcp                             Serve findings and rescans to a coding agent over MCP (stdio)
   access                          Print the browser access code (development)
   service <${hostActions.join("|")}> [--linger] [--data-dir ABSOLUTE]
                                   Manage the background service
   help                            Show this text`;
 
 export type Command =
-  | { kind: "install" | "uninstall" | "pair" | "access" | "help" }
+  | { kind: "install" | "uninstall" | "pair" | "mcp" | "access" | "help" }
   | { kind: "status"; json: boolean }
   | { kind: "doctor"; compact: boolean; json: boolean }
   | { kind: "service"; action: HostAction; linger: boolean; dataDir?: string }
@@ -31,7 +32,7 @@ export type Command =
   | { kind: "usage"; message: string };
 
 const usage = (message: string): Command => ({ kind: "usage", message });
-const simple = ["install", "uninstall", "pair", "access", "help"] as const;
+const simple = ["install", "uninstall", "pair", "mcp", "access", "help"] as const;
 
 export function parseCommand(argv: string[]): Command {
   const [name, ...rest] = argv;
@@ -92,11 +93,17 @@ export type CliContext = {
   service?: (sink?: (line: string) => void) => Promise<void>;
 };
 
-const NOT_RUNNING = "Versionstead is not running. Open the app or run versionstead service start.";
-const UNREADABLE = "Versionstead answered in a way this command does not understand.";
+export const NOT_RUNNING =
+  "Versionstead is not running. Open the app or run versionstead service start.";
+export const UNREADABLE = "Versionstead answered in a way this command does not understand.";
 
 /** Calls the loopback admin API; null when no coordinator answers. */
-async function call(context: CliContext, path: string, method: "GET" | "POST") {
+export async function call(
+  context: CliContext,
+  path: string,
+  method: "GET" | "POST",
+  body: unknown = {},
+) {
   const runtime = await readRuntime(context.dataDir);
   if (!runtime) return null;
   try {
@@ -106,7 +113,7 @@ async function call(context: CliContext, path: string, method: "GET" | "POST") {
         Authorization: `Bearer ${runtime.token}`,
         ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
       },
-      ...(method === "POST" ? { body: "{}" } : {}),
+      ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(10_000),
     });
     return {

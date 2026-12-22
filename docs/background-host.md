@@ -18,6 +18,7 @@ First time, from the repository root after `pnpm build`:
 | `versionstead pair`                                                                                      | Print a five-minute pairing link for another PC. Needs Network access on in Settings › Connections.                |
 | `versionstead status [--json]`                                                                           | Show network access, paired clients, the PCs this one reads, and the service state (as text or JSON).              |
 | `versionstead doctor [--compact] [--json]`                                                               | Check coordinator lock status, SQLite integrity/size, and log files; `--compact` runs offline `VACUUM`.            |
+| `versionstead mcp`                                                                                       | Serve findings and rescans to a [coding agent](coding-agents.md) over MCP (standard input and output).             |
 | `versionstead access`                                                                                    | Print the browser access code, the same as `pnpm run access`.                                                      |
 
 To update the installed Windows app, use the app's update drawer (Download update, then Restart to install), or run a newer Windows installer. From a source checkout, rebuild and run `service restart`.

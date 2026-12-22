@@ -67,6 +67,12 @@ Local database files and backups require appropriate filesystem permissions. Doc
 
 Exports are built in the window from the snapshot it holds and leave only through the owner's copy or save. They omit local folder, manifest, and lockfile paths, global tool locations, and this PC's name, but they do name projects, packages, versions, and provider repository addresses, so the owner should read one before sharing it. Markdown and CSV reduce untrusted text to one plain line; JSON keeps it whole but writes characters that hide or reorder text (control and format characters, line and paragraph separators) as Unicode escapes. Markdown escapes its syntax and writes only validated https addresses (an advisory, a repository) as links, which keeps advisory and deprecation text from adding Markdown links, images, HTML, or table cells; GitHub may still turn bare web addresses, email addresses, @handles, and issue numbers in that text into links. CSV and JSON carry an advisory address only when it is https. CSV quotes every cell, turns control characters such as tab, CR, and LF into spaces, and prefixes an apostrophe to a cell that starts with =, +, -, @, or a full-width variant (OWASP CSV injection).
 
+## Coding agents
+
+`versionstead mcp` speaks MCP only on its own standard input and output; it opens no port. It runs as the owner and uses the same local bearer capability as the other `versionstead` commands, which it never prints or returns. Its tools can read evidence and request a scan of a target the owner already selected; none can update a tool, run a command, add a project, or change settings or rules. An agent that can run commands as the owner could already read that capability, so this limits what the tools offer, not what a hostile agent could do.
+
+What an agent reads goes to its model provider: project names, folders, Git branch and repository address, this PC's name, package names and versions, and the reasons the owner gave for hiding a finding. Custom commands and global tool locations are left out. Advisory and deprecation text is written by third parties and reaches the agent as it is stored; the server tells the agent to treat it as data, which lowers the risk of prompt injection but does not remove it.
+
 ## Meaning of vulnerability coverage
 
 The initial intended scope is known dependency advisories, not a source-code audit, malware scan, or guarantee of safety. An absent advisory can mean no known match, unsupported identity, incomplete graph, stale data, or a failed lookup. Keep these outcomes distinct.

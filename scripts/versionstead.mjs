@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The versionstead command. From the repository root, with Node.js 24, after `pnpm build`:
-//   node scripts/versionstead.mjs <install|uninstall|pair|status|doctor|access|help>
+//   node scripts/versionstead.mjs <install|uninstall|pair|status|doctor|mcp|access|help>
 //   node scripts/versionstead.mjs service <install|start|stop|restart|status|uninstall> [--linger] [--data-dir ABSOLUTE]
 // `install` puts a `versionstead` launcher on your PATH that runs this script.
 import { existsSync } from "node:fs";
@@ -189,6 +189,8 @@ try {
         service: (sink) => service("status", { sink }),
       };
       if (command.kind === "pair") process.exitCode = await cli.pairCommand(context);
+      else if (command.kind === "mcp")
+        process.exitCode = await (await import(dist("mcp.js"))).mcpCommand(context);
       else if (command.kind === "doctor")
         process.exitCode = await cli.doctorCommand(context, {
           compact: command.compact,
