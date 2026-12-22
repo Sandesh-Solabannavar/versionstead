@@ -6,7 +6,7 @@ import {
   type AppUpdateState,
 } from "@versionstead/contracts/desktop";
 import { Check, Download, ExternalLink, RefreshCw, RotateCcw } from "lucide-react";
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { AppLogo } from "./components/app-logo";
 import {
   appUpdateProgress,
@@ -18,7 +18,7 @@ import {
 import { releaseSummary, type NoteBlock, type NoteText } from "./release-notes";
 import { Button, Dialog, timestamp } from "./ui";
 
-const UPDATE_START_FAILED =
+export const UPDATE_START_FAILED =
   "Versionstead could not start the update. Try again, or download it from the release page.";
 
 /**
@@ -71,6 +71,8 @@ export function UpdateDrawer({
   onCheck,
   onClose,
   bridge: externalBridge,
+  locked = false,
+  children,
 }: {
   update: AppUpdate | undefined;
   packaged: boolean;
@@ -80,6 +82,10 @@ export function UpdateDrawer({
   onCheck: () => void;
   onClose: () => void;
   bridge?: ReturnType<typeof useAppUpdateState>;
+  /** Update everything is running and has this PC's update in hand. */
+  locked?: boolean;
+  /** Update everything, for an owner with paired PCs. */
+  children?: ReactNode;
 }) {
   const ownBridge = useAppUpdateState(!externalBridge);
   const bridge = externalBridge ?? ownBridge;
@@ -124,7 +130,12 @@ export function UpdateDrawer({
         </div>
       )}
       {app && (
-        <AppUpdateAction state={app} refusal={bridge.refusal} onRefusal={bridge.setRefusal} />
+        <AppUpdateAction
+          state={app}
+          locked={locked}
+          refusal={bridge.refusal}
+          onRefusal={bridge.setRefusal}
+        />
       )}
       {manual && update.latestVersion && (
         <div className="update-action">
@@ -139,6 +150,7 @@ export function UpdateDrawer({
           <p className="muted">{updateInstructions(packaged, update.latestVersion, platform)}</p>
         </div>
       )}
+      {children}
       {update?.notes && update.latestVersion && (
         <ReleaseNotes
           title={
@@ -157,10 +169,12 @@ export function UpdateDrawer({
 
 function AppUpdateAction({
   state,
+  locked,
   refusal,
   onRefusal,
 }: {
   state: AppUpdateState;
+  locked: boolean;
   refusal: string | null;
   onRefusal: (message: string | null) => void;
 }) {
@@ -182,7 +196,7 @@ function AppUpdateAction({
     <div className="update-action">
       <AppUpdateStep
         state={state}
-        busy={busy}
+        busy={busy || locked}
         download={() => start(api?.downloadAppUpdate, false)}
         install={() => start(api?.installAppUpdate, true)}
       />

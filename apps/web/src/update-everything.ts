@@ -34,6 +34,9 @@ export type PcDeps = {
   onStage(stage: PcStage): void;
 };
 
+/** The one skip reason that needs nothing from the owner. */
+export const UP_TO_DATE = "Up to date";
+
 /** What Update everything would do on one PC: the tools that need no question, and Versionstead itself. */
 export function planPc(input: {
   id: string;
@@ -71,7 +74,7 @@ export function planPc(input: {
       ? "Check for Versionstead updates"
       : leftOut
         ? "Its updates need a look first"
-        : "Up to date");
+        : UP_TO_DATE);
   return {
     ...pc,
     tools,

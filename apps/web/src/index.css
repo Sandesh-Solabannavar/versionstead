@@ -3293,6 +3293,32 @@ dialog::backdrop {
     appearance: auto;
   }
 }
+.update-everything {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+.dialog-body .update-everything h3 {
+  margin: 0;
+  font-size: calc(14px * var(--interface-scale, 1));
+  font-weight: 600;
+}
+.update-pc {
+  padding: 8px 0;
+}
+.update-pc + .update-pc {
+  border-top: 1px solid var(--border);
+}
+.update-pc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+}
+.update-pc-head strong {
+  flex: 1;
+}
 .release-notes {
   margin-top: 22px;
   padding-top: 18px;

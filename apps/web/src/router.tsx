@@ -67,6 +67,7 @@ import { AppLogo } from "./components/app-logo";
 import { announce } from "./lib/announce";
 import { createWorkspaceFocusController, workspaceAreaProps } from "./lib/workspace-focus";
 import { UpdateDrawer, useAppUpdateState } from "./update-drawer";
+import { UpdateEverythingPanel, useUpdateEverything } from "./update-everything-panel";
 
 /** Hides its banner. The focused button is about to go, so keyboard focus moves into the page. */
 function DismissButton({ onDismiss }: { onDismiss: () => void }) {
@@ -801,6 +802,7 @@ function UtilityControls() {
       announce(`Versionstead ${appUpdate.version} is ready to install.`, "app-update");
     }
   }, [appUpdate]);
+  const everything = useUpdateEverything({ open, show: () => setOpen(true), bridge });
   const highlightUpdate = available || downloading || readyToInstall;
   const updateTooltip = readyToInstall
     ? `Versionstead ${appUpdate.version} ready to install`
@@ -852,9 +854,15 @@ function UtilityControls() {
           platform={monitoring?.runtime.platform ?? ""}
           checkDisabled={pending.has(actionKeys.update) || connection !== "connected"}
           onCheck={checkForUpdate}
-          onClose={() => setOpen(false)}
+          onClose={() => {
+            setOpen(false);
+            everything.close();
+          }}
           bridge={bridge}
-        />
+          locked={everything.active}
+        >
+          <UpdateEverythingPanel run={everything} />
+        </UpdateDrawer>
       )}
     </>
   );

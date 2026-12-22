@@ -1,0 +1,397 @@
+import {
+  decodeAppUpdateInstallResult,
+  decodeAppUpdateState,
+  type AppUpdateState,
+} from "@versionstead/contracts/desktop";
+import {
+  decodeGlobalToolUpdateBatchStatus,
+  decodeRemoteUpdateStatus,
+  type RemoteUpdateStatus,
+} from "@versionstead/contracts/global-tool-updates";
+import { decodeAcceptedResponse } from "@versionstead/contracts/monitoring";
+import { ChevronDown, RotateCcw } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useApplication } from "./application";
+import { Badge } from "./components/ui/badge";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./components/ui/collapsible";
+import { announce } from "./lib/announce";
+import { request, RequestError, useMonitoring } from "./monitoring";
+import { pcUpdateHold, plural } from "./monitoring-view";
+import { remoteUpdateHold } from "./remote-updates";
+import { Button } from "./ui";
+import { ipcMessage, updateRequest } from "./update-all";
+import { UPDATE_START_FAILED, type useAppUpdateState } from "./update-drawer";
+import {
+  planPc,
+  UP_TO_DATE,
+  updatePc,
+  type PcDeps,
+  type PcPlan,
+  type PcStage,
+} from "./update-everything";
+
+/** One PC in the panel; `stage` is null until it takes part in a run. */
+type Row = { plan: PcPlan; stage: PcStage | null; failure: string | null };
+
+const stageText: Record<PcStage, string> = {
+  waiting: "Waiting",
+  tools: "Updating tools",
+  downloading: "Downloading Versionstead",
+  restarting: "Restarting",
+  ready: "Ready to restart",
+  done: "Updated",
+  failed: "Failed",
+};
+const running = (row: Row) =>
+  row.stage !== null && !["ready", "done", "failed"].includes(row.stage);
+const RESTART_SECONDS = 5;
+const STATUS_POLL_MS = 10_000;
+
+const updatesPath = (id: string) => `/api/application/computers/${encodeURIComponent(id)}/updates`;
+const readStatus = (id: string) =>
+  request(updatesPath(id), decodeRemoteUpdateStatus, { signal: AbortSignal.timeout(15_000) });
+// Only the coordinator's own words are shown, never a browser's network error.
+const reason = (cause: unknown, fallback: string) =>
+  new Error(cause instanceof RequestError ? cause.message : fallback);
+
+function remoteDeps(id: string): Omit<PcDeps, "onStage" | "sleep" | "now"> {
+  const post = async (suffix: string, body: unknown) => {
+    try {
+      await request(`${updatesPath(id)}${suffix}`, decodeAcceptedResponse, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    } catch (cause) {
+      throw reason(cause, "The update could not start.");
+    }
+  };
+  return {
+    read: () => readStatus(id),
+    startTools: (items) => post("", { items: items.map(updateRequest) }),
+    startApp: () => post("/app", {}),
+  };
+}
+
+/** This PC through its desktop bridge, in the shape a paired PC answers in. */
+function localDeps(version: string): Omit<PcDeps, "onStage" | "sleep" | "now"> {
+  const api = window.versionstead;
+  return {
+    read: async () => {
+      const [batch, state] = await Promise.all([
+        api?.globalToolUpdateBatch().then(decodeGlobalToolUpdateBatchStatus),
+        api?.appUpdate?.().then(decodeAppUpdateState),
+      ]);
+      return localStatus(version, state ?? { status: "unsupported" }, batch ?? null);
+    },
+    startTools: async (items) => {
+      try {
+        await api?.updateAllGlobalTools({ items: items.map(updateRequest) });
+      } catch (cause) {
+        throw new Error(ipcMessage(cause, "The update could not start."), { cause });
+      }
+    },
+    // It answers only once the download has ended, so the reads follow it instead.
+    startApp: async () => void api?.downloadAppUpdate?.().catch(() => undefined),
+  };
+}
+const localStatus = (
+  version: string,
+  state: AppUpdateState,
+  batch: RemoteUpdateStatus["batch"],
+): RemoteUpdateStatus => ({
+  allowed: true,
+  appRunning: true,
+  batch,
+  app: { version, update: { state, refusal: null } },
+});
+
+/**
+ * Update everything: what each PC would do, and the run in progress. Held where the drawer is opened
+ * from, so a run outlives the drawer and page changes. `show` opens the drawer once a run has ended.
+ * ponytail: a run lives in this window, and reloading it forgets the run while PCs that started finish on their own; move it to the coordinator if a run must survive that.
+ */
+export function useUpdateEverything({
+  open,
+  show,
+  bridge,
+}: {
+  open: boolean;
+  show: () => void;
+  bridge: ReturnType<typeof useAppUpdateState>;
+}) {
+  const { snapshot: application, computerEvidence, change } = useApplication();
+  const { snapshot: monitoring, connection } = useMonitoring();
+  const [statuses, setStatuses] = useState<
+    ReadonlyMap<string, { status: RemoteUpdateStatus | null; error: string | null }>
+  >(new Map());
+  // When the statuses were read; release ages are counted in days, so that is recent enough.
+  const [now, setNow] = useState(() => Date.now());
+  const [run, setRun] = useState<Row[] | null>(null);
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const active = run?.some(running) ?? false;
+  const computers = application?.computers ?? [];
+  const reachable = computers
+    .filter((computer) => computer.enabled !== false && !computer.error)
+    .map((computer) => computer.id)
+    .join(" ");
+
+  useEffect(() => {
+    if (!open || active || !reachable) return;
+    let current = true;
+    const read = () => {
+      for (const id of reachable.split(" "))
+        void readStatus(id)
+          .then(
+            (status) => ({ status, error: null }),
+            (cause: unknown) => ({
+              status: null,
+              error: reason(cause, "Its update status could not be read").message,
+            }),
+          )
+          .then((next) => {
+            if (!current) return;
+            setStatuses((held) => new Map(held).set(id, next));
+            setNow(Date.now());
+          });
+    };
+    read();
+    const timer = setInterval(read, STATUS_POLL_MS);
+    return () => {
+      current = false;
+      clearInterval(timer);
+    };
+  }, [open, active, reachable]);
+
+  const { setRefusal } = bridge;
+  useEffect(() => {
+    if (countdown === null) return;
+    const timer = setTimeout(() => {
+      if (countdown > 1) {
+        setCountdown(countdown - 1);
+        return;
+      }
+      setCountdown(null);
+      void Promise.resolve(window.versionstead?.installAppUpdate?.())
+        .then((value) => setRefusal(decodeAppUpdateInstallResult(value).refusal))
+        // The failure's own message is never shown, only fixed copy.
+        .catch(() => setRefusal(UPDATE_START_FAILED));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [countdown, setRefusal]);
+
+  const version = application?.update.currentVersion ?? "";
+  const plans = (): PcPlan[] => {
+    const latestVersion = application?.update.latestVersion ?? null;
+    const ownLabel = monitoring?.device.label ?? null;
+    return [
+      planPc({
+        id: "",
+        label: ownLabel ?? "this PC",
+        local: true,
+        hold: window.versionstead
+          ? pcUpdateHold(connection === "connected", null)
+          : "Open the desktop app to update this PC",
+        snapshot: monitoring,
+        status: localStatus(version, bridge.state ?? { status: "unsupported" }, null),
+        latestVersion,
+        now,
+      }),
+      ...computers.map((computer) => {
+        const { status = null, error = null } = statuses.get(computer.id) ?? {};
+        return planPc({
+          id: computer.id,
+          label: computer.label,
+          local: false,
+          hold: error ?? remoteUpdateHold(computer, status, null, ownLabel),
+          snapshot: computerEvidence.get(computer.id)?.snapshot ?? null,
+          status,
+          latestVersion,
+          now,
+        });
+      }),
+    ];
+  };
+
+  /** Runs every row that is waiting; the others keep the result they have. */
+  const launch = async (next: Row[]) => {
+    setRun(next);
+    const update = ({ id, label }: PcPlan, changes: Partial<Row>) => {
+      setRun((rows) => rows && rows.map((r) => (r.plan.id === id ? { ...r, ...changes } : r)));
+      if (changes.stage) announce(`${label}: ${stageText[changes.stage]}.`, `update-${id}`);
+    };
+    const failures = await Promise.all(
+      next.map(async ({ plan, stage, failure: earlier }) => {
+        if (stage !== "waiting") return earlier;
+        const { failure } = await updatePc(plan, {
+          ...(plan.local ? localDeps(version) : remoteDeps(plan.id)),
+          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+          now: Date.now,
+          onStage: (reached) => update(plan, { stage: reached }),
+        });
+        update(plan, { failure });
+        // The coordinator reads every PC again within 30 seconds, so a failed refresh loses nothing.
+        if (!plan.local)
+          void change("computers/refresh", { id: plan.id }, "Paired evidence refreshed.", "POST", {
+            onError: () => {},
+          });
+        return failure;
+      }),
+    );
+    // This PC restarts by itself only after a clean run, and never behind a closed drawer.
+    if (
+      failures.every((failure) => failure === null) &&
+      next.some(({ plan }) => plan.local && plan.app.to !== null)
+    )
+      setCountdown(RESTART_SECONDS);
+    show();
+  };
+
+  return {
+    /** Null without a paired PC: this PC alone has its own controls. */
+    rows:
+      !open || !computers.length
+        ? null
+        : (run ?? plans().map((plan): Row => ({ plan, stage: null, failure: null }))),
+    started: run !== null,
+    active,
+    countdown,
+    start: () =>
+      void launch(
+        plans().map((plan) => ({
+          plan,
+          stage: plan.skipped === null ? "waiting" : null,
+          failure: null,
+        })),
+      ),
+    retry: () => {
+      const latest = new Map(plans().map((plan) => [plan.id, plan]));
+      void launch(
+        (run ?? []).map((row): Row => {
+          const plan = latest.get(row.plan.id);
+          if (row.failure === null || !plan) return row;
+          if (plan.skipped === null) return { plan, stage: "waiting", failure: null };
+          // It finished after all, or it cannot run now: then it stays failed, with today's reason.
+          return plan.skipped === UP_TO_DATE
+            ? { plan, stage: "done", failure: null }
+            : { plan, stage: "failed", failure: plan.skipped };
+        }),
+      );
+    },
+    later: () => setCountdown(null),
+    /** The drawer closed: that is a Later, and results that were seen make way for the next plan. */
+    close: () => {
+      setCountdown(null);
+      if (!active) setRun(null);
+    },
+  };
+}
+export type UpdateEverything = ReturnType<typeof useUpdateEverything>;
+
+function planText({ tools, app }: PcPlan): string {
+  return [
+    tools.length ? plural(tools.length, "tool") : null,
+    app.to === null ? null : `Versionstead ${app.from} → ${app.to}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function PcRow({ row: { plan, stage, failure } }: { row: Row }) {
+  const name = plan.local ? "This PC" : plan.label;
+  const summary = plan.skipped === null ? planText(plan) : plan.skipped;
+  return (
+    <li className="update-pc">
+      <Collapsible>
+        <div className="update-pc-head">
+          <strong>{name}</strong>
+          {stage !== null && (
+            <Badge
+              variant={stage === "failed" ? "error" : stage === "done" ? "success" : "secondary"}
+            >
+              {stageText[stage]}
+            </Badge>
+          )}
+          {plan.tools.length > 0 && (
+            <CollapsibleTrigger
+              render={<Button variant="ghost" size="icon" />}
+              aria-label={`Tools to update on ${name}`}
+            >
+              <ChevronDown size={14} aria-hidden />
+            </CollapsibleTrigger>
+          )}
+        </div>
+        <p className="muted">
+          {plan.skipped !== null && plan.skipped !== UP_TO_DATE && stage === null && "Skipped: "}
+          {summary}
+        </p>
+        {plan.leftOut > 0 && (
+          <p className="muted">
+            {plural(plan.leftOut, "tool")} left out: review {plan.leftOut === 1 ? "it" : "them"} on{" "}
+            {plan.local ? "This PC" : "that PC’s page"}.
+          </p>
+        )}
+        {plan.app.note !== null && plan.app.note !== plan.skipped && (
+          <p className="muted">{plan.app.note}</p>
+        )}
+        {failure !== null && <p className="error-text">{failure}</p>}
+        {plan.tools.length > 0 && (
+          <CollapsibleContent>
+            <ul className="muted">
+              {plan.tools.map((tool) => (
+                <li key={tool.id}>
+                  {tool.name} {tool.version} → {tool.availableVersion}
+                </li>
+              ))}
+            </ul>
+          </CollapsibleContent>
+        )}
+      </Collapsible>
+    </li>
+  );
+}
+
+/** Update everything in the updates drawer: every PC, what it will do, and how it went. */
+export function UpdateEverythingPanel({ run }: { run: UpdateEverything }) {
+  if (run.rows === null) return null;
+  const ready = run.rows.filter((row) => row.plan.skipped === null).length;
+  const failed = run.rows.some((row) => row.failure !== null);
+  // The drawer is modal, so only a live region inside it is heard.
+  const progress = run.started
+    ? run.rows
+        .filter((row) => row.stage !== null)
+        .map((row) => `${row.plan.local ? "This PC" : row.plan.label}: ${stageText[row.stage!]}`)
+        .join(". ")
+    : "";
+  return (
+    <section className="update-action update-everything" aria-labelledby="update-everything">
+      <h3 id="update-everything">Update everything</h3>
+      <p className="sr-only" role="status">
+        {progress}
+      </p>
+      <ul>
+        {run.rows.map((row) => (
+          <PcRow key={row.plan.id} row={row} />
+        ))}
+      </ul>
+      {!run.started ? (
+        <Button variant="primary" disabled={ready === 0} onClick={run.start}>
+          Update {plural(ready, "PC")}
+        </Button>
+      ) : run.countdown !== null ? (
+        <div className="update-pc-head">
+          <strong role="timer">Restarting in {run.countdown}s</strong>
+          <Button onClick={run.later}>Later</Button>
+        </div>
+      ) : (
+        failed &&
+        !run.active && (
+          <Button variant="primary" onClick={run.retry}>
+            <RotateCcw aria-hidden />
+            Retry failed
+          </Button>
+        )
+      )}
+    </section>
+  );
+}
