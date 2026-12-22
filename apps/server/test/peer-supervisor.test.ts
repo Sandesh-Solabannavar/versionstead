@@ -81,6 +81,7 @@ test("peerRequest classifies wrong certificate pin and 401 unauthorized over rea
     updates: {
       checkAllowed: () => {},
       start: async () => {},
+      startApp: async () => {},
       read: () => ({ allowed: false, appRunning: false, batch: null }),
       stop: () => {},
     },
