@@ -568,6 +568,8 @@ const systemPc = (upgrades = "", changes = {}) => {
     },
   };
 };
+// Windows has no pacman, and its temporary folder is in the owner's home, where nothing is asked.
+const noPacman = { skip: process.platform === "win32" };
 const systemFiles = (...names) =>
   new Map(names.map((name) => [`/pc/node_modules/${name}/package.json`, "1.0.0"]));
 
@@ -625,58 +627,66 @@ test("a pacman that does not answer for every file is a failed check, and withou
   assert.deepEqual(calls, ["-Qo"]);
 });
 
-test("npm is neither asked about nor offered for a tool the system installed", async (t) => {
-  const { npm } = await fixture(t);
-  await packageAt(npm, "gyp");
-  await packageAt(npm, "mine");
-  const scan = (read) => {
-    const calls = [];
-    return inspectGlobalSources(
+test(
+  "npm is neither asked about nor offered for a tool the system installed",
+  noPacman,
+  async (t) => {
+    const { npm } = await fixture(t);
+    await packageAt(npm, "gyp");
+    await packageAt(npm, "mine");
+    const scan = (read) => {
+      const calls = [];
+      return inspectGlobalSources(
+        [source("npm", npm), absent("bun")],
+        undefined,
+        undefined,
+        registry(calls),
+        undefined,
+        read,
+      ).then((result) => ({
+        result,
+        calls,
+        tool: (name) => result.installations.find((item) => item.name === name),
+      }));
+    };
+    const { host } = systemPc();
+    const owned = await scan((files, signal) => readSystemPackages(files, signal, host));
+    assert.deepEqual(owned.calls, ["mine"]);
+    const gyp = owned.tool("gyp");
+    assert.deepEqual(gyp.system, { package: "node-gyp", updater: "pacman" });
+    assert.equal("origin" in gyp, false, "Nothing may take it for a public npm package");
+    assert.deepEqual([gyp.updateStatus, gyp.availableVersion], ["current", null]);
+    assert.deepEqual([gyp.source, gyp.scope], ["Arch package", "machine"]);
+    assert.equal(owned.tool("mine").availableVersion, "2.0.0");
+    assert.equal(owned.result.updateChecks, "complete");
+    assert.deepEqual(owned.result.errors, []);
+
+    const failed = await scan(async () => {
+      throw new Error("pacman");
+    });
+    assert.deepEqual(failed.calls, [], "Unknown ownership is not npm's");
+    assert.equal(failed.tool("mine").origin, "unknown");
+    assert.match(failed.result.errors.join(), /ownership of global tools could not be checked/);
+  },
+);
+
+test(
+  "a PC whose only global tools are system packages has a complete update check",
+  noPacman,
+  async (t) => {
+    const { npm } = await fixture(t);
+    await packageAt(npm, "gyp");
+    const result = await inspectGlobalSources(
       [source("npm", npm), absent("bun")],
       undefined,
       undefined,
-      registry(calls),
+      async () => assert.fail("npm is not asked"),
       undefined,
-      read,
-    ).then((result) => ({
-      result,
-      calls,
-      tool: (name) => result.installations.find((item) => item.name === name),
-    }));
-  };
-  const { host } = systemPc();
-  const owned = await scan((files, signal) => readSystemPackages(files, signal, host));
-  assert.deepEqual(owned.calls, ["mine"]);
-  const gyp = owned.tool("gyp");
-  assert.deepEqual(gyp.system, { package: "node-gyp", updater: "pacman" });
-  assert.equal("origin" in gyp, false, "Nothing may take it for a public npm package");
-  assert.deepEqual([gyp.updateStatus, gyp.availableVersion], ["current", null]);
-  assert.deepEqual([gyp.source, gyp.scope], ["Arch package", "machine"]);
-  assert.equal(owned.tool("mine").availableVersion, "2.0.0");
-  assert.equal(owned.result.updateChecks, "complete");
-  assert.deepEqual(owned.result.errors, []);
-
-  const failed = await scan(async () => {
-    throw new Error("pacman");
-  });
-  assert.deepEqual(failed.calls, [], "Unknown ownership is not npm's");
-  assert.equal(failed.tool("mine").origin, "unknown");
-  assert.match(failed.result.errors.join(), /ownership of global tools could not be checked/);
-});
-
-test("a PC whose only global tools are system packages has a complete update check", async (t) => {
-  const { npm } = await fixture(t);
-  await packageAt(npm, "gyp");
-  const result = await inspectGlobalSources(
-    [source("npm", npm), absent("bun")],
-    undefined,
-    undefined,
-    async () => assert.fail("npm is not asked"),
-    undefined,
-    (files, signal) => readSystemPackages(files, signal, systemPc().host),
-  );
-  assert.equal(result.updateChecks, "complete");
-});
+      (files, signal) => readSystemPackages(files, signal, systemPc().host),
+    );
+    assert.equal(result.updateChecks, "complete");
+  },
+);
 
 test("vendor-installed CLIs join the PC scan and soften a failed one", async () => {
   const row = (updateStatus) => ({
