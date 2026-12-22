@@ -384,7 +384,7 @@ The three pages were also opened in Chrome with a saved snapshot of three real p
 
 A PC with Allow updates on can now be asked to update Versionstead itself, and the updates drawer runs tools and then Versionstead on this PC and every paired PC ([settings and connections](settings-and-connections.md#update-everything)).
 
-On Omarchy Linux with Node 24.24.0, formatting, lint, types, the build, 19 script tests, 583 server tests (12 more skipped), 132 desktop tests (4 more skipped), 232 web tests, and 50 rendered component tests in Chrome pass. The server tests ran in a throwaway GNOME keyring, so the ones that pair two coordinators over real HTTPS ran rather than being skipped. In those tests the host's desktop app is a stand-in, and in the rendered tests so are the paired PCs and this PC's updater.
+On Omarchy Linux with Node 24.24.0, formatting, lint, types, the build, 19 script tests, 583 server tests (12 more skipped), 132 desktop tests (4 more skipped), 234 web tests, and 51 rendered component tests in Chrome pass. In the last full run, with other builds loading the machine, three timing-sensitive tests failed (two desktop, and one server test that waits eight seconds for a real scan); each passed when run again. The server tests ran in a throwaway GNOME keyring, so the ones that pair two coordinators over real HTTPS ran rather than being skipped. In those tests the host's desktop app is a stand-in, and in the rendered tests so are the paired PCs and this PC's updater.
 
 `pnpm desktop:smoke` does not pass on this machine. On a headless Wayland display its first launch passes and its second stops at "Native select option unavailable"; an untouched checkout of `92684dd` stops at the same place with the same message.
 
