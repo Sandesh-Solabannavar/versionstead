@@ -700,14 +700,24 @@ test("a paired client's update request reaches the host's desktop app only while
   const label = core.snapshot().device.label;
   const refused = { message: `${label} has not allowed updates from this PC.` };
   await assert.rejects(start(), refused);
-  assert.deepEqual(await updates(), { allowed: false, appRunning: false, batch: null });
+  assert.deepEqual(await updates(), {
+    allowed: false,
+    appRunning: false,
+    batch: null,
+    app: { version: core.snapshot().version, update: null },
+  });
   const { id } = host.snapshot().sharing.clients[0];
   host.changeClientUpdates(id, true);
   // Allowed, so the request reaches the broker, which finds no desktop app waiting for it.
   await assert.rejects(start(), {
     message: `Versionstead's desktop app isn't running on ${label}, or nobody is signed in.`,
   });
-  assert.deepEqual(await updates(), { allowed: true, appRunning: false, batch: null });
+  assert.deepEqual(await updates(), {
+    allowed: true,
+    appRunning: false,
+    batch: null,
+    app: { version: core.snapshot().version, update: null },
+  });
   host.changeClientUpdates(id, false);
   await assert.rejects(start(), refused);
 });
