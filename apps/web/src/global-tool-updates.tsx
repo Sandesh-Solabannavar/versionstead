@@ -38,6 +38,7 @@ import { updateBadge } from "./versions";
 import {
   Button,
   CommandBlock,
+  timestamp,
   ConfirmDialog,
   Dialog,
   UpdateKindBadge,
@@ -333,14 +334,16 @@ export function GlobalToolUpdateButton({
   // The question put to the owner before an update with a warning, and the update it was about.
   const [asked, setAsked] = useState<{ update: string; warnings: string } | null>(null);
   const update = `${item.version} to ${item.availableVersion}`;
+  // A system package is never updated from here: every client gets the system's own command to copy.
+  const copyOnly = !updater.desktop || item.system !== undefined;
   const available = canUpdateInstallation(item, updater.remote);
   // The question is about one update. If a scan changes the pair or takes the update away, the
   // question is dropped for good (it must not return if the pair does), and nothing is started.
   if (asked && (asked.update !== update || !available)) setAsked(null);
   if (!available && !active) return null;
-  // Only the desktop app can run an installer; a browser is handed the command to run itself,
+  // Only the desktop app can run npm, Bun or a vendor's updater; a browser is handed the command to run itself,
   // unless the PC's results are unverified. Then the button stays, inactive, and says why.
-  if (!updater.desktop) {
+  if (copyOnly) {
     const command = globalUpgradeCommand(item, item.availableVersion);
     if (!command) return null;
     const copyReason = updater.blocked ? `${updater.blocked} before copying a command.` : null;
@@ -471,7 +474,7 @@ export function GlobalToolUpdateDetails({
   // one. Neither is shown while the PC's results are unverified.
   const command = updater.blocked
     ? null
-    : updater.desktop && !item.vendor
+    : updater.desktop && !item.vendor && !item.system
       ? prepared?.key === commandKey
         ? prepared.value
         : null
@@ -517,6 +520,31 @@ export function GlobalToolUpdateDetails({
         This copy was not installed by the vendor&apos;s installer. Update it the way you installed
         it.
       </p>
+    );
+  if (item.system)
+    return (
+      <section className="my-4 grid gap-3" aria-label="System package">
+        {item.updateStatus === "available" && (
+          <p className="flex items-center gap-2 small">
+            <ArrowUpCircle className="size-4" />
+            Version {item.availableVersion} is available.
+          </p>
+        )}
+        <p className="muted small">
+          Installed by your system as the Arch package {item.system.package}, so npm must not update
+          it.{" "}
+          {item.updateStatus !== "unknown" && item.updateCheckedAt ? (
+            <>
+              Compared with the package lists this PC last synced {timestamp(item.updateCheckedAt)}.
+            </>
+          ) : (
+            "Its version was not checked. Packages from the AUR, local builds and held-back packages are updated the way you installed them."
+          )}
+          {item.updateStatus === "available" &&
+            " The command updates the whole system, because Arch does not support updating one package alone."}
+        </p>
+        {command && <CommandBlock key={command} command={command} label="Copy update command" />}
+      </section>
     );
   if (item.updateStatus !== "available" || (!item.vendor && item.origin !== "registry"))
     return null;

@@ -287,6 +287,12 @@ test("global commands install the exact version with the manager that owns the t
   assert.equal(globalUpgradeCommand(tool({ origin: "local" }), "5.9.2"), null);
   assert.equal(globalUpgradeCommand(tool({ origin: undefined }), "5.9.2"), null);
   assert.equal(globalUpgradeCommand(tool({ manager: undefined }), "5.9.2"), null);
+  // A system package gets the system's own command, never npm's, and only for a checked update.
+  const system = (updater: "pacman" | "omarchy", updateStatus: "available" | "current") =>
+    tool({ origin: undefined, system: { package: "typescript", updater }, updateStatus });
+  assert.equal(globalUpgradeCommand(system("pacman", "available"), "5.9.2"), "sudo pacman -Syu");
+  assert.equal(globalUpgradeCommand(system("omarchy", "available"), "5.9.2"), "omarchy update");
+  assert.equal(globalUpgradeCommand(system("pacman", "current"), null), null);
   assert.equal(globalUpgradeCommand(tool(), null), null);
   assert.equal(globalUpgradeCommand(tool(), "latest"), null);
   assert.equal(globalUpgradeCommand(tool({ name: "x; y", packageId: "x; y" }), "1.0.0"), null);

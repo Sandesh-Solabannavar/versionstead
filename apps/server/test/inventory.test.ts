@@ -13,6 +13,7 @@ import {
   pathNodeVersion,
   validateGlobalToolSources,
 } from "../dist/adapters/inventory.js";
+import { readSystemPackages } from "../dist/adapters/system-packages.js";
 import { createSourceCache } from "../dist/adapters/lookups.js";
 
 const checkedAt = "2026-10-02T10:00:00.000Z";
@@ -533,6 +534,148 @@ test("a tool that is current has no candidate to check, and an unreadable name r
   });
   assert.equal(result.signals.has(id("unreadable-tool")), false, "Unknown, never 'not deprecated'");
   assert.equal(result.updateChecks, "partial");
+});
+
+// A stand-in pacman over /pc: it owns three packages, two of them in its repositories.
+const systemPc = (upgrades = "", changes = {}) => {
+  const calls = [];
+  return {
+    calls,
+    host: {
+      omarchy: false,
+      checkedAt,
+      run: async ([query, separator, ...names]) => {
+        calls.push(query);
+        assert.equal(separator, "--");
+        if (query === "-Qo") {
+          const owner = { npm: "npm", gyp: "node-gyp", aur: "aur-tool" };
+          const of = (path) => owner[path.split("/").at(-2)];
+          return {
+            stdout: names
+              .filter(of)
+              .map((path) => `${path} is owned by ${of(path)} 1:1.0.0-1\n`)
+              .join(""),
+            stderr: names
+              .filter((path) => !of(path))
+              .map((path) => `error: No package owns ${path}\n`)
+              .join(""),
+          };
+        }
+        if (query === "-Qn") return { stdout: "npm 1:1.0.0-1\nnode-gyp 1:1.0.0-1\n", stderr: "" };
+        return { stdout: upgrades, stderr: "" };
+      },
+      ...changes,
+    },
+  };
+};
+const systemFiles = (...names) =>
+  new Map(names.map((name) => [`/pc/node_modules/${name}/package.json`, "1.0.0"]));
+
+test("a system package's update comes from its repositories; an npm global beside it is not claimed", async () => {
+  const { host } = systemPc("node-gyp 1:1.0.0-1 -> 1:1.1.0-2\n");
+  const found = await readSystemPackages(systemFiles("npm", "gyp", "aur", "mine"), undefined, host);
+  const of = (name) => found.get(`/pc/node_modules/${name}/package.json`);
+  assert.deepEqual(of("gyp"), {
+    package: "node-gyp",
+    updater: "pacman",
+    availableVersion: "1.1.0",
+    updateStatus: "available",
+    checkedAt,
+  });
+  assert.equal(of("npm").updateStatus, "current");
+  assert.equal(of("aur").updateStatus, "unknown", "Not in the repositories: nothing to compare");
+  assert.equal(of("aur").checkedAt, null);
+  assert.equal(of("mine"), undefined);
+});
+
+test("rebuilds, held-back packages, odd versions and unread lists are never shown as updates", async () => {
+  const status = async (upgrades, changes = {}) => {
+    const { host } = systemPc(upgrades, changes);
+    const [found] = (await readSystemPackages(systemFiles("gyp"), undefined, host)).values();
+    return [found.updateStatus, found.availableVersion, found.updater];
+  };
+  assert.deepEqual(await status(""), ["current", null, "pacman"]);
+  assert.deepEqual(await status("node-gyp 1:1.0.0-1 -> 1:1.0.0-2\n"), ["current", null, "pacman"]);
+  assert.deepEqual(await status("node-gyp 1:1.0.0-1 -> 1:1.1.0-1 [ignored]\n"), [
+    "unknown",
+    null,
+    "pacman",
+  ]);
+  assert.deepEqual(await status("node-gyp 1:1.0.0-1 -> 1.1.r5.gabc-1\n"), [
+    "unknown",
+    null,
+    "pacman",
+  ]);
+  assert.deepEqual(await status("", { checkedAt: null, omarchy: true }), [
+    "unknown",
+    null,
+    "omarchy",
+  ]);
+});
+
+test("a pacman that does not answer for every file is a failed check, and without one nothing is claimed", async () => {
+  const failed = { run: async () => ({ stdout: "", stderr: "error: failed to initialize\n" }) };
+  await assert.rejects(
+    readSystemPackages(systemFiles("gyp"), undefined, systemPc("", failed).host),
+    /could not be checked/,
+  );
+  assert.equal((await readSystemPackages(systemFiles("gyp"), undefined, null)).size, 0);
+  const { host, calls } = systemPc();
+  assert.equal((await readSystemPackages(systemFiles("mine"), undefined, host)).size, 0);
+  assert.deepEqual(calls, ["-Qo"]);
+});
+
+test("npm is neither asked about nor offered for a tool the system installed", async (t) => {
+  const { npm } = await fixture(t);
+  await packageAt(npm, "gyp");
+  await packageAt(npm, "mine");
+  const scan = (read) => {
+    const calls = [];
+    return inspectGlobalSources(
+      [source("npm", npm), absent("bun")],
+      undefined,
+      undefined,
+      registry(calls),
+      undefined,
+      read,
+    ).then((result) => ({
+      result,
+      calls,
+      tool: (name) => result.installations.find((item) => item.name === name),
+    }));
+  };
+  const { host } = systemPc();
+  const owned = await scan((files, signal) => readSystemPackages(files, signal, host));
+  assert.deepEqual(owned.calls, ["mine"]);
+  const gyp = owned.tool("gyp");
+  assert.deepEqual(gyp.system, { package: "node-gyp", updater: "pacman" });
+  assert.equal("origin" in gyp, false, "Nothing may take it for a public npm package");
+  assert.deepEqual([gyp.updateStatus, gyp.availableVersion], ["current", null]);
+  assert.deepEqual([gyp.source, gyp.scope], ["Arch package", "machine"]);
+  assert.equal(owned.tool("mine").availableVersion, "2.0.0");
+  assert.equal(owned.result.updateChecks, "complete");
+  assert.deepEqual(owned.result.errors, []);
+
+  const failed = await scan(async () => {
+    throw new Error("pacman");
+  });
+  assert.deepEqual(failed.calls, [], "Unknown ownership is not npm's");
+  assert.equal(failed.tool("mine").origin, "unknown");
+  assert.match(failed.result.errors.join(), /ownership of global tools could not be checked/);
+});
+
+test("a PC whose only global tools are system packages has a complete update check", async (t) => {
+  const { npm } = await fixture(t);
+  await packageAt(npm, "gyp");
+  const result = await inspectGlobalSources(
+    [source("npm", npm), absent("bun")],
+    undefined,
+    undefined,
+    async () => assert.fail("npm is not asked"),
+    undefined,
+    (files, signal) => readSystemPackages(files, signal, systemPc().host),
+  );
+  assert.equal(result.updateChecks, "complete");
 });
 
 test("vendor-installed CLIs join the PC scan and soften a failed one", async () => {

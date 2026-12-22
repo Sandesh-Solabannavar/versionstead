@@ -45,6 +45,14 @@ export const vendorTools: Record<VendorTool, { name: string; source: string; com
   antigravity: { name: "Antigravity", source: "Antigravity installer", command: "agy update" },
 };
 
+const SystemUpdater = Schema.Literals(["pacman", "omarchy"]);
+export type SystemUpdater = typeof SystemUpdater.Type;
+/** The owner's command that updates the whole system: Arch does not support updating one package alone. */
+export const systemUpdaters: Record<SystemUpdater, string> = {
+  pacman: "sudo pacman -Syu",
+  omarchy: "omarchy update",
+};
+
 export const Installation = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -56,6 +64,11 @@ export const Installation = Schema.Struct({
   manager: Schema.optional(Schema.Literals(["npm", "bun"])),
   /** Set instead of `manager` and `packageId`; `origin` is then absent only if the vendor's installer made it. */
   vendor: Schema.optional(VendorTool),
+  /**
+   * The system package that owns a tool found in npm's global location. Its versions come from the system's
+   * repositories, and `origin` is then absent, so nothing offers to replace its files through npm.
+   */
+  system: Schema.optional(Schema.Struct({ package: Schema.String, updater: SystemUpdater })),
   rootId: Schema.optional(Schema.String),
   origin: Schema.optional(Schema.Literals(["registry", "local", "unknown"])),
   updateCheckedAt: Schema.optional(NullableString),

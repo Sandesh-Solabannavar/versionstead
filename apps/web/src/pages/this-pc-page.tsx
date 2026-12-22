@@ -70,7 +70,7 @@ const headlineIcons = {
 /** The line under a tool's name: only what its group heading does not already say. */
 const toolDetail = (item: Installation) =>
   [
-    item.manager
+    item.manager && !item.system
       ? item.origin === "registry"
         ? "Public registry"
         : item.origin === "local"

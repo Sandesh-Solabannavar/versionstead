@@ -62,6 +62,19 @@ POSIX executables run under the name they were found by and are never resolved f
 
 This discovers the active npm and Bun executables and their configured global roots; it does not recursively inventory every old Node installation or every directory in the list. Ownership comes from the active executable rather than updating every installation. Versionstead already has package/root identities from installed manifests. npm's actual JS CLI is validated and invoked through absolute Node; Windows batch shims are not executed. Bun's supported configuration/environment precedence still determines its root. A successful owner-session discovery is required immediately before updating, including when monitoring uses a background service.
 
+## System packages (Arch Linux)
+
+npm's global directory can also hold packages that the system installed: on Arch Linux, `npm`, `node-gyp`, `semver` and `nopt` in `/usr/lib/node_modules` belong to pacman. A scan asks `/usr/bin/pacman`, where it exists, which package owns each npm global outside the owner's home (`pacman -Qo`), whether that package is in a synced repository (`-Qn`), and whether a newer version is (`-Qu`). These queries need no root, change nothing and contact no server.
+
+A tool that pacman owns is listed as **Arch package**. Its latest version is the repositories', not npm's, so npm is not asked about it and it gets no deprecation, install-script or release-age lookup. It never gets **Update now**, is left out of **Update all** and cannot be updated from a paired PC, because npm would overwrite files that pacman manages. When the repositories have a newer version, the row and the drawer offer the command to copy: `omarchy update` on Omarchy, otherwise `sudo pacman -Syu`. Both update the whole system, because Arch does not support updating one package alone.
+
+- The comparison is only as recent as this PC's package lists, which a scan does not refresh. The drawer shows when they were last synced.
+- A package from the AUR or a local build, one held back with `IgnorePkg`, one whose version is not plain SemVer, and any package while a package list is missing are **Unverified**. A rebuild of the same version is not an update.
+- If pacman does not answer for every file, those tools become **Unknown origin** without an update, and the scan is partial.
+- Other tools in the same directory, installed with `npm install --global`, stay npm's.
+
+Debian, Fedora, Homebrew and other package managers are not recognised yet. Verified on one Omarchy PC, where every system package was up to date; the newer-version output was checked with pacman against a throwaway package database, and no system update was run.
+
 ## Manual execution
 
 Trusted Electron main-frame IPC accepts only a collected installation ID, expected installed version, and selected stable target version. Main rechecks the current authenticated coordinator snapshot. The focused adapter rediscovers the manager and verifies its root, installed manifest, canonical package name, alias, version, and public origin. Changed, private, linked, unsupported, prerelease, unavailable, or stale targets are rejected. PC scans must finish before a new update starts.
