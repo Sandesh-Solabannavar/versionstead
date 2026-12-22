@@ -12,6 +12,7 @@ import {
   windowsPolicyBlocked,
   type PowerShellRunner,
 } from "../runtime.ts";
+import { APPIMAGE_LOADER, appImageScript } from "../appimage.ts";
 import { bootTime, clearStop, recordStop } from "../stop-marker.ts";
 import { discoverGlobalToolSources } from "./inventory.ts";
 
@@ -64,8 +65,15 @@ export const runCommand: CommandRunner = (file, args) =>
     );
   });
 
-/** `node` is the Electron exe when `electron` is set; the exe then runs scripts only through the trampoline. */
-export type HostPaths = { node: string; workspace: string; dataDir: string; electron?: boolean };
+/** `node` is the Electron exe when `electron` is set, which runs scripts only with ELECTRON_RUN_AS_NODE
+ * (on Windows through the trampoline), or the AppImage file when `appImage` is set too. */
+export type HostPaths = {
+  node: string;
+  workspace: string;
+  dataDir: string;
+  electron?: boolean;
+  appImage?: boolean;
+};
 
 /** The committed trampoline (under `scripts`) that sets ELECTRON_RUN_AS_NODE for one command. */
 export const RUN_AS_NODE = "run-as-node.cmd";
@@ -74,7 +82,9 @@ export const RUN_AS_NODE = "run-as-node.cmd";
 export function coordinatorArguments(paths: HostPaths, path: typeof posix | typeof win32 = posix) {
   return [
     paths.node,
-    path.join(paths.workspace, "apps", "server", "dist", "bin.js"),
+    ...(paths.appImage
+      ? appImageScript("apps/server/dist/bin.js")
+      : [path.join(paths.workspace, "apps", "server", "dist", "bin.js")]),
     "--data-dir",
     paths.dataDir,
     "--port",
@@ -83,8 +93,8 @@ export function coordinatorArguments(paths: HostPaths, path: typeof posix | type
     "background",
     "--host",
     "boot-task",
-    "--web-root",
-    path.join(paths.workspace, "apps", "web", "dist"),
+    // Without it the coordinator serves the web app beside its own script, which an AppImage needs.
+    ...(paths.appImage ? [] : ["--web-root", path.join(paths.workspace, "apps", "web", "dist")]),
   ];
 }
 
@@ -318,7 +328,7 @@ function unitPath(value: string) {
 export function systemdUnit(paths: HostPaths) {
   for (const value of [paths.node, paths.workspace, paths.dataDir]) unitPath(value);
   const command = coordinatorArguments(paths).map((part) =>
-    part.startsWith("/") ? `"${part}"` : part,
+    part.startsWith("/") || part === APPIMAGE_LOADER ? `"${part}"` : part,
   );
   return [
     "[Unit]",
@@ -326,10 +336,15 @@ export function systemdUnit(paths: HostPaths) {
     "",
     "[Service]",
     "Type=simple",
-    `WorkingDirectory=${paths.workspace}`,
+    // An AppImage's workspace is a mount that ends with this process.
+    ...(paths.appImage ? [] : [`WorkingDirectory=${paths.workspace}`]),
+    ...(paths.electron ? ["Environment=ELECTRON_RUN_AS_NODE=1"] : []),
     `ExecStart=${command.join(" ")}`,
     "Restart=on-failure",
     "RestartSec=10",
+    // The AppImage's mount helper shares the unit: a stop that signals it too crashes the coordinator
+    // mid-shutdown. The helper ends by itself once the coordinator has.
+    ...(paths.appImage ? ["KillMode=process"] : []),
     "",
     "[Install]",
     "WantedBy=default.target",
@@ -339,7 +354,9 @@ export function systemdUnit(paths: HostPaths) {
 
 /** The data directory a unit from systemdUnit pins. Paths hold no quotes, so it is the plain quoted word after --data-dir. */
 export const unitDataDir = (unit: string) =>
-  /^ExecStart="[^"]*" "[^"]*" --data-dir "([^"]*)" /m.exec(unit)?.[1] ?? null;
+  /^ExecStart="[^"]*" (?:-e "[^"]*" -- --no-sandbox \S+|"[^"]*") --data-dir "([^"]*)" /m.exec(
+    unit,
+  )?.[1] ?? null;
 
 /** The service definition: the LaunchAgents folder, or the user-unit folder of the systemd manager. */
 export function hostFile(platform: NodeJS.Platform, home: string, configHome?: string) {
@@ -510,6 +527,7 @@ function installPaths(context: HostContext): HostPaths {
     workspace: context.workspace,
     dataDir: context.dataDir,
     ...(context.electron ? { electron: true } : {}),
+    ...(context.appImage ? { appImage: true } : {}),
   };
 }
 

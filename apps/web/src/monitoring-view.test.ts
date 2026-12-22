@@ -2568,13 +2568,19 @@ test("an installed app's background setup uses the versionstead command", () => 
 
 test("the update drawer says how to update the installed app or the checkout by hand", () => {
   assert.equal(
-    updateInstructions(true, "0.2.0"),
+    updateInstructions(true, "0.2.0", "win32"),
     "Download Versionstead-Setup-0.2.0.exe under Assets and run it. It installs over this version and keeps your settings and data.",
   );
   assert.equal(
-    updateInstructions(false, "0.2.0"),
+    updateInstructions(false, "0.2.0", "linux"),
     "This checkout runs from source: pull the latest commits and rebuild to update it.",
   );
+});
+
+test("the update drawer names the Linux packages, not the Windows installer, on Linux", () => {
+  const text = updateInstructions(true, "0.2.0", "linux");
+  assert.match(text, /AppImage or Versionstead-0\.2\.0-amd64\.deb/);
+  assert.doesNotMatch(text, /Setup|\.exe/);
 });
 
 test("the update drawer's headline tells every release and updater state apart", () => {

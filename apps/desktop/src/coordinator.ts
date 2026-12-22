@@ -23,6 +23,7 @@ import {
   type Project,
 } from "@versionstead/contracts/monitoring";
 import { decodeStatus } from "@versionstead/contracts/status";
+import { appImageScript, ownAppImage } from "@versionstead/server/appimage";
 import { discoverGlobalToolSources } from "@versionstead/server/adapters/inventory";
 import {
   inspectNode,
@@ -271,10 +272,12 @@ export async function coordinatorLaunch(
   isPackaged: boolean,
   execPath = process.execPath,
   findNode: () => Promise<string> = nodeExecutable,
-): Promise<{ file: string; env?: NodeJS.ProcessEnv }> {
-  return isPackaged
-    ? { file: execPath, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } }
-    : { file: await findNode() };
+): Promise<{ file: string; env?: NodeJS.ProcessEnv; appImage?: boolean }> {
+  if (!isPackaged) return { file: await findNode() };
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
+  // The coordinator outlives the app, whose mount ends with it, so it runs from a mount of its own.
+  const appImage = ownAppImage(process.env, execPath);
+  return appImage ? { file: appImage, env, appImage: true } : { file: execPath, env };
 }
 
 export async function nodeExecutable() {
@@ -445,7 +448,7 @@ async function connectCoordinator(restart: boolean) {
     child = spawn(
       launch.file,
       [
-        entry,
+        ...(launch.appImage ? appImageScript("apps/server/dist/bin.js") : [entry]),
         "--data-dir",
         dataDir,
         "--port",
@@ -454,8 +457,7 @@ async function connectCoordinator(restart: boolean) {
         "interactive",
         "--host",
         "session",
-        "--web-root",
-        webRoot,
+        ...(launch.appImage ? [] : ["--web-root", webRoot]),
       ],
       {
         detached: true,

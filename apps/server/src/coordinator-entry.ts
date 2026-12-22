@@ -18,6 +18,8 @@ import { startServer } from "./server.ts";
 import { bootTime, recordStop, stickyStop, stoppedThisBoot } from "./stop-marker.ts";
 
 const { values } = parseArgs({
+  // Not the default, which counts this script as an argument in an AppImage (see appImageScript).
+  args: process.argv.slice(2),
   options: {
     port: { type: "string", default: "4318" },
     "data-dir": { type: "string" },

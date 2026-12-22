@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { test } from "node:test";
@@ -9,11 +9,12 @@ import {
   githubRepository,
   outsideFolder,
   releaseVersion,
+  removeSharedWrite,
   resolvePublishConfig,
   sha256sums,
   stageParent,
   validateMockUpdateOptions,
-} from "./dist-win.mjs";
+} from "./dist.mjs";
 
 test("the release version must agree everywhere and with the tag", () => {
   const all = {
@@ -44,6 +45,20 @@ test("SHA256SUMS lists each file's hash and name", async (t) => {
       "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  b.txt\n",
   );
 });
+
+test(
+  "packaged files lose group and other write access and keep the rest",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "versionstead-modes-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    await mkdir(join(dir, "sub"));
+    await writeFile(join(dir, "sub", "app"), "");
+    await chmod(join(dir, "sub", "app"), 0o777);
+    await removeSharedWrite(dir);
+    assert.equal((await stat(join(dir, "sub", "app"))).mode & 0o7777, 0o755);
+  },
+);
 
 test("the stage counts as outside the repository on another drive, a sibling path or another folder", () => {
   const repo = "D:\\a\\vs\\vs";

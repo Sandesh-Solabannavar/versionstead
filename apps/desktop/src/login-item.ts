@@ -13,18 +13,19 @@ export type LoginItemContext = {
   platform: NodeJS.Platform;
   home: string;
   env: NodeJS.ProcessEnv;
-  /** The Electron binary (process.execPath) and the unpackaged app directory (app.getAppPath()). */
+  /** The Electron binary (process.execPath) or AppImage file, and the unpackaged app directory (app.getAppPath()). */
   executable: string;
   appPath: string;
-  /** An installed app: Windows starts its own executable with no app path. */
+  /** An installed app: Windows and Linux start its own executable (or AppImage) with no app path. */
   packaged: boolean;
   app: Pick<App, "getLoginItemSettings" | "setLoginItemSettings">;
 };
 
 /** An XDG autostart entry that starts the tray app hidden. Desktop Entry Exec quoting would need escapes
  * for ", `, $ and \ and treats % as a field code, so paths holding them are refused instead. */
-export function autostartEntry(executable: string, appPath: string) {
-  for (const value of [executable, appPath])
+export function autostartEntry(executable: string, appPath?: string) {
+  const command = appPath === undefined ? [executable] : [executable, appPath];
+  for (const value of command)
     if (!posix.isAbsolute(value) || /["`$\\%]/.test(value) || hasControlCharacter(value))
       throw new Error(
         "Opening at login needs absolute paths without quotes, backticks, $, backslashes, % or control characters.",
@@ -34,7 +35,7 @@ export function autostartEntry(executable: string, appPath: string) {
     "Type=Application",
     "Name=Versionstead",
     "Comment=Open Versionstead at login",
-    `Exec="${executable}" "${appPath}" --hidden`,
+    `Exec=${command.map((value) => `"${value}"`).join(" ")} --hidden`,
     "Terminal=false",
     "X-GNOME-Autostart-enabled=true",
     "",
@@ -61,7 +62,7 @@ function loginEntry(context: LoginItemContext) {
         "autostart",
         AUTOSTART_FILE,
       ),
-      contents: autostartEntry(context.executable, context.appPath),
+      contents: autostartEntry(context.executable, context.packaged ? undefined : context.appPath),
     };
   }
   return null;

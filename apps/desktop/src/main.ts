@@ -41,6 +41,7 @@ import {
 } from "./coordinator.js";
 import { readWebFile, responseHeaders } from "@versionstead/server/web-files";
 import { readRuntime } from "@versionstead/server/runtime";
+import { ownAppImage } from "@versionstead/server/appimage";
 import { externalApplicationUrl } from "./navigation.js";
 import { decodeAcceptedResponse } from "@versionstead/contracts/monitoring";
 import {
@@ -119,20 +120,21 @@ export const loginContext = (): LoginItemContext => ({
   platform: process.platform,
   home: homedir(),
   env: process.env,
-  executable: process.execPath,
+  executable: ownAppImage() ?? process.execPath,
   appPath: app.getAppPath(),
   packaged: app.isPackaged,
   app,
 });
-// The installed Windows app owns the `versionstead` command; anywhere else there is nothing to manage.
-const commandAvailable = () => app.isPackaged && process.platform === "win32";
+// The installed app owns the `versionstead` command; a checkout has nothing to manage.
+const commandAvailable = () => app.isPackaged;
 const commandContext = (): LauncherContext => ({
   platform: process.platform,
   home: homedir(),
   env: process.env,
-  node: process.execPath,
+  node: ownAppImage() ?? process.execPath,
   entry: join(app.getAppPath(), "scripts", "versionstead.mjs"),
   electron: true,
+  appImage: ownAppImage() !== null,
   out: () => {},
 });
 const commandState = async () =>

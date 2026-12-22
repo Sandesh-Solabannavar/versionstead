@@ -44,6 +44,7 @@ function show({
         ...update,
       }}
       packaged={packaged}
+      platform="win32"
       checkDisabled={false}
       onCheck={() => {}}
       onClose={() => {}}

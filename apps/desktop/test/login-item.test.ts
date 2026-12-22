@@ -78,6 +78,20 @@ test("the packaged Windows login entry passes no app path", async (t) => {
   });
 });
 
+test("the packaged Linux login entry starts the app or AppImage file with no app path", async (t) => {
+  const { value } = await context(t, "linux");
+  value.packaged = true;
+  value.executable = "/home/me/My Apps/Versionstead-x86_64.AppImage";
+  value.appPath = "/tmp/.mount_VersioAAA/resources/app";
+  assert.deepEqual(await changeLoginItem(value, true), { openAtLogin: true });
+  const entry = await readFile(join(value.home, ".config", "autostart", AUTOSTART_FILE), "utf8");
+  assert.match(entry, /^Exec="\/home\/me\/My Apps\/Versionstead-x86_64\.AppImage" --hidden$/m);
+  assert.deepEqual(
+    await readLoginItem({ ...value, appPath: "/tmp/.mount_VersioBBB/resources/app" }),
+    { openAtLogin: true },
+  );
+});
+
 test("Windows reads Off for an entry that starts another checkout or another Electron", async (t) => {
   const { value } = await context(t, "win32");
   for (const entry of [

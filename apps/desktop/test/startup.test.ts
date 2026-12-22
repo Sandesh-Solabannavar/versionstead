@@ -107,7 +107,7 @@ test("a source run never takes the installed app's Windows identity", () => {
   assert.notEqual(appUserModelId(false), installed);
   // The installer's shortcuts and its login-entry cleanup name the same ID.
   for (const [file, setting] of [
-    ["scripts/dist-win.mjs", "appId: "],
+    ["scripts/dist.mjs", "appId: "],
     ["apps/server/src/installer-hooks.ts", "LOGIN_VALUE = "],
   ])
     assert.ok(

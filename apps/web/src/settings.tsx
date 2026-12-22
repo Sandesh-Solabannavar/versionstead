@@ -163,7 +163,7 @@ const commandDescriptions: Record<CommandItemState["status"], string> = {
   foreign: "Another program named versionstead is on your PATH, so Versionstead leaves it alone.",
 };
 
-/** The installed Windows app only: the `versionstead` command on the user's PATH. */
+/** The installed app only: the `versionstead` command on the user's PATH. */
 function CommandItemRow({
   state,
   onChange,

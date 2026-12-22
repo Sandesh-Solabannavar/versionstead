@@ -66,6 +66,7 @@ export function useAppUpdateState(enabled = true) {
 export function UpdateDrawer({
   update,
   packaged,
+  platform,
   checkDisabled,
   onCheck,
   onClose,
@@ -73,6 +74,8 @@ export function UpdateDrawer({
 }: {
   update: AppUpdate | undefined;
   packaged: boolean;
+  /** The coordinator's platform, which decides the package to download. */
+  platform: string;
   checkDisabled: boolean;
   onCheck: () => void;
   onClose: () => void;
@@ -133,7 +136,7 @@ export function UpdateDrawer({
               Open release page <ExternalLink aria-hidden />
             </Button>
           )}
-          <p className="muted">{updateInstructions(packaged, update.latestVersion)}</p>
+          <p className="muted">{updateInstructions(packaged, update.latestVersion, platform)}</p>
         </div>
       )}
       {update?.notes && update.latestVersion && (

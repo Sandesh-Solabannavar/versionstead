@@ -20,6 +20,10 @@
       "types": "./dist/process-bootstrap.d.ts",
       "default": "./dist/process-bootstrap.js"
     },
+    "./appimage": {
+      "types": "./dist/appimage.d.ts",
+      "default": "./dist/appimage.js"
+    },
     "./adapters/inventory": {
       "types": "./dist/adapters/inventory.d.ts",
       "default": "./dist/adapters/inventory.js"

@@ -47,6 +47,34 @@ test("launchers run the pinned Node with this checkout and are recognizably ours
   assert.ok(posixLauncher("/n", "/e").includes(LAUNCHER_MARK));
 });
 
+test("the installed app's launcher runs it as Node, and an AppImage's names only the file", async (t) => {
+  assert.equal(
+    posixLauncher("/opt/V/versionstead-desktop", "/opt/V/vs.mjs", { electron: true }),
+    "#!/bin/sh\n# versionstead launcher\nexport ELECTRON_RUN_AS_NODE=1\nexec '/opt/V/versionstead-desktop' '/opt/V/vs.mjs' \"$@\"\n",
+  );
+  if (process.platform === "win32") return;
+  const home = await mkdtemp(join(tmpdir(), "vs-launcher-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const context = {
+    platform: "linux" as NodeJS.Platform,
+    home,
+    env: {},
+    node: "/home/o/Versionstead-x86_64.AppImage",
+    entry: "/tmp/.mount_VersioAAA/resources/app/scripts/versionstead.mjs",
+    electron: true,
+    appImage: true,
+    out: () => {},
+  };
+  await installCommand(context);
+  const text = await readFile(join(home, ".local", "bin", "versionstead"), "utf8");
+  assert.ok(text.includes("exec '/home/o/Versionstead-x86_64.AppImage' "));
+  assert.ok(!text.includes(".mount_"));
+  // The next run has another mount and still knows its own command; another file does not.
+  const entry = context.entry.replace("AAA", "BBB");
+  assert.equal(await launcherStatus({ ...context, entry }), "this");
+  assert.equal(await launcherStatus({ ...context, node: "/home/o/Other.AppImage" }), "other");
+});
+
 test("PATH gains the folder once and loses only it", () => {
   const f = "C:\\Users\\o\\AppData\\Local\\Programs\\Versionstead\\bin";
   assert.equal(withPathEntry("C:\\a;%USERPROFILE%\\b", f), `C:\\a;%USERPROFILE%\\b;${f}`);

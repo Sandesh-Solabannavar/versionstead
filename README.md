@@ -16,6 +16,17 @@ Download `Versionstead-Setup-<version>.exe` from the GitHub Releases page and ru
 
 CI builds and smoke-tests the installer on a Windows runner; it first passed on December 19, 2026 (pull request #20, commit `b36203a`). The installer has **not yet been verified on a real PC**: nothing here claims it works on one. Only Windows x64 is built.
 
+## Install (Linux)
+
+Download one of the two x64 packages from the GitHub Releases page:
+
+- **AppImage**, for any distribution: put `Versionstead-x86_64.AppImage` in a folder where it can stay, make it executable (`chmod +x`), and start it. It adds no app-menu entry. The `versionstead` command, open at login and the background service all start this file, so turn them on again if you move or rename it.
+- **.deb**, for Debian 13 and Ubuntu 22.04 or newer: `sudo apt install ./Versionstead-<version>-amd64.deb`, then open Versionstead from the app menu.
+
+The first launch puts a `versionstead` command in `~/.local/bin`, as on Windows; background monitoring is `versionstead service install --linger`. The app says when a release is published but does not update itself on Linux: download the new AppImage over the old one or install the new `.deb`, then run `versionstead service restart` if you use the background service. Before removing either package, run `versionstead uninstall` to remove the command and the service; your data directory is kept.
+
+Where the system blocks unprivileged user namespaces (Ubuntu 24.04 and newer), the AppImage runs without Chromium's sandbox; the `.deb` installs an AppArmor profile that keeps it. Both packages passed `scripts/linux-smoke.mjs` in Ubuntu 24.04 containers on December 22, 2026: first launch, the command, quitting, the systemd user service, and uninstall. The AppImage has also been started on one Arch Linux PC, and the `.deb` installed in Ubuntu 22.04 and Debian 13 containers.
+
 ## Run locally
 
 Install Node.js 24.13.1 or newer within the Node 24 release line and the pnpm version pinned in `package.json`. Run these commands from the repository root:
@@ -31,7 +42,7 @@ Open `http://127.0.0.1:4317`. The development coordinator listens on port `4318`
 pnpm desktop
 ```
 
-The first desktop launch downloads the pinned Electron runtime through `install-electron` if it is not cached. This launches from source; for a Windows installer see [Install (Windows)](#install-windows).
+The first desktop launch downloads the pinned Electron runtime through `install-electron` if it is not cached. This launches from source; for packages see [Install (Windows)](#install-windows) and [Install (Linux)](#install-linux).
 
 Electron authenticates automatically. For browser access, run `pnpm run access` in another terminal. It prints the address to open and the session code to enter there: under `pnpm dev`, the development UI at `http://127.0.0.1:4317`; otherwise the coordinator’s own address. The code is a local capability; keep it private. Select a project folder in Projects and run a scan. Scans read metadata and never install dependencies or execute project scripts.
 
@@ -75,7 +86,7 @@ Windows is the only platform with hardware verification. Each cell says how far 
 | Background monitoring                                                       | Windows per-user sign-in task (stops at sign-out): install, crash restart, sticky stop and uninstall verified on Windows hardware; sign-in start, sleep and restart unverified                                                | LaunchAgent, login to logout: generated file and stand-in `launchctl` flows verified in macOS CI (automated, commit 0c12bc3); loading it in launchd unverified | systemd user service: verified in a Linux container with a real systemd user manager (automated; Debian 12, systemd 252 as PID 1, privileged); lingering across reboot unverified on hardware |
 | Open at login                                                               | Implemented, unverified on hardware                                                                                                                                                                                           | Implemented, unverified on hardware                                                                                                                            | Implemented, unverified on hardware                                                                                                                                                           |
 
-- The desktop app runs from source with `pnpm desktop`; the Windows installer is unsigned and not yet verified on a real PC (see [Install (Windows)](#install-windows)), and there are no installers for other platforms. On Ubuntu 24.04 and newer, Electron also needs its sandbox helper set up, as [development](docs/development.md) describes. The native desktop check (`pnpm desktop:smoke`) is recorded as passing on Windows and, on December 17, 2026 (commit d74eb17), on Debian 12 under Xvfb with a throwaway unlocked keyring; not on macOS.
+- The desktop app runs from source with `pnpm desktop`; the Windows installer is unsigned and not yet verified on a real PC (see [Install (Windows)](#install-windows)), and the Linux packages have no in-app updates (see [Install (Linux)](#install-linux)). There is no macOS package. On Ubuntu 24.04 and newer, Electron also needs its sandbox helper set up, as [development](docs/development.md) describes. The native desktop check (`pnpm desktop:smoke`) is recorded as passing on Windows and, on December 17, 2026 (commit d74eb17), on Debian 12 under Xvfb with a throwaway unlocked keyring; not on macOS.
 - Connection credentials use Windows DPAPI, the macOS login keychain, or the Linux Secret Service through `secret-tool` (tested with GNOME Keyring; KWallet’s Secret Service is untested). Where the keychain is missing or locked the app says what to install or unlock; nothing falls back to weaker storage.
 - Starting global-tool updates from a paired PC is off until the owner turns on **Allow updates** for that client, and runs in the other PC's desktop app. It is covered by automated tests between two isolated coordinators (real HTTPS pairing) and unit tests, not by two real PCs or by macOS, Linux, or Windows hardware.
 - Paired PCs were exercised between isolated coordinators on one machine; physical LAN, Tailscale, firewall, and real SSH authentication are unverified on every platform.
