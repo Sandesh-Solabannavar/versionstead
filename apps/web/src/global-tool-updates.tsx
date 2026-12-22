@@ -30,6 +30,7 @@ import {
   ipcMessage,
   updatableInstallations,
   updateAllEntries,
+  updateRequest,
   updateAllGroups,
   type UpdateAllEntry,
 } from "./update-all";
@@ -47,11 +48,6 @@ import {
 } from "./ui";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./components/ui/tooltip";
 
-const updateRequest = (item: Installation) => ({
-  installationId: item.id,
-  expectedVersion: item.version,
-  targetVersion: item.availableVersion,
-});
 export function useGlobalToolUpdates() {
   const { connection, refresh } = useMonitoring();
   const snapshot = useLiveMonitoringSnapshot();

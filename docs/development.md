@@ -9,6 +9,8 @@ The intended checkout is `D:\production_code\versionstead`. Commands below run f
 3. Run `pnpm install`.
 4. Run `pnpm dev` and open `http://127.0.0.1:4317`.
 
+Two optional files help with this setup. `.tool-versions` lets mise or asdf pick Node 24 and the pinned pnpm; keep its pnpm version equal to `packageManager`. `t3.json` offers Setup worktree, Dev and Check as T3 Code project actions; import them once per machine in T3 Code under Settings → Projects → Actions. Its Dev action keeps its data in the checkout's ignored `.versionstead/dev`, apart from an installed Versionstead, and uses POSIX shell syntax, so it does not run in PowerShell.
+
 No GitHub/GitLab token or Tailscale setup is needed for local monitoring; those are optional settings integrations. No database service or external scanner installation is needed. SQLite is built into Node 24. Public npm, OSV, endoflife.date, and deps.dev checks need internet access; offline failures retain evidence and remain explicit. Do not add credentials to the repository.
 
 ## Commands
@@ -377,3 +379,13 @@ On Windows 11 with Node 24.24.0, formatting, lint, types, the build, 217 web tes
 New unit tests cover the order of the queue, listed fixes, project rows, and timeline marks and planned times. The rendered tests cover snoozing every advisory of a package, links to one kind, the Stale badge, the narrow list and detail with keyboard focus, the drift columns, and the timeline's description while paused.
 
 The three pages were also opened in Chrome with a saved snapshot of three real projects, in dark and light themes at 1280 px and in the dark theme at 420 px, without horizontal overflow. These checks do not establish macOS or Linux desktop behavior, a screen reader's reading of the timeline or drift table, or a connected PC's findings beside the new list.
+
+## Update everything verification (December 22, 2026)
+
+A PC with Allow updates on can now be asked to update Versionstead itself, and the updates drawer runs tools and then Versionstead on this PC and every paired PC ([settings and connections](settings-and-connections.md#update-everything)).
+
+On Omarchy Linux with Node 24.24.0, formatting, lint, types, the build, 19 script tests, 583 server tests (12 more skipped), 132 desktop tests (4 more skipped), 234 web tests, and 51 rendered component tests in Chrome pass. In the last full run, with other builds loading the machine, three timing-sensitive tests failed (two desktop, and one server test that waits eight seconds for a real scan); each passed when run again. The server tests ran in a throwaway GNOME keyring, so the ones that pair two coordinators over real HTTPS ran rather than being skipped. In those tests the host's desktop app is a stand-in, and in the rendered tests so are the paired PCs and this PC's updater.
+
+`pnpm desktop:smoke` does not pass on this machine. On a headless Wayland display its first launch passes and its second stops at "Native select option unavailable"; an untouched checkout of `92684dd` stops at the same place with the same message.
+
+Not verified: an update of Versionstead started from another real PC, on any platform. That needs two releases: update every PC by hand to the first one that has this, publish the next, run Update everything, and record the result per PC here.

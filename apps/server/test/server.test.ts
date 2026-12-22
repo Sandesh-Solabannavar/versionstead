@@ -398,6 +398,22 @@ test(
       assert.equal(result.status, 200);
       await started;
       assert.equal((await call("/api/remote-updates/progress", "POST", {})).status, 400);
+      assert.equal(
+        (
+          await call("/api/remote-updates/app", "POST", {
+            state: { status: "nope" },
+            refusal: null,
+          })
+        ).status,
+        400,
+      );
+      const report = { state: { status: "downloaded", version: "9.9.9" }, refusal: null };
+      assert.equal((await call("/api/remote-updates/app", "POST", report)).status, 200);
+      assert.deepEqual(application.remoteUpdates.appUpdate, report);
+      const unknown = `/api/application/computers/${"0".repeat(36)}/updates/app`;
+      const missing = await call(unknown, "POST", {});
+      assert.equal(missing.status, 400);
+      assert.match(await missing.text(), /This PC is no longer connected\./);
       assert.equal((await call("/api/remote-updates/next")).status, 204);
     } finally {
       await server.close();
@@ -1556,6 +1572,16 @@ test("browser session cookies are distinct from the bearer token and cannot call
   assert.equal(
     (await fetch(`${server.origin}/api/remote-updates/next`, { headers: { Cookie: cookiePair } }))
       .status,
+    403,
+  );
+  assert.equal(
+    (
+      await fetch(`${server.origin}/api/remote-updates/app`, {
+        method: "POST",
+        headers: { Cookie: cookiePair, "Content-Type": "application/json" },
+        body: JSON.stringify({ state: { status: "idle" }, refusal: null }),
+      })
+    ).status,
     403,
   );
   assert.equal(shutdowns, 0);

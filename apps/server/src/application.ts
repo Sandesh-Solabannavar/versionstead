@@ -985,9 +985,12 @@ export class ApplicationService {
         checkAllowed: (id) => void this.updatingClient(id),
         start: (id, items) =>
           this.remoteUpdates.start(this.updatingClient(id), this.coordinator.device.label, items),
+        startApp: (id) =>
+          this.remoteUpdates.startApp(this.updatingClient(id), this.coordinator.device.label),
         read: (id) => ({
           allowed: this.state.sharing.clients.find((c) => c.id === id)?.canUpdate === true,
           ...this.remoteUpdates.read(id, this.coordinator.device.label),
+          app: { version: this.update.currentVersion, update: this.remoteUpdates.appUpdate },
         }),
         stop: (id) => this.remoteUpdates.stop(id),
       },
@@ -1349,7 +1352,7 @@ export class ApplicationService {
   /** A paired PC's update route: the same lookup and transport as a scan, and a malformed answer is a refusal. */
   async #updates<T>(
     id: string,
-    path: "/updates" | "/updates/stop",
+    path: "/updates" | "/updates/app" | "/updates/stop",
     decode: (value: unknown) => T,
     body?: unknown,
   ): Promise<T> {
@@ -1371,6 +1374,9 @@ export class ApplicationService {
   }
   async startComputerUpdates(id: string, items: readonly GlobalToolUpdateRequest[]) {
     await this.#updates(id, "/updates", decodeAcceptedResponse, { items });
+  }
+  async startComputerAppUpdate(id: string) {
+    await this.#updates(id, "/updates/app", decodeAcceptedResponse, {});
   }
   computerUpdates(id: string): Promise<RemoteUpdateStatus> {
     return this.#updates(id, "/updates", decodeRemoteUpdateStatus);

@@ -1,25 +1,29 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { WAIT_FOR_TOOL_UPDATE } from "@versionstead/contracts/desktop";
 import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import {
   decodeRemoteUpdateDelivery,
   type RemoteUpdateResult,
 } from "@versionstead/contracts/global-tool-updates";
+import type { AppUpdateController } from "./app-updater.js";
 import { currentUpdateItems, type GlobalToolUpdateRunner } from "./global-tool-updates.js";
 
 /**
  * Waits on this PC's coordinator for update requests from paired PCs, runs each through Update all,
- * answers whether it started, and reports that batch's progress until it finishes. Never throws;
- * returns once `signal` aborts.
+ * answers whether it started, and reports that batch's progress until it finishes. A request to
+ * update Versionstead itself downloads and installs through the app's own updater, whose state it
+ * reports whenever that changed. Never throws; returns once `signal` aborts.
  */
 export async function runRemoteUpdates(options: {
   request: (path: string, init?: RequestInit) => Promise<Response>;
-  runner: Pick<GlobalToolUpdateRunner, "startAll" | "stopAll" | "readBatch">;
+  runner: Pick<GlobalToolUpdateRunner, "active" | "startAll" | "stopAll" | "readBatch">;
+  app: Pick<AppUpdateController, "read" | "download" | "install">;
   snapshot: () => Promise<Pick<MonitoringSnapshot, "inventory" | "scanProgress"> | null>;
-  notify: (clientLabel: string) => void;
+  notify: (clientLabel: string, kind: "tools" | "app") => void;
   signal: AbortSignal;
   sleep?: (ms: number) => Promise<void>;
 }): Promise<void> {
-  const { request, runner, snapshot, notify, signal } = options;
+  const { request, runner, app, snapshot, notify, signal } = options;
   const sleep =
     options.sleep ?? ((ms: number) => delay(ms, undefined, { signal }).catch(() => undefined));
   const post = async (path: string, body: unknown) => {
@@ -48,8 +52,38 @@ export async function runRemoteUpdates(options: {
       await sleep(500);
     }
   };
+  // The last updater state the coordinator took; empty once it may have forgotten it.
+  let reported = "";
+  let refusal: string | null = null;
+  let reporting = Promise.resolve();
+  // Chained so an older state never lands after a newer one.
+  const reportApp = () =>
+    (reporting = reporting.then(async () => {
+      const update = { state: app.read(), refusal };
+      const state = JSON.stringify(update);
+      if (state === reported) return;
+      reported = (await post("/api/remote-updates/app", update)) ? state : "";
+    }));
+  let appWatcher = Promise.resolve();
+  const watchApp = async () => {
+    for (;;) {
+      if (signal.aborted) return;
+      await reportApp();
+      const { status } = app.read();
+      if (status !== "checking" && status !== "downloading") break;
+      await sleep(500);
+    }
+    if (!signal.aborted && app.read().status === "downloaded") {
+      const installing = app.install();
+      // Sent now: an install that works ends this app, and its closing work has aborted `signal`.
+      await reportApp();
+      refusal = (await installing).refusal;
+    }
+    await reportApp();
+  };
   let backoff = 1000;
   while (!signal.aborted) {
+    await reportApp();
     let delivery;
     try {
       const response = await request("/api/remote-updates/next");
@@ -61,6 +95,8 @@ export async function runRemoteUpdates(options: {
       }
       backoff = 1000;
     } catch {
+      // A coordinator that restarted no longer has the updater's state.
+      reported = "";
       await sleep(backoff);
       backoff = Math.min(backoff * 2, 10_000);
       continue;
@@ -82,10 +118,30 @@ export async function runRemoteUpdates(options: {
         }
         await post("/api/remote-updates/result", result);
         if (result.ok) {
-          notify(clientLabel);
+          notify(clientLabel, "tools");
           const id = remoteBatch!;
           // Chained so one watcher reports at a time and its posts stay in order.
           watcher = watcher.then(() => watch(id)).catch(() => undefined);
+        }
+      }
+      if (delivery?.app) {
+        const { requestId, clientLabel } = delivery.app;
+        const message =
+          app.read().status === "unsupported"
+            ? "This copy of Versionstead cannot update itself. Update it on that PC."
+            : runner.active
+              ? WAIT_FOR_TOOL_UPDATE
+              : "";
+        const ok = message === "";
+        // Before the answer: it leaves an old failure at once, so no later report can carry it.
+        if (ok) void app.download();
+        await post("/api/remote-updates/result", { requestId, ok, message });
+        if (ok) {
+          // The coordinator drops the last report when it takes the answer.
+          reported = "";
+          refusal = null;
+          appWatcher = appWatcher.then(watchApp).catch(() => undefined);
+          notify(clientLabel, "app");
         }
       }
       if (delivery?.stop && remoteBatch !== null && runner.readBatch()?.id === remoteBatch)
@@ -94,5 +150,5 @@ export async function runRemoteUpdates(options: {
       // A failed notification or stop must not end the loop.
     }
   }
-  await watcher;
+  await Promise.all([watcher, appWatcher]);
 }
