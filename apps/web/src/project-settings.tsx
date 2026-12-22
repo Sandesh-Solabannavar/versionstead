@@ -37,6 +37,7 @@ import { commandModifiers, formatShortcut, isMac, keyChord } from "./keybindings
 import { Button, Dialog, Input, EmptyState, hasOpenModal, useFailure } from "./ui";
 import { cn } from "./lib/utils";
 import { Choice, SettingGroup, SettingRow } from "./components/settings-controls";
+import { SplitGroup, SplitRow, SplitView, useSplitView } from "./pages/split-view";
 import { ProjectBadge, projectIdentity, iconComponents, readProjectIcon } from "./project-icons";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./components/ui/menu";
 import {
@@ -687,22 +688,18 @@ function ProjectDetail({ members }: { members: Member[] }) {
   };
   return (
     <>
-      <div className="project-settings-hint" role="note">
-        <Info size={16} />
-        <span>
-          {remote
-            ? "Paired projects are read-only here. Choose This PC to edit local entries, or open Settings on the other PC."
-            : "Changes apply to the selected project entries. Scans and project files keep their existing identity."}
-        </span>
-      </div>
+      {remote && (
+        <div className="project-settings-hint" role="note">
+          <Info size={16} />
+          <span>This project belongs to {members[0]!.label}. Change its settings on that PC.</span>
+        </div>
+      )}
       {error && (
         <p role="alert" className="error-text">
           {error}
         </p>
       )}
-      {/* The rows below are h3s, so they need a heading above them, though no title is shown. */}
-      <h2 className="sr-only">Name and icon</h2>
-      <div className="setting-group project-overview">
+      <SettingGroup title="Identity">
         <SettingRow
           label="Name"
           description="The shared name for these project entries in monitoring views."
@@ -766,7 +763,7 @@ function ProjectDetail({ members }: { members: Member[] }) {
             }}
           />
         </SettingRow>
-      </div>
+      </SettingGroup>
       <SettingGroup title="Actions">
         <SettingRow
           label="Actions"
@@ -924,63 +921,107 @@ export function ProjectSettings() {
   const { snapshot: app, computerEvidence } = useApplication();
   const search = useSearch({ from: "/settings/project" });
   const navigate = useNavigate();
+  const split = useSplitView(search.project !== undefined);
   if (!snapshot || !app) return null;
   const environments = [
-    { value: "all", label: "All environments" },
-    { value: "local", label: "This PC" },
-    ...app.computers.map((c) => ({ value: c.id, label: c.label })),
-  ];
-  const environment = environments.some((e) => e.value === search.environment)
-    ? (search.environment ?? "all")
-    : "all";
-  const members: Member[] = [
-    ...snapshot.projects.map((project) => ({
-      environment: "local",
-      label: snapshot.device.label,
-      project,
+    { id: "local", label: "This PC", device: snapshot.device.label, projects: snapshot.projects },
+    ...app.computers.map((c) => ({
+      id: c.id,
+      label: c.label,
+      device: c.label,
+      projects: computerEvidence.get(c.id)?.snapshot.projects ?? [],
     })),
-    ...app.computers.flatMap((c) =>
-      (computerEvidence.get(c.id)?.snapshot.projects ?? []).map((project) => ({
-        environment: c.id,
-        label: c.label,
+  ].map((environment) => ({
+    ...environment,
+    groups: groupSettingsProjects(
+      environment.projects.map((project) => ({
+        environment: environment.id,
+        label: environment.device,
         project,
       })),
     ),
-  ].filter((m) => environment === "all" || m.environment === environment);
-  const groups = groupSettingsProjects(members);
-  const selected = groups.find((g) => g.key === search.project) || groups[0];
-  const choose = (project: string | undefined, env: string) =>
+  }));
+  const entries = environments.flatMap((environment) =>
+    environment.groups.map((group) => ({ environment: environment.id, group })),
+  );
+  // An older link may name no environment, or "all": the project alone then picks the entry.
+  const selected =
+    entries.find((e) => e.group.key === search.project && e.environment === search.environment) ??
+    entries.find((e) => e.group.key === search.project) ??
+    entries[0];
+  const project = selected?.group.members[0]!.project;
+  const choose = (key: string, environment: string) => {
     void navigate({
       to: "/settings/project",
-      search: { ...(project === undefined ? {} : { project }), environment: env },
+      search: { project: key, environment },
       replace: true,
     });
+    split.show();
+  };
   return (
     <div className="project-settings">
-      <div className="project-settings-scope">
-        <span>Applying settings for</span>
-        <Choice
-          label="Settings project"
-          value={selected?.key ?? ""}
-          items={groups.map((g) => ({ value: g.key, label: g.name }))}
-          onChange={(value) => choose(value, environment)}
-          disabled={!selected}
-        />
-        <span>across</span>
-        <Choice
-          label="Project environment"
-          value={environment}
-          items={environments}
-          onChange={(value) => choose(search.project, value)}
-        />
-      </div>
-      {selected ? (
-        <ProjectDetail key={`${selected.key}:${environment}`} members={selected.members} />
-      ) : (
-        <EmptyState title="No projects in this environment">
-          Add a project from Projects to configure its name, icon, and actions here.
-        </EmptyState>
-      )}
+      <SplitView
+        view={split}
+        listLabel="Projects"
+        detailLabel="Selected project"
+        back="All projects"
+        list={environments.map((environment) => (
+          <SplitGroup
+            key={environment.id}
+            title={environment.label}
+            count={environment.groups.length}
+            {...(environment.id === "local" ? {} : { note: "Read-only" })}
+          >
+            {environment.groups.length === 0 && (
+              <p className="split-empty muted">No projects on this PC.</p>
+            )}
+            {environment.groups.map((group) => {
+              const first = group.members[0]!.project;
+              return (
+                <SplitRow
+                  key={group.key}
+                  current={selected?.group === group}
+                  onSelect={() => choose(group.key, environment.id)}
+                  icon={<ProjectBadge project={first} />}
+                  title={group.name}
+                  detail={projectLocation(first)}
+                />
+              );
+            })}
+          </SplitGroup>
+        ))}
+      >
+        {selected && project ? (
+          <>
+            <div className="split-detail-head">
+              <ProjectBadge project={project} />
+              <div>
+                <h2>{selected.group.name}</h2>
+                <p className="muted">{projectLocation(project)}</p>
+              </div>
+              {selected.environment === "local" && (
+                <Button render={<Link to="/projects" search={{ project: project.id }} />}>
+                  Open in Projects
+                </Button>
+              )}
+            </div>
+            <ProjectDetail
+              key={`${selected.group.key}:${selected.environment}`}
+              members={selected.group.members}
+            />
+          </>
+        ) : (
+          <EmptyState title="No projects yet">
+            Add a project from Projects to configure its name, icon, and actions here.
+          </EmptyState>
+        )}
+      </SplitView>
     </div>
   );
+}
+
+function projectLocation(project: Project) {
+  return project.repository
+    ? `${project.repository.provider === "github" ? "GitHub" : "GitLab"} · ${project.repository.name}`
+    : project.path;
 }

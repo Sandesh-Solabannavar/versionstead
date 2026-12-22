@@ -1275,10 +1275,11 @@ test("static serving exposes built routes/assets, never arbitrary workspace path
     assert.equal(await cache("/coverage"), "no-store");
     assert.equal(await cache("/assets/missing.js"), "no-store");
     assert.equal(await cache("/api/status"), "no-store");
-    assert.equal(
-      await (await fetch(`${server.origin}/settings/project`)).text(),
-      "<main>Versionstead</main>",
-    );
+    for (const path of ["/settings/project", "/settings/scanning", "/settings/notifications"])
+      assert.equal(
+        await (await fetch(`${server.origin}${path}`)).text(),
+        "<main>Versionstead</main>",
+      );
     for (const path of [
       "/secret.txt",
       "/api/unknown",

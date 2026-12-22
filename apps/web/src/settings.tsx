@@ -20,15 +20,7 @@ import { ProjectSettings } from "./project-settings";
 import { AppearanceSettings } from "./appearance-settings";
 import { SettingRow, SettingGroup, Choice } from "./components/settings-controls";
 import { SourceControlRow } from "./components/source-control-row";
-import {
-  GitIcon,
-  GitHubIcon,
-  GitLabIcon,
-  JujutsuIcon,
-  AzureDevOpsIcon,
-  BitbucketIcon,
-  ForgejoIcon,
-} from "./components/source-control-icons";
+import { GitIcon, GitHubIcon, GitLabIcon } from "./components/source-control-icons";
 import {
   credentialStorageLocation,
   credentialStorageMessage,
@@ -236,39 +228,42 @@ function DesktopAppSettings() {
   );
 }
 
-function GeneralSettings() {
+/** Saves for the coordinator's settings and preferences. Each control waits only for its own save. */
+function useSettingsSaves() {
   const { snapshot, connection, pending, mutate } = useMonitoring();
   const { snapshot: app, change } = useApplication();
-  if (!snapshot || !app) return null;
-  // Each control waits only for its own save, so changing one never holds back another.
-  const unavailable = (key: string) => connection !== "connected" || pending.has(key);
-  const update = (field: string, value: unknown) => {
-    void mutate(
-      "/api/settings",
-      { [field]: value },
-      decodeMonitoringSettings,
-      "Monitoring preferences saved.",
-      "PATCH",
-      { key: actionKeys.setting(field) },
-    );
+  return {
+    snapshot,
+    app,
+    connection,
+    pending,
+    change,
+    unavailable: (key: string) => connection !== "connected" || pending.has(key),
+    update: (field: string, value: unknown) => {
+      void mutate(
+        "/api/settings",
+        { [field]: value },
+        decodeMonitoringSettings,
+        "Monitoring preferences saved.",
+        "PATCH",
+        { key: actionKeys.setting(field) },
+      );
+    },
+    preference: (field: string, value: boolean, message: string) => {
+      void change("preferences", { [field]: value }, message, "PATCH", {
+        key: actionKeys.preference(field),
+      });
+    },
   };
-  const preference = (field: string, value: boolean, message: string) => {
-    void change("preferences", { [field]: value }, message, "PATCH", {
-      key: actionKeys.preference(field),
-    });
-  };
-  const cooldown = snapshot.settings.releaseCooldownDays ?? 3;
-  const quiet = snapshot.settings.quietHours ?? null;
-  const digestAt = snapshot.settings.digestAt ?? null;
-  // A time field is read-only, not disabled, while it saves, so Tab from one into the next keeps focus.
-  const timeField = (key: string) => ({
-    disabled: connection !== "connected",
-    readOnly: pending.has(key),
-  });
+}
 
+function ScanningSettings() {
+  const { snapshot, app, unavailable, update, preference } = useSettingsSaves();
+  if (!snapshot || !app) return null;
+  const cooldown = snapshot.settings.releaseCooldownDays ?? 3;
   return (
     <>
-      <SettingGroup title="Monitoring">
+      <SettingGroup title="Schedule">
         <SettingRow
           label="Scheduled scans"
           description="Keep checking selected projects and global tools when the window is closed."
@@ -318,7 +313,7 @@ function GeneralSettings() {
           />
         </SettingRow>
       </SettingGroup>
-      <SettingGroup title="Package releases">
+      <SettingGroup title="Update safety">
         <SettingRow
           label="Release cooldown"
           description="An update candidate released more recently than this is marked, and Update now asks before installing it. A release with no known date reads Release age unknown and is not held back. Off removes the age check."
@@ -343,7 +338,23 @@ function GeneralSettings() {
           />
         </SettingRow>
       </SettingGroup>
-      <SettingGroup title="Notifications & updates">
+    </>
+  );
+}
+
+function NotificationSettings() {
+  const { snapshot, connection, pending, unavailable, update } = useSettingsSaves();
+  if (!snapshot) return null;
+  const quiet = snapshot.settings.quietHours ?? null;
+  const digestAt = snapshot.settings.digestAt ?? null;
+  // A time field is read-only, not disabled, while it saves, so Tab from one into the next keeps focus.
+  const timeField = (key: string) => ({
+    disabled: connection !== "connected",
+    readOnly: pending.has(key),
+  });
+  return (
+    <>
+      <SettingGroup title="What">
         <SettingRow
           label="Notify about new findings"
           description="One count summary after scans settle. Unchanged findings stay quiet; updates and advisories remain separate."
@@ -378,6 +389,8 @@ function GeneralSettings() {
             onCheckedChange={(value) => update("notifyWatchOnly", value)}
           />
         </SettingRow>
+      </SettingGroup>
+      <SettingGroup title="When">
         <SettingRow
           label="Quiet hours"
           description="Native notifications wait until quiet hours end; summaries inside Versionstead still appear. The window may cross midnight, and its start and end must differ."
@@ -460,6 +473,45 @@ function GeneralSettings() {
               }
             />
           </div>
+        </SettingRow>
+      </SettingGroup>
+    </>
+  );
+}
+
+function GeneralSettings() {
+  const { snapshot, app, change, unavailable, preference } = useSettingsSaves();
+  if (!snapshot || !app) return null;
+  const updateLabel =
+    app.update.status === "current"
+      ? "Up to date"
+      : app.update.status === "available"
+        ? `v${app.update.latestVersion} available`
+        : app.update.status === "checking"
+          ? "Checking…"
+          : app.update.status === "unpublished"
+            ? "No published release"
+            : app.update.status === "failed"
+              ? "Check failed"
+              : "Check for updates";
+  return (
+    <>
+      <SettingGroup title="App">
+        <SettingRow
+          label="Version"
+          description={`${app.update.currentVersion} · ${app.localOrigin ?? (window.location.protocol === "versionstead:" ? "Local coordinator" : window.location.origin)}`}
+        >
+          <Button
+            variant="ghost"
+            disabled={unavailable(actionKeys.update) || app.update.status === "checking"}
+            onClick={() => {
+              void change("update", {}, "Versionstead release check finished.", "POST", {
+                key: actionKeys.update,
+              });
+            }}
+          >
+            {updateLabel}
+          </Button>
         </SettingRow>
         <SettingRow
           label="Check for Versionstead releases"
@@ -691,7 +743,7 @@ function ConnectProviderDialog({ kind, onClose }: { kind: ProviderKind; onClose:
 }
 function SourceControlSettings() {
   const { snapshot: app, change, discover, discovering } = useApplication();
-  const { snapshot, pending, connection, mutate } = useMonitoring();
+  const { snapshot, pending, connection } = useMonitoring();
   const [connect, setConnect] = useState<ProviderKind | null>(null);
   const [picker, setPicker] = useState<ProviderKind | null>(null);
   const [disconnecting, setDisconnecting] = useState<ProviderKind | null>(null);
@@ -703,58 +755,134 @@ function SourceControlSettings() {
   const disabled = connection !== "connected";
   // Each control waits only for its own save, so changing one never holds back another.
   const unavailable = (key: string) => disabled || pending.has(key);
-  const interval = snapshot.settings.projectIntervalMinutes;
   return (
     <div className="source-control-settings">
-      <SettingGroup title="Repositories">
-        <SettingRow
-          label="Automatically scan"
-          description="Keep selected repositories checked on the project schedule. Connecting an account does not select repositories."
-        >
-          <Switch
-            aria-label="Automatically scan repositories"
-            checked={app.preferences.automaticRepositoryScans}
-            disabled={unavailable(actionKeys.preference("automaticRepositoryScans"))}
-            onCheckedChange={(value) => {
-              void change(
-                "preferences",
-                { automaticRepositoryScans: value },
-                "Automatic repository scans saved.",
-                "PATCH",
-                { key: actionKeys.preference("automaticRepositoryScans") },
-              );
-            }}
-          />
-        </SettingRow>
-        <SettingRow
-          label="Scan interval"
-          description="Check selected repositories and local projects at this interval. Manual scans remain available."
-        >
-          <Choice
-            label="Repository scan interval"
-            value={String(interval)}
-            items={scanIntervals(interval)}
-            disabled={unavailable(actionKeys.setting("projectIntervalMinutes"))}
-            onChange={(value) => {
-              void mutate(
-                "/api/settings",
-                { projectIntervalMinutes: Number(value) },
-                decodeMonitoringSettings,
-                "Project and repository scan interval saved.",
-                "PATCH",
-                { key: actionKeys.setting("projectIntervalMinutes") },
-              );
-            }}
-          />
-        </SettingRow>
-      </SettingGroup>
       {snapshot.settings.paused && (
         <p className="source-control-note" role="status">
-          Scheduled scans are paused in General. Manual scans remain available.
+          Scheduled scans are paused in Scanning. Manual scans remain available.
         </p>
       )}
+      <SettingGroup title="Accounts">
+        {app.providers.map((provider) => {
+          const name = provider.kind === "github" ? "GitHub" : "GitLab";
+          const Icon = provider.kind === "github" ? GitHubIcon : GitLabIcon;
+          const presentation = providerPresentation(provider, app.tools[provider.kind]);
+          const selected = snapshot.projects.filter(
+            (p) => p.repository?.provider === provider.kind,
+          );
+          return (
+            <SourceControlRow
+              key={provider.kind}
+              name={name}
+              icon={<Icon />}
+              version={app.tools[provider.kind].version}
+              {...presentation}
+              description={
+                provider.account && !provider.error ? (
+                  <>
+                    Authenticated as{" "}
+                    <RedactedSensitiveText
+                      key={`${provider.kind}:${provider.account}`}
+                      value={provider.account}
+                      ariaLabel={`Toggle ${name} account visibility`}
+                      revealTooltip="Click to reveal account"
+                      hideTooltip="Click to hide account"
+                    />
+                    {!provider.enabled && " · Repository scans paused"}
+                  </>
+                ) : (
+                  <span role={provider.error ? "alert" : undefined}>
+                    {presentation.description}
+                  </span>
+                )
+              }
+              control={
+                <Switch
+                  aria-label={`Enable ${name} repository scans`}
+                  checked={!!provider.account && provider.enabled}
+                  disabled={
+                    unavailable(actionKeys.provider(provider.kind)) ||
+                    (!provider.account && !app.credentialStorageAvailable)
+                  }
+                  onCheckedChange={(enabled) => {
+                    if (!provider.account) {
+                      setConnect(provider.kind);
+                      return;
+                    }
+                    void change(
+                      "providers",
+                      { kind: provider.kind, enabled },
+                      `${name} scans ${enabled ? "enabled" : "paused"}.`,
+                      "PATCH",
+                      { key: actionKeys.provider(provider.kind) },
+                    );
+                  }}
+                />
+              }
+            >
+              <div className="provider-detail-heading">
+                <h4>Selected repositories</h4>
+                <span className="muted small">{selected.length} selected</span>
+              </div>
+              <p>
+                {provider.account
+                  ? "Choose the repositories and branches to monitor. Automatic scans follow your Scanning settings."
+                  : "Connect your account, then choose the repositories to monitor. Account access alone never starts a scan."}
+              </p>
+              {selected.length > 0 && (
+                <ul className="provider-selected-repositories">
+                  {selected.map((project) => (
+                    <li key={project.id}>
+                      <Link to="/projects" className="text-link">
+                        {project.name}
+                      </Link>
+                      <code>{project.repository?.ref}</code>
+                      <EvidenceBadge status={project.evidence.status} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {storageNote && <p role="status">{storageNote}</p>}
+              <div className="provider-actions">
+                <Button
+                  size="sm"
+                  disabled={
+                    unavailable(actionKeys.provider(provider.kind)) ||
+                    !app.credentialStorageAvailable
+                  }
+                  onClick={() => setConnect(provider.kind)}
+                >
+                  {provider.account ? "Reconnect" : `Connect ${name}`}
+                </Button>
+                {provider.account && (
+                  <>
+                    <Button
+                      size="sm"
+                      disabled={disabled || !provider.enabled}
+                      onClick={() => setPicker(provider.kind)}
+                    >
+                      Select repositories
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={unavailable(actionKeys.provider(provider.kind))}
+                      onClick={() => {
+                        clearDisconnectError();
+                        setDisconnecting(provider.kind);
+                      }}
+                    >
+                      Disconnect
+                    </Button>
+                  </>
+                )}
+              </div>
+            </SourceControlRow>
+          );
+        })}
+      </SettingGroup>
       <SettingGroup
-        title="Version Control"
+        title="On this PC"
         action={
           <Tooltip>
             <TooltipTrigger
@@ -823,160 +951,20 @@ function SourceControlSettings() {
             View selected projects
           </Link>
         </SourceControlRow>
-        <SourceControlRow
-          name="Jujutsu"
-          icon={<JujutsuIcon />}
-          status="inactive"
-          badge="Coming soon"
-          description="Support for Jujutsu repository context is coming soon."
-        />
-      </SettingGroup>
-      <SettingGroup title="Source Control Providers">
-        {app.providers.map((provider) => {
-          const name = provider.kind === "github" ? "GitHub" : "GitLab";
-          const Icon = provider.kind === "github" ? GitHubIcon : GitLabIcon;
-          const presentation = providerPresentation(provider, app.tools[provider.kind]);
-          const selected = snapshot.projects.filter(
-            (p) => p.repository?.provider === provider.kind,
-          );
-          return (
-            <SourceControlRow
-              key={provider.kind}
-              name={name}
-              icon={<Icon />}
-              version={app.tools[provider.kind].version}
-              {...presentation}
-              description={
-                provider.account && !provider.error ? (
-                  <>
-                    Authenticated as{" "}
-                    <RedactedSensitiveText
-                      key={`${provider.kind}:${provider.account}`}
-                      value={provider.account}
-                      ariaLabel={`Toggle ${name} account visibility`}
-                      revealTooltip="Click to reveal account"
-                      hideTooltip="Click to hide account"
-                    />
-                    {!provider.enabled && " · Repository scans paused"}
-                  </>
-                ) : (
-                  <span role={provider.error ? "alert" : undefined}>
-                    {presentation.description}
-                  </span>
-                )
-              }
-              control={
-                <Switch
-                  aria-label={`Enable ${name} repository scans`}
-                  checked={!!provider.account && provider.enabled}
-                  disabled={
-                    unavailable(actionKeys.provider(provider.kind)) ||
-                    (!provider.account && !app.credentialStorageAvailable)
-                  }
-                  onCheckedChange={(enabled) => {
-                    if (!provider.account) {
-                      setConnect(provider.kind);
-                      return;
-                    }
-                    void change(
-                      "providers",
-                      { kind: provider.kind, enabled },
-                      `${name} scans ${enabled ? "enabled" : "paused"}.`,
-                      "PATCH",
-                      { key: actionKeys.provider(provider.kind) },
-                    );
-                  }}
-                />
-              }
-            >
-              <div className="provider-detail-heading">
-                <h4>Selected repositories</h4>
-                <span className="muted small">{selected.length} selected</span>
-              </div>
-              <p>
-                {provider.account
-                  ? "Choose the repositories and branches to monitor. Automatic scans follow your repository and General scheduling preferences."
-                  : "Connect your account, then choose the repositories to monitor. Account access alone never starts a scan."}
-              </p>
-              {selected.length > 0 && (
-                <ul className="provider-selected-repositories">
-                  {selected.map((project) => (
-                    <li key={project.id}>
-                      <Link to="/projects" className="text-link">
-                        {project.name}
-                      </Link>
-                      <code>{project.repository?.ref}</code>
-                      <EvidenceBadge status={project.evidence.status} />
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {storageNote && <p role="status">{storageNote}</p>}
-              <div className="provider-actions">
-                <Button
-                  size="sm"
-                  disabled={
-                    unavailable(actionKeys.provider(provider.kind)) ||
-                    !app.credentialStorageAvailable
-                  }
-                  onClick={() => setConnect(provider.kind)}
-                >
-                  {provider.account ? "Reconnect" : `Connect ${name}`}
-                </Button>
-                {provider.account && (
-                  <>
-                    <Button
-                      size="sm"
-                      disabled={disabled || !provider.enabled}
-                      onClick={() => setPicker(provider.kind)}
-                    >
-                      Select repositories
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={unavailable(actionKeys.provider(provider.kind))}
-                      onClick={() => {
-                        clearDisconnectError();
-                        setDisconnecting(provider.kind);
-                      }}
-                    >
-                      Disconnect
-                    </Button>
-                  </>
-                )}
-              </div>
-            </SourceControlRow>
-          );
-        })}
-        <SourceControlRow
-          name="Azure DevOps"
-          icon={<AzureDevOpsIcon />}
-          status="inactive"
-          badge="Coming soon"
-          description="Repository scanning for Azure DevOps is coming soon."
-        />
-        <SourceControlRow
-          name="Bitbucket"
-          icon={<BitbucketIcon />}
-          status="inactive"
-          badge="Coming soon"
-          description="Repository scanning for Bitbucket is coming soon."
-        />
-        <SourceControlRow
-          name="Forgejo / Gitea"
-          icon={<ForgejoIcon />}
-          status="inactive"
-          badge="Coming soon"
-          description="Repository scanning for Forgejo and Gitea is coming soon."
-        />
       </SettingGroup>
       <p className="source-control-note">
         Supports github.com and gitlab.com. Selected repositories appear in{" "}
         <Link to="/projects" className="text-link">
           Projects
         </Link>{" "}
-        with dependency evidence, the scanned ref, and commit.
+        with dependency evidence, the scanned ref, and commit. How often they are scanned is set in{" "}
+        <Link to="/settings/scanning" className="text-link">
+          Scanning
+        </Link>
+        .
+      </p>
+      <p className="source-control-note">
+        Not supported yet: Jujutsu, Azure DevOps, Bitbucket, Forgejo and Gitea.
       </p>
       {connect && <ConnectProviderDialog kind={connect} onClose={() => setConnect(null)} />}
       {picker && (
@@ -1019,7 +1007,10 @@ export function SettingsPage() {
   return (
     <SettingsSearchTargets>
       <div className="settings-page">
-        <h1 className="sr-only">{section.label}</h1>
+        <div className="settings-title">
+          <h1>{section.label}</h1>
+          <p className="muted">{section.description}</p>
+        </div>
         {error && !deviceOnly && (
           <div className="connection-banner warning" role="alert">
             {error}
@@ -1046,6 +1037,10 @@ export function SettingsPage() {
           <ConnectionsSettings />
         ) : path.endsWith("project") ? (
           <ProjectSettings />
+        ) : path.endsWith("scanning") ? (
+          <ScanningSettings />
+        ) : path.endsWith("notifications") ? (
+          <NotificationSettings />
         ) : (
           <GeneralSettings />
         )}

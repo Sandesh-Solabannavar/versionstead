@@ -289,7 +289,7 @@ export function UpgradeCommandsDialog({
         <p className="muted small">
           {plural(plan.tooNew, "package")} released within the release cooldown{" "}
           {plan.tooNew === 1 ? "is" : "are"} left out until{" "}
-          {plan.tooNew === 1 ? "it is" : "they are"} old enough (Settings › General); the Projects
+          {plan.tooNew === 1 ? "it is" : "they are"} old enough (Settings › Scanning); the Projects
           table says when.
         </p>
       )}

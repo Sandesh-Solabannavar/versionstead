@@ -1,10 +1,53 @@
 export const settingsSections = [
-  { path: "/settings/general", label: "General" },
-  { path: "/settings/appearance", label: "Appearance" },
-  { path: "/settings/project", label: "Project" },
-  { path: "/settings/keybindings", label: "Keybindings" },
-  { path: "/settings/source-control", label: "Source Control" },
-  { path: "/settings/connections", label: "Connections" },
+  {
+    path: "/settings/scanning",
+    label: "Scanning",
+    group: "Monitoring",
+    description: "When Versionstead checks this PC, your projects and selected repositories.",
+  },
+  {
+    path: "/settings/notifications",
+    label: "Notifications",
+    group: "Monitoring",
+    description:
+      "What interrupts you, and when. Every finding stays in Needs attention either way.",
+  },
+  {
+    path: "/settings/project",
+    label: "Projects",
+    group: "Monitoring",
+    description: "Name, icon and actions for each project.",
+  },
+  {
+    path: "/settings/source-control",
+    label: "Source control",
+    group: "Monitoring",
+    description: "Accounts Versionstead reads repositories from. It never pushes changes.",
+  },
+  {
+    path: "/settings/connections",
+    label: "Connections",
+    group: "Monitoring",
+    description: "Share findings between your own PCs.",
+  },
+  {
+    path: "/settings/general",
+    label: "General",
+    group: "This device",
+    description: "How the app starts and updates on this device.",
+  },
+  {
+    path: "/settings/appearance",
+    label: "Appearance",
+    group: "This device",
+    description: "Saved on this device only.",
+  },
+  {
+    path: "/settings/keybindings",
+    label: "Keybindings",
+    group: "This device",
+    description: "Select a shortcut to change it. Saved on this device only.",
+  },
 ] as const;
 export type SettingsPath = (typeof settingsSections)[number]["path"];
 export const settingTargetId = (label: string) =>
@@ -14,7 +57,7 @@ export const settingTargetId = (label: string) =>
     .replace(/^-|-$/g, "")}`;
 const entries: readonly [SettingsPath, readonly string[]][] = [
   [
-    "/settings/general",
+    "/settings/scanning",
     [
       "Scheduled scans",
       "PC scan interval",
@@ -22,14 +65,19 @@ const entries: readonly [SettingsPath, readonly string[]][] = [
       "Scan selected repositories automatically",
       "Release cooldown",
       "Use deps.dev for release age, license and provenance",
+    ],
+  ],
+  [
+    "/settings/notifications",
+    [
       "Notify about new findings",
       "Notify about",
       "Notify about watch-only projects",
       "Quiet hours",
       "Notification delivery",
-      "Check for Versionstead releases",
     ],
   ],
+  ["/settings/general", ["Version", "Check for Versionstead releases"]],
   [
     "/settings/appearance",
     [
@@ -45,17 +93,7 @@ const entries: readonly [SettingsPath, readonly string[]][] = [
     ],
   ],
   ["/settings/project", ["Name", "Project icon", "Actions"]],
-  ["/settings/source-control", ["Automatically scan", "Scan interval"]],
-  [
-    "/settings/connections",
-    [
-      "Local environment",
-      "Version",
-      "Network access",
-      "Tailscale network",
-      "Background monitoring",
-    ],
-  ],
+  ["/settings/connections", ["Network access", "Tailscale network", "Background monitoring"]],
 ];
 // Rows only the desktop app renders; a browser search must not land on a row that is not there.
 const desktopEntries: readonly [SettingsPath, readonly string[]][] = [
@@ -80,7 +118,9 @@ export const searchableSettings = [
 ];
 const desktopSettings = rows(desktopEntries);
 const pageKeywords: Partial<Record<SettingsPath, string>> = {
-  "/settings/general": "restore device defaults monitoring notifications schedules quiet snooze",
+  "/settings/scanning": "monitoring schedules pause",
+  "/settings/notifications": "alerts quiet snooze",
+  "/settings/general": "restore device defaults release update",
   "/settings/appearance": "themes palettes system light dark",
   "/settings/project": "remove custom commands checkout",
   "/settings/keybindings": "keyboard shortcuts hotkeys",

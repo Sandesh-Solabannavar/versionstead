@@ -215,7 +215,7 @@ export function Service() {
                 <h3>Notify with a summary</h3>
                 <p>
                   New updates and advisories are grouped into one count-based notification after
-                  scanning, or into one daily digest when Settings › General sets Notification
+                  scanning, or into one daily digest when Settings › Notifications sets Notification
                   delivery to a digest. Unchanged rescans stay quiet; closely spaced discoveries are
                   combined during a five-minute cooldown. Quiet hours hold only the native
                   notification.

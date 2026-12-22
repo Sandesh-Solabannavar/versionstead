@@ -1,25 +1,5 @@
-.project-settings {
-  max-width: 1008px;
-  margin-inline: auto;
-  display: grid;
-  gap: 24px;
-}
-.project-settings-scope {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 4px 16px 0;
-  color: var(--muted);
-}
-.project-settings-scope [data-slot="select-trigger"] {
-  width: auto;
-  max-width: 260px;
-  background: transparent;
-  border-color: transparent;
-  border-radius: 0;
-  border-bottom: 1px dotted var(--border);
-  color: var(--text);
+.project-settings .split-detail .setting-section {
+  margin: 24px 0 0;
 }
 .project-settings-hint {
   display: flex;
@@ -42,7 +22,7 @@
   gap: 8px;
   flex-wrap: wrap;
 }
-.project-overview .setting-control > input {
+.project-settings .setting-control > input {
   width: 256px;
   max-width: 100%;
 }
@@ -230,13 +210,10 @@
   border-radius: 8px;
 }
 @media (max-width: 600px) {
-  .project-settings-scope {
-    padding-inline: 0;
-  }
-  .project-overview .setting-control > input {
+  .project-settings .setting-control > input {
     width: 100%;
   }
-  .project-overview .setting-control {
+  .project-settings .setting-control {
     justify-content: flex-start;
   }
   .project-icon-grid {

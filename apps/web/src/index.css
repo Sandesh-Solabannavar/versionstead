@@ -29,6 +29,23 @@
   max-width: 1000px;
   margin: 0 auto;
 }
+.settings-title {
+  margin-bottom: 8px;
+}
+.settings-title h1 + p {
+  margin-top: 4px;
+  font-size: calc(13px * var(--interface-scale, 1));
+}
+.settings-nav {
+  margin-top: 14px;
+}
+.settings-nav > div {
+  display: grid;
+  gap: 4px;
+}
+.settings-nav > div + div {
+  margin-top: 14px;
+}
 .settings-page:has(.connections-settings) {
   max-width: 1008px;
 }
@@ -43,11 +60,6 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-}
-.connection-version-status {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 400;
 }
 .empty-environments {
   display: flex;
@@ -1091,7 +1103,7 @@
 }
 .app-shell {
   display: grid;
-  grid-template-columns: 205px minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width, 205px) minmax(0, 1fr);
   grid-template-rows: var(--workspace-titlebar-height, 52px) minmax(0, 1fr);
   height: 100dvh;
   min-height: 480px;
@@ -1205,11 +1217,43 @@
   padding-top: 12px;
 }
 .sidebar {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
   background: var(--sidebar);
   border-right: 1px solid var(--border);
+}
+/* A wide grab area centred on the border; the accent line shows on hover, focus, and while dragging. */
+.sidebar-resizer {
+  position: absolute;
+  inset-block: 0;
+  right: -5px;
+  z-index: 5;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.sidebar-resizer::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 3px;
+  width: 2px;
+  transition: background-color 120ms;
+}
+.sidebar-resizer:hover::after,
+.sidebar-resizer:focus-visible::after,
+.app-shell[data-sidebar-resizing] .sidebar-resizer::after {
+  background: var(--accent);
+}
+.sidebar-resizer:focus-visible {
+  outline: none;
+}
+.app-shell[data-sidebar-resizing] {
+  cursor: col-resize;
+  user-select: none;
 }
 .brand {
   display: flex;
@@ -1685,6 +1729,12 @@ tbody tr:hover {
   color: var(--muted);
   font-size: calc(11px * var(--interface-scale, 1));
   overflow-wrap: anywhere;
+}
+/* A path is long and the detail shows it whole, so the list keeps it to one line. */
+.project-settings .split-row-detail {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .split-row-trailing {
   display: grid;
@@ -3308,6 +3358,9 @@ dialog::backdrop {
   }
 }
 @media (max-width: 600px) {
+  .sidebar-resizer {
+    display: none;
+  }
   .app-shell {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: var(--workspace-titlebar-height, 52px) auto minmax(0, 1fr);
@@ -3352,6 +3405,9 @@ dialog::backdrop {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 4px;
+  }
+  .settings-nav > div {
+    display: contents;
   }
   nav a {
     min-height: 34px;

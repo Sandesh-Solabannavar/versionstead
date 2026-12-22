@@ -1,18 +1,19 @@
 import type { ApplicationSnapshot } from "@versionstead/contracts/application";
 import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import "./index.css";
 import { router } from "./router";
 
-const container = document.body.appendChild(document.createElement("div"));
-const root = createRoot(container);
+let container: HTMLDivElement | undefined;
+let root: Root | undefined;
 afterEach(() => {
-  root.unmount();
-  container.remove();
+  root?.unmount();
+  container?.remove();
   vi.restoreAllMocks();
+  localStorage.removeItem("versionstead.sidebar-width");
 });
 
 const at = "2026-12-20T00:00:00Z";
@@ -90,9 +91,8 @@ const application: ApplicationSnapshot = {
   },
 };
 
-// The app's own router: the page renders from its route, which changes later than the address.
-test("Project settings opens from another settings page", async () => {
-  await page.viewport(1280, 900);
+// The app's own router at `path`, served the fixtures below.
+function render(path: string) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
     return url.endsWith("/api/monitoring")
@@ -101,11 +101,60 @@ test("Project settings opens from another settings page", async () => {
         ? Response.json(application)
         : new Response("not found", { status: 404 });
   });
-  router.update({ history: createMemoryHistory({ initialEntries: ["/settings/general"] }) });
+  router.update({ history: createMemoryHistory({ initialEntries: [path] }) });
+  container = document.body.appendChild(document.createElement("div"));
+  root = createRoot(container);
   root.render(<RouterProvider router={router} />);
+}
+
+// The app's own router: the page renders from its route, which changes later than the address.
+test("Project settings opens from another settings page", async () => {
+  await page.viewport(1280, 900);
+  render("/settings/scanning");
   await expect.element(page.getByText("Scheduled scans", { exact: true })).toBeVisible();
 
-  await userEvent.click(page.getByRole("link", { name: "Project", exact: true }));
+  await userEvent.click(page.getByRole("link", { name: "Projects", exact: true }));
+  await expect
+    .element(page.getByRole("button", { name: "shop" }))
+    .toHaveAttribute("aria-current", "true");
   await expect.element(page.getByRole("textbox", { name: "Project name" })).toHaveValue("shop");
   await expect.element(page.getByText("Something went wrong")).not.toBeInTheDocument();
+});
+
+test("the sidebar's edge resizes it within bounds, remembers the width, and resets on double click", async () => {
+  await page.viewport(1280, 900);
+  render("/settings/appearance");
+  const edge = page.getByRole("separator", { name: "Resize sidebar" });
+  await expect.element(edge).toHaveAttribute("aria-valuenow", "205");
+  const width = () => document.getElementById("workspace-sidebar")!.getBoundingClientRect().width;
+
+  // Pointer drag: the width follows the pointer and is kept when it is released.
+  const handle = edge.element();
+  const box = handle.getBoundingClientRect();
+  // A synthetic pointer is not one the browser can capture.
+  handle.setPointerCapture = () => {};
+  const point = (x: number) => ({
+    bubbles: true,
+    pointerId: 1,
+    button: 0,
+    clientX: x,
+    clientY: 300,
+  });
+  handle.dispatchEvent(new PointerEvent("pointerdown", point(box.x + 4)));
+  handle.dispatchEvent(new PointerEvent("pointermove", point(box.x + 104)));
+  handle.dispatchEvent(new PointerEvent("pointerup", point(box.x + 104)));
+  await expect.element(edge).toHaveAttribute("aria-valuenow", "305");
+  expect(width()).toBe(305);
+  expect(localStorage.getItem("versionstead.sidebar-width")).toBe("305");
+
+  // Keyboard, clamped at the maximum.
+  (handle as HTMLElement).focus();
+  await userEvent.keyboard("{End}{ArrowRight}");
+  await expect.element(edge).toHaveAttribute("aria-valuenow", "400");
+  await userEvent.keyboard("{Home}{ArrowLeft}");
+  await expect.element(edge).toHaveAttribute("aria-valuenow", "180");
+
+  await userEvent.dblClick(edge);
+  await expect.element(edge).toHaveAttribute("aria-valuenow", "205");
+  expect(width()).toBe(205);
 });
