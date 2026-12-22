@@ -1130,7 +1130,7 @@ export async function runSmoke() {
     await fillProjectField('dialog[open] [aria-label="Monogram"]', "VS");
     await clickButton("Use icon");
     await waitSettings(
-      "!document.querySelector('dialog[open]') && document.querySelector('.project-overview .project-badge')?.textContent==='VS'",
+      "!document.querySelector('dialog[open]') && document.querySelector('.split-detail .setting-group .project-badge')?.textContent==='VS'",
     );
     if ((await selectedProject())?.icon?.kind !== "monogram")
       throw new Error("Project icon must persist");
@@ -1143,10 +1143,10 @@ export async function runSmoke() {
       const context=canvas.getContext('2d');context.fillStyle='#3978d4';context.fillRect(0,0,48,48);
       const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
       const transfer=new DataTransfer();transfer.items.add(new File([blob],'project.png',{type:'image/png'}));
-      const input=document.querySelector('.project-overview input[type="file"]');input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));
+      const input=document.querySelector('.split-detail .setting-group input[type="file"]');input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));
     })()`);
     await waitSettings(
-      "document.querySelector('.project-overview .project-badge img') && !document.querySelector('[aria-label=\"Project name\"]').disabled",
+      "document.querySelector('.split-detail .setting-group .project-badge img') && !document.querySelector('[aria-label=\"Project name\"]').disabled",
     );
     if ((await selectedProject())?.icon?.kind !== "image")
       throw new Error("Uploaded project icon must normalize and persist");
