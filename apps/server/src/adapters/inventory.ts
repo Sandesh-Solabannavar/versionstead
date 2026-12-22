@@ -27,6 +27,7 @@ import {
   miseShim,
   noAutoInstall,
   ownNode,
+  ownerNode,
   toolExecutable as executable,
 } from "./tool-paths.ts";
 export { decodeBunConfiguration } from "./bun-config.ts";
@@ -209,21 +210,20 @@ async function run(executablePath: string, args: string[], signal?: AbortSignal)
     .trim();
 }
 
-// Without a Node of its own (Electron), run the configured or discovered one and use the real path it reports.
-async function discoveredNode(directories?: readonly string[]) {
-  const candidate =
-    process.env.VERSIONSTEAD_NODE_EXECUTABLE ??
-    (await executable(process.platform === "win32" ? "node.exe" : "node", directories));
-  return candidate ? ((await inspectNode(candidate))?.execPath ?? null) : null;
+// npm's global root belongs to the Node that runs it, so npm runs on the owner's Node, as its launcher would.
+async function npmRuntime(directories?: readonly string[]) {
+  const configured = process.env.VERSIONSTEAD_NODE_EXECUTABLE;
+  return (await (configured ? inspectNode(configured) : ownerNode(directories)))?.execPath;
 }
 
+/** `fallback` runs npm when the owner's Node cannot be verified: this process, unless it is Electron. */
 export async function npmGlobalCommand(
   directories?: readonly string[],
-  node: string | null = ownNode(),
+  fallback: string | null = ownNode(),
 ) {
   const launcher = await executable(process.platform === "win32" ? "npm.cmd" : "npm", directories);
   if (!launcher) return null;
-  const runtime = node ?? (await discoveredNode(directories));
+  const runtime = (await npmRuntime(directories)) ?? fallback;
   if (!runtime || !isAbsolute(runtime))
     throw new InputError("npm's executable could not be verified.");
   // The script sits beside the launcher or under ../lib. A version-manager launcher has none beside it, but
@@ -385,7 +385,7 @@ async function bunSource(directories?: readonly string[]): Promise<GlobalToolSou
 }
 
 /**
- * The version of the Node.js first on the owner's PATH, from one bounded probe in an empty directory.
+ * The version of the owner's Node.js (see ownerNode), from one bounded probe in an empty directory.
  * inspectNode only checks an x.y.z prefix, so the probe's answer is normalized with semver (build metadata
  * dropped) and anything that is not semver is unknown. What is recorded therefore always passes the source
  * boundary, and an odd Node.js cannot fail the npm and Bun discovery beside it.
@@ -394,11 +394,7 @@ export async function pathNodeVersion(
   directories?: readonly string[],
   inspect: typeof inspectNode = inspectNode,
 ) {
-  const candidate = await executable(
-    process.platform === "win32" ? "node.exe" : "node",
-    directories,
-  );
-  return candidate ? semver.valid((await inspect(candidate))?.version) : null;
+  return semver.valid((await ownerNode(directories, inspect))?.version);
 }
 
 export async function discoverGlobalToolSources(
