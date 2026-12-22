@@ -277,6 +277,10 @@ export function readSignals(
   };
 }
 
+// ponytail: whole-document read bounded at 64 MiB (next's abbreviated metadata is ~25 MiB and
+// grows with each canary); stream-parse the versions object if the largest packages approach it.
+export const packageMetadataLimit = 64 * 1024 * 1024;
+
 export async function publicPackageVersions(
   name: string,
   fetcher: typeof fetch = fetch,
@@ -303,7 +307,7 @@ export async function publicPackageVersions(
       await response.body?.cancel();
       return { ...stale, checkedAt: Date.now() };
     }
-    const metadata = object(await read(response, 16 * 1024 * 1024));
+    const metadata = object(await read(response, packageMetadataLimit));
     if (metadata.name !== name)
       throw new InputError("The package source returned another identity.");
     const published = object(metadata.versions);
