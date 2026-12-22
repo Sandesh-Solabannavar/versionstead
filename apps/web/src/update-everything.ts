@@ -112,10 +112,15 @@ async function watch<T>(
 /**
  * Runs one PC's plan: its tools, then Versionstead. A newer reported version is the only proof that
  * the app update worked. Never rejects. `failure` is null on success; a local plan ends at "ready",
- * before its restart.
+ * before its restart. `updated` names the tools that succeeded, which a retry must not send again: the
+ * PC refuses a whole request in which one version has moved on.
  */
-export async function updatePc(plan: PcPlan, deps: PcDeps): Promise<{ failure: string | null }> {
+export async function updatePc(
+  plan: PcPlan,
+  deps: PcDeps,
+): Promise<{ failure: string | null; updated: string[] }> {
   const failures: string[] = [];
+  let updated: string[] = [];
   let stage: PcStage | null = null;
   const show = (next: PcStage) => {
     if (next !== stage) deps.onStage((stage = next));
@@ -127,8 +132,11 @@ export async function updatePc(plan: PcPlan, deps: PcDeps): Promise<{ failure: s
       const batch = await watch(deps, `${plan.label} stopped answering.`, (status) =>
         status?.batch?.status === "finished" ? status.batch : undefined,
       );
+      updated = batch.items
+        .filter((item) => item.status === "succeeded")
+        .map((item) => item.installationId);
       if (batch.stopped) throw new Error("The tool updates were stopped.");
-      const failed = batch.items.filter((item) => item.status !== "succeeded").length;
+      const failed = batch.items.length - updated.length;
       if (failed) failures.push(`${plural(failed, "tool")} could not be updated.`);
     }
     if (plan.app.to !== null) {
@@ -143,7 +151,7 @@ export async function updatePc(plan: PcPlan, deps: PcDeps): Promise<{ failure: s
   }
   const failure = failures.join(" ") || null;
   show(failure !== null ? "failed" : plan.local && plan.app.to !== null ? "ready" : "done");
-  return { failure };
+  return { failure, updated };
 }
 
 /** True once the app update has worked, undefined while it is under way; throws why it did not. */

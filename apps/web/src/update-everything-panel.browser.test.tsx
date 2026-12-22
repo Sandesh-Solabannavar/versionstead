@@ -129,7 +129,13 @@ const finished = (status: "succeeded" | "failed" = "succeeded"): GlobalToolUpdat
   ],
 });
 
-type Peer = { status: RemoteUpdateStatus; refuse?: string | undefined; posts: string[] };
+type Peer = {
+  status: RemoteUpdateStatus;
+  refuse?: string | undefined;
+  /** Its own download fails, after its tools have updated. */
+  failDownload?: boolean;
+  posts: string[];
+};
 const peer = (changes: Partial<RemoteUpdateStatus> = {}): Peer => ({
   status: {
     allowed: true,
@@ -172,7 +178,15 @@ async function open(connected: Record<string, Peer>) {
       target.status =
         path === "updates"
           ? { ...target.status, batch: finished() }
-          : { ...target.status, app: { version: "0.4.15", update: null } };
+          : target.failDownload
+            ? {
+                ...target.status,
+                app: {
+                  version: "0.4.14",
+                  update: { state: { status: "error", message: "No download." }, refusal: null },
+                },
+              }
+            : { ...target.status, app: { version: "0.4.15", update: null } };
       return Response.json({ accepted: true });
     }
     if (url.endsWith("/api/monitoring")) return Response.json(monitoring("pc", "Desk-PC"));
@@ -246,6 +260,9 @@ test("once every other PC is done this PC counts down, and Later keeps it runnin
   await open({ studio: peer() });
   await userEvent.click(button("Update 2 PCs"));
   await expect.element(panel()).toMatchTextContent("Restarting in 5s");
+  await expect
+    .element(panel().getByRole("status"))
+    .toMatchTextContent("This PC restarts in 5 seconds. Press Later to cancel.");
   await userEvent.click(button("Later"));
   await expect.element(panel()).not.toMatchTextContent("Restarting in");
   await new Promise((resolve) => setTimeout(resolve, 5500));
@@ -294,3 +311,16 @@ test("a PC that failed keeps this one running, and Retry failed runs only that P
   await expect.element(panel()).toMatchTextContent("Restarting in");
   await userEvent.click(button("Later"));
 }, 15_000);
+
+test("Retry failed does not send tools that already updated", async () => {
+  const studio = peer();
+  studio.failDownload = true;
+  await open({ studio });
+  await userEvent.click(button("Update 1 PC"));
+  await expect.element(row("Studio-PC")).toMatchTextContent("No download.");
+  expect(studio.posts).toEqual(["updates", "updates/app"]);
+  studio.failDownload = false;
+  await userEvent.click(button("Retry failed"));
+  await expect.element(row("Studio-PC")).toMatchTextContent("Updated");
+  expect(studio.posts).toEqual(["updates", "updates/app", "updates/app"]);
+});

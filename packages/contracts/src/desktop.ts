@@ -42,6 +42,7 @@ export const DOWNLOAD_FIRST = "Download the update first.";
 const byteCount = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
 );
+const version = Schema.String.check(Schema.isMaxLength(100));
 /** Where the in-app update of the installed Windows app or the Linux AppImage stands. */
 export const AppUpdateState = Schema.Union([
   Schema.Struct({ status: Schema.Literal("unsupported") }),
@@ -50,14 +51,17 @@ export const AppUpdateState = Schema.Union([
   Schema.Struct({ status: Schema.Literal("current") }),
   Schema.Struct({
     status: Schema.Literal("downloading"),
-    version: Schema.String,
+    version,
     percent: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
     transferred: byteCount,
     total: byteCount,
   }),
-  Schema.Struct({ status: Schema.Literal("downloaded"), version: Schema.String }),
-  Schema.Struct({ status: Schema.Literal("installing"), version: Schema.String }),
-  Schema.Struct({ status: Schema.Literal("error"), message: Schema.String }),
+  Schema.Struct({ status: Schema.Literal("downloaded"), version }),
+  Schema.Struct({ status: Schema.Literal("installing"), version }),
+  Schema.Struct({
+    status: Schema.Literal("error"),
+    message: Schema.String.check(Schema.isMaxLength(500)),
+  }),
 ]);
 export type AppUpdateState = typeof AppUpdateState.Type;
 export const decodeAppUpdateState = Schema.decodeUnknownSync(AppUpdateState);

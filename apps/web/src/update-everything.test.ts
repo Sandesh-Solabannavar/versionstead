@@ -284,6 +284,15 @@ test("a tool that failed is reported and does not stop the app update", async ()
   assert(!two.calls.includes("startApp"));
 });
 
+test("the tools that updated are named, so a retry can leave them out", async () => {
+  const result = await run({ tools }, [
+    status({ batch: batch("finished", ["succeeded", "failed"]) }),
+    status({ app: app("0.4.14", { status: "error", message: "The download failed." }) }),
+  ]);
+  assert.equal(result.failure, "1 tool could not be updated. The download failed.");
+  assert.deepEqual(result.updated, ["0".repeat(32)]);
+});
+
 test("tools the owner stopped end that PC's run", async () => {
   const result = await run({ tools }, [
     status({ batch: batch("finished", ["succeeded", "skipped"], true) }),

@@ -1,3 +1,5 @@
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AppUpdateState } from "./desktop.ts";
 
@@ -133,7 +135,10 @@ export const RemoteUpdateStatus = Schema.Struct({
   app: Schema.optional(
     Schema.Struct({
       version: Schema.String.check(Schema.isMaxLength(100)),
-      update: Schema.NullOr(RemoteAppUpdate),
+      // A later release may report a state this one does not know: that must not cost the rest of the status.
+      update: Schema.NullOr(RemoteAppUpdate).pipe(
+        Schema.catchDecoding(() => Effect.succeed(Option.some(null))),
+      ),
     }),
   ),
 });

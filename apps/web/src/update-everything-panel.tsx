@@ -31,7 +31,13 @@ import {
 } from "./update-everything";
 
 /** One PC in the panel; `stage` is null until it takes part in a run. */
-type Row = { plan: PcPlan; stage: PcStage | null; failure: string | null };
+type Row = {
+  plan: PcPlan;
+  stage: PcStage | null;
+  failure: string | null;
+  /** The tools that updated in this run. */
+  updated: readonly string[];
+};
 
 const stageText: Record<PcStage, string> = {
   waiting: "Waiting",
@@ -221,15 +227,15 @@ export function useUpdateEverything({
       if (changes.stage) announce(`${label}: ${stageText[changes.stage]}.`, `update-${id}`);
     };
     const failures = await Promise.all(
-      next.map(async ({ plan, stage, failure: earlier }) => {
+      next.map(async ({ plan, stage, failure: earlier, updated: before }) => {
         if (stage !== "waiting") return earlier;
-        const { failure } = await updatePc(plan, {
+        const { failure, updated } = await updatePc(plan, {
           ...(plan.local ? localDeps(version) : remoteDeps(plan.id)),
           sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
           now: Date.now,
           onStage: (reached) => update(plan, { stage: reached }),
         });
-        update(plan, { failure });
+        update(plan, { failure, updated: [...before, ...updated] });
         // The coordinator reads every PC again within 30 seconds, so a failed refresh loses nothing.
         if (!plan.local)
           void change("computers/refresh", { id: plan.id }, "Paired evidence refreshed.", "POST", {
@@ -252,7 +258,7 @@ export function useUpdateEverything({
     rows:
       !open || !computers.length
         ? null
-        : (run ?? plans().map((plan): Row => ({ plan, stage: null, failure: null }))),
+        : (run ?? plans().map((plan): Row => ({ plan, stage: null, failure: null, updated: [] }))),
     started: run !== null,
     active,
     countdown,
@@ -262,19 +268,24 @@ export function useUpdateEverything({
           plan,
           stage: plan.skipped === null ? "waiting" : null,
           failure: null,
+          updated: [],
         })),
       ),
     retry: () => {
       const latest = new Map(plans().map((plan) => [plan.id, plan]));
       void launch(
         (run ?? []).map((row): Row => {
-          const plan = latest.get(row.plan.id);
-          if (row.failure === null || !plan) return row;
-          if (plan.skipped === null) return { plan, stage: "waiting", failure: null };
+          const planned = latest.get(row.plan.id);
+          if (row.failure === null || !planned) return row;
+          // Its evidence can still list a tool this run has already updated.
+          const { updated } = row;
+          const tools = planned.tools.filter((tool) => !updated.includes(tool.id));
+          const plan = { ...planned, tools };
+          if (plan.skipped === null) return { plan, stage: "waiting", failure: null, updated };
           // It finished after all, or it cannot run now: then it stays failed, with today's reason.
           return plan.skipped === UP_TO_DATE
-            ? { plan, stage: "done", failure: null }
-            : { plan, stage: "failed", failure: plan.skipped };
+            ? { plan, stage: "done", failure: null, updated }
+            : { plan, stage: "failed", failure: plan.skipped, updated };
         }),
       );
     },
@@ -367,7 +378,10 @@ export function UpdateEverythingPanel({ run }: { run: UpdateEverything }) {
     <section className="update-action update-everything" aria-labelledby="update-everything">
       <h3 id="update-everything">Update everything</h3>
       <p className="sr-only" role="status">
-        {progress}
+        {/* Said once: the seconds shown below would be read out again at every tick. */}
+        {run.countdown === null
+          ? progress
+          : `This PC restarts in ${RESTART_SECONDS} seconds. Press Later to cancel.`}
       </p>
       <ul>
         {run.rows.map((row) => (
