@@ -1798,7 +1798,9 @@ export async function runSmoke() {
     "document.querySelector('[data-slot=\"toast-viewport\"]')?.contains(document.activeElement)",
   );
   key("Escape");
-  await waitSettings(`location.pathname==='/settings/notifications' && ${summarySelector}.length===1`);
+  await waitSettings(
+    `location.pathname==='/settings/notifications' && ${summarySelector}.length===1`,
+  );
   if (screenshotDirectory) {
     window.setMinimumSize(320, 500);
     window.setContentSize(390, 900);
