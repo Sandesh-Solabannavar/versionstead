@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ConnectedComputer } from "@versionstead/contracts/application";
-import type { RemoteUpdateStatus } from "@versionstead/contracts/global-tool-updates";
+import {
+  decodeRemoteUpdateStatus,
+  type RemoteUpdateStatus,
+} from "@versionstead/contracts/global-tool-updates";
 import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { remoteUpdateHold } from "./remote-updates.ts";
 
@@ -59,4 +62,18 @@ test("a paired PC's update button says why it is inactive, in order", () => {
     [null, [{ ...computer, enabled: true }, ready, null, null]],
   ];
   for (const [reason, args] of cases) assert.equal(remoteUpdateHold(...args), reason);
+});
+
+test("an updater state from a later release leaves the rest of a PC's status readable", () => {
+  const status = (state: object) => ({
+    ...ready,
+    app: { version: "9.0.0", update: { state, refusal: null } },
+  });
+  const known = status({ status: "downloaded", version: "9.0.1" });
+  assert.deepEqual(decodeRemoteUpdateStatus(known), known);
+  for (const state of [{ status: "paused" }, { status: "error", message: "x".repeat(501) }])
+    assert.deepEqual(decodeRemoteUpdateStatus(status(state)), {
+      ...ready,
+      app: { version: "9.0.0", update: null },
+    });
 });

@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import * as Schema from "effect/Schema";
+import type { ApplicationSnapshot } from "@versionstead/contracts/application";
 import type { Project } from "@versionstead/contracts/monitoring";
 import { InputError } from "./projects.ts";
 import {
@@ -92,6 +94,7 @@ export async function runTool(
   signal?: AbortSignal,
   cwd?: string,
   truncate = false,
+  timeout = 8000,
 ) {
   const executable = await toolExecutable(name);
   if (!executable) throw new InputError(`${name} is not installed on this monitoring host.`);
@@ -99,7 +102,7 @@ export async function runTool(
     const result = await exec(executable, args, {
       cwd,
       signal,
-      timeout: 8000,
+      timeout,
       maxBuffer: 64 * 1024,
       windowsHide: true,
       encoding: "utf8",
@@ -135,7 +138,47 @@ export async function runTool(
   }
 }
 
-export async function discoverTools(gitEnabled = true, run: typeof runTool = runTool) {
+/**
+ * What `gh auth status --json hosts` says about github.com: true for a sign-in gh can use, false for none,
+ * null when it cannot be told (offline, a locked keyring, or output this version does not understand).
+ */
+export function gitHubSignedIn(output: string, at = Date.now()): boolean | null {
+  try {
+    const { hosts } = decodeGitHubStatus(output);
+    const accounts = hosts["github.com"] ?? [];
+    const account = accounts.find((entry) => entry.active);
+    if (!account) return accounts.length ? null : false;
+    // An expired token that gh renews on its next use is still a sign-in; --no-refresh reports it as failed.
+    return account.state === "success" ||
+      (account.refreshable === true && Date.parse(account.refreshTokenExpiresAt ?? "") > at)
+      ? true
+      : null;
+  } catch {
+    return null;
+  }
+}
+const decodeGitHubStatus = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      hosts: Schema.Record(
+        Schema.String,
+        Schema.Array(
+          Schema.Struct({
+            state: Schema.String,
+            active: Schema.Boolean,
+            refreshable: Schema.optional(Schema.Boolean),
+            refreshTokenExpiresAt: Schema.optional(Schema.String),
+          }),
+        ),
+      ),
+    }),
+  ),
+);
+
+export async function discoverTools(
+  gitEnabled = true,
+  run: typeof runTool = runTool,
+): Promise<Required<ApplicationSnapshot["tools"]>> {
   const statuses = await Promise.all(
     (["git", "gh", "glab", "tailscale", "ssh"] as const).map(async (name) => {
       // Located, not run: Git can open a macOS dialog, and the Git context switch needs to see it installed.
@@ -151,7 +194,20 @@ export async function discoverTools(gitEnabled = true, run: typeof runTool = run
           )
             .split(/\r?\n/)[0]
             ?.slice(0, 200) ?? null;
-        return { available: true, version };
+        if (name !== "gh") return { available: true, version };
+        // --no-refresh: gh rotates the stored credential when it renews one, and being stopped by the
+        // timeout in the middle of that would sign the owner out. The output holds no token.
+        // ponytail: gh without --json or --no-refresh reads as unknown; ask it another way if owners keep such versions.
+        const signedIn = await run("gh", [
+          "auth",
+          "status",
+          "--hostname",
+          "github.com",
+          "--json",
+          "hosts",
+          "--no-refresh",
+        ]).then(gitHubSignedIn, () => null);
+        return { available: true, version, signedIn };
       } catch {
         return { available: false, version: null };
       }

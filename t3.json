@@ -1,0 +1,24 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "iconPath": "apps/web/public/assets/icon.svg",
+  "scripts": [
+    {
+      "name": "Setup worktree",
+      "command": "pnpm install --frozen-lockfile",
+      "icon": "configure",
+      "runOnWorktreeCreate": true
+    },
+    {
+      "name": "Dev",
+      "command": "VERSIONSTEAD_DATA_DIR=\"$PWD/.versionstead/dev\" pnpm dev",
+      "icon": "play",
+      "previewUrl": "http://127.0.0.1:4317",
+      "stopOnSettle": true
+    },
+    {
+      "name": "Check",
+      "command": "pnpm check",
+      "icon": "test"
+    }
+  ]
+}

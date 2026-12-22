@@ -18,6 +18,13 @@ export type UpdateAllEntry = {
   held: string | null;
 };
 
+/** The request that names one update: the runner refuses it if either version has changed since. */
+export const updateRequest = (item: Installation) => ({
+  installationId: item.id,
+  expectedVersion: item.version,
+  targetVersion: item.availableVersion,
+});
+
 /**
  * The global tools Update all can run: the verified public-registry updates Update now offers. It is
  * the desktop runner's own test, so the confirmation never lists a package the runner would refuse.

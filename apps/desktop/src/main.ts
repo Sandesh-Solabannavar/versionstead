@@ -1042,12 +1042,17 @@ if (!app.requestSingleInstanceLock()) {
             return coordinatorRequest(current, path, init);
           },
           runner: globalToolUpdateRunner,
+          app: appUpdates,
+          commandActive: () => projectActionRunner.active,
           snapshot: async () => (await readyCoordinator())?.snapshot ?? null,
-          notify: (clientLabel) => {
+          notify: (clientLabel, kind) => {
             if (!Notification.isSupported()) return;
             new Notification({
               title: "Versionstead",
-              body: `Updates started from ${clientLabel}`,
+              body:
+                kind === "app"
+                  ? `Versionstead is updating, started from ${clientLabel}`
+                  : `Updates started from ${clientLabel}`,
               icon: trayIcon(),
             }).show();
           },

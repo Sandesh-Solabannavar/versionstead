@@ -826,7 +826,7 @@ export function ConnectionsSettings() {
       {allowingClient && (
         <ConfirmDialog
           title="Allow updates?"
-          description={`${allowingClient.label} will be able to install verified updates of this PC's npm and Bun global tools.`}
+          description={`${allowingClient.label} will be able to install verified updates of this PC's npm and Bun global tools, and to update and restart Versionstead on this PC.`}
           confirmLabel="Allow updates"
           pending={pending.has(actionKeys.client(allowingClient.id))}
           error={allowError}

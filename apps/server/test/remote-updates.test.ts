@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {
+  decodeRemoteUpdateDelivery,
+  decodeRemoteUpdateStatus,
+} from "@versionstead/contracts/global-tool-updates";
 import { RemoteUpdateBroker, RemoteUpdateRefused } from "../dist/remote-updates.js";
 
 const timings = { holdMs: 50, ackMs: 50, presenceMs: 30, cooldownMs: 100 };
@@ -256,4 +260,90 @@ test("broker.close distinguishes an undelivered start from one already handed to
     (error: unknown) =>
       error instanceof RemoteUpdateRefused && error.message === "Monitoring is stopping.",
   );
+});
+
+/** Starts an app update for `client` against a held poll and lets the app accept it. */
+const appAccepted = async (broker, client) => {
+  const poll = broker.next();
+  const started = broker.startApp(client, host);
+  const delivery = await poll;
+  broker.result({ requestId: delivery.app.requestId, ok: true, message: "" });
+  await started;
+  return delivery;
+};
+
+test("an app update reaches the waiting app and does not count as a tool batch", async () => {
+  const { broker } = setup();
+  const delivery = await appAccepted(broker, alice);
+  assert.deepEqual(delivery, {
+    start: null,
+    stop: false,
+    app: { requestId: delivery.app.requestId, clientLabel: alice.label },
+  });
+  assert.deepEqual(broker.read(alice.id, host), { appRunning: true, batch: null });
+  // Not a batch, so another PC's tool updates are not told that updates are running.
+  await accepted(broker, bob);
+});
+
+test("an app update is refused while a tool batch runs or the app is absent", async () => {
+  const { broker, clock } = setup();
+  await assert.rejects(broker.startApp(alice, host), refused(409, absent));
+  await accepted(broker, alice);
+  broker.progress(batch("running"));
+  await assert.rejects(broker.startApp(alice, host), refused(409, busy));
+  clock.now += timings.presenceMs;
+  await assert.rejects(broker.startApp(alice, host), refused(409, absent));
+});
+
+test("an app update may follow a tool start at once, but not another app update", async () => {
+  const { broker } = setup();
+  await accepted(broker, alice);
+  broker.progress(batch("finished"));
+  await appAccepted(broker, alice);
+  await assert.rejects(broker.startApp(alice, host), refused(429, cooldown));
+});
+
+test("an app update the app refused does not hold the client back", async () => {
+  const { broker } = setup();
+  const poll = broker.next();
+  const started = broker.startApp(alice, host);
+  const { app } = await poll;
+  broker.result({ requestId: app.requestId, ok: false, message: "Not here." });
+  await assert.rejects(started, refused(409, "Not here."));
+  await appAccepted(broker, alice);
+});
+
+test("accepting an app update clears the last report", async () => {
+  const { broker } = setup();
+  assert.equal(broker.appUpdate, null);
+  const report = { state: { status: "error", message: "x" }, refusal: null } as const;
+  broker.reportApp(report);
+  await accepted(broker, bob);
+  assert.deepEqual(broker.appUpdate, report, "A tool start leaves it alone");
+  broker.progress(batch("finished"));
+  await appAccepted(broker, alice);
+  assert.equal(broker.appUpdate, null);
+});
+
+test("an app update the app never collected is dropped with its timeout", async () => {
+  const { broker } = setup();
+  const first = new AbortController();
+  const ended = broker.next(first.signal);
+  first.abort();
+  await ended;
+  await assert.rejects(broker.startApp(alice, host), refused(504, timeout));
+  assert.equal(await broker.next(), null);
+  await appAccepted(broker, alice);
+});
+
+test("a status and a delivery without app still decode", () => {
+  assert.deepEqual(decodeRemoteUpdateStatus({ allowed: true, appRunning: true, batch: null }), {
+    allowed: true,
+    appRunning: true,
+    batch: null,
+  });
+  assert.deepEqual(decodeRemoteUpdateDelivery({ start: null, stop: false }), {
+    start: null,
+    stop: false,
+  });
 });

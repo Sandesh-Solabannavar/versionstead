@@ -1,4 +1,7 @@
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { AppUpdateState } from "./desktop.ts";
 
 const id = Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/));
 const version = Schema.String.check(
@@ -87,12 +90,18 @@ export const decodeGlobalToolUpdateBatchStatus = Schema.decodeUnknownSync(
 export const globalToolUpdateBatchActive = (batch: GlobalToolUpdateBatch | null) =>
   batch !== null && batch.status !== "finished";
 
-/** What a paired PC's owner asked this PC to do: start one verified Update all, or stop the running one. */
+const requestId = Schema.String.check(Schema.isPattern(/^[0-9a-f-]{36}$/));
+const clientLabel = Schema.String.check(Schema.isMaxLength(100));
+
+/**
+ * What a paired PC's owner asked this PC to do: start one verified Update all, stop the running one,
+ * or update Versionstead itself. That last one names no version: this PC installs its own feed's.
+ */
 export const RemoteUpdateDelivery = Schema.Struct({
   start: Schema.NullOr(
     Schema.Struct({
-      requestId: Schema.String.check(Schema.isPattern(/^[0-9a-f-]{36}$/)),
-      clientLabel: Schema.String.check(Schema.isMaxLength(100)),
+      requestId,
+      clientLabel,
       items: Schema.Array(GlobalToolUpdateRequest).check(
         Schema.isMinLength(1),
         Schema.isMaxLength(1000),
@@ -100,20 +109,38 @@ export const RemoteUpdateDelivery = Schema.Struct({
     }),
   ),
   stop: Schema.Boolean,
+  app: Schema.optional(Schema.NullOr(Schema.Struct({ requestId, clientLabel }))),
 });
 export type RemoteUpdateDelivery = typeof RemoteUpdateDelivery.Type;
 export const decodeRemoteUpdateDelivery = Schema.decodeUnknownSync(RemoteUpdateDelivery);
 export const RemoteUpdateResult = Schema.Struct({
-  requestId: Schema.String.check(Schema.isPattern(/^[0-9a-f-]{36}$/)),
+  requestId,
   ok: Schema.Boolean,
   message: Schema.String.check(Schema.isMaxLength(500)),
 });
 export type RemoteUpdateResult = typeof RemoteUpdateResult.Type;
 export const decodeRemoteUpdateResult = Schema.decodeUnknownSync(RemoteUpdateResult);
+/** Where Versionstead's own update stands on a paired PC, and why it would not install. */
+export const RemoteAppUpdate = Schema.Struct({
+  state: AppUpdateState,
+  refusal: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
+});
+export type RemoteAppUpdate = typeof RemoteAppUpdate.Type;
+export const decodeRemoteAppUpdate = Schema.decodeUnknownSync(RemoteAppUpdate);
 export const RemoteUpdateStatus = Schema.Struct({
   allowed: Schema.Boolean,
   appRunning: Schema.Boolean,
   batch: Schema.NullOr(GlobalToolUpdateBatch),
+  // The PC's running version and what its desktop app last reported; absent from builds up to 0.4.14.
+  app: Schema.optional(
+    Schema.Struct({
+      version: Schema.String.check(Schema.isMaxLength(100)),
+      // A later release may report a state this one does not know: that must not cost the rest of the status.
+      update: Schema.NullOr(RemoteAppUpdate).pipe(
+        Schema.catchDecoding(() => Effect.succeed(Option.some(null))),
+      ),
+    }),
+  ),
 });
 export type RemoteUpdateStatus = typeof RemoteUpdateStatus.Type;
 export const decodeRemoteUpdateStatus = Schema.decodeUnknownSync(RemoteUpdateStatus);

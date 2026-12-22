@@ -281,6 +281,7 @@ export async function startPeerServer(options: {
     /** Throws the host's `RemoteUpdateRefused` for a client not allowed to start updates. */
     checkAllowed(client: string): void;
     start(client: string, items: readonly GlobalToolUpdateRequest[]): Promise<void>;
+    startApp(client: string): Promise<void>;
     read(client: string): RemoteUpdateStatus;
     stop(client: string): void;
   };
@@ -380,6 +381,14 @@ export async function startPeerServer(options: {
           reply({ accepted: true }, 202);
           return;
         }
+        if (request.url === "/updates/app" && request.method === "POST") {
+          options.updates.checkAllowed(client);
+          // Nothing in the body is used: this PC installs what its own release feed offers.
+          await body(request);
+          await options.updates.startApp(client);
+          reply({ accepted: true }, 202);
+          return;
+        }
         if (request.url === "/updates" && request.method === "GET") {
           reply(options.updates.read(client));
           return;
@@ -428,7 +437,7 @@ export async function startPeerServer(options: {
 export async function peerRequest(
   origin: string,
   fingerprint: string,
-  path: "/pair" | "/evidence" | "/scan" | "/revoke" | "/updates" | "/updates/stop",
+  path: "/pair" | "/evidence" | "/scan" | "/revoke" | "/updates" | "/updates/app" | "/updates/stop",
   options: {
     token?: string;
     body?: unknown;
@@ -534,7 +543,7 @@ export async function peerRequest(
                   kind,
                   response.statusCode === 404 && options.notFound !== undefined
                     ? options.notFound
-                    : path === "/updates" || path === "/updates/stop"
+                    : path === "/updates" || path.startsWith("/updates/")
                       ? (hostError(chunks) ?? "The paired PC rejected access or is unavailable.")
                       : // The listener's per-client scan cooldown; the PC itself is reachable and paired.
                         response.statusCode === 429

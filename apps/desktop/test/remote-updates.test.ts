@@ -4,7 +4,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { runRemoteUpdates } from "../dist/remote-updates.js";
 import { GlobalToolUpdateRunner } from "../dist/global-tool-updates.js";
 import type { Installation } from "@versionstead/contracts/monitoring";
-import { decodeGlobalToolUpdateBatch } from "@versionstead/contracts/global-tool-updates";
+import { type AppUpdateState, WAIT_FOR_TOOL_UPDATE } from "@versionstead/contracts/desktop";
+import {
+  decodeGlobalToolUpdateBatch,
+  decodeRemoteAppUpdate,
+} from "@versionstead/contracts/global-tool-updates";
 
 // Partial Installation and snapshot: only the fields the runner and currentUpdateItems read.
 const installation = {
@@ -40,6 +44,46 @@ const start = (expectedVersion = "1.0.0") =>
 const stop = () => Response.json({ start: null, stop: true });
 const accepted = () => Response.json({ accepted: true });
 
+/** The app updater's stand-in: `download` and `install` move it through the given states. */
+function updater(
+  steps: { initial?: AppUpdateState; download?: AppUpdateState[]; refusal?: string } = {},
+) {
+  const calls: string[] = [];
+  let state: AppUpdateState = steps.initial ?? { status: "idle" };
+  const queue = [...(steps.download ?? [])];
+  return {
+    calls,
+    read: () => {
+      const current = state;
+      // The download moves on between two looks, as the real one does.
+      if (calls.includes("download") && queue.length) state = queue.shift()!;
+      return current;
+    },
+    download: async () => {
+      calls.push("download");
+      if (queue.length) state = queue.shift()!;
+      return state;
+    },
+    install: async () => {
+      calls.push("install");
+      if (steps.refusal === undefined) state = { status: "installing", version: "2.0.0" };
+      return { state, refusal: steps.refusal ?? null };
+    },
+  };
+}
+const downloading: AppUpdateState = {
+  status: "downloading",
+  version: "2.0.0",
+  percent: 10,
+  transferred: 1,
+  total: 10,
+};
+const downloaded: AppUpdateState = { status: "downloaded", version: "2.0.0" };
+const appStart = () =>
+  Response.json({ start: null, stop: false, app: { requestId, clientLabel: "Laptop" } });
+const idleRunner = (active = false) =>
+  ({ active, readBatch: () => null, startAll: () => assert.fail(), stopAll: () => null }) as any;
+
 /**
  * A coordinator stand-in: `next` serves the scripted queue (a Response, or a function returning one)
  * and, once it is empty, ends the loop; POSTs are recorded.
@@ -49,11 +93,15 @@ function harness(script: Array<Response | (() => Promise<Response> | Response)>)
   const calls: string[] = [];
   const results: any[] = [];
   const progress: any[] = [];
+  const reports: any[] = [];
   const delays: number[] = [];
   return {
     calls,
     results,
     progress,
+    reports,
+    app: updater(),
+    commandActive: () => false,
     delays,
     signal: controller.signal,
     /** Resolves at once, but as a macrotask so a watcher cannot starve the loop. */
@@ -61,8 +109,14 @@ function harness(script: Array<Response | (() => Promise<Response> | Response)>)
       delays.push(ms);
       await new Promise((resolve) => setImmediate(resolve));
     },
-    notify: (label: string) => calls.push(`notify ${label}`),
+    notify: (label: string, kind: string) =>
+      calls.push(kind === "tools" ? `notify ${label}` : `notify ${label} ${kind}`),
     request: async (path: string, init?: RequestInit) => {
+      // Kept out of `calls`: every run reports the updater's state once before its first poll.
+      if (path === "/api/remote-updates/app") {
+        reports.push(decodeRemoteAppUpdate(JSON.parse(String(init?.body))));
+        return accepted();
+      }
       calls.push(`${init?.method ?? "GET"} ${path}`);
       if (path === "/api/remote-updates/result") {
         results.push(JSON.parse(String(init?.body)));
@@ -239,4 +293,121 @@ test("a failing coordinator is retried with growing waits up to 10 s", async () 
   ]);
   await runRemoteUpdates({ ...io, runner, snapshot });
   assert.deepEqual(io.delays, [1000, 2000, 4000, 8000, 10_000, 10_000, 1000]);
+});
+
+/** A poll that stays open while the update runs, as the real one does. */
+const held = async () => {
+  for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve));
+  return new Response(null, { status: 204 });
+};
+/** Runs one delivered app update to its end against `app`. */
+async function updateApp(
+  app: ReturnType<typeof updater>,
+  active = false,
+  commandActive: () => boolean = () => false,
+) {
+  const io = harness([appStart(), held]);
+  await runRemoteUpdates({ ...io, app, runner: idleRunner(active), commandActive, snapshot });
+  return io;
+}
+
+test("a delivered app update downloads, then installs", async () => {
+  const app = updater({ download: [downloading, downloaded] });
+  const io = await updateApp(app);
+  assert.deepEqual(io.results, [{ requestId, ok: true, message: "" }]);
+  assert(io.calls.includes("notify Laptop app"));
+  assert.deepEqual(app.calls, ["download", "install"]);
+});
+
+test("an app update continues a download already running or finished", async () => {
+  const running = updater({ initial: downloading, download: [downloading, downloaded] });
+  await updateApp(running);
+  assert.deepEqual(running.calls, ["download", "install"]);
+  const ready = updater({ initial: downloaded });
+  await updateApp(ready);
+  assert.equal(ready.calls.filter((call) => call === "install").length, 1);
+});
+
+test("an app update is refused when it cannot run", async () => {
+  const unsupported = updater({ initial: { status: "unsupported" } });
+  assert.deepEqual((await updateApp(unsupported)).results, [
+    {
+      requestId,
+      ok: false,
+      message: "This copy of Versionstead cannot update itself. Update it on that PC.",
+    },
+  ]);
+  const busy = updater();
+  assert.deepEqual((await updateApp(busy, true)).results, [
+    { requestId, ok: false, message: WAIT_FOR_TOOL_UPDATE },
+  ]);
+  assert.deepEqual([...unsupported.calls, ...busy.calls], []);
+});
+
+const COMMAND_RUNNING =
+  "A project command is running on that PC. Update Versionstead once it finishes, or stop it there.";
+
+test("an app update is refused while a project command runs", async () => {
+  const app = updater();
+  const io = await updateApp(app, false, () => true);
+  assert.deepEqual(io.results, [{ requestId, ok: false, message: COMMAND_RUNNING }]);
+  assert.deepEqual(app.calls, []);
+});
+
+test("a project command started during the download keeps the update from installing", async () => {
+  const app = updater({ download: [downloading, downloaded] });
+  const io = await updateApp(app, false, () => app.calls.includes("download"));
+  assert.equal(io.results[0]?.ok, true);
+  assert.deepEqual(app.calls, ["download"]);
+  assert.deepEqual(io.reports.at(-1), { state: downloaded, refusal: COMMAND_RUNNING });
+});
+
+test("a failed download is reported and not installed", async () => {
+  const failed: AppUpdateState = { status: "error", message: "No download." };
+  const app = updater({ download: [downloading, failed] });
+  const io = await updateApp(app);
+  assert.deepEqual(app.calls, ["download"]);
+  assert.deepEqual(io.reports.at(-1), { state: failed, refusal: null });
+});
+
+test("an install refusal is reported", async () => {
+  const app = updater({ download: [downloaded], refusal: WAIT_FOR_TOOL_UPDATE });
+  const io = await updateApp(app);
+  assert.deepEqual(io.reports.at(-1), { state: downloaded, refusal: WAIT_FOR_TOOL_UPDATE });
+});
+
+test("the first report after an accepted app update is not the state from before it", async () => {
+  const old: AppUpdateState = { status: "error", message: "Old failure." };
+  const app = updater({ initial: old, download: [downloading, downloaded] });
+  const order: string[] = [];
+  const io = harness([appStart(), held]);
+  const request = async (path: string, init?: RequestInit) => {
+    if (path === "/api/remote-updates/result") order.push("result");
+    if (path === "/api/remote-updates/app") order.push(JSON.parse(String(init?.body)).state.status);
+    return io.request(path, init);
+  };
+  await runRemoteUpdates({ ...io, request, app, runner: idleRunner(), snapshot });
+  assert.equal(order[0], "error", "The state at start");
+  assert.equal(order[1], "result");
+  assert(!order.slice(2).includes("error"), order.join(", "));
+  assert(order.length > 2, "The accepted update is reported");
+});
+
+test("the updater's state is reported at start and again after the coordinator was lost", async () => {
+  const none = () => new Response(null, { status: 204 });
+  const io = harness([none(), none(), () => Promise.reject(new Error("refused")), none()]);
+  const seen: number[] = [];
+  const request = async (path: string, init?: RequestInit) => {
+    if (path === "/api/remote-updates/next") seen.push(io.reports.length);
+    return io.request(path, init);
+  };
+  await runRemoteUpdates({ ...io, request, runner: idleRunner(), snapshot });
+  assert.deepEqual(seen, [1, 1, 1, 2, 2]);
+});
+
+test("closing the app during the download ends the watch without installing", async () => {
+  const app = updater({ initial: downloading });
+  const io = harness([appStart()]);
+  await runRemoteUpdates({ ...io, app, runner: idleRunner(), snapshot });
+  assert.deepEqual(app.calls, ["download"]);
 });

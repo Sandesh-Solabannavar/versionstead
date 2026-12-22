@@ -17,8 +17,20 @@ test("provider rows distinguish tool discovery, connected accounts, paused scans
     error: null,
   };
   const tool = { available: true, version: "gh version 2.92.0" };
-  assert.equal(providerPresentation(provider, tool).badge, "Not authenticated");
+  assert.equal(providerPresentation(provider, tool).badge, "Not connected");
   assert.match(providerPresentation(provider, tool).description, /signed-in gh CLI/);
+  assert.match(
+    providerPresentation(provider, { ...tool, signedIn: null }).description,
+    /your signed-in gh CLI/,
+  );
+  assert.match(
+    providerPresentation(provider, { ...tool, signedIn: true }).description,
+    /gh CLI is signed in on this PC/,
+  );
+  assert.match(
+    providerPresentation(provider, { ...tool, signedIn: false }).description,
+    /not signed in .* gh auth login/,
+  );
   assert.match(
     providerPresentation(provider, { available: false, version: null }).description,
     /read-only token/,

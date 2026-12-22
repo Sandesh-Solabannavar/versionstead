@@ -700,14 +700,24 @@ test("a paired client's update request reaches the host's desktop app only while
   const label = core.snapshot().device.label;
   const refused = { message: `${label} has not allowed updates from this PC.` };
   await assert.rejects(start(), refused);
-  assert.deepEqual(await updates(), { allowed: false, appRunning: false, batch: null });
+  assert.deepEqual(await updates(), {
+    allowed: false,
+    appRunning: false,
+    batch: null,
+    app: { version: host.snapshot().update.currentVersion, update: null },
+  });
   const { id } = host.snapshot().sharing.clients[0];
   host.changeClientUpdates(id, true);
   // Allowed, so the request reaches the broker, which finds no desktop app waiting for it.
   await assert.rejects(start(), {
     message: `Versionstead's desktop app isn't running on ${label}, or nobody is signed in.`,
   });
-  assert.deepEqual(await updates(), { allowed: true, appRunning: false, batch: null });
+  assert.deepEqual(await updates(), {
+    allowed: true,
+    appRunning: false,
+    batch: null,
+    app: { version: host.snapshot().update.currentVersion, update: null },
+  });
   host.changeClientUpdates(id, false);
   await assert.rejects(start(), refused);
 });
@@ -2092,7 +2102,12 @@ test("in-place re-pairing retains evidence, resets host update permission, and i
 
 test("CLI token refresh recovers from 401, coalesces concurrent 401s, rejects wrong accounts, and respects disconnect/reconnect races", async (t) => {
   const keyring = fakeKeyring();
-  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  // The background host runs as the owner, so connecting and refreshing work there as in the app session.
+  const core = new MonitoringCoordinator({
+    dataDir: await temporary(t),
+    lookup: false,
+    mode: "background",
+  });
   core.changeSettings({ paused: true });
 
   let validToken = "token-v1";

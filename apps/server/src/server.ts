@@ -43,6 +43,7 @@ import {
 import {
   GlobalToolUpdateBatch,
   GlobalToolUpdateBatchRequest,
+  RemoteAppUpdate,
   RemoteUpdateResult,
   decodeRemoteUpdateDelivery,
 } from "@versionstead/contracts/global-tool-updates";
@@ -456,9 +457,8 @@ export async function startServer(
             json(decodeComputerSnapshot(evidence));
             return;
           }
-          const updates = /^\/api\/application\/computers\/([a-f0-9-]{36})\/updates(\/stop)?$/.exec(
-            path,
-          );
+          const updates =
+            /^\/api\/application\/computers\/([a-f0-9-]{36})\/updates(?:\/(app|stop))?$/.exec(path);
           if (updates && request.method === "GET" && !updates[2]) {
             json(await application.computerUpdates(updates[1]!));
             return;
@@ -466,7 +466,9 @@ export async function startServer(
           if (updates && request.method === "POST") {
             if (updates[2]) {
               decode(Schema.Struct({}), await readJson(request));
-              await application.stopComputerUpdates(updates[1]!);
+              await (updates[2] === "app"
+                ? application.startComputerAppUpdate(updates[1]!)
+                : application.stopComputerUpdates(updates[1]!));
             } else {
               const input = decode(
                 GlobalToolUpdateBatchRequest,
@@ -615,6 +617,13 @@ export async function startServer(
           application.remoteUpdates.progress(
             decode(GlobalToolUpdateBatch, await readJson(request, 2 * 1024 * 1024)),
           );
+          json({ accepted: true });
+          return;
+        }
+        if (application && path === "/api/remote-updates/app" && request.method === "POST") {
+          if (!authenticateBearer(request, options.authToken))
+            throw new HttpError(403, "This route requires the local bearer capability");
+          application.remoteUpdates.reportApp(decode(RemoteAppUpdate, await readJson(request)));
           json({ accepted: true });
           return;
         }
