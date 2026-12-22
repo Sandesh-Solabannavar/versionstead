@@ -20,7 +20,7 @@ import { MonitoringStorage } from "../dist/storage.js";
 const token = "T".repeat(43);
 
 test("parseCommand knows every command and rejects bad input", () => {
-  for (const kind of ["install", "uninstall", "pair", "access", "help"])
+  for (const kind of ["install", "uninstall", "pair", "mcp", "access", "help"])
     assert.deepEqual(parseCommand([kind]), { kind });
   assert.deepEqual(parseCommand(["status"]), { kind: "status", json: false });
   assert.deepEqual(parseCommand(["status", "--json"]), { kind: "status", json: true });

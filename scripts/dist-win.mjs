@@ -266,6 +266,7 @@ async function checkStage(temp, app) {
     check(help.includes("Usage: versionstead"), "versionstead help printed no usage.");
     const modules = [
       "apps/server/dist/server.js",
+      "apps/server/dist/mcp.js",
       "apps/desktop/dist/coordinator.js",
       "node_modules/@versionstead/server/dist/runtime.js",
     ].map((path) => pathToFileURL(join(app, path)).href);

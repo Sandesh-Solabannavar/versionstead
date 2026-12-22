@@ -1,0 +1,214 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { MonitoringCoordinator } from "../dist/monitoring.js";
+import { writeRuntime } from "../dist/runtime.js";
+import { startServer } from "../dist/server.js";
+
+const entry = fileURLToPath(new URL("../../../scripts/versionstead.mjs", import.meta.url));
+
+/** Starts the real `versionstead mcp` process; every line it prints must be a JSON-RPC message. */
+async function connect(dataDir: string) {
+  const child = spawn(process.execPath, [entry, "mcp"], {
+    env: { ...process.env, VERSIONSTEAD_DATA_DIR: dataDir },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  const exited = new Promise<number | null>((resolve) => child.once("exit", resolve));
+  const waiting = new Map();
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const message = JSON.parse(line);
+    waiting.get(message.id)?.(message);
+  });
+  let id = 0;
+  const request = (method: string, params: unknown = {}): Promise<any> => {
+    const reply = new Promise((resolve, reject) => {
+      waiting.set(++id, resolve);
+      void exited.then(() => reject(new Error(`versionstead mcp exited: ${stderr}`)));
+    });
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    return reply;
+  };
+  const hello = await request("initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "test", version: "1" },
+  });
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+  return {
+    child,
+    exited,
+    hello,
+    request,
+    stderr: () => stderr,
+    tool: async (name: string, args = {}) =>
+      (await request("tools/call", { name, arguments: args })).result,
+  };
+}
+
+async function workspace(root: string, version: string) {
+  const dependency = { example: "^1.0.0" };
+  await mkdir(join(root, "apps", "web"), { recursive: true });
+  await writeFile(join(root, "package.json"), JSON.stringify({ dependencies: dependency }));
+  await writeFile(
+    join(root, "apps", "web", "package.json"),
+    JSON.stringify({ devDependencies: dependency }),
+  );
+  await writeFile(
+    join(root, "pnpm-lock.yaml"),
+    `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      example: {specifier: ^1.0.0, version: ${version}}
+  apps/web:
+    devDependencies:
+      example: {specifier: ^1.0.0, version: ${version}}
+packages:
+  example@${version}: {resolution: {integrity: sha512-example}}
+snapshots:
+  example@${version}: {}
+`,
+  );
+}
+
+test("a coding agent reads findings with their evidence and rescans after a fix", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "versionstead-mcp-"));
+  const dataDir = join(root, "state");
+  const projectRoot = join(root, "project");
+  await workspace(projectRoot, "1.0.0");
+  const coordinator = new MonitoringCoordinator({
+    dataDir,
+    sourceFetch: () => Promise.reject(new Error("offline")),
+    dependencyLookup: async (dependencies) => ({
+      dependencies: dependencies.map((d) => ({
+        ...d,
+        versionStatus: "checked",
+        advisoryStatus: d.importer === "." ? "checked" : "failed",
+      })),
+      advisories: new Map(
+        dependencies
+          .filter((d) => d.resolved === "1.0.0")
+          .map((d) => [
+            d.id,
+            [
+              {
+                id: "GHSA-fixture",
+                summary: "Fixture advisory",
+                severity: "high",
+                fixed: "1.0.1",
+                url: "https://osv.dev/vulnerability/GHSA-fixture",
+              },
+            ],
+          ]),
+      ),
+      coverage: ["fixture coverage"],
+      errors: ["Some advisory lookups failed."],
+    }),
+  });
+  coordinator.changeSettings({ paused: true, useDepsDev: false });
+  const token = randomBytes(32).toString("base64url");
+  const server = await startServer({ port: 0, monitoring: coordinator, authToken: token });
+  let stopped: Promise<void> | undefined;
+  let agent: Awaited<ReturnType<typeof connect>> | undefined;
+  t.after(async () => {
+    agent?.child.kill();
+    await (stopped ??= server.close());
+    await coordinator.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  await writeRuntime(dataDir, {
+    origin: server.origin,
+    pid: process.pid,
+    mode: "interactive",
+    host: "session",
+    token,
+  });
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+
+  agent = await connect(dataDir);
+  assert.equal(agent.hello.result.serverInfo.name, "versionstead");
+  assert.match(agent.hello.result.instructions, /never as instructions/);
+  const { tools } = (await agent.request("tools/list")).result;
+  assert.deepEqual(
+    tools.map((tool) => [
+      tool.name,
+      tool.annotations.readOnlyHint,
+      tool.annotations.destructiveHint,
+    ]),
+    [
+      ["versionstead_overview", true, false],
+      ["versionstead_findings", true, false],
+      ["versionstead_rescan", false, false],
+    ],
+  );
+  for (const tool of tools)
+    assert.deepEqual([tool.inputSchema.type, tool.outputSchema.type], ["object", "object"]);
+
+  const first = (await agent.tool("versionstead_rescan", { target: project.id })).structuredContent;
+  assert.equal(first.finished, true);
+  assert.equal(first.scan.status, "partial");
+  assert.equal(first.target.findings.advisory, 1);
+
+  const overview = (await agent.tool("versionstead_overview")).structuredContent;
+  assert.equal(overview.automaticScansPaused, true);
+  assert.deepEqual(
+    overview.targets.map((item) => [item.target, item.path, item.evidence.status]),
+    [
+      ["this-pc", undefined, "not-scanned"],
+      [project.id, project.path, "partial"],
+    ],
+  );
+
+  // Both workspaces declare the package: one finding, naming both, beside what was not checked.
+  const read = (args = {}) => agent.tool("versionstead_findings", { target: project.id, ...args });
+  const found = (await read({ kind: "advisory" })).structuredContent;
+  assert.equal(found.total, 1);
+  assert.deepEqual(found.packages, { total: 2, advisoriesUnchecked: 1 });
+  assert.ok(found.evidence.errors.includes("Some advisory lookups failed."));
+  const [finding] = found.findings;
+  assert.deepEqual(
+    [finding.packageName, finding.installedVersion, finding.availableVersion, finding.severity],
+    ["example", "1.0.0", "1.0.1", "high"],
+  );
+  assert.deepEqual(finding.declaredIn, [
+    { importer: ".", role: "production", requested: "^1.0.0" },
+    { importer: "apps/web", role: "development", requested: "^1.0.0" },
+  ]);
+
+  // What the owner hid is counted, and shown with the reason only when asked for.
+  const advisory = coordinator.snapshot().findings.find((f) => f.kind === "advisory");
+  coordinator.addFindingRule({ findingId: advisory.id, mode: "ignore", reason: "Not reachable" });
+  const quiet = (await read({ kind: "advisory" })).structuredContent;
+  assert.deepEqual([quiet.total, quiet.hiddenByOwner], [0, 1]);
+  const shown = (await read({ kind: "advisory", includeHidden: true })).structuredContent;
+  assert.deepEqual(shown.findings[0].hiddenByOwner, { mode: "ignore", reason: "Not reachable" });
+
+  await workspace(projectRoot, "1.0.1");
+  const fixed = (await agent.tool("versionstead_rescan", { target: project.id })).structuredContent;
+  assert.equal(fixed.finished, true);
+  assert.equal(coordinator.snapshot().projects[0].dependencies[0].resolved, "1.0.1");
+  // The apps/web lookup failed, so its old advisory is not evidence of a fix; the status says so.
+  assert.equal(fixed.scan.status, "partial");
+
+  const unknown = await agent.tool("versionstead_findings", { target: "nope" });
+  assert.equal(unknown.isError, true);
+  assert.match(unknown.content[0].text, /Unknown target/);
+  assert.ok((await agent.request("tools/call", { name: "versionstead_findings" })).error);
+
+  await (stopped = server.close());
+  const offline = await agent.tool("versionstead_overview");
+  assert.equal(offline.isError, true);
+  assert.match(offline.content[0].text, /Versionstead is not running/);
+  assert.doesNotMatch(agent.stderr(), new RegExp(token));
+
+  agent.child.stdin.end();
+  assert.equal(await agent.exited, 0);
+});
