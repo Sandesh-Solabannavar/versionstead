@@ -15,7 +15,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
   discoverTools,
@@ -24,7 +24,11 @@ import {
   toolExecutable as developmentTool,
   usableTool,
 } from "../dist/adapters/development-tools.js";
-import { discoverGlobalToolSources, npmGlobalCommand } from "../dist/adapters/inventory.js";
+import {
+  discoverGlobalToolSources,
+  npmGlobalCommand,
+  pathNodeVersion,
+} from "../dist/adapters/inventory.js";
 import { outdatedExecutable } from "../dist/adapters/outdated.js";
 import {
   firstExecutable,
@@ -34,6 +38,7 @@ import {
   miseInstalls,
   miseShim,
   ownNode,
+  ownerNode,
   runBounded,
   toolDirectories,
   toolExecutable,
@@ -766,6 +771,76 @@ test("a Node that only mise provides is found among its installs, newest first",
   assert.deepEqual(await miseInstalls("bun", "bun", { MISE_DATA_DIR: data }), []);
   assert.deepEqual(await miseInstalls("node", file, { MISE_DATA_DIR: "relative" }), []);
 });
+
+// Shims that link to a stand-in mise. It answers `mise which node` as `active` says and records every call.
+async function miseWithNode(base, active) {
+  const shims = join(base, "mise", "shims");
+  const bin = join(base, "bin");
+  const calls = join(base, "calls");
+  const mise = join(bin, "mise");
+  await executableFile(
+    mise,
+    `#!/bin/sh
+echo "$(basename "$0") $* auto=$MISE_NOT_FOUND_AUTO_INSTALL" >> '${calls}'
+${active ? `echo '${active}'` : "echo 'node is not currently active' >&2; exit 1"}
+`,
+  );
+  await mkdir(shims, { recursive: true });
+  for (const name of ["node", "npm"]) await symlink(mise, join(shims, name));
+  return { shims, bin, calls };
+}
+// A Node at <base>/<name>/bin that reports itself, with its own npm.
+async function nodeWithNpm(base, name, version) {
+  const node = join(base, name, "bin", "node");
+  const reply = JSON.stringify({ version, execPath: node });
+  await executableFile(node, `#!/bin/sh\nprintf '%s' '${reply}'\n`);
+  return { node, cli: await installNpm(join(base, name), ["lib", "node_modules"]) };
+}
+
+test(
+  "behind a mise shim, the owner's Node is the one mise has active, asked without running the shim",
+  { skip: windows },
+  async (t) => {
+    const base = await temporary(t);
+    const active = await nodeWithNpm(base, "active", "22.11.0");
+    await nodeWithNpm(base, "system", "26.1.0");
+    const { shims, bin, calls } = await miseWithNode(base, active.node);
+    const directories = [shims, join(base, "system", "bin"), bin];
+    assert.deepEqual(await ownerNode(directories), { version: "22.11.0", execPath: active.node });
+    assert.equal(
+      await readFile(calls, "utf8"),
+      `mise -C ${homedir()} which node auto=false\n`,
+      "Only mise itself ran, from the owner's home, and it may not install",
+    );
+    assert.equal(await pathNodeVersion(directories), "22.11.0");
+    // The owner's Node decides which global packages npm sees, not the Node Versionstead runs on.
+    for (const own of [null, process.execPath])
+      assert.deepEqual(await npmGlobalCommand(directories, own), {
+        executable: active.node,
+        cli: active.cli,
+        version: "11.7.0",
+      });
+  },
+);
+
+test(
+  "a mise shim with no active Node passes to the next Node on PATH, as the shim itself does",
+  { skip: windows },
+  async (t) => {
+    const base = await temporary(t);
+    const system = await nodeWithNpm(base, "system", "26.1.0");
+    const { shims, bin } = await miseWithNode(base, null);
+    const directories = [shims, join(base, "system", "bin"), bin];
+    assert.deepEqual(await ownerNode(directories), { version: "26.1.0", execPath: system.node });
+    assert.equal((await npmGlobalCommand(directories, null)).cli, system.cli);
+    assert.equal(await ownerNode([shims, bin]), null, "Nothing else on PATH");
+    assert.equal(
+      await ownerNode([shims, join(base, "system", "bin")]),
+      null,
+      "Without mise to ask, another Node is not guessed",
+    );
+  },
+);
 
 test("development tools come from real files, never from a mise shim", async (t) => {
   const root = await temporary(t);

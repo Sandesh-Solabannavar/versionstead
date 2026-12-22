@@ -216,6 +216,31 @@ export const inspectNode = (
 ) => inspect(candidate, "node", sqlite ? "require('node:sqlite');" : "", run);
 
 /**
+ * The Node that `node` starts in the owner's terminal: the first in the directories. A mise shim is not run
+ * (see miseShim); mise itself is asked which Node it has active, which installs nothing. When none is, the
+ * shim would pass to the next Node on PATH, and so does this. mise reads the configuration of the directory
+ * it is asked from: the owner's home, because another user could leave one in a shared temporary folder.
+ */
+export async function ownerNode(
+  directories: readonly string[] = toolDirectories(),
+  inspectCandidate: typeof inspectNode = inspectNode,
+) {
+  const windows = process.platform === "win32";
+  for (const directory of directories) {
+    const candidate = await toolExecutable(windows ? "node.exe" : "node", [directory]);
+    if (!candidate) continue;
+    if (!(await miseShim(candidate))) return inspectCandidate(candidate);
+    const mise = await toolExecutable(windows ? "mise.exe" : "mise", directories);
+    if (!mise) return null;
+    const active = await runBounded(mise, ["-C", homedir(), "which", "node"], {
+      env: { MISE_OFFLINE: "true" },
+    }).catch(() => null);
+    if (active !== null) return inspectCandidate(active.trim());
+  }
+  return null;
+}
+
+/**
  * Version-manager shims pick a Bun from the directory they run in, so it is asked once, from an empty one
  * where no project pins apply, with mise's auto-install switched off (runBounded passes noAutoInstall).
  * A mise shim is never run (see miseShim). inspectNode runs the same way.
