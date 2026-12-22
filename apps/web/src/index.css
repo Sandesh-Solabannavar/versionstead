@@ -292,7 +292,7 @@
 .environment-status.warning {
   background: var(--warning);
 }
-.environment-status.disabled {
+.environment-status.idle {
   background: var(--muted);
 }
 .saved-environment-description {
@@ -871,27 +871,6 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-.remote-group {
-  border: 1px solid var(--border);
-  background: var(--surface);
-  border-radius: 12px;
-  margin: 12px 0;
-  padding: 16px;
-}
-.remote-group > summary {
-  cursor: pointer;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.remote-group > summary::before {
-  content: "›";
-}
-.remote-group[open] > summary {
-  margin-bottom: 16px;
-}
 :root[data-density="compact"] td {
   padding-top: 5px;
   padding-bottom: 5px;
@@ -1290,6 +1269,9 @@
 .nav-heading {
   padding: 0 10px 8px;
 }
+nav + .nav-heading {
+  margin-top: 20px;
+}
 nav {
   display: grid;
   gap: 4px;
@@ -1332,6 +1314,21 @@ nav a[aria-current="page"] > svg {
   text-align: center;
   font-size: calc(10px * var(--interface-scale, 1));
 }
+.nav-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-status {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: calc(10px * var(--interface-scale, 1));
+}
+.nav-status[data-tone="warning"] {
+  color: var(--warning);
+}
 .sidebar-note {
   margin: 28px 9px 0;
   font-size: calc(11px * var(--interface-scale, 1));
@@ -1357,8 +1354,12 @@ nav a[aria-current="page"] > svg {
   background: var(--accent);
   border-radius: 50%;
 }
-.status-dot.unknown {
+.status-dot.unknown,
+.status-dot[data-tone="idle"] {
   background: var(--muted);
+}
+.status-dot[data-tone="warning"] {
+  background: var(--warning);
 }
 .sidebar-version {
   display: flex;
@@ -2703,6 +2704,30 @@ input {
   .tool-row-status .package-checks {
     justify-content: flex-end;
   }
+}
+/* A connected PC's page: notices above its tools, and its projects below them. */
+.connected-status .status-dot {
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.connected-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 20px;
+  margin: 0 0 18px;
+}
+.connected-projects {
+  margin-top: 28px;
+  scroll-margin-top: 16px;
+}
+.connected-projects:focus {
+  outline: none;
+}
+.split .split-search {
+  display: block;
+  margin: 0 16px 10px;
 }
 .tool-location {
   display: flex;

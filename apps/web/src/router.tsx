@@ -37,7 +37,7 @@ import { ExportDialog } from "./pages/shared";
 import { MonitoringProvider, useMonitoring } from "./monitoring";
 import { AppearanceProvider, useAppearance } from "./theme";
 import { ApplicationProvider, useApplication } from "./application";
-import { latestEvidence } from "./computer-evidence";
+import { computerStatus, latestEvidence } from "./computer-evidence";
 import { hasDesktopSettings, searchSettings, settingsSections } from "./settings-navigation";
 import { WorkspaceChromeProvider, sidebarWidths, useWorkspaceChrome } from "./workspace-chrome";
 import { commands, defaultBindings, hasCommandModifier, isMac, keyChord } from "./keybindings";
@@ -387,17 +387,24 @@ function ShellContent() {
                 <>
                   <p className="nav-heading eyebrow">Connected PCs</p>
                   <nav aria-label="Connected computers">
-                    {application.computers.map((computer) => (
-                      <Link
-                        key={computer.id}
-                        to="/computers/$computerId"
-                        params={{ computerId: computer.id }}
-                      >
-                        <Monitor size={16} aria-hidden />
-                        {computer.label}
-                        {computer.error && <span className="status-dot unknown" />}
-                      </Link>
-                    ))}
+                    {application.computers.map((computer) => {
+                      const status = computerStatus(computer);
+                      return (
+                        <Link
+                          key={computer.id}
+                          to="/computers/$computerId"
+                          params={{ computerId: computer.id }}
+                        >
+                          <Monitor size={16} aria-hidden />
+                          <span className="nav-label">{computer.label}</span>
+                          {status.tone !== "connected" && (
+                            <span className="nav-status" data-tone={status.tone}>
+                              {status.label}
+                            </span>
+                          )}
+                        </Link>
+                      );
+                    })}
                   </nav>
                 </>
               )}
@@ -859,7 +866,7 @@ const ProjectsPage = lazyRouteComponent(() => import("./pages/projects-page"), "
 const ServicePage = lazyRouteComponent(() => import("./pages/service-page"), "Service");
 const WelcomePage = lazyRouteComponent(() => import("./pages/welcome-page"), "Welcome");
 const SettingsPage = lazyRouteComponent(() => import("./settings"), "SettingsPage");
-const ComputerPage = lazyRouteComponent(() => import("./settings"), "ComputerPage");
+const ComputerPage = lazyRouteComponent(() => import("./pages/computer-page"), "ComputerPage");
 
 const rootRoute = createRootRoute({
   component: Shell,

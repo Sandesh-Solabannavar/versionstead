@@ -22,6 +22,7 @@ import {
 import { useApplication } from "./application";
 import { request, useMonitoring } from "./monitoring";
 import { actionKeys } from "./monitoring-actions";
+import { computerStatus } from "./computer-evidence";
 import { backgroundSummary, bootHostBadge, firewallName } from "./monitoring-view";
 import { SettingGroup, SettingRow, Choice } from "./components/settings-controls";
 import { credentialStorageMessage } from "./source-control-status";
@@ -350,13 +351,7 @@ function SavedEnvironment({
   const key = actionKeys.environment(computer.id);
   const disabled = !connected || pending.has(key);
   const enabled = computer.enabled !== false;
-  const status = !enabled
-    ? "Disabled"
-    : computer.error
-      ? "Disconnected"
-      : computer.snapshotDigest
-        ? "Connected"
-        : "Connecting…";
+  const status = computerStatus(computer);
   const [removing, setRemoving] = useState(false);
   const [removeError, failRemove, clearRemoveError] = useFailure(removing);
   return (
@@ -364,16 +359,14 @@ function SavedEnvironment({
       <div className="saved-environment-main">
         <div className="environment-icon">
           <Monitor size={17} aria-hidden />
-          <span
-            className={`environment-status ${!enabled ? "disabled" : computer.error ? "warning" : "connected"}`}
-          />
+          <span className={`environment-status ${status.tone}`} />
         </div>
         <div className="saved-environment-description">
           <Link to="/computers/$computerId" params={{ computerId: computer.id }}>
             {computer.label}
           </Link>
           <p>
-            {computer.ssh ? `SSH · ${computer.ssh.host}` : computer.origin} · {status}
+            {computer.ssh ? `SSH · ${computer.ssh.host}` : computer.origin} · {status.label}
           </p>
         </div>
         <Switch

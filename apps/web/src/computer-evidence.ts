@@ -1,3 +1,16 @@
+/** How a paired PC's connection stands, in words and as the tone of its dot. */
+export function computerStatus(computer: {
+  enabled?: boolean | undefined;
+  error: string | null;
+  snapshotDigest: string | null;
+}): { label: string; tone: "connected" | "warning" | "idle" } {
+  if (computer.enabled === false) return { label: "Disabled", tone: "idle" };
+  if (computer.error) return { label: "Disconnected", tone: "warning" };
+  return computer.snapshotDigest
+    ? { label: "Connected", tone: "connected" }
+    : { label: "Connecting…", tone: "idle" };
+}
+
 /**
  * Where the page stands with the evidence a paired PC last sent: it sent none, the page holds it,
  * it is being read, or reading it failed. Evidence the page holds from an earlier digest is

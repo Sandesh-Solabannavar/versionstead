@@ -613,6 +613,28 @@ export function installationFindings(
   );
 }
 
+/**
+ * A PC's own findings that no row of its tool list shows, such as a runtime near end of life. An
+ * update always belongs to a row: one that matches none is for a candidate since replaced.
+ */
+export function unlistedPcFindings(
+  snapshot: Pick<MonitoringSnapshot, "device" | "findings" | "inventory">,
+): Finding[] {
+  const { device, findings, inventory } = snapshot;
+  const listed = new Set(
+    inventory.installations.flatMap((item) => installationFindings(findings, device.id, item)),
+  );
+  return findings
+    .filter(
+      (finding) =>
+        finding.subjectId === device.id &&
+        finding.kind !== "update" &&
+        finding.ruleId === undefined &&
+        !listed.has(finding),
+    )
+    .sort(compareFindings);
+}
+
 /** The update finding for the release this global tool would be updated to, if there is one. */
 export function installationUpdate(
   findings: readonly Finding[],
@@ -1024,8 +1046,14 @@ export function groupInstallations(installations: readonly Installation[]): Inst
   return groups;
 }
 
-/** This PC's one-line result. "Up to date" only when every tool was checked and is current. */
-export function pcHeadline(inventory: MonitoringSnapshot["inventory"]): {
+/**
+ * A PC's one-line result. "Up to date" only when every tool was checked and is current, and never
+ * for results `retained` from a paired PC that cannot be read now.
+ */
+export function pcHeadline(
+  inventory: MonitoringSnapshot["inventory"],
+  retained = false,
+): {
   tone: "success" | "info" | "neutral" | "warning";
   text: string;
 } {
@@ -1043,6 +1071,8 @@ export function pcHeadline(inventory: MonitoringSnapshot["inventory"]): {
             ? "Ready to check for updates"
             : "Update checks unavailable",
     };
+  if (retained)
+    return { tone: "warning", text: plural(updates, "previously recorded global tool update") };
   if (updates > 0) return { tone: "info", text: `${plural(updates, "update")} available` };
   const count = installations.length;
   if (
