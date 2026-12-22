@@ -38,19 +38,25 @@ test("the mount's folders leave the environment and the owner's stay", () => {
   assert.equal(foreign.PATH, `${mount}:/usr/bin`);
 });
 
-test("the loader runs a script of this run's mount with only its own arguments", async (t) => {
-  const appDir = await mkdtemp(join(tmpdir(), "vs-appimage-"));
-  t.after(() => rm(appDir, { recursive: true, force: true }));
-  const folder = join(appDir, "resources", "app", "scripts");
-  await mkdir(folder, { recursive: true });
-  await writeFile(
-    join(folder, "echo.mjs"),
-    "console.log(JSON.stringify(process.argv.slice(2)));\n",
-  );
-  const { stdout } = await promisify(execFile)(
-    process.execPath,
-    [...appImageScript("scripts/echo.mjs"), "--data-dir", "/a b"],
-    { env: { ...process.env, APPDIR: appDir } },
-  );
-  assert.deepEqual(JSON.parse(stdout), ["--data-dir", "/a b"]);
-});
+// An AppImage runs only on Linux; the loader's import() takes a POSIX path, not a Windows drive.
+const posixOnly = { skip: process.platform === "win32" };
+test(
+  "the loader runs a script of this run's mount with only its own arguments",
+  posixOnly,
+  async (t) => {
+    const appDir = await mkdtemp(join(tmpdir(), "vs-appimage-"));
+    t.after(() => rm(appDir, { recursive: true, force: true }));
+    const folder = join(appDir, "resources", "app", "scripts");
+    await mkdir(folder, { recursive: true });
+    await writeFile(
+      join(folder, "echo.mjs"),
+      "console.log(JSON.stringify(process.argv.slice(2)));\n",
+    );
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [...appImageScript("scripts/echo.mjs"), "--data-dir", "/a b"],
+      { env: { ...process.env, APPDIR: appDir } },
+    );
+    assert.deepEqual(JSON.parse(stdout), ["--data-dir", "/a b"]);
+  },
+);
