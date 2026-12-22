@@ -691,10 +691,7 @@ function ConnectProviderDialog({ kind, onClose }: { kind: ProviderKind; onClose:
           <Button
             type="button"
             disabled={
-              connecting ||
-              !snapshot?.credentialStorageAvailable ||
-              !snapshot.tools[kind].available ||
-              monitoring?.runtime.mode !== "interactive"
+              connecting || !snapshot?.credentialStorageAvailable || !snapshot.tools[kind].available
             }
             onClick={() => {
               clearError();

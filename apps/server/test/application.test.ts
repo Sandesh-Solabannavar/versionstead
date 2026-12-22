@@ -2102,7 +2102,12 @@ test("in-place re-pairing retains evidence, resets host update permission, and i
 
 test("CLI token refresh recovers from 401, coalesces concurrent 401s, rejects wrong accounts, and respects disconnect/reconnect races", async (t) => {
   const keyring = fakeKeyring();
-  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  // The background host runs as the owner, so connecting and refreshing work there as in the app session.
+  const core = new MonitoringCoordinator({
+    dataDir: await temporary(t),
+    lookup: false,
+    mode: "background",
+  });
   core.changeSettings({ paused: true });
 
   let validToken = "token-v1";

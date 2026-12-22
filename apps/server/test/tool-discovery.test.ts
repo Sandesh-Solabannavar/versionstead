@@ -19,6 +19,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
   discoverTools,
+  gitHubSignedIn,
   runTool,
   toolCandidates,
   toolExecutable as developmentTool,
@@ -700,14 +701,55 @@ test("Git discovery is skipped, not failed, while Git context is off, so the swi
     return `${name} 1.2.3\nsecond line`;
   };
   const enabled = await discoverTools(true, run);
-  assert.deepEqual(calls.sort(), ["gh", "git", "glab", "ssh", "tailscale"]);
+  assert.deepEqual(calls.sort(), ["gh", "gh", "git", "glab", "ssh", "tailscale"]);
   assert.deepEqual(enabled.git, { available: true, version: "git 1.2.3" });
   calls.length = 0;
   const disabled = await discoverTools(false, run);
-  assert.deepEqual(calls.sort(), ["gh", "glab", "ssh", "tailscale"], "Git must not be executed");
+  assert.deepEqual(
+    calls.sort(),
+    ["gh", "gh", "glab", "ssh", "tailscale"],
+    "Git must not be executed",
+  );
   assert.equal(disabled.git.version, null);
   // Located, not executed: the interface keeps its enable switch whenever Git is installed.
   assert.equal(disabled.git.available, (await developmentTool("git")) !== null);
+});
+
+test("gh is asked whether it is signed in, without letting it rotate the stored credential", async () => {
+  const at = Date.parse("2026-12-22T12:00:00Z");
+  const status = (...accounts) => JSON.stringify({ hosts: { "github.com": accounts } });
+  const account = { state: "success", active: true, host: "github.com", login: "owner" };
+  const expired = { ...account, state: "error", refreshable: true };
+  const answers: [string, boolean | null][] = [
+    [status(account), true],
+    [status({ ...account, active: false, state: "error" }, account), true],
+    ['{"hosts":{}}', false],
+    [status({ ...account, state: "error" }), null], // offline, or a keyring gh cannot read
+    [status({ ...expired, refreshTokenExpiresAt: "2027-06-22T05:09:28Z" }), true],
+    [status({ ...expired, refreshTokenExpiresAt: "2026-12-01T00:00:00Z" }), null],
+    [status(expired), null],
+    ["not json", null],
+  ];
+  for (const [output, expected] of answers)
+    assert.equal(gitHubSignedIn(output, at), expected, output);
+
+  let asked;
+  const discover = (answer) =>
+    discoverTools(false, async (name, args) => {
+      if (name !== "gh" || args[0] !== "auth") return `${name} 1.2.3`;
+      asked = args;
+      return answer();
+    });
+  assert.deepEqual((await discover(() => status(account))).github, {
+    available: true,
+    version: "gh 1.2.3",
+    signedIn: true,
+  });
+  assert(asked.includes("--no-refresh"));
+  assert(!asked.includes("--show-token"));
+  // An older gh refuses the flags: it is still installed, and its sign-in is unknown.
+  const refused = await discover(() => Promise.reject(new Error("unknown flag")));
+  assert.deepEqual(refused.github, { available: true, version: "gh 1.2.3", signedIn: null });
 });
 
 test("a mise shim is never run to inspect a runtime: mise installs a lazy tool on first use", async (t) => {

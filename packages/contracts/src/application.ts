@@ -10,7 +10,13 @@ export const ApplicationPreferences = Schema.Struct({
   automaticAppUpdateChecks: Schema.Boolean,
 });
 export type ApplicationPreferences = typeof ApplicationPreferences.Type;
-export const ToolStatus = Schema.Struct({ available: Schema.Boolean, version: NullableString });
+export const ToolStatus = Schema.Struct({
+  available: Schema.Boolean,
+  version: NullableString,
+  // Whether the CLI itself holds a sign-in for its hosted service. Null when that could not be told;
+  // absent for tools that are not asked and from older coordinators.
+  signedIn: Schema.optional(Schema.NullOr(Schema.Boolean)),
+});
 export const TailscaleStatus = Schema.Struct({
   running: Schema.Boolean,
   ip: NullableString,
