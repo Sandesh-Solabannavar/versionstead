@@ -20,6 +20,7 @@ import {
 } from "./lookups.ts";
 
 import { decodeBunConfiguration } from "./bun-config.ts";
+import { readSystemPackages } from "./system-packages.ts";
 import { inspectVendorTools } from "./vendor-tools.ts";
 import {
   inspectBun,
@@ -433,6 +434,49 @@ function registrySpec(spec: string, alias: string, name: string): boolean {
   );
 }
 
+/** Hands tools that the system's package manager installed over to it: npm must not update their files. */
+async function applySystemPackages(
+  result: InventoryResult,
+  read: typeof readSystemPackages,
+  signal?: AbortSignal,
+) {
+  const roots = new Map(result.managers.map((source) => [rootId(source), source.root]));
+  const files = new Map<string, Writable<Installation>>();
+  for (const item of result.installations)
+    // A system package never installs into the owner's home.
+    if (item.scope !== "user")
+      files.set(join(roots.get(item.rootId!)!, item.name, "package.json"), item);
+  try {
+    const owned = await read(
+      new Map([...files].map(([path, item]) => [path, item.version])),
+      signal,
+    );
+    for (const [path, { package: name, updater, checkedAt, ...update }] of owned) {
+      const item = files.get(path)!;
+      delete item.origin;
+      Object.assign(item, update, {
+        system: { package: name, updater },
+        source: "Arch package",
+        scope: "machine",
+        updateCheckedAt: checkedAt,
+      });
+    }
+    if (!owned.size) return;
+    result.coverage.push(
+      "Arch packages: compared with this PC's synced package lists, which a scan does not refresh",
+    );
+    const unchecked = [...owned.values()].filter((item) => item.updateStatus === "unknown").length;
+    if (unchecked)
+      result.coverage.push(
+        `Arch packages without a version check (AUR, local or held back): ${unchecked}/${owned.size}`,
+      );
+  } catch {
+    if (signal?.aborted) throw new InputError("The global tool scan was interrupted.");
+    for (const item of files.values()) item.origin = "unknown";
+    result.errors.push("System package ownership of global tools could not be checked.");
+  }
+}
+
 /** Shared identity/origin verification for collection and explicit owner updates. */
 export async function readGlobalInstallation(
   source: GlobalToolSource,
@@ -491,6 +535,7 @@ export async function inspectGlobalSources(
   progress?: (value: InventoryProgress) => void,
   fetcher: typeof fetch = fetch,
   cache?: SourceCache,
+  systemPackages: typeof readSystemPackages = readSystemPackages,
 ): Promise<InventoryResult> {
   const result: InventoryResult = {
     installations: [],
@@ -602,6 +647,7 @@ export async function inspectGlobalSources(
     }
     progress?.({ stage: "inventory", completed: result.managers.length, total: configured.length });
   }
+  await applySystemPackages(result, systemPackages, signal);
   result.inventoryChecks = result.errors.length ? (readable ? "partial" : "failed") : "complete";
   const eligible = result.installations.filter(
     (item) => item.origin === "registry" && !semver.prerelease(item.version),
@@ -646,14 +692,14 @@ export async function inspectGlobalSources(
   );
   if (
     result.installations.some(
-      (item) => item.origin !== "registry" || semver.prerelease(item.version),
+      (item) => !item.system && (item.origin !== "registry" || semver.prerelease(item.version)),
     )
   )
     result.errors.push(
       "Private, linked, unknown-source and prerelease global tools have no verified stable upgrade check.",
     );
   result.updateChecks =
-    eligible.length === 0 && result.installations.length > 0
+    eligible.length === 0 && result.installations.some((item) => !item.system)
       ? "unsupported"
       : result.errors.length
         ? result.installations.some((item) => item.updateStatus !== "unknown")

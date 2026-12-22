@@ -775,6 +775,42 @@ test("a global tool's deprecation notice follows what was read and the version i
   assert.equal(updateOf(coordinator).candidateDeprecated, null);
 });
 
+test("a tool that turns out to be a system package drops npm's candidate and notice", async (t) => {
+  const root = await temporary();
+  let tool = globalTool();
+  let signals = new Map([
+    ["tool-npm", { deprecated: "Use new-tool.", installScript: false, candidateDeprecated: null }],
+  ]);
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    lookup: false,
+    inventoryLookup: async () => inventoryOf([tool], { signals }),
+  });
+  t.after(() => coordinator.close());
+  coordinator.changeSettings({ paused: true });
+  await finishScan(coordinator, { target: "pc" });
+  assert.equal(lifecycleOf(coordinator).length, 1);
+  assert.ok(updateOf(coordinator));
+  const { origin: _origin, ...rest } = globalTool();
+  const owned = (changes) => ({
+    ...rest,
+    source: "Arch package",
+    system: { package: "tool", updater: "omarchy" },
+    availableVersion: null,
+    updateStatus: "unknown",
+    ...changes,
+  });
+  signals = new Map();
+  tool = owned({});
+  await finishScan(coordinator, { target: "pc" });
+  assert.equal(coordinator.snapshot().inventory.installations[0].availableVersion, null);
+  assert.equal(updateOf(coordinator), undefined);
+  assert.deepEqual(lifecycleOf(coordinator), []);
+  tool = owned({ availableVersion: "1.5.0", updateStatus: "available" });
+  await finishScan(coordinator, { target: "pc" });
+  assert.match(updateOf(coordinator).description, /"omarchy update" updates it with the rest/);
+});
+
 test("a deprecated tool that is gone loses its notice even when the runtime check was incomplete, and a failed scan keeps it", async (t) => {
   const root = await temporary();
   let scan = "installed";

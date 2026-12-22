@@ -1,4 +1,5 @@
 import {
+  systemUpdaters,
   vendorTools,
   type Dependency,
   type Installation,
@@ -267,7 +268,7 @@ export function upgradeEmptyText(unchecked: number, major: boolean): string {
       : "No compatible update to copy.";
 }
 
-/** The command that installs a global registry package at an exact version, or a vendor CLI's own update command, or null. */
+/** The command that installs a global registry package at an exact version, or a vendor CLI's own or the system's update command, or null. */
 export function globalUpgradeCommand(
   installation: {
     manager?: Installation["manager"] | undefined;
@@ -275,6 +276,7 @@ export function globalUpgradeCommand(
     packageId?: string | undefined;
     origin?: Installation["origin"] | undefined;
     vendor?: Installation["vendor"] | undefined;
+    system?: Installation["system"] | undefined;
     updateStatus?: Installation["updateStatus"] | undefined;
   },
   version: string | null,
@@ -283,6 +285,10 @@ export function globalUpgradeCommand(
   if (installation.vendor)
     return installation.origin === undefined && installation.updateStatus === "available"
       ? vendorTools[installation.vendor].command
+      : null;
+  if (installation.system)
+    return installation.updateStatus === "available"
+      ? systemUpdaters[installation.system.updater]
       : null;
   const name = installation.packageId ?? installation.name;
   if (

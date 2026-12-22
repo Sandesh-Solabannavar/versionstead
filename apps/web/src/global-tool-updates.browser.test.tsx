@@ -79,3 +79,49 @@ test("another copy says how to update it and has no button or command", async ()
   await expect.element(page.getByRole("button")).not.toBeInTheDocument();
   await expect.element(page.getByText("claude update")).not.toBeInTheDocument();
 });
+
+test("a system package offers the system's command to copy, never Update now, in the desktop app", async () => {
+  const system: Installation = {
+    ...claude,
+    name: "node-gyp",
+    packageId: "node-gyp",
+    manager: "npm",
+    vendor: undefined,
+    source: "Arch package",
+    scope: "machine",
+    system: { package: "node-gyp", updater: "omarchy" },
+    updateCheckedAt: "2026-12-22T06:45:29.000Z",
+  };
+  root.render(
+    <>
+      <GlobalToolUpdateButton item={system} updater={updater(false)} />
+      <GlobalToolUpdateDetails item={system} updater={updater(false)} />
+    </>,
+  );
+  await expect
+    .element(page.getByRole("button", { name: "Copy command for node-gyp" }))
+    .toBeVisible();
+  await expect.element(page.getByText("omarchy update")).toBeVisible();
+  await expect
+    .element(page.getByText(/Installed by your system as the Arch package/))
+    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: /Update now/ })).not.toBeInTheDocument();
+
+  const current = { ...system, availableVersion: null, updateStatus: "current" as const };
+  root.render(
+    <>
+      <GlobalToolUpdateButton item={current} updater={updater(false)} />
+      <GlobalToolUpdateDetails item={current} updater={updater(false)} />
+    </>,
+  );
+  await expect.element(page.getByText(/this PC last synced/)).toBeVisible();
+  await expect.element(page.getByRole("button")).not.toBeInTheDocument();
+
+  root.render(
+    <GlobalToolUpdateDetails
+      item={{ ...current, updateStatus: "unknown" }}
+      updater={updater(false)}
+    />,
+  );
+  await expect.element(page.getByText(/Its version was not checked/)).toBeVisible();
+});

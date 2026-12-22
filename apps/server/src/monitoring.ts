@@ -20,6 +20,7 @@ import {
   type ScanProgress,
   type ScanRecord,
   type ScanTarget,
+  systemUpdaters,
 } from "@versionstead/contracts/monitoring";
 import {
   damagedWhileRunning,
@@ -1208,7 +1209,10 @@ export class MonitoringCoordinator {
             // A vendor row keeps its answer only if both copies are the vendor's proven install.
             const same = installation.vendor
               ? !installation.origin && !old?.origin && old?.vendor === installation.vendor
-              : installation.packageId && old?.packageId === installation.packageId;
+              : installation.packageId &&
+                old?.packageId === installation.packageId &&
+                // npm's candidate says nothing about a system package, nor the reverse.
+                !old?.system === !installation.system;
             return old && same && installation.updateStatus === "unknown"
               ? {
                   ...installation,
@@ -1262,7 +1266,11 @@ export class MonitoringCoordinator {
             // loop, so its notice goes with it.
             const previousDeprecation = previousFindings.get(deprecation.id);
             if (signals?.deprecated) findings.push(deprecation);
-            else if (signals?.deprecated === undefined && previousDeprecation)
+            else if (
+              signals?.deprecated === undefined &&
+              previousDeprecation &&
+              !installation.system
+            )
               findings.push(previousDeprecation);
           }
           if (!installation.availableVersion) continue;
@@ -1280,7 +1288,9 @@ export class MonitoringCoordinator {
             installation.updateStatus === "available"
               ? installation.vendor
                 ? "A newer release is available from the vendor."
-                : "A newer stable release is available from the public npm registry."
+                : installation.system
+                  ? `A newer version is in this PC's package lists. "${systemUpdaters[installation.system.updater]}" updates it with the rest of the system.`
+                  : "A newer stable release is available from the public npm registry."
               : "A previously reported global tool update is retained; current coverage is unverified.",
             null,
           );

@@ -723,9 +723,11 @@ export function findingUpgradeCommands(
         options.set(command, {
           where: tool.vendor
             ? vendorTools[tool.vendor].source
-            : tool.manager === "bun"
-              ? "Bun"
-              : "npm",
+            : tool.system
+              ? tool.source
+              : tool.manager === "bun"
+                ? "Bun"
+                : "npm",
           command,
           version: tool.availableVersion,
         });
@@ -1056,10 +1058,12 @@ export function pcHeadline(inventory: MonitoringSnapshot["inventory"]): {
 
 /**
  * Whether Update now (or its command) applies to a global tool. A registry package updates on
- * this PC or a paired one; a vendor CLI updates itself, only from the desktop app on this PC.
+ * this PC or a paired one; a vendor CLI updates itself, only from the desktop app on this PC;
+ * a system package only ever offers its command.
  */
 export function canUpdateInstallation(item: Installation, remote: boolean): boolean {
   if (item.vendor) return !remote && vendorUpdatable(item);
+  if (item.system) return item.updateStatus === "available";
   return (
     item.availableVersion !== null &&
     item.updateStatus === "available" &&
