@@ -704,7 +704,7 @@ test("a paired client's update request reaches the host's desktop app only while
     allowed: false,
     appRunning: false,
     batch: null,
-    app: { version: core.snapshot().version, update: null },
+    app: { version: host.snapshot().update.currentVersion, update: null },
   });
   const { id } = host.snapshot().sharing.clients[0];
   host.changeClientUpdates(id, true);
@@ -716,7 +716,7 @@ test("a paired client's update request reaches the host's desktop app only while
     allowed: true,
     appRunning: false,
     batch: null,
-    app: { version: core.snapshot().version, update: null },
+    app: { version: host.snapshot().update.currentVersion, update: null },
   });
   host.changeClientUpdates(id, false);
   await assert.rejects(start(), refused);
