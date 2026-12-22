@@ -576,7 +576,7 @@ export async function runSmoke() {
     `document.querySelector('[aria-label="Setup required for GitHub"]').click()`,
   );
   await waitSettings(
-    "document.querySelector('h1')?.textContent==='Source Control' && !document.querySelector('dialog[open]')",
+    "document.querySelector('h1')?.textContent==='Source control' && !document.querySelector('dialog[open]')",
   );
   const setAppearanceMode = async (mode: "light" | "dark", destination: string) => {
     if (!window) throw new Error("Smoke window unavailable");
@@ -927,7 +927,7 @@ export async function runSmoke() {
       );
       if (screenshotDirectory) {
         await setAppearanceMode("dark", "settings/source-control");
-        await waitSettings("document.querySelectorAll('.source-control-row').length===7");
+        await waitSettings("document.querySelectorAll('.source-control-row').length===3");
         window.setContentSize(1280, 1040);
         await window.webContents.executeJavaScript("new Promise(resolve=>setTimeout(resolve,150))");
         await writeFile(
@@ -980,7 +980,7 @@ export async function runSmoke() {
           ).toPNG(),
         );
         await setAppearanceMode("light", "settings/source-control");
-        await waitSettings("document.querySelectorAll('.source-control-row').length===7");
+        await waitSettings("document.querySelectorAll('.source-control-row').length===3");
       }
     }
     if (path === "connections") {
