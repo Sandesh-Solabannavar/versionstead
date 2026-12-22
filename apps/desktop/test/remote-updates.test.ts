@@ -101,6 +101,7 @@ function harness(script: Array<Response | (() => Promise<Response> | Response)>)
     progress,
     reports,
     app: updater(),
+    commandActive: () => false,
     delays,
     signal: controller.signal,
     /** Resolves at once, but as a macrotask so a watcher cannot starve the loop. */
@@ -300,9 +301,13 @@ const held = async () => {
   return new Response(null, { status: 204 });
 };
 /** Runs one delivered app update to its end against `app`. */
-async function updateApp(app: ReturnType<typeof updater>, active = false) {
+async function updateApp(
+  app: ReturnType<typeof updater>,
+  active = false,
+  commandActive: () => boolean = () => false,
+) {
   const io = harness([appStart(), held]);
-  await runRemoteUpdates({ ...io, app, runner: idleRunner(active), snapshot });
+  await runRemoteUpdates({ ...io, app, runner: idleRunner(active), commandActive, snapshot });
   return io;
 }
 
@@ -337,6 +342,24 @@ test("an app update is refused when it cannot run", async () => {
     { requestId, ok: false, message: WAIT_FOR_TOOL_UPDATE },
   ]);
   assert.deepEqual([...unsupported.calls, ...busy.calls], []);
+});
+
+const COMMAND_RUNNING =
+  "A project command is running on that PC. Update Versionstead once it finishes, or stop it there.";
+
+test("an app update is refused while a project command runs", async () => {
+  const app = updater();
+  const io = await updateApp(app, false, () => true);
+  assert.deepEqual(io.results, [{ requestId, ok: false, message: COMMAND_RUNNING }]);
+  assert.deepEqual(app.calls, []);
+});
+
+test("a project command started during the download keeps the update from installing", async () => {
+  const app = updater({ download: [downloading, downloaded] });
+  const io = await updateApp(app, false, () => app.calls.includes("download"));
+  assert.equal(io.results[0]?.ok, true);
+  assert.deepEqual(app.calls, ["download"]);
+  assert.deepEqual(io.reports.at(-1), { state: downloaded, refusal: COMMAND_RUNNING });
 });
 
 test("a failed download is reported and not installed", async () => {

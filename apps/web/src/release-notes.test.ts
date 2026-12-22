@@ -116,6 +116,19 @@ test("the release summary says what changed for the user, without prefixes, auth
   assert.equal(summary.install.length, 2);
 });
 
+test("the install steps of every platform stay out of what changed", () => {
+  const linux = "## Installing on Linux (x64)\n\n- **.deb**: install it.\n\nMore steps.\n\n";
+  const summary = releaseSummary(
+    generated("fix: one").replace("## What's Changed", `${linux}## What's Changed`),
+  );
+  assert.deepEqual(summary.written, []);
+  assert.deepEqual(
+    summary.install.filter((block) => block.kind === "heading").map((block) => block.text),
+    [text("Installing on Windows"), text("Installing on Linux (x64)")],
+  );
+  assert.equal(summary.install.length, 5);
+});
+
 test("the release summary keeps sections written by hand, and a maintenance release has no groups", () => {
   const summary = releaseSummary(
     `Intro.\n\n## Highlights\n- One\n\n${generated("ci: pin actions")}`,

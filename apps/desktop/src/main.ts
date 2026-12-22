@@ -1043,6 +1043,7 @@ if (!app.requestSingleInstanceLock()) {
           },
           runner: globalToolUpdateRunner,
           app: appUpdates,
+          commandActive: () => projectActionRunner.active,
           snapshot: async () => (await readyCoordinator())?.snapshot ?? null,
           notify: (clientLabel, kind) => {
             if (!Notification.isSupported()) return;

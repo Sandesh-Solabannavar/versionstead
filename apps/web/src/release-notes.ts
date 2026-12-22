@@ -65,7 +65,7 @@ export type ReleaseSummary = {
   groups: { title: string; items: NoteText[][] }[];
   /** Sections written by hand, as written. */
   written: NoteBlock[];
-  /** "Installing on Windows": only for someone who downloads the installer by hand. */
+  /** "Installing on …" sections: only for someone who downloads the package by hand. */
   install: NoteBlock[];
 };
 
@@ -76,13 +76,13 @@ export type ReleaseSummary = {
 export function releaseSummary(markdown: string): ReleaseSummary {
   const items = new Map<string, NoteText[][]>();
   const written: NoteBlock[] = [];
-  let install: NoteBlock[] = [];
+  const install: NoteBlock[] = [];
   const [intro, ...sections] = markdown
     .replace(/<!--[\s\S]*?-->/g, "")
     .split(/^[ \t]*#{1,6}[ \t]+/m);
   written.push(...releaseNoteBlocks(intro!));
   for (const section of sections) {
-    if (/^installing on windows/i.test(section)) install = releaseNoteBlocks(`## ${section}`);
+    if (/^installing on /i.test(section)) install.push(...releaseNoteBlocks(`## ${section}`));
     else if (/^what.s changed/i.test(section)) {
       for (const [, entry] of section.matchAll(/^[ \t]*[*-][ \t]+(.+?)[ \t]*\r?$/gm)) {
         const title = entry!.replace(/(?:\s+by @\S+)?\s+in https:\/\/\S+$/, "");
