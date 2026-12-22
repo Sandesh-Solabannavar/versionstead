@@ -37,6 +37,7 @@ import { keyringSkip, testCredentials } from "./credentials.ts";
 const noUpdates = {
   checkAllowed: () => {},
   start: async () => {},
+  startApp: async () => {},
   read: () => ({ allowed: false, appRunning: false, batch: null }),
   stop: () => {},
 };
@@ -436,6 +437,7 @@ test("an allowed paired PC's updates start from the requesting PC and its progre
     allowed: true,
     appRunning: true,
     batch,
+    app: { version: host.app.snapshot().update.currentVersion, update: null },
   });
   await client.app.stopComputerUpdates(computer.id);
   await client.app.changeComputer(computer.id, false);
@@ -447,6 +449,34 @@ test("an allowed paired PC's updates start from the requesting PC and its progre
     client.app.stopComputerUpdates("missing"),
     /This PC is no longer connected\./,
   );
+});
+
+test("an allowed paired PC starts an update of Versionstead itself and reads how it stands", async (t) => {
+  const { credentials, available } = await testCredentials(t);
+  if (!available) return t.skip(keyringSkip);
+  const host = await fixture(t, credentials);
+  const client = await fixture(t, credentials);
+  await host.app.changeSharing(true, "127.0.0.1", await freePort());
+  const link = parsePairingInvitation(host.app.createInvitation().invitation).url;
+  const computer = (await client.app.pairComputer(link)).computers[0];
+  await assert.rejects(
+    client.app.startComputerAppUpdate(computer.id),
+    /has not allowed updates from this PC/,
+  );
+  host.app.changeClientUpdates(host.app.snapshot().sharing.clients[0].id, true);
+  const delivery = host.app.remoteUpdates.next();
+  const started = client.app.startComputerAppUpdate(computer.id);
+  const delivered = await delivery;
+  assert.equal(delivered?.start, null);
+  assert(delivered?.app);
+  host.app.remoteUpdates.result({ requestId: delivered.app.requestId, ok: true, message: "" });
+  await started;
+  const update = { state: { status: "downloaded", version: "9.9.9" }, refusal: null } as const;
+  host.app.remoteUpdates.reportApp(update);
+  assert.deepEqual((await client.app.computerUpdates(computer.id)).app, {
+    version: host.app.snapshot().update.currentVersion,
+    update,
+  });
 });
 
 test("forwarded HTTPS preserves peer authority and validates the pin before credentials cross the tunnel", async (t) => {
@@ -555,7 +585,7 @@ async function updatePeer(
   updates: Partial<Parameters<typeof startPeerServer>[0]["updates"]>,
 ): Promise<
   (
-    path: "/updates" | "/updates/stop",
+    path: "/updates" | "/updates/app" | "/updates/stop",
     options?: Parameters<typeof peerRequest>[3],
   ) => Promise<unknown>
 > {
@@ -609,6 +639,32 @@ test("the peer update routes pass the host's refusal and its reason to the reque
     { message: "This pairing is missing or revoked." },
   );
   assert.equal(calls.length, 3, "An unauthenticated client never reaches the app");
+});
+
+test("the app update route checks the permission first and passes the host's refusal on", async (t) => {
+  const calls: string[] = [];
+  let allowed = false;
+  const request = await updatePeer(t, {
+    checkAllowed: () => {
+      if (!allowed)
+        throw new RemoteUpdateRefused(403, "Desk has not allowed updates from this PC.");
+    },
+    startApp: async (client) => {
+      calls.push(client);
+      if (calls.length > 1)
+        throw new RemoteUpdateRefused(409, "Updates are already running on Desk.");
+    },
+  });
+  await assert.rejects(request("/updates/app", { body: {} }), {
+    message: "Desk has not allowed updates from this PC.",
+  });
+  assert.deepEqual(calls, []);
+  allowed = true;
+  assert.deepEqual(await request("/updates/app", { body: {} }), { accepted: true });
+  await assert.rejects(request("/updates/app", { body: {} }), {
+    message: "Updates are already running on Desk.",
+  });
+  assert.deepEqual(calls, ["fixture-client", "fixture-client"]);
 });
 
 test("a client without permission is refused before its update request is read", async (t) => {
@@ -688,6 +744,7 @@ test("an older host's 404 reads as the notFound message", async (t) => {
     ["/updates", { items: [updateItem] }],
     ["/updates", undefined],
     ["/updates/stop", {}],
+    ["/updates/app", {}],
   ] as const)
     await assert.rejects(
       peerRequest(origin, certificate.fingerprint, path, {
