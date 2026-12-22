@@ -30,6 +30,7 @@ import {
   readyCoordinator,
   recoverCoordinator,
   restartCoordinator,
+  restartUpdatedCoordinator,
   StartupError,
   startupFailureMessage,
   stopMonitoringDetail,
@@ -65,7 +66,7 @@ import {
   globalToolUpdateDependencies,
 } from "./global-tool-updates.js";
 import { runRemoteUpdates } from "./remote-updates.js";
-import { AppUpdateController, createUpdater } from "./app-updater.js";
+import { AppUpdateController, createUpdater, relaunchAppImage } from "./app-updater.js";
 import {
   decodeAppUpdateInstallResult,
   decodeAppUpdateState,
@@ -822,7 +823,9 @@ if (!app.requestSingleInstanceLock()) {
         closeActions,
         // The closing work has already run, so this quit goes straight through before-quit.
         restart: () => {
-          app.relaunch();
+          const appImage = ownAppImage();
+          if (appImage) relaunchAppImage(appImage);
+          else app.relaunch();
           app.quit();
         },
         publish: (state) => {
@@ -830,7 +833,7 @@ if (!app.requestSingleInstanceLock()) {
             window.webContents.send(desktopChannels.appUpdateState, state);
         },
       });
-      void appUpdates.checkInstallRecord();
+      const updated = await appUpdates.checkInstallRecord();
       app.once("will-quit", () => appUpdates.dispose());
       ipcMain.handle(desktopChannels.appUpdate, (event) => {
         assertActionSender(event);
@@ -928,6 +931,14 @@ if (!app.requestSingleInstanceLock()) {
               : projectActionRunner.read(id),
           );
         });
+      const appImage = ownAppImage();
+      if (updated && appImage)
+        await restartUpdatedCoordinator(appImage).catch(() =>
+          new Notification({
+            title: "Background monitoring still runs the previous version",
+            body: "Choose Restart monitoring in the tray menu, or run versionstead service restart.",
+          }).show(),
+        );
       runtime = (await ensureCoordinator()).runtime;
       if (smoke) console.log("Desktop smoke: coordinator ready");
       protocol.handle("versionstead", async (request) => {
