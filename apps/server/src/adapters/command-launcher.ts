@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { posix, win32 } from "node:path";
 import { runPowerShell, type PowerShellRunner } from "../runtime.ts";
+import { appImageScript } from "../appimage.ts";
 import { HostError } from "./background-host.ts";
 
 export const LAUNCHER_MARK = "versionstead launcher";
@@ -15,6 +16,8 @@ export type LauncherContext = {
   entry: string;
   /** `node` is the Electron exe, which runs scripts only with ELECTRON_RUN_AS_NODE set. */
   electron?: boolean;
+  /** `node` is the AppImage file, which finds `entry` in its own mount. */
+  appImage?: boolean;
   out(line: string): void;
   userPath?: UserPath;
 };
@@ -22,11 +25,22 @@ export type LauncherContext = {
 // eslint-disable-next-line no-control-regex
 const control = /[\u0000-\u001f\u007f]/;
 
-/** The sh launcher: this checkout's script under the Node that ran the install. */
-export function posixLauncher(node: string, entry: string): string {
+/** The sh launcher: this copy's script under the Node, installed app or AppImage that ran the install. */
+export function posixLauncher(
+  node: string,
+  entry: string,
+  { electron = false, appImage = false } = {},
+): string {
   if ([node, entry].some((v) => v.includes("'") || control.test(v)))
     throw new HostError("The launcher cannot hold a quote or control character in a path.");
-  return `#!/bin/sh\n# ${LAUNCHER_MARK}\nexec '${node}' '${entry}' "$@"\n`;
+  // The loader holds single quotes and nothing that sh expands inside double ones.
+  const script = appImage
+    ? appImageScript("scripts/versionstead.mjs")
+        .map((part) => `"${part}"`)
+        .join(" ")
+    : `'${entry}'`;
+  const asNode = electron ? "export ELECTRON_RUN_AS_NODE=1\n" : "";
+  return `#!/bin/sh\n# ${LAUNCHER_MARK}\n${asNode}exec '${node}' ${script} "$@"\n`;
 }
 
 const ascii = /^[\x20-\x7e]*$/;
@@ -197,7 +211,9 @@ export async function launcherStatus(context: LauncherContext): Promise<Launcher
   const owner = await ownership(file);
   if (owner !== "ours") return owner;
   const text = await readFile(file, "utf8");
-  if (!windows) return text.includes(context.entry) ? "this" : "other";
+  // An AppImage's script has a new path on every run; the file itself names the install.
+  if (!windows)
+    return text.includes(`'${context.appImage ? context.node : context.entry}'`) ? "this" : "other";
   const relative = context.electron ? besideInstall(context.node, context.entry, folder) : null;
   const names = [cmdText(context.entry), ...(relative ? [relative[1]] : [])];
   return names.some((name) => text.toLowerCase().includes(`"${name.toLowerCase()}"`))
@@ -232,7 +248,7 @@ export async function installCommand(context: LauncherContext): Promise<void> {
     const next = withPathEntry(current, folder);
     if (next !== current) await userPath.write(next);
   } else {
-    await writeFile(file, posixLauncher(context.node, context.entry));
+    await writeFile(file, posixLauncher(context.node, context.entry, context));
     await chmod(file, 0o755);
   }
   context.out(`versionstead is installed at ${folder}.`);

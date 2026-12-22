@@ -21,7 +21,7 @@ First time, from the repository root after `pnpm build`:
 | `versionstead mcp`                                                                                       | Serve findings and rescans to a [coding agent](coding-agents.md) over MCP (standard input and output).             |
 | `versionstead access`                                                                                    | Print the browser access code, the same as `pnpm run access`.                                                      |
 
-To update the installed Windows app, use the app's update drawer (Download update, then Restart to install), or run a newer Windows installer. From a source checkout, rebuild and run `service restart`.
+To update the installed Windows app, use the app's update drawer (Download update, then Restart to install), or run a newer Windows installer. On Linux, replace the AppImage or install the new `.deb`, then run `versionstead service restart`. From a source checkout, rebuild and run `service restart`.
 
 `versionstead uninstall` keeps the data directory. Without the launcher, use `node scripts/versionstead.mjs` in place of `versionstead` everywhere below.
 
@@ -65,7 +65,7 @@ When the desktop app started its own coordinator first (for example when both op
 
 ## The installed Windows app
 
-The installer ([development](development.md#windows-installer-and-releases)) installs the app into `%LOCALAPPDATA%\Programs\versionstead` and no separate Node. Everything that elsewhere runs `node` runs the app's own `Versionstead.exe` with `ELECTRON_RUN_AS_NODE=1` instead. Task Scheduler cannot set an environment variable, so the sign-in task's action is `conhost.exe --headless cmd.exe /d /s /c ""...\scripts\run-as-node.cmd" "<exe>" "<bin.js>" --data-dir ..."`; the committed `run-as-node.cmd` sets the variable and runs the rest. The coordinator records its `executable` in `runtime.json`. Settings › Desktop app shows `versionstead service install` for an installed app; the first launch installs the command (a launcher in `%LOCALAPPDATA%\Programs\Versionstead\bin`, inside the same folder as the app because Windows ignores case), and removing it there is remembered. That launcher names `Versionstead.exe` and its script relative to its own folder (`%~dp0..\`), so it stays pure ASCII even under non-ASCII user profiles; when a launcher embeds a non-ASCII absolute path, it temporarily switches the console code page with `"%SystemRoot%\System32\chcp.com" 65001` and restores it on exit. A checkout keeps `node scripts/versionstead.mjs install`.
+The installer ([development](development.md#packages-and-releases)) installs the app into `%LOCALAPPDATA%\Programs\versionstead` and no separate Node. Everything that elsewhere runs `node` runs the app's own `Versionstead.exe` with `ELECTRON_RUN_AS_NODE=1` instead. Task Scheduler cannot set an environment variable, so the sign-in task's action is `conhost.exe --headless cmd.exe /d /s /c ""...\scripts\run-as-node.cmd" "<exe>" "<bin.js>" --data-dir ..."`; the committed `run-as-node.cmd` sets the variable and runs the rest. The coordinator records its `executable` in `runtime.json`. Settings › Desktop app shows `versionstead service install` for an installed app; the first launch installs the command (a launcher in `%LOCALAPPDATA%\Programs\Versionstead\bin`, inside the same folder as the app because Windows ignores case), and removing it there is remembered. That launcher names `Versionstead.exe` and its script relative to its own folder (`%~dp0..\`), so it stays pure ASCII even under non-ASCII user profiles; when a launcher embeds a non-ASCII absolute path, it temporarily switches the console code page with `"%SystemRoot%\System32\chcp.com" 65001` and restores it on exit. A checkout keeps `node scripts/versionstead.mjs install`.
 
 The installer runs the hidden `versionstead __installer before|after|uninstall` steps from its upgrade and uninstall hooks. They act only on what belongs to this install, because a checkout or another copy may own the same data directory:
 
@@ -77,6 +77,14 @@ The installer runs the hidden `versionstead __installer before|after|uninstall` 
 Uninstall removes the task, the command, its PATH entry and the login entry, and keeps the data directory. An upgrade stops the running app and coordinator, then restarts the background host only if this install owned it and you had not stopped it since this boot, and restores the command if it was this install's. A failing step is reported and never stops the install or uninstall.
 
 The launcher folder lies inside the install folder, which the uninstaller deletes. An upgrade saves a checkout's launcher there and writes it back afterwards (its PATH entry stays), but uninstalling the app removes it: run `node scripts/versionstead.mjs install` in the checkout again. The installer asks a running tray app to quit with `Versionstead.exe --quit`; a checkout's tray (`pnpm desktop`) shares the app name and single-instance lock, so it quits too.
+
+## The installed Linux app
+
+The `.deb` installs into `/opt/Versionstead`, and `/usr/bin/versionstead-desktop` starts the app. As on Windows there is no separate Node: the `versionstead` launcher in `~/.local/bin` and the systemd unit run the app's own executable with `ELECTRON_RUN_AS_NODE=1`, and the first launch installs the launcher.
+
+An AppImage has a new mount path on every run, so its launcher, unit and login entry name the AppImage file, and each start mounts it again and runs the script inside. The unit sets `KillMode=process`: the mount's helper process shares the unit, and stopping it with the coordinator would take the files away mid-shutdown. It ends by itself afterwards.
+
+Neither package has uninstall hooks. Run `versionstead uninstall` before removing the package or the AppImage; it removes the command and the service and keeps the data directory.
 
 ## Verification
 

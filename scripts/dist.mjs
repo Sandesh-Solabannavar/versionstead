@@ -1,12 +1,25 @@
 #!/usr/bin/env node
-// Builds the Windows installer: `pnpm dist:win [--tag vX.Y.Z] [--stage-only] [--mock-updates [--mock-update-port 4319]]`, after `pnpm build`.
+// Builds the release packages of the system it runs on, after `pnpm build`:
+//   pnpm dist:win [--tag vX.Y.Z] [--stage-only] [--mock-updates [--mock-update-port 4319]]
+//   pnpm dist:linux [--tag vX.Y.Z] [--stage-only]
 // Stages a self-contained copy of the app outside the repository (the repository layout with real
-// production node_modules), checks it, then on Windows runs electron-builder (NSIS, per-user).
-// It writes release/Versionstead-Setup-<version>.exe (or release-mock/ with --mock-updates), its .blockmap, latest.yml and SHA256SUMS.
+// production node_modules), checks it, then runs electron-builder. Linux gets an x64 AppImage and .deb and
+// their SHA256SUMS in release/. Windows gets a per-user NSIS installer: release/Versionstead-Setup-<version>.exe (or release-mock/ with --mock-updates), its .blockmap, latest.yml and SHA256SUMS.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import nodePath, { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -112,7 +125,7 @@ async function step(name, work) {
     return await work();
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`dist:win: the ${name} step failed: ${redact(reason)}`, { cause: error });
+    throw new Error(`dist: the ${name} step failed: ${redact(reason)}`, { cause: error });
   }
 }
 
@@ -137,7 +150,7 @@ function run(command, args, { cwd, timeout, capture = false }) {
   check(result.status === 0, `${basename(command)} exited with ${result.status ?? result.signal}.`);
   return result.stdout ?? "";
 }
-// The pnpm running this script (`pnpm dist:win`), else the pnpm on PATH. Never through a shell.
+// The pnpm running this script (`pnpm dist:win` or `pnpm dist:linux`), else the pnpm on PATH. Never through a shell.
 function pnpm(args, options) {
   const execPath = process.env.npm_execpath;
   if (execPath && /pnpm/i.test(basename(execPath)))
@@ -169,6 +182,9 @@ const built = [
   "apps/web/dist/index.html",
   "packages/contracts/dist/status.js",
 ];
+
+// Not `versionstead`: /usr/bin would then hold the app where users expect the command.
+const linuxExecutable = "versionstead-desktop";
 
 async function stage(temp, version) {
   const deploy = join(temp, "deploy");
@@ -218,6 +234,8 @@ async function stage(temp, version) {
           private: true,
           type: "module",
           main: "apps/desktop/dist/bootstrap.js",
+          // Electron names its Linux windows after this, which ties them to the launcher entry and its icon.
+          desktopName: `${linuxExecutable}.desktop`,
           // The NSIS publisher and the exe's CompanyName.
           author: "Versionstead",
           dependencies,
@@ -295,9 +313,109 @@ function originUrl() {
   return result.status === 0 ? result.stdout.trim() : "";
 }
 
+/** Takes group and other write access off a tree; Electron's zip can hold world-writable files, which the
+ * .deb would install as they are. */
+export async function removeSharedWrite(path) {
+  const stats = await lstat(path);
+  if (stats.isSymbolicLink()) return;
+  if (stats.mode & 0o022) await chmod(path, stats.mode & 0o7755);
+  if (stats.isDirectory())
+    for (const entry of await readdir(path)) await removeSharedWrite(join(path, entry));
+}
+
+// Every platform's app: plain files, since the command and the service run its scripts by path.
+const appConfig = async () => ({
+  appId: "Versionstead.Desktop",
+  productName: "Versionstead",
+  electronVersion: (await readJson("apps/desktop/package.json")).devDependencies.electron,
+  electronLanguages: ["en-US"],
+  electronFuses: { enableNodeCliInspectArguments: false },
+  asar: false,
+  npmRebuild: false,
+  icon: join(repo, "apps/desktop/build/icon.png"),
+});
+
+function checkUnpacked(folder) {
+  const unpacked = join(folder, "resources");
+  for (const path of [
+    "apps/server/dist/bin.js",
+    "apps/web/dist/index.html",
+    "scripts/run-as-node.cmd",
+    "node_modules/effect/package.json",
+  ])
+    check(
+      existsSync(join(unpacked, "app", path)),
+      `${basename(folder)} lacks resources/app/${path}.`,
+    );
+  check(!existsSync(join(unpacked, "app.asar")), `${basename(folder)} holds an app.asar.`);
+}
+
+async function buildLinux(app, version) {
+  const output = join(repo, "release");
+  const { owner, repo: name } = await step("repository", async () =>
+    githubRepository(process.env.GITHUB_REPOSITORY || originUrl()),
+  );
+  const homepage = `https://github.com/${owner}/${name}`;
+  await step("electron-builder", async () => {
+    await rm(output, { recursive: true, force: true });
+    const { Arch, Platform, build } = await import("electron-builder");
+    await build({
+      projectDir: app,
+      targets: Platform.LINUX.createTarget(["AppImage", "deb"], Arch.x64),
+      publish: "never",
+      config: {
+        ...(await appConfig()),
+        // No update feed: the in-app updater runs only on Windows.
+        publish: null,
+        directories: { output, buildResources: join(repo, "apps/desktop/build") },
+        extraMetadata: { homepage, description: "Local-first update and advisory monitoring" },
+        afterPack: ({ appOutDir }) => removeSharedWrite(appOutDir),
+        // The static runtime needs no libfuse2, which current distributions no longer install.
+        toolsets: { appimage: "1.0.3" },
+        linux: {
+          executableName: linuxExecutable,
+          category: "Development",
+          synopsis: "Dependency updates and advisories for this PC and your projects",
+          maintainer: `Versionstead (${homepage})`,
+        },
+        // No version: the login entry, the command and the service name this file, so a newer one
+        // downloaded over it keeps them working.
+        appImage: { artifactName: "Versionstead-${arch}.${ext}" },
+        deb: {
+          artifactName: "Versionstead-${version}-${arch}.${ext}",
+          // electron-builder's defaults, and the sound and graphics libraries Electron links but they miss.
+          depends: [
+            "libgtk-3-0t64 | libgtk-3-0",
+            "libatspi2.0-0t64 | libatspi2.0-0",
+            "libasound2t64 | libasound2",
+            "libgbm1",
+            "libnotify4",
+            "libnss3",
+            "libxss1",
+            "libxtst6",
+            "xdg-utils",
+            "libuuid1",
+            "libsecret-1-0",
+          ],
+        },
+      },
+    });
+  });
+  const artifacts = ["Versionstead-x86_64.AppImage", `Versionstead-${version}-amd64.deb`].map(
+    (file) => join(output, file),
+  );
+  await step("package check", async () => {
+    checkUnpacked(join(output, "linux-unpacked"));
+    for (const file of artifacts) check(existsSync(file), `release lacks ${basename(file)}.`);
+  });
+  await step("checksums", async () =>
+    writeFile(join(output, "SHA256SUMS"), await sha256sums(artifacts)),
+  );
+  return artifacts.map((file) => relative(repo, file)).join("\n");
+}
+
 async function buildInstaller(app, version, { mockUpdates, mockUpdatePort, tag }) {
   const resources = join(repo, "apps/desktop/build");
-  const { devDependencies } = await readJson("apps/desktop/package.json");
   // electron-builder writes latest.yml (and the app's app-update.yml) only from a publish config.
   const target = await step("repository", async () =>
     resolvePublishConfig({
@@ -316,19 +434,10 @@ async function buildInstaller(app, version, { mockUpdates, mockUpdatePort, tag }
       targets: Platform.WINDOWS.createTarget("nsis", Arch.x64),
       publish: "never",
       config: {
-        appId: "Versionstead.Desktop",
-        productName: "Versionstead",
-        electronVersion: devDependencies.electron,
-        electronLanguages: ["en-US"],
-        electronFuses: {
-          enableNodeCliInspectArguments: false,
-        },
-        asar: false,
-        npmRebuild: false,
+        ...(await appConfig()),
         // Names the feed for latest.yml/app-update.yml; `publish: "never"` above still uploads nothing.
         publish: target.publish,
         directories: { output, buildResources: resources },
-        icon: join(resources, "icon.png"),
         nsis: {
           oneClick: true,
           perMachine: false,
@@ -341,15 +450,7 @@ async function buildInstaller(app, version, { mockUpdates, mockUpdatePort, tag }
   const installer = join(output, `Versionstead-Setup-${version}.exe`);
   const artifacts = [installer, `${installer}.blockmap`, join(output, "latest.yml")];
   await step("installer check", async () => {
-    const unpacked = join(output, "win-unpacked", "resources");
-    for (const path of [
-      "apps/server/dist/bin.js",
-      "apps/web/dist/index.html",
-      "scripts/run-as-node.cmd",
-      "node_modules/effect/package.json",
-    ])
-      check(existsSync(join(unpacked, "app", path)), `win-unpacked lacks resources/app/${path}.`);
-    check(!existsSync(join(unpacked, "app.asar")), "win-unpacked holds an app.asar.");
+    checkUnpacked(join(output, "win-unpacked"));
     for (const file of artifacts) check(existsSync(file), `release lacks ${basename(file)}.`);
   });
   await step("checksums", async () =>
@@ -359,7 +460,8 @@ async function buildInstaller(app, version, { mockUpdates, mockUpdatePort, tag }
 }
 
 async function main() {
-  const { values } = parseArgs({
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
     options: {
       tag: { type: "string" },
       "stage-only": { type: "boolean", default: false },
@@ -367,13 +469,19 @@ async function main() {
       "mock-update-port": { type: "string" },
     },
   });
-  await step("options", async () =>
+  const target = positionals[0];
+  await step("options", async () => {
+    check(
+      positionals.length === 1 && (target === "win" || target === "linux"),
+      "name one target: win or linux.",
+    );
+    check(target === "win" || !values["mock-updates"], "--mock-updates builds only on Windows.");
     validateMockUpdateOptions({
       mockUpdates: values["mock-updates"],
       mockUpdatePort: values["mock-update-port"],
       tag: values.tag,
-    }),
-  );
+    });
+  });
   const version = await step("version check", async () => {
     const [root, desktop, server, web, contracts] = await Promise.all(
       [
@@ -405,7 +513,11 @@ async function main() {
     const app = await stage(temp, version);
     await checkStage(temp, app);
     if (values["stage-only"]) return "Stage check passed.";
-    check(process.platform === "win32", "dist:win builds the installer only on Windows.");
+    check(
+      process.platform === (target === "win" ? "win32" : "linux"),
+      `dist:${target} builds only on ${target === "win" ? "Windows" : "Linux"}.`,
+    );
+    if (target === "linux") return await buildLinux(app, version);
     return await buildInstaller(app, version, {
       mockUpdates: values["mock-updates"],
       mockUpdatePort: values["mock-update-port"],
@@ -420,7 +532,7 @@ if (import.meta.main)
   main().then(
     (last) => console.log(last),
     (error) => {
-      console.error(error instanceof Error ? error.message : "dist:win failed.");
+      console.error(error instanceof Error ? error.message : "dist failed.");
       process.exitCode = 1;
     },
   );

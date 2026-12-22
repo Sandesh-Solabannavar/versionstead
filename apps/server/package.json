@@ -1,6 +1,6 @@
 {
   "name": "@versionstead/server",
-  "version": "0.4.11",
+  "version": "0.4.12",
   "private": true,
   "type": "module",
   "exports": {
@@ -19,6 +19,10 @@
     "./process-bootstrap": {
       "types": "./dist/process-bootstrap.d.ts",
       "default": "./dist/process-bootstrap.js"
+    },
+    "./appimage": {
+      "types": "./dist/appimage.d.ts",
+      "default": "./dist/appimage.js"
     },
     "./adapters/inventory": {
       "types": "./dist/adapters/inventory.d.ts",

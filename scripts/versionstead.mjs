@@ -21,20 +21,29 @@ const fail = (message, code = 1) => {
 // The launcher and the service run this same Node executable, so it must be the Node 24 the coordinator requires.
 if (process.versions.node.split(".")[0] !== "24")
   fail("Run this command with Node.js 24; the background host uses the same Node executable.");
-let cli, host, runtime, launcher, stopMarker, hooks;
+let cli, host, runtime, launcher, stopMarker, hooks, appimage;
 try {
   await import("node:sqlite");
-  [cli, host, runtime, launcher, stopMarker, hooks] = await Promise.all([
+  [cli, host, runtime, launcher, stopMarker, hooks, appimage] = await Promise.all([
     import(dist("cli.js")),
     import(dist("adapters/background-host.js")),
     import(dist("runtime.js")),
     import(dist("adapters/command-launcher.js")),
     import(dist("stop-marker.js")),
     import(dist("installer-hooks.js")),
+    import(dist("appimage.js")),
   ]);
 } catch {
   fail("Build Versionstead first with pnpm build, and use a Node.js 24 with SQLite support.");
 }
+
+// What the launcher and the service start: an AppImage by its own file, since its mount changes each run.
+const ownAppImage = electron ? appimage.ownAppImage() : null;
+const program = {
+  node: ownAppImage ?? process.execPath,
+  electron,
+  appImage: ownAppImage !== null,
+};
 
 const command = cli.parseCommand(process.argv.slice(2));
 if (command.kind === "usage") fail(`${command.message}\n${cli.USAGE}`, 2);
@@ -75,9 +84,8 @@ async function service(action, { linger = false, dataDir, coordinator, sink } = 
     user: userInfo().username,
     domain: process.env.USERDOMAIN,
     systemRoot: process.env.SystemRoot,
-    node: process.execPath,
+    ...program,
     workspace,
-    electron,
     dataDir:
       dataDir === undefined ? (action === "install" ? resolveData() : undefined) : resolve(dataDir),
     linger,
@@ -90,9 +98,8 @@ const launcherContext = () => ({
   platform: process.platform,
   home: homedir(),
   env: process.env,
-  node: process.execPath,
+  ...program,
   entry: fileURLToPath(import.meta.url),
-  electron,
   out,
 });
 

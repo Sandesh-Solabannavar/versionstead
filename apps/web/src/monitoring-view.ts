@@ -191,8 +191,10 @@ const serviceCommand = (packaged: boolean) =>
   packaged ? "versionstead service" : "node scripts/versionstead.mjs service";
 const packagedIntro = "In a terminal, run:";
 
-/** How to move to a newer release by hand: its installer for an installed app, a pull and rebuild for a checkout. */
-export function updateInstructions(packaged: boolean, version: string): string {
+/** How to move to a newer release by hand: its package for an installed app, a pull and rebuild for a checkout. */
+export function updateInstructions(packaged: boolean, version: string, platform: string): string {
+  if (packaged && platform === "linux")
+    return `Download the AppImage or Versionstead-${version}-amd64.deb under Assets, whichever you installed. Replace the AppImage file, or install the package with apt, then run versionstead service restart if you use the background service. Your settings and data are kept.`;
   return packaged
     ? `Download Versionstead-Setup-${version}.exe under Assets and run it. It installs over this version and keeps your settings and data.`
     : "This checkout runs from source: pull the latest commits and rebuild to update it.";

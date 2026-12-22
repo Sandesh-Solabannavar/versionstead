@@ -842,6 +842,7 @@ function UtilityControls() {
         <UpdateDrawer
           update={update}
           packaged={packaged}
+          platform={monitoring?.runtime.platform ?? ""}
           checkDisabled={pending.has(actionKeys.update) || connection !== "connected"}
           onCheck={checkForUpdate}
           onClose={() => setOpen(false)}

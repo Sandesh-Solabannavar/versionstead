@@ -11,13 +11,15 @@ on:
       - apps/desktop/build/**
       - apps/desktop/src/**
       - apps/desktop/package.json
-      - scripts/dist-win.mjs
+      - scripts/dist.mjs
       - scripts/installer-smoke.mjs
+      - scripts/linux-smoke.mjs
       - scripts/run-as-node.cmd
       - scripts/versionstead.mjs
       - apps/server/src/installer-hooks.ts
       - apps/server/src/adapters/background-host.ts
       - apps/server/src/adapters/command-launcher.ts
+      - apps/server/src/appimage.ts
       - apps/server/src/cli.ts
       - package.json
       - pnpm-workspace.yaml
@@ -77,9 +79,61 @@ jobs:
             release/SHA256SUMS
           if-no-files-found: error
 
+  linux:
+    name: Linux packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        timeout-minutes: 3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 3
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+        timeout-minutes: 5
+      # The Windows job runs the full check; this one needs only the build.
+      - run: pnpm build
+        timeout-minutes: 5
+      - name: Build the AppImage and .deb
+        timeout-minutes: 10
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            pnpm dist:linux --tag "$GITHUB_REF_NAME"
+          else
+            pnpm dist:linux
+          fi
+      # The service needs a systemd user session. The .deb installs an AppArmor profile for its sandbox; the
+      # AppImage runs second and falls back to no sandbox where user namespaces are blocked, as here.
+      - name: Package smoke
+        timeout-minutes: 8
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3 xvfb ./release/Versionstead-*-amd64.deb
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          for attempt in $(seq 1 50); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.2; done
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          xvfb-run -a node scripts/linux-smoke.mjs /usr/bin/versionstead-desktop
+          xvfb-run -a node scripts/linux-smoke.mjs release/Versionstead-x86_64.AppImage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 5
+        with:
+          name: linux-packages
+          path: |
+            release/Versionstead-x86_64.AppImage
+            release/Versionstead-*-amd64.deb
+            release/SHA256SUMS
+          if-no-files-found: error
+
   release:
     name: Draft release
-    needs: build
+    needs: [build, linux]
     # Only a tag push drafts a release; workflow_dispatch on a tag is a dry run.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -92,6 +146,18 @@ jobs:
         with:
           name: windows-installer
           path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        timeout-minutes: 2
+        with:
+          name: linux-packages
+          path: linux
+      # Each job lists its own files; the release has one list, checked here against what was downloaded.
+      - name: Join the packages and checksums
+        timeout-minutes: 1
+        run: |
+          cat linux/SHA256SUMS >> release/SHA256SUMS
+          mv linux/Versionstead-* release/
+          cd release && sha256sum --check SHA256SUMS
       - name: Write the release notes
         timeout-minutes: 1
         run: |
@@ -103,6 +169,13 @@ jobs:
           The installer is not code-signed yet. Windows SmartScreen shows "Windows protected your PC": choose **More info → Run anyway**. It installs for your user only and needs no administrator rights.
 
           SHA-256 of \`Versionstead-Setup-$version.exe\`: \`$hash\`
+
+          ## Installing on Linux (x64)
+
+          - **AppImage**, any distribution: download \`Versionstead-x86_64.AppImage\` to a folder where it can stay, run \`chmod +x Versionstead-x86_64.AppImage\`, then start it.
+          - **.deb**, Debian 13, Ubuntu 22.04 or newer: \`sudo apt install ./Versionstead-$version-amd64.deb\`, then open Versionstead from the app menu.
+
+          On Linux the app does not update itself: install a newer release the same way. \`SHA256SUMS\` lists every file's SHA-256.
           EOF
       # The notes file comes first; GitHub appends its generated notes after it.
       - name: Draft the release
@@ -119,4 +192,5 @@ jobs:
             "${prerelease[@]}" \
             --title "Versionstead $version" --generate-notes --notes-file notes.md \
             "release/Versionstead-Setup-$version.exe" "release/Versionstead-Setup-$version.exe.blockmap" \
-            release/latest.yml release/SHA256SUMS
+            release/latest.yml release/Versionstead-x86_64.AppImage \
+            "release/Versionstead-$version-amd64.deb" release/SHA256SUMS

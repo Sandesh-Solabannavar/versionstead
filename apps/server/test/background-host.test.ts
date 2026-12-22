@@ -41,6 +41,31 @@ const paths = {
   dataDir: "/home/owner/.local/share/Versionstead",
 };
 
+test("an installed app's unit runs its exe as Node, and an AppImage's starts the file rather than its mount", () => {
+  const app = systemdUnit({
+    ...paths,
+    node: "/opt/Versionstead/versionstead-desktop",
+    electron: true,
+  });
+  assert.match(app, /^Environment=ELECTRON_RUN_AS_NODE=1$/m);
+  assert.match(app, /^ExecStart="\/opt\/Versionstead\/versionstead-desktop" "\/home/m);
+  assert.doesNotMatch(app, /KillMode/);
+  const image = {
+    node: "/home/owner/My Apps/Versionstead-x86_64.AppImage",
+    workspace: "/tmp/.mount_VersioAbC/resources/app",
+    dataDir: paths.dataDir,
+    electron: true,
+    appImage: true,
+  };
+  const unit = systemdUnit(image);
+  assert.doesNotMatch(unit, /\.mount_/);
+  assert.match(unit, /^ExecStart="\/home\/owner\/My Apps\/Versionstead-x86_64\.AppImage" -e "/m);
+  assert.match(unit, / -- --no-sandbox apps\/server\/dist\/bin\.js --data-dir "/);
+  // A stop must not signal the mount helper in the same unit.
+  assert.match(unit, /^KillMode=process$/m);
+  assert.equal(unitDataDir(unit), paths.dataDir);
+});
+
 test("the systemd unit pins the data directory, quotes paths with spaces, and refuses what systemd would expand", () => {
   assert.equal(
     systemdUnit(paths),

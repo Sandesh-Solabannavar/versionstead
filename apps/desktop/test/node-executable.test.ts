@@ -114,3 +114,17 @@ test("a packaged app runs the coordinator on its own executable as Node", async 
   assert.equal(process.env.ELECTRON_RUN_AS_NODE, undefined);
   assert.deepEqual(await coordinatorLaunch(false, "x", async () => "/n/node"), { file: "/n/node" });
 });
+
+test("a packaged AppImage starts the coordinator from its file, which outlives the app's mount", async () => {
+  const mount = "/tmp/.mount_VersioAAA";
+  await withEnvironment({ APPIMAGE: "/home/o/V.AppImage", APPDIR: mount }, async () => {
+    const own = await coordinatorLaunch(true, `${mount}/versionstead-desktop`);
+    assert.equal(own.file, "/home/o/V.AppImage");
+    assert.equal(own.appImage, true);
+    assert.equal(own.env?.ELECTRON_RUN_AS_NODE, "1");
+    // Started from another app's AppImage: that file is not this app.
+    const other = await coordinatorLaunch(true, "/opt/Versionstead/versionstead-desktop");
+    assert.equal(other.file, "/opt/Versionstead/versionstead-desktop");
+    assert.equal(other.appImage, undefined);
+  });
+});
