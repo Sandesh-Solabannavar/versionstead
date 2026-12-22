@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Local loopback-only static update feed for Stage 2 in-app update testing.
-// Serves release-mock/ (latest.yml, installer .exe, .blockmap) with strict root containment and Range support.
+// Serves release-mock/ (latest.yml, installer .exe, .blockmap; latest-linux.yml, AppImage) with strict root containment and Range support.
 import { createReadStream } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { createServer } from "node:http";

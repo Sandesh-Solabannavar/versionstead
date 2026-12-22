@@ -42,7 +42,7 @@ export const DOWNLOAD_FIRST = "Download the update first.";
 const byteCount = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
 );
-/** Where the in-app update of the installed Windows app stands. */
+/** Where the in-app update of the installed Windows app or the Linux AppImage stands. */
 export const AppUpdateState = Schema.Union([
   Schema.Struct({ status: Schema.Literal("unsupported") }),
   Schema.Struct({ status: Schema.Literal("idle") }),

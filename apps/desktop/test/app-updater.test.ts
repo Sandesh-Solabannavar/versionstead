@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -13,6 +14,8 @@ import {
 import {
   AppUpdateController,
   INSTALL_RECORD_FILE,
+  relaunchAppImage,
+  replaceAppImage,
   summarizeUpdaterLog,
 } from "../dist/app-updater.js";
 
@@ -325,7 +328,7 @@ test("install writes desktop-update-install.json and flags unapplied updates aft
       currentVersion: "0.5.0",
       now: () => now + 10_000,
     });
-    await upgraded.controller.checkInstallRecord();
+    assert.equal(await upgraded.controller.checkInstallRecord(), true);
     assert.equal(existsSync(recordPath), false);
     assert.deepEqual(upgraded.controller.read(), { status: "idle" });
 
@@ -337,7 +340,7 @@ test("install writes desktop-update-install.json and flags unapplied updates aft
       now: () => now + 60,
       installGraceMs: 50,
     });
-    await stalled.controller.checkInstallRecord();
+    assert.equal(await stalled.controller.checkInstallRecord(), false);
     assert.equal(existsSync(recordPath), false);
     assert.equal(stalled.controller.read().status, "error");
     assert.match((stalled.controller.read() as { message: string }).message, /0\.5\.0/);
@@ -391,3 +394,47 @@ test("summarizeUpdaterLog extracts only safe error codes and drops paths, userna
   assert.equal(summarizeUpdaterLog("cannot open C:\\Users\\EMILY\\AppData\\x"), null);
   assert.equal(summarizeUpdaterLog("Failed https://user:pw@example.com/latest.yml"), null);
 });
+
+test("replaceAppImage swaps the file in whole, and a failed swap keeps the old one", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "vs-appimage-"));
+  try {
+    const appImage = join(dir, "Versionstead-x86_64.AppImage");
+    const downloaded = join(dir, "download");
+    await writeFile(appImage, "old", { mode: 0o755 });
+
+    assert.throws(() => replaceAppImage(downloaded, appImage), /ENOENT/);
+    assert.equal(await readFile(appImage, "utf8"), "old");
+
+    await writeFile(downloaded, "new", { mode: 0o600 });
+    replaceAppImage(downloaded, appImage);
+    assert.equal(await readFile(appImage, "utf8"), "new");
+    if (process.platform !== "win32") assert.equal((await stat(appImage)).mode & 0o777, 0o755);
+    assert.deepEqual(await readdir(dir), ["Versionstead-x86_64.AppImage"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test(
+  "relaunchAppImage starts the file only once the old app is gone",
+  { skip: process.platform === "win32" },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vs relaunch-"));
+    const old = spawn("sleep", ["30"], { stdio: "ignore" });
+    try {
+      const appImage = join(dir, "app $(touch injected)");
+      const started = join(dir, "started");
+      await writeFile(appImage, `#!/bin/sh\ntouch '${started}'\n`, { mode: 0o755 });
+      relaunchAppImage(appImage, old.pid);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      assert.equal(existsSync(started), false);
+      old.kill();
+      for (let i = 0; i < 100 && !existsSync(started); i++)
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(existsSync(started), true);
+    } finally {
+      old.kill();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);

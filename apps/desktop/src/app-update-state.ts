@@ -17,7 +17,7 @@ export type UpdaterEvent =
 const bytes = (n: number) => (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
 const SAFE_VERSION = /^[0-9A-Za-z.+-]{1,40}$/;
 
-/** Fixed copy when a previous Windows silent install did not replace the running app. */
+/** Fixed copy when a previous install did not replace the running app. */
 export function notAppliedMessage(version: string): string {
   return SAFE_VERSION.test(version)
     ? `The previous update to ${version} did not finish installing. Try again, or download it from the release page.`

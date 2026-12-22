@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { access, open } from "node:fs/promises";
 import { closeSync, constants, existsSync, openSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -24,6 +25,7 @@ import {
 } from "@versionstead/contracts/monitoring";
 import { decodeStatus } from "@versionstead/contracts/status";
 import { appImageScript, ownAppImage } from "@versionstead/server/appimage";
+import { runBackgroundHost, runCommand } from "@versionstead/server/adapters/background-host";
 import { discoverGlobalToolSources } from "@versionstead/server/adapters/inventory";
 import {
   inspectNode,
@@ -330,6 +332,27 @@ export async function recoverCoordinator(
 
 export function restartCoordinator() {
   return connectOnce(true);
+}
+
+/** After an AppImage update: the coordinator still runs from the old file, so its service, or the one the
+ * old app started, starts again from the new one. */
+export async function restartUpdatedCoordinator(appImage: string) {
+  const host = (await readRuntime(dataDir))?.host;
+  if (host === "session") await restartCoordinator();
+  else if (host === "boot-task")
+    await runBackgroundHost("restart", {
+      platform: process.platform,
+      home: homedir(),
+      uid: process.getuid?.() ?? -1,
+      user: userInfo().username,
+      node: appImage,
+      workspace: fileURLToPath(new URL("../../..", import.meta.url)),
+      electron: true,
+      appImage: true,
+      linger: false,
+      run: runCommand,
+      out: () => {},
+    });
 }
 
 function startConnect(restart: boolean): ReturnType<typeof connectCoordinator> {

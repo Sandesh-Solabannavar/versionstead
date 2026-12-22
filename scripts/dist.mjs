@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Builds the release packages of the system it runs on, after `pnpm build`:
 //   pnpm dist:win [--tag vX.Y.Z] [--stage-only] [--mock-updates [--mock-update-port 4319]]
-//   pnpm dist:linux [--tag vX.Y.Z] [--stage-only]
+//   pnpm dist:linux [--tag vX.Y.Z] [--stage-only] [--mock-updates [--mock-update-port 4319]]
 // Stages a self-contained copy of the app outside the repository (the repository layout with real
-// production node_modules), checks it, then runs electron-builder. Linux gets an x64 AppImage and .deb and
-// their SHA256SUMS in release/. Windows gets a per-user NSIS installer: release/Versionstead-Setup-<version>.exe (or release-mock/ with --mock-updates), its .blockmap, latest.yml and SHA256SUMS.
+// production node_modules), checks it, then runs electron-builder. Linux gets an x64 AppImage and .deb,
+// latest-linux.yml and SHA256SUMS in release/ (or release-mock/ with --mock-updates). Windows gets a per-user NSIS installer: release/Versionstead-Setup-<version>.exe (or release-mock/ with --mock-updates), its .blockmap, latest.yml and SHA256SUMS.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -350,11 +350,11 @@ function checkUnpacked(folder) {
   check(!existsSync(join(unpacked, "app.asar")), `${basename(folder)} holds an app.asar.`);
 }
 
-async function buildLinux(app, version) {
-  const output = join(repo, "release");
-  const { owner, repo: name } = await step("repository", async () =>
-    githubRepository(process.env.GITHUB_REPOSITORY || originUrl()),
-  );
+async function buildLinux(app, version, options) {
+  const repository = process.env.GITHUB_REPOSITORY || originUrl();
+  const { owner, repo: name } = await step("repository", async () => githubRepository(repository));
+  const target = resolvePublishConfig({ ...options, repository });
+  const output = join(repo, target.outputDir);
   const homepage = `https://github.com/${owner}/${name}`;
   await step("electron-builder", async () => {
     await rm(output, { recursive: true, force: true });
@@ -365,8 +365,8 @@ async function buildLinux(app, version) {
       publish: "never",
       config: {
         ...(await appConfig()),
-        // No update feed: the in-app updater runs only on Windows.
-        publish: null,
+        // Names the feed for latest-linux.yml/app-update.yml, which only the AppImage's updater reads.
+        publish: target.publish,
         directories: { output, buildResources: join(repo, "apps/desktop/build") },
         extraMetadata: { homepage, description: "Local-first update and advisory monitoring" },
         afterPack: ({ appOutDir }) => removeSharedWrite(appOutDir),
@@ -401,9 +401,11 @@ async function buildLinux(app, version) {
       },
     });
   });
-  const artifacts = ["Versionstead-x86_64.AppImage", `Versionstead-${version}-amd64.deb`].map(
-    (file) => join(output, file),
-  );
+  const artifacts = [
+    "Versionstead-x86_64.AppImage",
+    `Versionstead-${version}-amd64.deb`,
+    "latest-linux.yml",
+  ].map((file) => join(output, file));
   await step("package check", async () => {
     checkUnpacked(join(output, "linux-unpacked"));
     for (const file of artifacts) check(existsSync(file), `release lacks ${basename(file)}.`);
@@ -475,7 +477,6 @@ async function main() {
       positionals.length === 1 && (target === "win" || target === "linux"),
       "name one target: win or linux.",
     );
-    check(target === "win" || !values["mock-updates"], "--mock-updates builds only on Windows.");
     validateMockUpdateOptions({
       mockUpdates: values["mock-updates"],
       mockUpdatePort: values["mock-update-port"],
@@ -517,8 +518,7 @@ async function main() {
       process.platform === (target === "win" ? "win32" : "linux"),
       `dist:${target} builds only on ${target === "win" ? "Windows" : "Linux"}.`,
     );
-    if (target === "linux") return await buildLinux(app, version);
-    return await buildInstaller(app, version, {
+    return await (target === "linux" ? buildLinux : buildInstaller)(app, version, {
       mockUpdates: values["mock-updates"],
       mockUpdatePort: values["mock-update-port"],
       tag: values.tag,

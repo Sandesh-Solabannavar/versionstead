@@ -99,6 +99,27 @@ const appData = resolveDataDir();
 const hostData = await mkdtemp(join(tmpdir(), "versionstead smoke host-"));
 let app;
 try {
+  if (program.endsWith(".AppImage"))
+    await step("update feed", async () => {
+      // electron-updater reads this file to find the release feed; it must name this repository.
+      const file = "resources/app-update.yml";
+      const { status } = spawnSync(program, ["--appimage-extract", file], {
+        cwd: hostData,
+        timeout: 120_000,
+        stdio: "ignore",
+      });
+      check(status === 0, `--appimage-extract exited with ${status}.`);
+      const root = join(hostData, "squashfs-root");
+      const lines = (await readFile(join(root, file), "utf8")).split("\n").map((l) => l.trim());
+      await rm(root, { recursive: true });
+      const [owner, name] = (process.env.GITHUB_REPOSITORY ?? "").split("/");
+      for (const line of [
+        "provider: github",
+        ...(owner && name ? [`owner: ${owner}`, `repo: ${name}`] : []),
+      ])
+        check(lines.includes(line), `${file} lacks "${line}".`);
+    });
+
   await step("first launch", async () => {
     app = spawn(program, ["--hidden"], { stdio: "inherit" });
     check(await waitFor(60_000, () => existsSync(command)), "no command appeared within 60 s.");

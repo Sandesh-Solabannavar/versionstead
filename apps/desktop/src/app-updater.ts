@@ -1,11 +1,13 @@
-import { existsSync } from "node:fs";
-import { mkdir, readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { chmodSync, constants, copyFileSync, existsSync, renameSync, rmSync } from "node:fs";
+import { access, mkdir, readFile, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import {
   DOWNLOAD_FIRST,
   type AppUpdateInstallResult,
   type AppUpdateState,
 } from "@versionstead/contracts/desktop";
+import { ownAppImage } from "@versionstead/server/appimage";
 import { writeFileAtomically } from "@versionstead/server/atomic-write";
 import {
   installRefusal,
@@ -198,20 +200,21 @@ export class AppUpdateController {
     this.#clearGraceTimer();
   }
 
-  /** Checks whether a prior silent install failed to replace the running app version. */
-  async checkInstallRecord(): Promise<void> {
-    if (!this.#deps.updater || !this.#deps.userDataDir || !this.#deps.currentVersion) return;
+  /** Checks whether a prior install failed to replace the running app version; true on the first start of
+   * the version it installed. */
+  async checkInstallRecord(): Promise<boolean> {
+    if (!this.#deps.updater || !this.#deps.userDataDir || !this.#deps.currentVersion) return false;
     const recordPath = join(this.#deps.userDataDir, INSTALL_RECORD_FILE);
     let raw: string;
     try {
       raw = await readFile(recordPath, "utf8");
     } catch {
-      return;
+      return false;
     }
     const record = parseInstallRecord(raw);
     if (!record || record.fromVersion !== this.#deps.currentVersion) {
       await rm(recordPath, { force: true }).catch(() => {});
-      return;
+      return record?.targetVersion === this.#deps.currentVersion;
     }
     const now = this.#deps.now ?? Date.now;
     const graceMs = this.#deps.installGraceMs ?? INSTALL_APPLY_GRACE_MS;
@@ -225,7 +228,7 @@ export class AppUpdateController {
     };
     if (remaining <= 0) {
       await reportNotApplied();
-      return;
+      return false;
     }
     this.#clearGraceTimer();
     this.#graceTimer = setTimeout(() => {
@@ -233,6 +236,7 @@ export class AppUpdateController {
       void reportNotApplied();
     }, remaining);
     this.#graceTimer.unref?.();
+    return false;
   }
 
   async download(): Promise<AppUpdateState> {
@@ -329,14 +333,66 @@ export class AppUpdateController {
   }
 }
 
-/** electron-updater for the installed Windows app, or null anywhere else. Imported here, not at
- * the top, because it loads Electron. */
+/** Puts a downloaded AppImage in place of the old one. The rename is atomic and a failed copy leaves the
+ * old file alone, so a working app is there throughout. Running copies keep the file they started from. */
+export function replaceAppImage(downloaded: string, appImage: string): void {
+  const next = `${appImage}.new`;
+  try {
+    copyFileSync(downloaded, next, constants.COPYFILE_FICLONE);
+    chmodSync(next, 0o755);
+    renameSync(next, appImage);
+  } catch (error) {
+    rmSync(next, { force: true });
+    throw error;
+  }
+  rmSync(downloaded, { force: true });
+}
+
+/** Starts the AppImage once this process is gone: before that the new app would meet the single-instance
+ * lock and quit. The wait is the system's sh, because nothing from this app's mount outlives it. It closes
+ * the descriptors it inherits: one is the pipe that would keep the old file mounted under the new app. */
+export function relaunchAppImage(appImage: string, pid = process.pid): void {
+  spawn(
+    "/bin/sh",
+    [
+      "-c",
+      `exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
+n=0; while [ $n -lt 300 ] && kill -0 "$1" 2>/dev/null; do n=$((n+1)); sleep 0.2; done; exec "$2"`,
+      "sh",
+      String(pid),
+      appImage,
+    ],
+    { detached: true, stdio: "ignore" },
+  ).unref();
+}
+
+/** electron-updater for the installed Windows app and the Linux AppImage, or null anywhere else.
+ * Imported here, not at the top, because it loads Electron. */
 export async function createUpdater(): Promise<Updater | null> {
-  if (process.platform !== "win32") return null;
+  const appImage = ownAppImage();
+  if (process.platform !== "win32" && appImage === null) return null;
   const { app } = await import("electron");
   if (!app.isPackaged) return null;
+  // Where the AppImage's folder is not the owner's to write, the drawer says how to update by hand.
+  if (appImage !== null)
+    try {
+      await access(dirname(appImage), constants.W_OK);
+    } catch {
+      return null;
+    }
   // Its `autoUpdater` export is a getter Node's CommonJS detection misses, so read it off default.
-  const { autoUpdater } = (await import("electron-updater")).default;
+  const library = (await import("electron-updater")).default;
+  const autoUpdater =
+    appImage === null
+      ? library.autoUpdater
+      : new (class extends library.AppImageUpdater {
+          // The library's own step deletes the old file before it moves the new one in.
+          protected override doInstall() {
+            replaceAppImage(this.installerPath!, appImage);
+            relaunchAppImage(appImage);
+            return true;
+          }
+        })();
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.allowPrerelease = false;

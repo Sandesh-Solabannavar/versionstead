@@ -128,6 +128,7 @@ jobs:
           path: |
             release/Versionstead-x86_64.AppImage
             release/Versionstead-*-amd64.deb
+            release/latest-linux.yml
             release/SHA256SUMS
           if-no-files-found: error
 
@@ -156,7 +157,7 @@ jobs:
         timeout-minutes: 1
         run: |
           cat linux/SHA256SUMS >> release/SHA256SUMS
-          mv linux/Versionstead-* release/
+          mv linux/Versionstead-* linux/latest-linux.yml release/
           cd release && sha256sum --check SHA256SUMS
       - name: Write the release notes
         timeout-minutes: 1
@@ -175,7 +176,7 @@ jobs:
           - **AppImage**, any distribution: download \`Versionstead-x86_64.AppImage\` to a folder where it can stay, run \`chmod +x Versionstead-x86_64.AppImage\`, then start it.
           - **.deb**, Debian 13, Ubuntu 22.04 or newer: \`sudo apt install ./Versionstead-$version-amd64.deb\`, then open Versionstead from the app menu.
 
-          On Linux the app does not update itself: install a newer release the same way. \`SHA256SUMS\` lists every file's SHA-256.
+          The AppImage updates itself from the app's update drawer, starting with 0.4.14. Update the .deb, or an older AppImage, by installing a newer release the same way. \`SHA256SUMS\` lists every file's SHA-256.
           EOF
       # The notes file comes first; GitHub appends its generated notes after it.
       - name: Draft the release
@@ -193,4 +194,4 @@ jobs:
             --title "Versionstead $version" --generate-notes --notes-file notes.md \
             "release/Versionstead-Setup-$version.exe" "release/Versionstead-Setup-$version.exe.blockmap" \
             release/latest.yml release/Versionstead-x86_64.AppImage \
-            "release/Versionstead-$version-amd64.deb" release/SHA256SUMS
+            "release/Versionstead-$version-amd64.deb" release/latest-linux.yml release/SHA256SUMS
