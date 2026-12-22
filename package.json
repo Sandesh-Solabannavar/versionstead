@@ -10,6 +10,7 @@
     "start": "pnpm --filter @versionstead/server start",
     "access": "node apps/server/src/access.ts",
     "desktop": "pnpm build && pnpm --filter @versionstead/desktop start",
+    "desktop:gpui": "pnpm build && cargo run --release --manifest-path apps/gpui/Cargo.toml",
     "desktop:smoke": "pnpm --filter @versionstead/desktop smoke",
     "dist:win": "node scripts/dist.mjs win",
     "dist:linux": "node scripts/dist.mjs linux",

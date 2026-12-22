@@ -24,6 +24,7 @@ export default defineConfig({
       ".recall/**",
       ".superpowers/**",
       ".e2e/**",
+      "apps/gpui/core/tests/*.json", // Generated; formatting would double their size.
     ],
   },
 });

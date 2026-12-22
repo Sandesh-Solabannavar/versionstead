@@ -44,6 +44,8 @@ pnpm desktop
 
 The first desktop launch downloads the pinned Electron runtime through `install-electron` if it is not cached. This launches from source; for packages see [Install (Windows)](#install-windows) and [Install (Linux)](#install-linux).
 
+`pnpm desktop:gpui` builds and starts the same desktop application written in Rust with GPUI. It runs from source on Linux only and is not packaged; see [GPUI desktop](docs/gpui-desktop.md).
+
 Electron authenticates automatically. For browser access, run `pnpm run access` in another terminal. It prints the address to open and the session code to enter there: under `pnpm dev`, the development UI at `http://127.0.0.1:4317`; otherwise the coordinator’s own address. The code is a local capability; keep it private. Select a project folder in Projects and run a scan. Scans read metadata and never install dependencies or execute project scripts.
 
 Useful checks (`pnpm check` includes the build required by the desktop smoke check):
@@ -120,6 +122,7 @@ An update is evaluated against the actual installation source and release channe
 ```text
 apps/
   desktop/       Electron shell
+  gpui/          The same desktop application in Rust and GPUI (Linux, from source)
   server/        Local coordinator and HTTP boundary
   web/           React interface
 packages/
@@ -134,6 +137,7 @@ docs/            Architecture, delivery plan, design, and security decisions
 - [Roadmap](docs/roadmap.md): ordered milestones with acceptance criteria.
 - [Development](docs/development.md): setup and contribution workflow.
 - [Coding agents](docs/coding-agents.md): the MCP server, its tools and limits.
+- [GPUI desktop](docs/gpui-desktop.md): the Rust desktop application, its boundaries and differences.
 - [Design](docs/design.md): themes, interaction, and information presentation.
 - [Security](docs/security.md): trust boundaries, limitations, and implementation requirements.
 - [Agent instructions](AGENTS.md): repository working conventions.

@@ -37,6 +37,7 @@ Shared shadcn/Base UI toasts show action feedback, errors, and one count summary
 ## Decisions
 
 - Use TypeScript and pnpm workspaces with React, TanStack Router, Tailwind, and Electron. Shared Effect schemas validate process boundaries.
+- `apps/gpui` is the same desktop interface in Rust and GPUI, for Linux and from source ([GPUI desktop](docs/gpui-desktop.md)). The coordinator, and whatever installs packages or runs owner commands, stay in TypeScript, so that there is one implementation of each. Releases still ship Electron.
 - Keep transport thin and external commands, registries, and Git hosts behind focused adapters. Introduce abstractions when there are real callers and implementations.
 - A single independent Node 24 coordinator and SQLite provide personal-scale persistence. A dedicated SQLite OS lock prevents duplicate writers. No message broker, distributed database, or event-sourced core is needed.
 - On Windows, monitoring starts at sign-in (a per-user Task Scheduler task, no administrator rights) and continues after the app closes, but stops at sign-out. An independent background host owns the coordinator; the desktop attaches to it. Capture npm/Bun roots in the owner session. Verify the lifecycle on real hardware before claiming support. On macOS a LaunchAgent (login to logout) and on Linux a systemd user service (with lingering, also before login and after logout) host the coordinator as the owner; both identify as `boot-task`.
