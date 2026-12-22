@@ -248,7 +248,7 @@ impl Section {
     fn ask_updates(&mut self, id: String, label: &str, window: &mut Window, cx: &mut Context<Self>) {
         let client = id.clone();
         let about = format!(
-            "{label} will be able to install verified updates of this PC's npm and Bun global tools."
+            "{label} will be able to install verified updates of this PC's npm and Bun global tools, and to update and restart Versionstead on this PC."
         );
         let layer = open_confirm(
             "Allow updates?",

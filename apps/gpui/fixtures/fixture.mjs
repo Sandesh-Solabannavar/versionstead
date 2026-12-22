@@ -653,9 +653,9 @@ export function fixture(now, { projects: filler = 0 } = {}) {
     ],
     update: {
       status: "available",
-      currentVersion: "0.4.13",
-      latestVersion: "0.4.14",
-      releaseUrl: "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.4.14",
+      currentVersion: "0.4.16",
+      latestVersion: "0.4.17",
+      releaseUrl: "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.4.17",
       notes:
         "## Added\n\n- Update the Linux AppImage from inside the app.\n- `versionstead mcp` reads findings.\n\n## Fixed\n\n- A paired PC no longer shows twice.",
       checkedAt: at(2 * HOUR),

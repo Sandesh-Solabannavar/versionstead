@@ -6102,6 +6102,879 @@
     },
     "queued": []
    }
+  },
+  "updatable": {
+   "protocolVersion": 1,
+   "runtime": {
+    "startedAt": "2026-12-22T02:00:00.000Z",
+    "mode": "interactive",
+    "host": "session",
+    "platform": "win32",
+    "nextScanAt": null
+   },
+   "device": {
+    "id": "pc",
+    "label": "Workstation",
+    "platform": "linux"
+   },
+   "settings": {
+    "paused": false,
+    "pcIntervalMinutes": 360,
+    "projectIntervalMinutes": 60,
+    "notifyNewFindings": true
+   },
+   "inventory": {
+    "collector": "npm-bun-global-v1",
+    "evidence": {
+     "status": "complete",
+     "lastAttempt": "2026-12-22T11:00:00.000Z",
+     "lastSuccess": "2026-12-22T11:00:00.000Z",
+     "coverage": [],
+     "errors": []
+    },
+    "installations": [
+     {
+      "id": "plain000000000000000000000000000",
+      "name": "plain",
+      "version": "1.0.0",
+      "source": "npm global",
+      "scope": "user",
+      "channel": "stable",
+      "packageId": "plain",
+      "manager": "npm",
+      "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "origin": "registry",
+      "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+      "availableVersion": "1.1.0",
+      "updateStatus": "available"
+     },
+     {
+      "id": "recent00000000000000000000000000",
+      "name": "recent",
+      "version": "1.0.0",
+      "source": "npm global",
+      "scope": "user",
+      "channel": "stable",
+      "packageId": "recent",
+      "manager": "npm",
+      "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "origin": "registry",
+      "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+      "availableVersion": "1.1.0",
+      "updateStatus": "available"
+     },
+     {
+      "id": "snoozed0000000000000000000000000",
+      "name": "snoozed",
+      "version": "1.0.0",
+      "source": "npm global",
+      "scope": "user",
+      "channel": "stable",
+      "packageId": "snoozed",
+      "manager": "npm",
+      "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "origin": "registry",
+      "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+      "availableVersion": "1.1.0",
+      "updateStatus": "available"
+     },
+     {
+      "id": "unknown0000000000000000000000000",
+      "name": "unknown",
+      "version": "1.0.0",
+      "source": "npm global",
+      "scope": "user",
+      "channel": "stable",
+      "packageId": "unknown",
+      "manager": "npm",
+      "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "origin": "registry",
+      "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+      "availableVersion": "1.1.0",
+      "updateStatus": "available"
+     },
+     {
+      "id": "current0000000000000000000000000",
+      "name": "current",
+      "version": "1.0.0",
+      "source": "npm global",
+      "scope": "user",
+      "channel": "stable",
+      "packageId": "current",
+      "manager": "npm",
+      "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "origin": "registry",
+      "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+      "availableVersion": "1.1.0",
+      "updateStatus": "current"
+     }
+    ]
+   },
+   "projects": [
+    {
+     "id": "app",
+     "name": "App",
+     "path": "C:\\Users\\owner\\code\\app",
+     "mode": "maintained",
+     "packageManager": "pnpm",
+     "manifestPath": null,
+     "lockfilePath": null,
+     "evidence": {
+      "status": "complete",
+      "lastAttempt": "2026-12-22T11:00:00.000Z",
+      "lastSuccess": "2026-12-22T11:00:00.000Z",
+      "coverage": [],
+      "errors": []
+     },
+     "dependencies": [
+      {
+       "id": "app-lodash",
+       "name": "lodash",
+       "packageName": "lodash",
+       "requested": "^4.17.0",
+       "resolved": "4.17.21",
+       "origin": "registry",
+       "role": "production",
+       "importer": ".",
+       "availableVersion": null,
+       "latestVersion": null,
+       "advisoryStatus": "checked",
+       "advisoryIds": []
+      },
+      {
+       "id": "app-inner-helper",
+       "name": "inner-helper",
+       "packageName": "inner-helper",
+       "requested": null,
+       "resolved": "4.17.21",
+       "origin": "registry",
+       "role": "transitive",
+       "importer": ".",
+       "availableVersion": null,
+       "latestVersion": null,
+       "advisoryStatus": "checked",
+       "advisoryIds": []
+      }
+     ],
+     "createdAt": "2026-12-16T06:00:00.000Z"
+    },
+    {
+     "id": "broken",
+     "name": "Broken site",
+     "path": "C:\\Users\\owner\\code\\broken",
+     "mode": "maintained",
+     "packageManager": "pnpm",
+     "manifestPath": null,
+     "lockfilePath": null,
+     "evidence": {
+      "status": "failed",
+      "lastAttempt": "2026-12-22T11:00:00.000Z",
+      "lastSuccess": null,
+      "coverage": [],
+      "errors": []
+     },
+     "dependencies": [
+      {
+       "id": "broken-lodash",
+       "name": "lodash",
+       "packageName": "lodash",
+       "requested": "^4.17.0",
+       "resolved": "4.17.21",
+       "origin": "registry",
+       "role": "production",
+       "importer": ".",
+       "availableVersion": null,
+       "latestVersion": null,
+       "advisoryStatus": "checked",
+       "advisoryIds": []
+      },
+      {
+       "id": "broken-inner-helper",
+       "name": "inner-helper",
+       "packageName": "inner-helper",
+       "requested": null,
+       "resolved": "4.17.21",
+       "origin": "registry",
+       "role": "transitive",
+       "importer": ".",
+       "availableVersion": null,
+       "latestVersion": null,
+       "advisoryStatus": "checked",
+       "advisoryIds": []
+      }
+     ],
+     "createdAt": "2026-12-16T06:00:00.000Z"
+    }
+   ],
+   "findings": [
+    {
+     "id": "update-plain",
+     "kind": "update",
+     "subjectId": "pc",
+     "subjectLabel": "storefront",
+     "name": "plain",
+     "packageName": "plain",
+     "installedVersion": "1.0.0",
+     "availableVersion": "1.1.0",
+     "severity": "info",
+     "source": "npm global",
+     "description": "react 19.3.1 is available.",
+     "advisoryUrl": null,
+     "detectedAt": "2026-12-19T12:00:00.000Z",
+     "lastSeenAt": "2026-12-22T11:35:00.000Z",
+     "installScript": false,
+     "candidateDeprecated": null,
+     "publishedAt": "2026-09-23T12:00:00.000Z",
+     "license": "MIT",
+     "provenance": true
+    },
+    {
+     "id": "update-recent",
+     "kind": "update",
+     "subjectId": "pc",
+     "subjectLabel": "storefront",
+     "name": "recent",
+     "packageName": "recent",
+     "installedVersion": "1.0.0",
+     "availableVersion": "1.1.0",
+     "severity": "info",
+     "source": "npm global",
+     "description": "react 19.3.1 is available.",
+     "advisoryUrl": null,
+     "detectedAt": "2026-12-19T12:00:00.000Z",
+     "lastSeenAt": "2026-12-22T11:35:00.000Z",
+     "installScript": false,
+     "candidateDeprecated": null,
+     "publishedAt": "2026-12-22T11:00:00.000Z",
+     "license": "MIT",
+     "provenance": true
+    },
+    {
+     "id": "update-snoozed",
+     "kind": "update",
+     "subjectId": "pc",
+     "subjectLabel": "storefront",
+     "name": "snoozed",
+     "packageName": "snoozed",
+     "installedVersion": "1.0.0",
+     "availableVersion": "1.1.0",
+     "severity": "info",
+     "source": "npm global",
+     "description": "react 19.3.1 is available.",
+     "advisoryUrl": null,
+     "detectedAt": "2026-12-19T12:00:00.000Z",
+     "lastSeenAt": "2026-12-22T11:35:00.000Z",
+     "installScript": false,
+     "candidateDeprecated": null,
+     "publishedAt": "2026-09-23T12:00:00.000Z",
+     "license": "MIT",
+     "provenance": true,
+     "ruleId": "rule"
+    },
+    {
+     "id": "update-unknown",
+     "kind": "update",
+     "subjectId": "pc",
+     "subjectLabel": "storefront",
+     "name": "unknown",
+     "packageName": "unknown",
+     "installedVersion": "1.0.0",
+     "availableVersion": "1.1.0",
+     "severity": "info",
+     "source": "npm global",
+     "description": "react 19.3.1 is available.",
+     "advisoryUrl": null,
+     "detectedAt": "2026-12-19T12:00:00.000Z",
+     "lastSeenAt": "2026-12-22T11:35:00.000Z",
+     "installScript": false,
+     "candidateDeprecated": null,
+     "license": "MIT",
+     "provenance": true
+    }
+   ],
+   "history": [],
+   "notifications": [],
+   "scanProgress": {
+    "active": {
+     "targetId": "app",
+     "targetLabel": "App",
+     "kind": "project",
+     "scanId": "scan-1",
+     "stage": "versions",
+     "completed": 1,
+     "total": 4,
+     "startedAt": "2026-12-22T11:59:00.000Z",
+     "updatedAt": "2026-12-22T12:00:00.000Z"
+    },
+    "queued": []
+   }
+  },
+  "held": {
+   "protocolVersion": 1,
+   "runtime": {
+    "startedAt": "2026-12-22T02:00:00.000Z",
+    "mode": "interactive",
+    "host": "session",
+    "platform": "win32",
+    "nextScanAt": null
+   },
+   "device": {
+    "id": "pc",
+    "label": "Workstation",
+    "platform": "linux"
+   },
+   "settings": {
+    "paused": false,
+    "pcIntervalMinutes": 360,
+    "projectIntervalMinutes": 60,
+    "notifyNewFindings": true
+   },
+   "inventory": {
+    "collector": "npm-bun-global-v1",
+    "evidence": {
+     "status": "complete",
+     "lastAttempt": "2026-12-22T11:00:00.000Z",
+     "lastSuccess": "2026-12-22T11:00:00.000Z",
+     "coverage": [],
+     "errors": []
+    },
+    "installations": [
+     {
+      "id": "recent00000000000000000000000000",
+      "name": "recent",
+      "version": "1.0.0",
+      "source": "npm global",
+      "scope": "user",
+      "channel": "stable",
+      "packageId": "recent",
+      "manager": "npm",
+      "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "origin": "registry",
+      "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+      "availableVersion": "1.1.0",
+      "updateStatus": "available"
+     },
+     {
+      "id": "snoozed0000000000000000000000000",
+      "name": "snoozed",
+      "version": "1.0.0",
+      "source": "npm global",
+      "scope": "user",
+      "channel": "stable",
+      "packageId": "snoozed",
+      "manager": "npm",
+      "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "origin": "registry",
+      "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+      "availableVersion": "1.1.0",
+      "updateStatus": "available"
+     }
+    ]
+   },
+   "projects": [
+    {
+     "id": "app",
+     "name": "App",
+     "path": "C:\\Users\\owner\\code\\app",
+     "mode": "maintained",
+     "packageManager": "pnpm",
+     "manifestPath": null,
+     "lockfilePath": null,
+     "evidence": {
+      "status": "complete",
+      "lastAttempt": "2026-12-22T11:00:00.000Z",
+      "lastSuccess": "2026-12-22T11:00:00.000Z",
+      "coverage": [],
+      "errors": []
+     },
+     "dependencies": [
+      {
+       "id": "app-lodash",
+       "name": "lodash",
+       "packageName": "lodash",
+       "requested": "^4.17.0",
+       "resolved": "4.17.21",
+       "origin": "registry",
+       "role": "production",
+       "importer": ".",
+       "availableVersion": null,
+       "latestVersion": null,
+       "advisoryStatus": "checked",
+       "advisoryIds": []
+      },
+      {
+       "id": "app-inner-helper",
+       "name": "inner-helper",
+       "packageName": "inner-helper",
+       "requested": null,
+       "resolved": "4.17.21",
+       "origin": "registry",
+       "role": "transitive",
+       "importer": ".",
+       "availableVersion": null,
+       "latestVersion": null,
+       "advisoryStatus": "checked",
+       "advisoryIds": []
+      }
+     ],
+     "createdAt": "2026-12-16T06:00:00.000Z"
+    },
+    {
+     "id": "broken",
+     "name": "Broken site",
+     "path": "C:\\Users\\owner\\code\\broken",
+     "mode": "maintained",
+     "packageManager": "pnpm",
+     "manifestPath": null,
+     "lockfilePath": null,
+     "evidence": {
+      "status": "failed",
+      "lastAttempt": "2026-12-22T11:00:00.000Z",
+      "lastSuccess": null,
+      "coverage": [],
+      "errors": []
+     },
+     "dependencies": [
+      {
+       "id": "broken-lodash",
+       "name": "lodash",
+       "packageName": "lodash",
+       "requested": "^4.17.0",
+       "resolved": "4.17.21",
+       "origin": "registry",
+       "role": "production",
+       "importer": ".",
+       "availableVersion": null,
+       "latestVersion": null,
+       "advisoryStatus": "checked",
+       "advisoryIds": []
+      },
+      {
+       "id": "broken-inner-helper",
+       "name": "inner-helper",
+       "packageName": "inner-helper",
+       "requested": null,
+       "resolved": "4.17.21",
+       "origin": "registry",
+       "role": "transitive",
+       "importer": ".",
+       "availableVersion": null,
+       "latestVersion": null,
+       "advisoryStatus": "checked",
+       "advisoryIds": []
+      }
+     ],
+     "createdAt": "2026-12-16T06:00:00.000Z"
+    }
+   ],
+   "findings": [
+    {
+     "id": "update-plain",
+     "kind": "update",
+     "subjectId": "pc",
+     "subjectLabel": "storefront",
+     "name": "plain",
+     "packageName": "plain",
+     "installedVersion": "1.0.0",
+     "availableVersion": "1.1.0",
+     "severity": "info",
+     "source": "npm global",
+     "description": "react 19.3.1 is available.",
+     "advisoryUrl": null,
+     "detectedAt": "2026-12-19T12:00:00.000Z",
+     "lastSeenAt": "2026-12-22T11:35:00.000Z",
+     "installScript": false,
+     "candidateDeprecated": null,
+     "publishedAt": "2026-09-23T12:00:00.000Z",
+     "license": "MIT",
+     "provenance": true
+    },
+    {
+     "id": "update-recent",
+     "kind": "update",
+     "subjectId": "pc",
+     "subjectLabel": "storefront",
+     "name": "recent",
+     "packageName": "recent",
+     "installedVersion": "1.0.0",
+     "availableVersion": "1.1.0",
+     "severity": "info",
+     "source": "npm global",
+     "description": "react 19.3.1 is available.",
+     "advisoryUrl": null,
+     "detectedAt": "2026-12-19T12:00:00.000Z",
+     "lastSeenAt": "2026-12-22T11:35:00.000Z",
+     "installScript": false,
+     "candidateDeprecated": null,
+     "publishedAt": "2026-12-22T11:00:00.000Z",
+     "license": "MIT",
+     "provenance": true
+    },
+    {
+     "id": "update-snoozed",
+     "kind": "update",
+     "subjectId": "pc",
+     "subjectLabel": "storefront",
+     "name": "snoozed",
+     "packageName": "snoozed",
+     "installedVersion": "1.0.0",
+     "availableVersion": "1.1.0",
+     "severity": "info",
+     "source": "npm global",
+     "description": "react 19.3.1 is available.",
+     "advisoryUrl": null,
+     "detectedAt": "2026-12-19T12:00:00.000Z",
+     "lastSeenAt": "2026-12-22T11:35:00.000Z",
+     "installScript": false,
+     "candidateDeprecated": null,
+     "publishedAt": "2026-09-23T12:00:00.000Z",
+     "license": "MIT",
+     "provenance": true,
+     "ruleId": "rule"
+    },
+    {
+     "id": "update-unknown",
+     "kind": "update",
+     "subjectId": "pc",
+     "subjectLabel": "storefront",
+     "name": "unknown",
+     "packageName": "unknown",
+     "installedVersion": "1.0.0",
+     "availableVersion": "1.1.0",
+     "severity": "info",
+     "source": "npm global",
+     "description": "react 19.3.1 is available.",
+     "advisoryUrl": null,
+     "detectedAt": "2026-12-19T12:00:00.000Z",
+     "lastSeenAt": "2026-12-22T11:35:00.000Z",
+     "installScript": false,
+     "candidateDeprecated": null,
+     "license": "MIT",
+     "provenance": true
+    }
+   ],
+   "history": [],
+   "notifications": [],
+   "scanProgress": {
+    "active": {
+     "targetId": "app",
+     "targetLabel": "App",
+     "kind": "project",
+     "scanId": "scan-1",
+     "stage": "versions",
+     "completed": 1,
+     "total": 4,
+     "startedAt": "2026-12-22T11:59:00.000Z",
+     "updatedAt": "2026-12-22T12:00:00.000Z"
+    },
+    "queued": []
+   }
+  },
+  "failedScan": {
+   "protocolVersion": 1,
+   "runtime": {
+    "startedAt": "2026-12-22T02:00:00.000Z",
+    "mode": "interactive",
+    "host": "session",
+    "platform": "win32",
+    "nextScanAt": null
+   },
+   "device": {
+    "id": "pc",
+    "label": "Workstation",
+    "platform": "linux"
+   },
+   "settings": {
+    "paused": false,
+    "pcIntervalMinutes": 360,
+    "projectIntervalMinutes": 60,
+    "notifyNewFindings": true
+   },
+   "inventory": {
+    "collector": "npm-bun-global-v1",
+    "evidence": {
+     "status": "failed",
+     "lastAttempt": "2026-12-22T11:00:00.000Z",
+     "lastSuccess": null,
+     "coverage": [],
+     "errors": []
+    },
+    "installations": [
+     {
+      "id": "plain000000000000000000000000000",
+      "name": "plain",
+      "version": "1.0.0",
+      "source": "npm global",
+      "scope": "user",
+      "channel": "stable",
+      "packageId": "plain",
+      "manager": "npm",
+      "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "origin": "registry",
+      "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+      "availableVersion": "1.1.0",
+      "updateStatus": "available"
+     },
+     {
+      "id": "recent00000000000000000000000000",
+      "name": "recent",
+      "version": "1.0.0",
+      "source": "npm global",
+      "scope": "user",
+      "channel": "stable",
+      "packageId": "recent",
+      "manager": "npm",
+      "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "origin": "registry",
+      "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+      "availableVersion": "1.1.0",
+      "updateStatus": "available"
+     },
+     {
+      "id": "snoozed0000000000000000000000000",
+      "name": "snoozed",
+      "version": "1.0.0",
+      "source": "npm global",
+      "scope": "user",
+      "channel": "stable",
+      "packageId": "snoozed",
+      "manager": "npm",
+      "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "origin": "registry",
+      "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+      "availableVersion": "1.1.0",
+      "updateStatus": "available"
+     },
+     {
+      "id": "unknown0000000000000000000000000",
+      "name": "unknown",
+      "version": "1.0.0",
+      "source": "npm global",
+      "scope": "user",
+      "channel": "stable",
+      "packageId": "unknown",
+      "manager": "npm",
+      "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "origin": "registry",
+      "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+      "availableVersion": "1.1.0",
+      "updateStatus": "available"
+     },
+     {
+      "id": "current0000000000000000000000000",
+      "name": "current",
+      "version": "1.0.0",
+      "source": "npm global",
+      "scope": "user",
+      "channel": "stable",
+      "packageId": "current",
+      "manager": "npm",
+      "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "origin": "registry",
+      "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+      "availableVersion": "1.1.0",
+      "updateStatus": "current"
+     }
+    ]
+   },
+   "projects": [
+    {
+     "id": "app",
+     "name": "App",
+     "path": "C:\\Users\\owner\\code\\app",
+     "mode": "maintained",
+     "packageManager": "pnpm",
+     "manifestPath": null,
+     "lockfilePath": null,
+     "evidence": {
+      "status": "complete",
+      "lastAttempt": "2026-12-22T11:00:00.000Z",
+      "lastSuccess": "2026-12-22T11:00:00.000Z",
+      "coverage": [],
+      "errors": []
+     },
+     "dependencies": [
+      {
+       "id": "app-lodash",
+       "name": "lodash",
+       "packageName": "lodash",
+       "requested": "^4.17.0",
+       "resolved": "4.17.21",
+       "origin": "registry",
+       "role": "production",
+       "importer": ".",
+       "availableVersion": null,
+       "latestVersion": null,
+       "advisoryStatus": "checked",
+       "advisoryIds": []
+      },
+      {
+       "id": "app-inner-helper",
+       "name": "inner-helper",
+       "packageName": "inner-helper",
+       "requested": null,
+       "resolved": "4.17.21",
+       "origin": "registry",
+       "role": "transitive",
+       "importer": ".",
+       "availableVersion": null,
+       "latestVersion": null,
+       "advisoryStatus": "checked",
+       "advisoryIds": []
+      }
+     ],
+     "createdAt": "2026-12-16T06:00:00.000Z"
+    },
+    {
+     "id": "broken",
+     "name": "Broken site",
+     "path": "C:\\Users\\owner\\code\\broken",
+     "mode": "maintained",
+     "packageManager": "pnpm",
+     "manifestPath": null,
+     "lockfilePath": null,
+     "evidence": {
+      "status": "failed",
+      "lastAttempt": "2026-12-22T11:00:00.000Z",
+      "lastSuccess": null,
+      "coverage": [],
+      "errors": []
+     },
+     "dependencies": [
+      {
+       "id": "broken-lodash",
+       "name": "lodash",
+       "packageName": "lodash",
+       "requested": "^4.17.0",
+       "resolved": "4.17.21",
+       "origin": "registry",
+       "role": "production",
+       "importer": ".",
+       "availableVersion": null,
+       "latestVersion": null,
+       "advisoryStatus": "checked",
+       "advisoryIds": []
+      },
+      {
+       "id": "broken-inner-helper",
+       "name": "inner-helper",
+       "packageName": "inner-helper",
+       "requested": null,
+       "resolved": "4.17.21",
+       "origin": "registry",
+       "role": "transitive",
+       "importer": ".",
+       "availableVersion": null,
+       "latestVersion": null,
+       "advisoryStatus": "checked",
+       "advisoryIds": []
+      }
+     ],
+     "createdAt": "2026-12-16T06:00:00.000Z"
+    }
+   ],
+   "findings": [
+    {
+     "id": "update-plain",
+     "kind": "update",
+     "subjectId": "pc",
+     "subjectLabel": "storefront",
+     "name": "plain",
+     "packageName": "plain",
+     "installedVersion": "1.0.0",
+     "availableVersion": "1.1.0",
+     "severity": "info",
+     "source": "npm global",
+     "description": "react 19.3.1 is available.",
+     "advisoryUrl": null,
+     "detectedAt": "2026-12-19T12:00:00.000Z",
+     "lastSeenAt": "2026-12-22T11:35:00.000Z",
+     "installScript": false,
+     "candidateDeprecated": null,
+     "publishedAt": "2026-09-23T12:00:00.000Z",
+     "license": "MIT",
+     "provenance": true
+    },
+    {
+     "id": "update-recent",
+     "kind": "update",
+     "subjectId": "pc",
+     "subjectLabel": "storefront",
+     "name": "recent",
+     "packageName": "recent",
+     "installedVersion": "1.0.0",
+     "availableVersion": "1.1.0",
+     "severity": "info",
+     "source": "npm global",
+     "description": "react 19.3.1 is available.",
+     "advisoryUrl": null,
+     "detectedAt": "2026-12-19T12:00:00.000Z",
+     "lastSeenAt": "2026-12-22T11:35:00.000Z",
+     "installScript": false,
+     "candidateDeprecated": null,
+     "publishedAt": "2026-12-22T11:00:00.000Z",
+     "license": "MIT",
+     "provenance": true
+    },
+    {
+     "id": "update-snoozed",
+     "kind": "update",
+     "subjectId": "pc",
+     "subjectLabel": "storefront",
+     "name": "snoozed",
+     "packageName": "snoozed",
+     "installedVersion": "1.0.0",
+     "availableVersion": "1.1.0",
+     "severity": "info",
+     "source": "npm global",
+     "description": "react 19.3.1 is available.",
+     "advisoryUrl": null,
+     "detectedAt": "2026-12-19T12:00:00.000Z",
+     "lastSeenAt": "2026-12-22T11:35:00.000Z",
+     "installScript": false,
+     "candidateDeprecated": null,
+     "publishedAt": "2026-09-23T12:00:00.000Z",
+     "license": "MIT",
+     "provenance": true,
+     "ruleId": "rule"
+    },
+    {
+     "id": "update-unknown",
+     "kind": "update",
+     "subjectId": "pc",
+     "subjectLabel": "storefront",
+     "name": "unknown",
+     "packageName": "unknown",
+     "installedVersion": "1.0.0",
+     "availableVersion": "1.1.0",
+     "severity": "info",
+     "source": "npm global",
+     "description": "react 19.3.1 is available.",
+     "advisoryUrl": null,
+     "detectedAt": "2026-12-19T12:00:00.000Z",
+     "lastSeenAt": "2026-12-22T11:35:00.000Z",
+     "installScript": false,
+     "candidateDeprecated": null,
+     "license": "MIT",
+     "provenance": true
+    }
+   ],
+   "history": [],
+   "notifications": [],
+   "scanProgress": {
+    "active": {
+     "targetId": "app",
+     "targetLabel": "App",
+     "kind": "project",
+     "scanId": "scan-1",
+     "stage": "versions",
+     "completed": 1,
+     "total": 4,
+     "startedAt": "2026-12-22T11:59:00.000Z",
+     "updatedAt": "2026-12-22T12:00:00.000Z"
+    },
+    "queued": []
+   }
   }
  },
  "cases": {
@@ -21969,7 +22842,7 @@
     ],
     "output": {
      "status": "attention",
-     "badge": "Not authenticated",
+     "badge": "Not connected",
      "description": "Available. Connect with a read-only token or your signed-in gh CLI."
     }
    },
@@ -21989,8 +22862,71 @@
     ],
     "output": {
      "status": "attention",
-     "badge": "Not authenticated",
+     "badge": "Not connected",
      "description": "gh CLI is not installed on this PC. Connect with a read-only token to scan selected repositories."
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "github",
+      "enabled": false,
+      "account": null,
+      "checkedAt": null,
+      "error": null
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": true
+     }
+    ],
+    "output": {
+     "status": "attention",
+     "badge": "Not connected",
+     "description": "gh CLI is signed in on this PC. Connect to let Versionstead use that sign-in."
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "github",
+      "enabled": false,
+      "account": null,
+      "checkedAt": null,
+      "error": null
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": false
+     }
+    ],
+    "output": {
+     "status": "attention",
+     "badge": "Not connected",
+     "description": "gh CLI is not signed in on this PC. Run gh auth login, or connect with a read-only token."
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "github",
+      "enabled": false,
+      "account": null,
+      "checkedAt": null,
+      "error": null
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": null
+     }
+    ],
+    "output": {
+     "status": "attention",
+     "badge": "Not connected",
+     "description": "Available. Connect with a read-only token or your signed-in gh CLI."
     }
    },
    {
@@ -22009,7 +22945,7 @@
     ],
     "output": {
      "status": "attention",
-     "badge": "Not authenticated",
+     "badge": "Not connected",
      "description": "Available. Connect with a read-only token or your signed-in glab CLI."
     }
    },
@@ -22029,8 +22965,71 @@
     ],
     "output": {
      "status": "attention",
-     "badge": "Not authenticated",
+     "badge": "Not connected",
      "description": "glab CLI is not installed on this PC. Connect with a read-only token to scan selected repositories."
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "gitlab",
+      "enabled": false,
+      "account": null,
+      "checkedAt": null,
+      "error": null
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": true
+     }
+    ],
+    "output": {
+     "status": "attention",
+     "badge": "Not connected",
+     "description": "glab CLI is signed in on this PC. Connect to let Versionstead use that sign-in."
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "gitlab",
+      "enabled": false,
+      "account": null,
+      "checkedAt": null,
+      "error": null
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": false
+     }
+    ],
+    "output": {
+     "status": "attention",
+     "badge": "Not connected",
+     "description": "glab CLI is not signed in on this PC. Run glab auth login, or connect with a read-only token."
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "gitlab",
+      "enabled": false,
+      "account": null,
+      "checkedAt": null,
+      "error": null
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": null
+     }
+    ],
+    "output": {
+     "status": "attention",
+     "badge": "Not connected",
+     "description": "Available. Connect with a read-only token or your signed-in glab CLI."
     }
    },
    {
@@ -22065,6 +23064,69 @@
      {
       "available": false,
       "version": null
+     }
+    ],
+    "output": {
+     "status": "available",
+     "badge": null,
+     "description": "Authenticated as example"
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "github",
+      "enabled": true,
+      "account": "example",
+      "checkedAt": null,
+      "error": null
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": true
+     }
+    ],
+    "output": {
+     "status": "available",
+     "badge": null,
+     "description": "Authenticated as example"
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "github",
+      "enabled": true,
+      "account": "example",
+      "checkedAt": null,
+      "error": null
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": false
+     }
+    ],
+    "output": {
+     "status": "available",
+     "badge": null,
+     "description": "Authenticated as example"
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "github",
+      "enabled": true,
+      "account": "example",
+      "checkedAt": null,
+      "error": null
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": null
      }
     ],
     "output": {
@@ -22105,6 +23167,69 @@
      {
       "available": false,
       "version": null
+     }
+    ],
+    "output": {
+     "status": "inactive",
+     "badge": "Paused",
+     "description": "Authenticated as example · Repository scans paused"
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "github",
+      "enabled": false,
+      "account": "example",
+      "checkedAt": null,
+      "error": null
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": true
+     }
+    ],
+    "output": {
+     "status": "inactive",
+     "badge": "Paused",
+     "description": "Authenticated as example · Repository scans paused"
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "github",
+      "enabled": false,
+      "account": "example",
+      "checkedAt": null,
+      "error": null
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": false
+     }
+    ],
+    "output": {
+     "status": "inactive",
+     "badge": "Paused",
+     "description": "Authenticated as example · Repository scans paused"
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "github",
+      "enabled": false,
+      "account": "example",
+      "checkedAt": null,
+      "error": null
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": null
      }
     ],
     "output": {
@@ -22145,6 +23270,69 @@
      {
       "available": false,
       "version": null
+     }
+    ],
+    "output": {
+     "status": "attention",
+     "badge": "Needs attention",
+     "description": "Token expired"
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "github",
+      "enabled": false,
+      "account": "example",
+      "checkedAt": null,
+      "error": "Token expired"
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": true
+     }
+    ],
+    "output": {
+     "status": "attention",
+     "badge": "Needs attention",
+     "description": "Token expired"
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "github",
+      "enabled": false,
+      "account": "example",
+      "checkedAt": null,
+      "error": "Token expired"
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": false
+     }
+    ],
+    "output": {
+     "status": "attention",
+     "badge": "Needs attention",
+     "description": "Token expired"
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "github",
+      "enabled": false,
+      "account": "example",
+      "checkedAt": null,
+      "error": "Token expired"
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": null
      }
     ],
     "output": {
@@ -22169,7 +23357,7 @@
     ],
     "output": {
      "status": "attention",
-     "badge": "Not authenticated",
+     "badge": "Not connected",
      "description": "Available. Connect with a read-only token or your signed-in gh CLI."
     }
    },
@@ -22189,8 +23377,71 @@
     ],
     "output": {
      "status": "attention",
-     "badge": "Not authenticated",
+     "badge": "Not connected",
      "description": "gh CLI is not installed on this PC. Connect with a read-only token to scan selected repositories."
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "github",
+      "enabled": false,
+      "account": "",
+      "checkedAt": null,
+      "error": ""
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": true
+     }
+    ],
+    "output": {
+     "status": "attention",
+     "badge": "Not connected",
+     "description": "gh CLI is signed in on this PC. Connect to let Versionstead use that sign-in."
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "github",
+      "enabled": false,
+      "account": "",
+      "checkedAt": null,
+      "error": ""
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": false
+     }
+    ],
+    "output": {
+     "status": "attention",
+     "badge": "Not connected",
+     "description": "gh CLI is not signed in on this PC. Run gh auth login, or connect with a read-only token."
+    }
+   },
+   {
+    "input": [
+     {
+      "kind": "github",
+      "enabled": false,
+      "account": "",
+      "checkedAt": null,
+      "error": ""
+     },
+     {
+      "available": true,
+      "version": null,
+      "signedIn": null
+     }
+    ],
+    "output": {
+     "status": "attention",
+     "badge": "Not connected",
+     "description": "Available. Connect with a read-only token or your signed-in gh CLI."
     }
    }
   ],
@@ -22302,9 +23553,9 @@
       ],
       "update": {
        "status": "available",
-       "currentVersion": "0.4.13",
-       "latestVersion": "0.4.14",
-       "releaseUrl": "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.4.14",
+       "currentVersion": "0.4.16",
+       "latestVersion": "0.4.17",
+       "releaseUrl": "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.4.17",
        "notes": "## Added\n\n- Update the Linux AppImage from inside the app.\n- `versionstead mcp` reads findings.\n\n## Fixed\n\n- A paired PC no longer shows twice.",
        "checkedAt": "2026-12-22T10:00:00.000Z",
        "error": null
@@ -22420,9 +23671,9 @@
       ],
       "update": {
        "status": "available",
-       "currentVersion": "0.4.13",
-       "latestVersion": "0.4.14",
-       "releaseUrl": "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.4.14",
+       "currentVersion": "0.4.16",
+       "latestVersion": "0.4.17",
+       "releaseUrl": "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.4.17",
        "notes": "## Added\n\n- Update the Linux AppImage from inside the app.\n- `versionstead mcp` reads findings.\n\n## Fixed\n\n- A paired PC no longer shows twice.",
        "checkedAt": "2026-12-22T10:00:00.000Z",
        "error": null
@@ -22537,9 +23788,9 @@
       ],
       "update": {
        "status": "available",
-       "currentVersion": "0.4.13",
-       "latestVersion": "0.4.14",
-       "releaseUrl": "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.4.14",
+       "currentVersion": "0.4.16",
+       "latestVersion": "0.4.17",
+       "releaseUrl": "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.4.17",
        "notes": "## Added\n\n- Update the Linux AppImage from inside the app.\n- `versionstead mcp` reads findings.\n\n## Fixed\n\n- A paired PC no longer shows twice.",
        "checkedAt": "2026-12-22T10:00:00.000Z",
        "error": null
@@ -24424,6 +25675,2084 @@
      }
     ],
     "output": false
+   },
+   {
+    "input": [
+     {
+      "start": null,
+      "stop": false,
+      "app": {
+       "requestId": "01234567-89ab-cdef-0123-456789abcdef",
+       "clientLabel": "Desk PC"
+      }
+     }
+    ],
+    "output": true
+   },
+   {
+    "input": [
+     {
+      "start": null,
+      "stop": false,
+      "app": {
+       "requestId": "x",
+       "clientLabel": "Desk PC"
+      }
+     }
+    ],
+    "output": false
+   },
+   {
+    "input": [
+     {
+      "start": null,
+      "stop": false,
+      "app": {
+       "requestId": "01234567-89ab-cdef-0123-456789abcdef",
+       "clientLabel": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+     }
+    ],
+    "output": false
+   },
+   {
+    "input": [
+     {
+      "start": null,
+      "stop": false,
+      "app": null
+     }
+    ],
+    "output": true
+   }
+  ],
+  "planPc": [
+   {
+    "input": [
+     "Open Versionstead on Studio PC",
+     "updatable",
+     {
+      "allowed": true,
+      "appRunning": true,
+      "batch": null,
+      "app": {
+       "version": "0.4.14",
+       "update": {
+        "state": {
+         "status": "idle"
+        },
+        "refusal": null
+       }
+      }
+     },
+     "0.4.15"
+    ],
+    "output": {
+     "id": "studio",
+     "label": "Studio PC",
+     "local": false,
+     "tools": [],
+     "leftOut": 0,
+     "app": {
+      "from": "0.4.14",
+      "to": null,
+      "note": null
+     },
+     "skipped": "Open Versionstead on Studio PC"
+    }
+   },
+   {
+    "input": [
+     null,
+     "updatable",
+     {
+      "allowed": true,
+      "appRunning": true,
+      "batch": null,
+      "app": {
+       "version": "0.4.14",
+       "update": {
+        "state": {
+         "status": "idle"
+        },
+        "refusal": null
+       }
+      }
+     },
+     "0.4.15"
+    ],
+    "output": {
+     "id": "studio",
+     "label": "Studio PC",
+     "local": false,
+     "tools": [
+      {
+       "id": "plain000000000000000000000000000",
+       "name": "plain",
+       "version": "1.0.0",
+       "source": "npm global",
+       "scope": "user",
+       "channel": "stable",
+       "packageId": "plain",
+       "manager": "npm",
+       "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+       "origin": "registry",
+       "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+       "availableVersion": "1.1.0",
+       "updateStatus": "available"
+      },
+      {
+       "id": "unknown0000000000000000000000000",
+       "name": "unknown",
+       "version": "1.0.0",
+       "source": "npm global",
+       "scope": "user",
+       "channel": "stable",
+       "packageId": "unknown",
+       "manager": "npm",
+       "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+       "origin": "registry",
+       "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+       "availableVersion": "1.1.0",
+       "updateStatus": "available"
+      }
+     ],
+     "leftOut": 2,
+     "app": {
+      "from": "0.4.14",
+      "to": "0.4.15",
+      "note": null
+     },
+     "skipped": null
+    }
+   },
+   {
+    "input": [
+     null,
+     "failedScan",
+     {
+      "allowed": true,
+      "appRunning": true,
+      "batch": null,
+      "app": {
+       "version": "0.4.14",
+       "update": {
+        "state": {
+         "status": "idle"
+        },
+        "refusal": null
+       }
+      }
+     },
+     "0.4.15"
+    ],
+    "output": {
+     "id": "studio",
+     "label": "Studio PC",
+     "local": false,
+     "tools": [],
+     "leftOut": 0,
+     "app": {
+      "from": "0.4.14",
+      "to": "0.4.15",
+      "note": null
+     },
+     "skipped": null
+    }
+   },
+   {
+    "input": [
+     null,
+     "failedScan",
+     {
+      "allowed": true,
+      "appRunning": true,
+      "batch": null,
+      "app": {
+       "version": "0.4.15",
+       "update": {
+        "state": {
+         "status": "idle"
+        },
+        "refusal": null
+       }
+      }
+     },
+     "0.4.15"
+    ],
+    "output": {
+     "id": "studio",
+     "label": "Studio PC",
+     "local": false,
+     "tools": [],
+     "leftOut": 0,
+     "app": {
+      "from": "0.4.15",
+      "to": null,
+      "note": null
+     },
+     "skipped": "Finish a successful PC scan"
+    }
+   },
+   {
+    "input": [
+     null,
+     "updatable",
+     {
+      "allowed": true,
+      "appRunning": true,
+      "batch": null
+     },
+     "0.4.15"
+    ],
+    "output": {
+     "id": "studio",
+     "label": "Studio PC",
+     "local": false,
+     "tools": [
+      {
+       "id": "plain000000000000000000000000000",
+       "name": "plain",
+       "version": "1.0.0",
+       "source": "npm global",
+       "scope": "user",
+       "channel": "stable",
+       "packageId": "plain",
+       "manager": "npm",
+       "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+       "origin": "registry",
+       "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+       "availableVersion": "1.1.0",
+       "updateStatus": "available"
+      },
+      {
+       "id": "unknown0000000000000000000000000",
+       "name": "unknown",
+       "version": "1.0.0",
+       "source": "npm global",
+       "scope": "user",
+       "channel": "stable",
+       "packageId": "unknown",
+       "manager": "npm",
+       "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+       "origin": "registry",
+       "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+       "availableVersion": "1.1.0",
+       "updateStatus": "available"
+      }
+     ],
+     "leftOut": 2,
+     "app": {
+      "from": null,
+      "to": null,
+      "note": "Update Versionstead on Studio PC once to update it from here."
+     },
+     "skipped": null
+    }
+   },
+   {
+    "input": [
+     null,
+     "empty",
+     {
+      "allowed": true,
+      "appRunning": true,
+      "batch": null
+     },
+     "0.4.15"
+    ],
+    "output": {
+     "id": "studio",
+     "label": "Studio PC",
+     "local": false,
+     "tools": [],
+     "leftOut": 0,
+     "app": {
+      "from": null,
+      "to": null,
+      "note": "Update Versionstead on Studio PC once to update it from here."
+     },
+     "skipped": "Update Versionstead on Studio PC once to update it from here."
+    }
+   },
+   {
+    "input": [
+     null,
+     "updatable",
+     {
+      "allowed": true,
+      "appRunning": true,
+      "batch": null,
+      "app": {
+       "version": "0.4.14",
+       "update": {
+        "state": {
+         "status": "unsupported"
+        },
+        "refusal": null
+       }
+      }
+     },
+     "0.4.15"
+    ],
+    "output": {
+     "id": "studio",
+     "label": "Studio PC",
+     "local": false,
+     "tools": [
+      {
+       "id": "plain000000000000000000000000000",
+       "name": "plain",
+       "version": "1.0.0",
+       "source": "npm global",
+       "scope": "user",
+       "channel": "stable",
+       "packageId": "plain",
+       "manager": "npm",
+       "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+       "origin": "registry",
+       "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+       "availableVersion": "1.1.0",
+       "updateStatus": "available"
+      },
+      {
+       "id": "unknown0000000000000000000000000",
+       "name": "unknown",
+       "version": "1.0.0",
+       "source": "npm global",
+       "scope": "user",
+       "channel": "stable",
+       "packageId": "unknown",
+       "manager": "npm",
+       "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+       "origin": "registry",
+       "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+       "availableVersion": "1.1.0",
+       "updateStatus": "available"
+      }
+     ],
+     "leftOut": 2,
+     "app": {
+      "from": "0.4.14",
+      "to": null,
+      "note": "Versionstead on Studio PC is updated by hand."
+     },
+     "skipped": null
+    }
+   },
+   {
+    "input": [
+     null,
+     "empty",
+     {
+      "allowed": true,
+      "appRunning": true,
+      "batch": null,
+      "app": {
+       "version": "0.4.14",
+       "update": {
+        "state": {
+         "status": "unsupported"
+        },
+        "refusal": null
+       }
+      }
+     },
+     "0.4.15"
+    ],
+    "output": {
+     "id": "studio",
+     "label": "Studio PC",
+     "local": false,
+     "tools": [],
+     "leftOut": 0,
+     "app": {
+      "from": "0.4.14",
+      "to": null,
+      "note": "Versionstead on Studio PC is updated by hand."
+     },
+     "skipped": "Versionstead on Studio PC is updated by hand."
+    }
+   },
+   {
+    "input": [
+     null,
+     "empty",
+     {
+      "allowed": true,
+      "appRunning": true,
+      "batch": null,
+      "app": {
+       "version": "0.4.15",
+       "update": {
+        "state": {
+         "status": "unsupported"
+        },
+        "refusal": null
+       }
+      }
+     },
+     "0.4.15"
+    ],
+    "output": {
+     "id": "studio",
+     "label": "Studio PC",
+     "local": false,
+     "tools": [],
+     "leftOut": 0,
+     "app": {
+      "from": "0.4.15",
+      "to": null,
+      "note": null
+     },
+     "skipped": "Up to date"
+    }
+   },
+   {
+    "input": [
+     null,
+     "empty",
+     {
+      "allowed": true,
+      "appRunning": true,
+      "batch": null,
+      "app": {
+       "version": "0.4.15",
+       "update": {
+        "state": {
+         "status": "idle"
+        },
+        "refusal": null
+       }
+      }
+     },
+     null
+    ],
+    "output": {
+     "id": "studio",
+     "label": "Studio PC",
+     "local": false,
+     "tools": [],
+     "leftOut": 0,
+     "app": {
+      "from": "0.4.15",
+      "to": null,
+      "note": null
+     },
+     "skipped": "Check for Versionstead updates"
+    }
+   },
+   {
+    "input": [
+     null,
+     "held",
+     {
+      "allowed": true,
+      "appRunning": true,
+      "batch": null,
+      "app": {
+       "version": "0.4.15",
+       "update": {
+        "state": {
+         "status": "idle"
+        },
+        "refusal": null
+       }
+      }
+     },
+     "0.4.15"
+    ],
+    "output": {
+     "id": "studio",
+     "label": "Studio PC",
+     "local": false,
+     "tools": [],
+     "leftOut": 2,
+     "app": {
+      "from": "0.4.15",
+      "to": null,
+      "note": null
+     },
+     "skipped": "Its updates need a look first"
+    }
+   },
+   {
+    "input": [
+     null,
+     "held",
+     {
+      "allowed": true,
+      "appRunning": true,
+      "batch": null,
+      "app": {
+       "version": "0.4.14",
+       "update": {
+        "state": {
+         "status": "idle"
+        },
+        "refusal": null
+       }
+      }
+     },
+     "0.4.15"
+    ],
+    "output": {
+     "id": "studio",
+     "label": "Studio PC",
+     "local": false,
+     "tools": [],
+     "leftOut": 2,
+     "app": {
+      "from": "0.4.14",
+      "to": "0.4.15",
+      "note": null
+     },
+     "skipped": null
+    }
+   },
+   {
+    "input": [
+     null,
+     null,
+     {
+      "allowed": true,
+      "appRunning": true,
+      "batch": null,
+      "app": {
+       "version": "0.4.15",
+       "update": {
+        "state": {
+         "status": "idle"
+        },
+        "refusal": null
+       }
+      }
+     },
+     "0.4.15"
+    ],
+    "output": {
+     "id": "studio",
+     "label": "Studio PC",
+     "local": false,
+     "tools": [],
+     "leftOut": 0,
+     "app": {
+      "from": "0.4.15",
+      "to": null,
+      "note": null
+     },
+     "skipped": "Finish a successful PC scan"
+    }
+   },
+   {
+    "input": [
+     null,
+     "empty",
+     {
+      "allowed": true,
+      "appRunning": true,
+      "batch": null,
+      "app": {
+       "version": "0.4.14",
+       "update": {
+        "state": {
+         "status": "paused"
+        },
+        "refusal": null
+       }
+      }
+     },
+     "0.4.15"
+    ],
+    "output": {
+     "id": "studio",
+     "label": "Studio PC",
+     "local": false,
+     "tools": [],
+     "leftOut": 0,
+     "app": {
+      "from": "0.4.14",
+      "to": "0.4.15",
+      "note": null
+     },
+     "skipped": null
+    }
+   }
+  ],
+  "updatePc": [
+   {
+    "input": [
+     {
+      "id": "studio",
+      "label": "Studio PC",
+      "local": false,
+      "tools": [
+       {
+        "id": "plain000000000000000000000000000",
+        "name": "plain",
+        "version": "1.0.0",
+        "source": "npm global",
+        "scope": "user",
+        "channel": "stable",
+        "packageId": "plain",
+        "manager": "npm",
+        "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "origin": "registry",
+        "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+        "availableVersion": "1.1.0",
+        "updateStatus": "available"
+       },
+       {
+        "id": "unknown0000000000000000000000000",
+        "name": "unknown",
+        "version": "1.0.0",
+        "source": "npm global",
+        "scope": "user",
+        "channel": "stable",
+        "packageId": "unknown",
+        "manager": "npm",
+        "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "origin": "registry",
+        "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+        "availableVersion": "1.1.0",
+        "updateStatus": "available"
+       }
+      ],
+      "leftOut": 2,
+      "app": {
+       "from": "0.4.14",
+       "to": "0.4.15",
+       "note": null
+      },
+      "skipped": null
+     },
+     [
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "idle"
+         },
+         "refusal": null
+        }
+       }
+      },
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": {
+        "id": "111111111111111111111111111111111111",
+        "status": "running",
+        "stopped": false,
+        "startedAt": "2026-12-22T12:00:00.000Z",
+        "finishedAt": null,
+        "note": null,
+        "items": [
+         {
+          "installationId": "00000000000000000000000000000000",
+          "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "manager": "npm",
+          "name": "tool-0",
+          "packageId": "tool-0",
+          "previousVersion": "1.0.0",
+          "targetVersion": "1.1.0",
+          "status": "updating",
+          "message": ""
+         }
+        ]
+       },
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "idle"
+         },
+         "refusal": null
+        }
+       }
+      },
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": {
+        "id": "111111111111111111111111111111111111",
+        "status": "finished",
+        "stopped": false,
+        "startedAt": "2026-12-22T12:00:00.000Z",
+        "finishedAt": "2026-12-22T12:01:00.000Z",
+        "note": null,
+        "items": [
+         {
+          "installationId": "00000000000000000000000000000000",
+          "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "manager": "npm",
+          "name": "tool-0",
+          "packageId": "tool-0",
+          "previousVersion": "1.0.0",
+          "targetVersion": "1.1.0",
+          "status": "succeeded",
+          "message": ""
+         }
+        ]
+       },
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "idle"
+         },
+         "refusal": null
+        }
+       }
+      },
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": null
+       }
+      },
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "downloading",
+          "version": "0.4.15",
+          "percent": 10,
+          "transferred": 10,
+          "total": 100
+         },
+         "refusal": null
+        }
+       }
+      },
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "downloaded",
+          "version": "0.4.15"
+         },
+         "refusal": null
+        }
+       }
+      },
+      null,
+      null,
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.15",
+        "update": null
+       }
+      }
+     ]
+    ],
+    "output": {
+     "failure": null,
+     "updated": [
+      "00000000000000000000000000000000"
+     ],
+     "stages": [
+      "tools",
+      "downloading",
+      "restarting",
+      "done"
+     ],
+     "calls": [
+      "startTools",
+      "read",
+      "read",
+      "read",
+      "startApp",
+      "read",
+      "read",
+      "read"
+     ],
+     "clock": 14000
+    }
+   },
+   {
+    "input": [
+     {
+      "id": "studio",
+      "label": "Studio PC",
+      "local": false,
+      "tools": [
+       {
+        "id": "plain000000000000000000000000000",
+        "name": "plain",
+        "version": "1.0.0",
+        "source": "npm global",
+        "scope": "user",
+        "channel": "stable",
+        "packageId": "plain",
+        "manager": "npm",
+        "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "origin": "registry",
+        "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+        "availableVersion": "1.1.0",
+        "updateStatus": "available"
+       },
+       {
+        "id": "unknown0000000000000000000000000",
+        "name": "unknown",
+        "version": "1.0.0",
+        "source": "npm global",
+        "scope": "user",
+        "channel": "stable",
+        "packageId": "unknown",
+        "manager": "npm",
+        "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "origin": "registry",
+        "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+        "availableVersion": "1.1.0",
+        "updateStatus": "available"
+       }
+      ],
+      "leftOut": 2,
+      "app": {
+       "from": "0.4.14",
+       "to": "0.4.15",
+       "note": null
+      },
+      "skipped": null
+     },
+     [
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": {
+        "id": "111111111111111111111111111111111111",
+        "status": "finished",
+        "stopped": false,
+        "startedAt": "2026-12-22T12:00:00.000Z",
+        "finishedAt": "2026-12-22T12:01:00.000Z",
+        "note": null,
+        "items": [
+         {
+          "installationId": "00000000000000000000000000000000",
+          "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "manager": "npm",
+          "name": "tool-0",
+          "packageId": "tool-0",
+          "previousVersion": "1.0.0",
+          "targetVersion": "1.1.0",
+          "status": "failed",
+          "message": ""
+         },
+         {
+          "installationId": "11111111111111111111111111111111",
+          "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "manager": "npm",
+          "name": "tool-1",
+          "packageId": "tool-1",
+          "previousVersion": "1.0.0",
+          "targetVersion": "1.1.0",
+          "status": "succeeded",
+          "message": ""
+         }
+        ]
+       },
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "idle"
+         },
+         "refusal": null
+        }
+       }
+      },
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.15",
+        "update": {
+         "state": {
+          "status": "idle"
+         },
+         "refusal": null
+        }
+       }
+      }
+     ]
+    ],
+    "output": {
+     "failure": "1 tool could not be updated.",
+     "updated": [
+      "11111111111111111111111111111111"
+     ],
+     "stages": [
+      "tools",
+      "downloading",
+      "failed"
+     ],
+     "calls": [
+      "startTools",
+      "read",
+      "startApp",
+      "read"
+     ],
+     "clock": 0
+    }
+   },
+   {
+    "input": [
+     {
+      "id": "studio",
+      "label": "Studio PC",
+      "local": false,
+      "tools": [
+       {
+        "id": "plain000000000000000000000000000",
+        "name": "plain",
+        "version": "1.0.0",
+        "source": "npm global",
+        "scope": "user",
+        "channel": "stable",
+        "packageId": "plain",
+        "manager": "npm",
+        "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "origin": "registry",
+        "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+        "availableVersion": "1.1.0",
+        "updateStatus": "available"
+       },
+       {
+        "id": "unknown0000000000000000000000000",
+        "name": "unknown",
+        "version": "1.0.0",
+        "source": "npm global",
+        "scope": "user",
+        "channel": "stable",
+        "packageId": "unknown",
+        "manager": "npm",
+        "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "origin": "registry",
+        "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+        "availableVersion": "1.1.0",
+        "updateStatus": "available"
+       }
+      ],
+      "leftOut": 2,
+      "app": {
+       "from": "0.4.14",
+       "to": "0.4.15",
+       "note": null
+      },
+      "skipped": null
+     },
+     [
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": {
+        "id": "111111111111111111111111111111111111",
+        "status": "finished",
+        "stopped": false,
+        "startedAt": "2026-12-22T12:00:00.000Z",
+        "finishedAt": "2026-12-22T12:01:00.000Z",
+        "note": null,
+        "items": [
+         {
+          "installationId": "00000000000000000000000000000000",
+          "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "manager": "npm",
+          "name": "tool-0",
+          "packageId": "tool-0",
+          "previousVersion": "1.0.0",
+          "targetVersion": "1.1.0",
+          "status": "succeeded",
+          "message": ""
+         },
+         {
+          "installationId": "11111111111111111111111111111111",
+          "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "manager": "npm",
+          "name": "tool-1",
+          "packageId": "tool-1",
+          "previousVersion": "1.0.0",
+          "targetVersion": "1.1.0",
+          "status": "failed",
+          "message": ""
+         }
+        ]
+       },
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "idle"
+         },
+         "refusal": null
+        }
+       }
+      },
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "error",
+          "message": "The download failed."
+         },
+         "refusal": null
+        }
+       }
+      }
+     ]
+    ],
+    "output": {
+     "failure": "1 tool could not be updated. The download failed.",
+     "updated": [
+      "00000000000000000000000000000000"
+     ],
+     "stages": [
+      "tools",
+      "downloading",
+      "failed"
+     ],
+     "calls": [
+      "startTools",
+      "read",
+      "startApp",
+      "read"
+     ],
+     "clock": 0
+    }
+   },
+   {
+    "input": [
+     {
+      "id": "studio",
+      "label": "Studio PC",
+      "local": false,
+      "tools": [
+       {
+        "id": "plain000000000000000000000000000",
+        "name": "plain",
+        "version": "1.0.0",
+        "source": "npm global",
+        "scope": "user",
+        "channel": "stable",
+        "packageId": "plain",
+        "manager": "npm",
+        "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "origin": "registry",
+        "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+        "availableVersion": "1.1.0",
+        "updateStatus": "available"
+       },
+       {
+        "id": "unknown0000000000000000000000000",
+        "name": "unknown",
+        "version": "1.0.0",
+        "source": "npm global",
+        "scope": "user",
+        "channel": "stable",
+        "packageId": "unknown",
+        "manager": "npm",
+        "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "origin": "registry",
+        "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+        "availableVersion": "1.1.0",
+        "updateStatus": "available"
+       }
+      ],
+      "leftOut": 2,
+      "app": {
+       "from": "0.4.15",
+       "to": null,
+       "note": null
+      },
+      "skipped": null
+     },
+     [
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": {
+        "id": "111111111111111111111111111111111111",
+        "status": "finished",
+        "stopped": false,
+        "startedAt": "2026-12-22T12:00:00.000Z",
+        "finishedAt": "2026-12-22T12:01:00.000Z",
+        "note": null,
+        "items": [
+         {
+          "installationId": "00000000000000000000000000000000",
+          "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "manager": "npm",
+          "name": "tool-0",
+          "packageId": "tool-0",
+          "previousVersion": "1.0.0",
+          "targetVersion": "1.1.0",
+          "status": "failed",
+          "message": ""
+         },
+         {
+          "installationId": "11111111111111111111111111111111",
+          "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "manager": "npm",
+          "name": "tool-1",
+          "packageId": "tool-1",
+          "previousVersion": "1.0.0",
+          "targetVersion": "1.1.0",
+          "status": "failed",
+          "message": ""
+         }
+        ]
+       },
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "idle"
+         },
+         "refusal": null
+        }
+       }
+      }
+     ]
+    ],
+    "output": {
+     "failure": "2 tools could not be updated.",
+     "updated": [],
+     "stages": [
+      "tools",
+      "failed"
+     ],
+     "calls": [
+      "startTools",
+      "read"
+     ],
+     "clock": 0
+    }
+   },
+   {
+    "input": [
+     {
+      "id": "studio",
+      "label": "Studio PC",
+      "local": false,
+      "tools": [
+       {
+        "id": "plain000000000000000000000000000",
+        "name": "plain",
+        "version": "1.0.0",
+        "source": "npm global",
+        "scope": "user",
+        "channel": "stable",
+        "packageId": "plain",
+        "manager": "npm",
+        "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "origin": "registry",
+        "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+        "availableVersion": "1.1.0",
+        "updateStatus": "available"
+       },
+       {
+        "id": "unknown0000000000000000000000000",
+        "name": "unknown",
+        "version": "1.0.0",
+        "source": "npm global",
+        "scope": "user",
+        "channel": "stable",
+        "packageId": "unknown",
+        "manager": "npm",
+        "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "origin": "registry",
+        "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+        "availableVersion": "1.1.0",
+        "updateStatus": "available"
+       }
+      ],
+      "leftOut": 2,
+      "app": {
+       "from": "0.4.14",
+       "to": "0.4.15",
+       "note": null
+      },
+      "skipped": null
+     },
+     [
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": {
+        "id": "111111111111111111111111111111111111",
+        "status": "finished",
+        "stopped": true,
+        "startedAt": "2026-12-22T12:00:00.000Z",
+        "finishedAt": "2026-12-22T12:01:00.000Z",
+        "note": null,
+        "items": [
+         {
+          "installationId": "00000000000000000000000000000000",
+          "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "manager": "npm",
+          "name": "tool-0",
+          "packageId": "tool-0",
+          "previousVersion": "1.0.0",
+          "targetVersion": "1.1.0",
+          "status": "succeeded",
+          "message": ""
+         },
+         {
+          "installationId": "11111111111111111111111111111111",
+          "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "manager": "npm",
+          "name": "tool-1",
+          "packageId": "tool-1",
+          "previousVersion": "1.0.0",
+          "targetVersion": "1.1.0",
+          "status": "skipped",
+          "message": ""
+         }
+        ]
+       },
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "idle"
+         },
+         "refusal": null
+        }
+       }
+      }
+     ]
+    ],
+    "output": {
+     "failure": "The tool updates were stopped.",
+     "updated": [
+      "00000000000000000000000000000000"
+     ],
+     "stages": [
+      "tools",
+      "failed"
+     ],
+     "calls": [
+      "startTools",
+      "read"
+     ],
+     "clock": 0
+    }
+   },
+   {
+    "input": [
+     {
+      "id": "studio",
+      "label": "Studio PC",
+      "local": false,
+      "tools": [],
+      "leftOut": 0,
+      "app": {
+       "from": "0.4.14",
+       "to": "0.4.15",
+       "note": null
+      },
+      "skipped": null
+     },
+     [
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": null
+       }
+      },
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "downloading",
+          "version": "0.4.15",
+          "percent": 50,
+          "transferred": 50,
+          "total": 100
+         },
+         "refusal": null
+        }
+       }
+      },
+      null,
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "idle"
+         },
+         "refusal": null
+        }
+       }
+      }
+     ]
+    ],
+    "output": {
+     "failure": "Versionstead did not finish installing.",
+     "updated": [],
+     "stages": [
+      "downloading",
+      "restarting",
+      "failed"
+     ],
+     "calls": [
+      "startApp",
+      "read",
+      "read",
+      "read",
+      "read"
+     ],
+     "clock": 6000
+    }
+   },
+   {
+    "input": [
+     {
+      "id": "studio",
+      "label": "Studio PC",
+      "local": false,
+      "tools": [],
+      "leftOut": 0,
+      "app": {
+       "from": "0.4.14",
+       "to": "0.4.15",
+       "note": null
+      },
+      "skipped": null
+     },
+     [
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": null
+       }
+      },
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "downloading",
+          "version": "0.4.15",
+          "percent": 50,
+          "transferred": 50,
+          "total": 100
+         },
+         "refusal": null
+        }
+       }
+      },
+      null,
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "unsupported"
+         },
+         "refusal": null
+        }
+       }
+      }
+     ]
+    ],
+    "output": {
+     "failure": "Versionstead did not finish installing.",
+     "updated": [],
+     "stages": [
+      "downloading",
+      "restarting",
+      "failed"
+     ],
+     "calls": [
+      "startApp",
+      "read",
+      "read",
+      "read",
+      "read"
+     ],
+     "clock": 6000
+    }
+   },
+   {
+    "input": [
+     {
+      "id": "studio",
+      "label": "Studio PC",
+      "local": false,
+      "tools": [],
+      "leftOut": 0,
+      "app": {
+       "from": "0.4.14",
+       "to": "0.4.15",
+       "note": null
+      },
+      "skipped": null
+     },
+     [
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": null
+       }
+      },
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "downloading",
+          "version": "0.4.15",
+          "percent": 50,
+          "transferred": 50,
+          "total": 100
+         },
+         "refusal": null
+        }
+       }
+      },
+      null,
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "error",
+          "message": "The download failed."
+         },
+         "refusal": null
+        }
+       }
+      }
+     ]
+    ],
+    "output": {
+     "failure": "The download failed.",
+     "updated": [],
+     "stages": [
+      "downloading",
+      "restarting",
+      "failed"
+     ],
+     "calls": [
+      "startApp",
+      "read",
+      "read",
+      "read",
+      "read"
+     ],
+     "clock": 6000
+    }
+   },
+   {
+    "input": [
+     {
+      "id": "studio",
+      "label": "Studio PC",
+      "local": false,
+      "tools": [],
+      "leftOut": 0,
+      "app": {
+       "from": "0.4.14",
+       "to": "0.4.15",
+       "note": null
+      },
+      "skipped": null
+     },
+     [
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": null
+       }
+      },
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "downloading",
+          "version": "0.4.15",
+          "percent": 50,
+          "transferred": 50,
+          "total": 100
+         },
+         "refusal": null
+        }
+       }
+      },
+      null,
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "downloaded",
+          "version": "0.4.15"
+         },
+         "refusal": "Wait for the tools."
+        }
+       }
+      }
+     ]
+    ],
+    "output": {
+     "failure": "Wait for the tools.",
+     "updated": [],
+     "stages": [
+      "downloading",
+      "restarting",
+      "failed"
+     ],
+     "calls": [
+      "startApp",
+      "read",
+      "read",
+      "read",
+      "read"
+     ],
+     "clock": 6000
+    }
+   },
+   {
+    "input": [
+     {
+      "id": "studio",
+      "label": "Studio PC",
+      "local": false,
+      "tools": [],
+      "leftOut": 0,
+      "app": {
+       "from": "0.4.14",
+       "to": "0.4.15",
+       "note": null
+      },
+      "skipped": null
+     },
+     [
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": null
+       }
+      },
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "downloading",
+          "version": "0.4.15",
+          "percent": 50,
+          "transferred": 50,
+          "total": 100
+         },
+         "refusal": null
+        }
+       }
+      },
+      null,
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "current"
+         },
+         "refusal": null
+        }
+       }
+      }
+     ]
+    ],
+    "output": {
+     "failure": "No installer for this PC was found in the latest release. Download it from the release page.",
+     "updated": [],
+     "stages": [
+      "downloading",
+      "restarting",
+      "failed"
+     ],
+     "calls": [
+      "startApp",
+      "read",
+      "read",
+      "read",
+      "read"
+     ],
+     "clock": 6000
+    }
+   },
+   {
+    "input": [
+     {
+      "id": "studio",
+      "label": "Studio PC",
+      "local": false,
+      "tools": [],
+      "leftOut": 0,
+      "app": {
+       "from": "0.4.14",
+       "to": "0.4.15",
+       "note": null
+      },
+      "skipped": null
+     },
+     [
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "downloading",
+          "version": "0.4.15",
+          "percent": 50,
+          "transferred": 50,
+          "total": 100
+         },
+         "refusal": null
+        }
+       }
+      },
+      null
+     ]
+    ],
+    "output": {
+     "failure": "Studio PC did not come back within 10 minutes.",
+     "updated": [],
+     "stages": [
+      "downloading",
+      "restarting",
+      "failed"
+     ],
+     "calls": [
+      "startApp",
+      "read",
+      "read",
+      "read",
+      "read",
+      "read",
+      "read",
+      "read"
+     ],
+     "clock": 600000
+    }
+   },
+   {
+    "input": [
+     {
+      "id": "studio",
+      "label": "Studio PC",
+      "local": false,
+      "tools": [
+       {
+        "id": "plain000000000000000000000000000",
+        "name": "plain",
+        "version": "1.0.0",
+        "source": "npm global",
+        "scope": "user",
+        "channel": "stable",
+        "packageId": "plain",
+        "manager": "npm",
+        "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "origin": "registry",
+        "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+        "availableVersion": "1.1.0",
+        "updateStatus": "available"
+       },
+       {
+        "id": "unknown0000000000000000000000000",
+        "name": "unknown",
+        "version": "1.0.0",
+        "source": "npm global",
+        "scope": "user",
+        "channel": "stable",
+        "packageId": "unknown",
+        "manager": "npm",
+        "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "origin": "registry",
+        "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+        "availableVersion": "1.1.0",
+        "updateStatus": "available"
+       }
+      ],
+      "leftOut": 2,
+      "app": {
+       "from": "0.4.14",
+       "to": "0.4.15",
+       "note": null
+      },
+      "skipped": null
+     },
+     [
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": {
+        "id": "111111111111111111111111111111111111",
+        "status": "running",
+        "stopped": false,
+        "startedAt": "2026-12-22T12:00:00.000Z",
+        "finishedAt": null,
+        "note": null,
+        "items": [
+         {
+          "installationId": "00000000000000000000000000000000",
+          "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "manager": "npm",
+          "name": "tool-0",
+          "packageId": "tool-0",
+          "previousVersion": "1.0.0",
+          "targetVersion": "1.1.0",
+          "status": "updating",
+          "message": ""
+         }
+        ]
+       },
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "idle"
+         },
+         "refusal": null
+        }
+       }
+      },
+      null
+     ]
+    ],
+    "output": {
+     "failure": "Studio PC stopped answering.",
+     "updated": [],
+     "stages": [
+      "tools",
+      "failed"
+     ],
+     "calls": [
+      "startTools",
+      "read",
+      "read",
+      "read",
+      "read",
+      "read",
+      "read",
+      "read"
+     ],
+     "clock": 600000
+    }
+   },
+   {
+    "input": [
+     {
+      "id": "studio",
+      "label": "Studio PC",
+      "local": false,
+      "tools": [],
+      "leftOut": 0,
+      "app": {
+       "from": "0.4.14",
+       "to": "0.4.15",
+       "note": null
+      },
+      "skipped": null
+     },
+     [
+      [
+       240,
+       {
+        "allowed": true,
+        "appRunning": true,
+        "batch": null,
+        "app": {
+         "version": "0.4.14",
+         "update": {
+          "state": {
+           "status": "downloading",
+           "version": "0.4.15",
+           "percent": 1,
+           "transferred": 1,
+           "total": 100
+          },
+          "refusal": null
+         }
+        }
+       }
+      ],
+      [
+       240,
+       {
+        "allowed": true,
+        "appRunning": true,
+        "batch": null,
+        "app": {
+         "version": "0.4.14",
+         "update": {
+          "state": {
+           "status": "downloading",
+           "version": "0.4.15",
+           "percent": 2,
+           "transferred": 2,
+           "total": 100
+          },
+          "refusal": null
+         }
+        }
+       }
+      ],
+      [
+       240,
+       {
+        "allowed": true,
+        "appRunning": true,
+        "batch": null,
+        "app": {
+         "version": "0.4.14",
+         "update": {
+          "state": {
+           "status": "downloading",
+           "version": "0.4.15",
+           "percent": 3,
+           "transferred": 3,
+           "total": 100
+          },
+          "refusal": null
+         }
+        }
+       }
+      ],
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.15",
+        "update": {
+         "state": {
+          "status": "idle"
+         },
+         "refusal": null
+        }
+       }
+      }
+     ]
+    ],
+    "output": {
+     "failure": null,
+     "updated": [],
+     "stages": [
+      "downloading",
+      "done"
+     ],
+     "calls": [
+      "startApp",
+      "read",
+      "read",
+      "read",
+      "read",
+      "read",
+      "read",
+      "read"
+     ],
+     "clock": 1440000
+    }
+   },
+   {
+    "input": [
+     {
+      "id": "studio",
+      "label": "Studio PC",
+      "local": false,
+      "tools": [
+       {
+        "id": "plain000000000000000000000000000",
+        "name": "plain",
+        "version": "1.0.0",
+        "source": "npm global",
+        "scope": "user",
+        "channel": "stable",
+        "packageId": "plain",
+        "manager": "npm",
+        "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "origin": "registry",
+        "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+        "availableVersion": "1.1.0",
+        "updateStatus": "available"
+       },
+       {
+        "id": "unknown0000000000000000000000000",
+        "name": "unknown",
+        "version": "1.0.0",
+        "source": "npm global",
+        "scope": "user",
+        "channel": "stable",
+        "packageId": "unknown",
+        "manager": "npm",
+        "rootId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "origin": "registry",
+        "updateCheckedAt": "2026-12-22T11:35:00.000Z",
+        "availableVersion": "1.1.0",
+        "updateStatus": "available"
+       }
+      ],
+      "leftOut": 2,
+      "app": {
+       "from": "0.4.14",
+       "to": "0.4.15",
+       "note": null
+      },
+      "skipped": null
+     },
+     [
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "idle"
+         },
+         "refusal": null
+        }
+       }
+      }
+     ],
+     "Studio PC has not allowed updates from this PC."
+    ],
+    "output": {
+     "failure": "Studio PC has not allowed updates from this PC.",
+     "updated": [],
+     "stages": [
+      "tools",
+      "failed"
+     ],
+     "calls": [
+      "startTools"
+     ],
+     "clock": 0
+    }
+   },
+   {
+    "input": [
+     {
+      "id": "studio",
+      "label": "Studio PC",
+      "local": false,
+      "tools": [],
+      "leftOut": 0,
+      "app": {
+       "from": "0.4.14",
+       "to": "0.4.15",
+       "note": null
+      },
+      "skipped": null
+     },
+     [
+      {
+       "allowed": true,
+       "appRunning": true,
+       "batch": null,
+       "app": {
+        "version": "0.4.14",
+        "update": {
+         "state": {
+          "status": "idle"
+         },
+         "refusal": null
+        }
+       }
+      }
+     ],
+     null,
+     "Studio PC has not allowed updates from this PC."
+    ],
+    "output": {
+     "failure": "Studio PC has not allowed updates from this PC.",
+     "updated": [],
+     "stages": [
+      "downloading",
+      "failed"
+     ],
+     "calls": [
+      "startApp"
+     ],
+     "clock": 0
+    }
    }
   ],
   "scanTimeline": [

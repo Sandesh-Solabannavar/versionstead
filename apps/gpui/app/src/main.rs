@@ -84,6 +84,12 @@ fn remember_bounds(_: &mut Root, window: &mut Window, cx: &mut Context<Root>) {
 pub fn show_window(cx: &mut App) {
     with_window(cx, |window, _| window.activate_window());
 }
+/// Runs in the window unless it is closed to the tray.
+pub fn with_open_window(cx: &mut App, run: impl FnOnce(&mut Window, &mut App) + 'static) {
+    if cx.global::<AppWindow>().handle.is_some() {
+        with_window(cx, run);
+    }
+}
 pub fn with_window(cx: &mut App, run: impl FnOnce(&mut Window, &mut App) + 'static) {
     if let Some(handle) = cx.global::<AppWindow>().handle {
         let _ = handle.update(cx, |_, window, cx| run(window, cx));
@@ -148,6 +154,7 @@ fn main() -> ExitCode {
         store::init(cx);
         desktop::helper::init(cx);
         desktop::tools::init(cx);
+        pages::everything::init(cx);
         shell::apply_look(cx);
         desktop::background::init(cx);
         desktop::instance::listen(listener, cx);

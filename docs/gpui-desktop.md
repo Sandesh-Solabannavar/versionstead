@@ -30,7 +30,8 @@ The helper keeps one implementation of the parts that install packages or run th
 ## Differences from the Electron application
 
 - Linux only. Windows and macOS are not implemented: the tray, the single-instance socket and the data folder are Linux code.
-- It is not packaged, so it cannot update itself. The update drawer shows the manual steps, as a checkout of the Electron application does.
+- It is not packaged, so it cannot update itself. The update drawer shows the manual steps, as a checkout of the Electron application does. Update everything runs this PC's tools and everything on the paired PCs, but leaves Versionstead on this PC to the owner, and a paired PC that asks this application to update itself is told to do it here.
+- When a run of Update everything ends while the window is closed, the next update drawer shows its results. Electron opens the drawer in its hidden window.
 - Closing the window frees it, so one opened again from the tray starts on the last page without its search and filters. Electron hides its window and keeps them.
 - Every page opens at its top. Electron keeps the scroll position of the page before it.
 - Page text cannot be selected; the copy actions and text fields work as before. Dialogs and drawers have the solid colour that the web interface's blur averages to, as GPUI cannot blur what is behind them.
@@ -41,7 +42,7 @@ The helper keeps one implementation of the parts that install packages or run th
 
 ## Benchmark
 
-Measured on 2026-12-22 with `apps/gpui/scripts/benchmark.mjs`, on an Intel Core i5-6500T with integrated graphics, in a headless 1280×860 Wayland session, from source, against the same synthetic coordinator. Start-up times are medians of 14 launches; the rest are the means of two passes. Memory is the proportional set size of all the application's processes.
+Measured on 2026-12-22, before the changes of 0.4.14 to 0.4.17 were ported, with `apps/gpui/scripts/benchmark.mjs`, on an Intel Core i5-6500T with integrated graphics, in a headless 1280×860 Wayland session, from source, against the same synthetic coordinator. Start-up times are medians of 14 launches; the rest are the means of two passes. Memory is the proportional set size of all the application's processes.
 
 | Measure                                    | Electron   | GPUI       |
 | ------------------------------------------ | ---------- | ---------- |
@@ -66,6 +67,6 @@ cargo test && cargo clippy --all-targets
 node fixtures/mock-coordinator.mjs /absolute/empty/folder
 ```
 
-`core/tests/golden_*.json` hold what the TypeScript functions return for `fixtures/fixture.mjs`; after a change to one of those functions, run `node fixtures/golden-view.mjs` and `node fixtures/golden-tools.mjs` to write them again, and make the Rust code agree. The mock coordinator serves the same fixture to either application (`VERSIONSTEAD_DATA_DIR` names its folder) and records each request that changes something in `requests.log`.
+`core/tests/golden_*.json` hold what the TypeScript functions return for `fixtures/fixture.mjs`; after a change to one of those functions, run `node fixtures/golden-view.mjs` and `node fixtures/golden-tools.mjs` to write them again, and make the Rust code agree. The mock coordinator serves the same fixture to either application (`VERSIONSTEAD_DATA_DIR` names its folder), plays the updates of the paired PCs, and records each request that changes something in `requests.log`.
 
 `scripts/assets.mjs` copies the icons that the pages use. `scripts/benchmark.mjs` compares both applications.

@@ -6,8 +6,11 @@ use std::{collections::HashMap, sync::LazyLock};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use versionstead_core::{
-    appearance, computers, exports, keys,
-    model::{ConnectedComputer, MonitoringProgress, MonitoringSnapshot, ProjectAction, ScanProgress},
+    appearance, computers, everything, exports, keys,
+    model::{
+        ConnectedComputer, Installation, MonitoringProgress, MonitoringSnapshot, ProjectAction,
+        RemoteUpdateStatus, ScanProgress,
+    },
     palette, polling, settings, sources, timeline,
 };
 
@@ -338,5 +341,76 @@ fn findings_exports() {
         let file = export_findings(snapshot(i, 0).expect("a snapshot"), &scope, arg(i, 2), NOW);
         let copied = copyable_text(&file) == file.text;
         Ok(json!({ "file": file, "copied": copied }))
+    });
+}
+
+#[test]
+fn update_everything() {
+    use everything::*;
+    check("planPc", |i| {
+        let (hold, status, latest): (_, Option<RemoteUpdateStatus>, Option<String>) =
+            (arg(i, 0), arg(i, 2), arg(i, 3));
+        Ok(plan_pc(Evidence {
+            id: "studio",
+            label: "Studio PC",
+            local: false,
+            hold,
+            snapshot: snapshot(i, 1),
+            status: status.as_ref(),
+            latest_version: latest.as_deref(),
+            now: NOW,
+        }))
+    });
+    /// A PC with scripted answers, the last of which lasts; `sleep` moves the clock.
+    #[derive(Default)]
+    struct Pc {
+        answers: Vec<Option<RemoteUpdateStatus>>,
+        next: usize,
+        refusals: [Option<String>; 2],
+        clock: i64,
+        stages: Vec<PcStage>,
+        calls: Vec<&'static str>,
+    }
+    impl PcDeps for Pc {
+        async fn read(&mut self) -> Result<RemoteUpdateStatus, String> {
+            self.calls.push("read");
+            self.next += 1;
+            self.answers[(self.next - 1).min(self.answers.len() - 1)].clone().ok_or("unreachable".into())
+        }
+        async fn start_tools(&mut self, _: &[Installation]) -> Result<(), String> {
+            self.calls.push("startTools");
+            self.refusals[0].clone().map_or(Ok(()), Err)
+        }
+        async fn start_app(&mut self) -> Result<(), String> {
+            self.calls.push("startApp");
+            self.refusals[1].clone().map_or(Ok(()), Err)
+        }
+        async fn sleep(&mut self, ms: u64) {
+            self.clock += ms as i64;
+        }
+        fn now(&self) -> i64 {
+            self.clock
+        }
+        fn on_stage(&mut self, stage: PcStage) {
+            self.stages.push(stage);
+        }
+    }
+    check("updatePc", |i| {
+        let mut pc = Pc { refusals: [arg(i, 2), arg(i, 3)], ..Pc::default() };
+        for read in i[1].as_array().expect("answers") {
+            let (times, answer) = if read.is_array() { (arg(read, 0), &read[1]) } else { (1, read) };
+            pc.answers.extend(vec![arg(&json!([answer]), 0); times]);
+        }
+        let plan = arg(i, 0);
+        // Nothing here waits, so one poll ends it.
+        let result = {
+            let run = std::pin::pin!(update_pc(&plan, &mut pc));
+            run.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        };
+        let std::task::Poll::Ready(PcResult { failure, updated }) = result else { panic!("the run waits") };
+        pc.calls.truncate(8);
+        Ok(
+            json!({ "failure": failure, "updated": updated, "stages": pc.stages, "calls": pc.calls, "clock": pc.clock }),
+        )
     });
 }

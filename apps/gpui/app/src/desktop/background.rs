@@ -10,15 +10,19 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::{App, Global, SystemNotification};
 use ksni::blocking::TrayMethods;
 use serde_json::{Value, json};
-use versionstead_core::model::{
-    BatchStatus, GlobalToolUpdateBatch, MonitoringProgress, MonitoringSettings, MonitoringSnapshot,
-    NotificationSummary, RemoteUpdateDelivery, RuntimeHost, RuntimeMode, SummaryFilter,
+use versionstead_core::{
+    computers::valid_remote_delivery,
+    model::{
+        BatchStatus, GlobalToolUpdateBatch, MonitoringProgress, MonitoringSettings, MonitoringSnapshot,
+        NotificationSummary, RemoteUpdateDelivery, RuntimeHost, RuntimeMode, SummaryFilter,
+    },
 };
 
 use super::{Runtime, helper, read_runtime, tools};
 use crate::{
     client::{Client, blocking, decode},
     nav,
+    pages::update_drawer::updater,
     store::store_entity,
 };
 
@@ -312,12 +316,23 @@ fn remote_updates(cx: &mut App) {
     let (sender, mut deliveries) = mpsc::unbounded::<(Client, RemoteUpdateDelivery)>();
     std::thread::spawn(move || {
         let mut wait = Duration::from_secs(1);
+        // Whether the coordinator knows that this app has no updater.
+        let mut reported = false;
         while !sender.is_closed() {
             let next = read_runtime().and_then(|runtime| {
+                if !reported {
+                    let state = json!({ "state": updater(), "refusal": null });
+                    let path = "/api/remote-updates/app";
+                    reported = runtime.client.send("POST", path, Some(&state), None, TIMEOUT).is_ok();
+                }
                 let timeout = Duration::from_secs(20);
                 let reply =
                     runtime.client.send("GET", "/api/remote-updates/next", None, None, timeout).ok()?;
-                let delivery = if reply.status == 204 { None } else { Some(decode(&reply.body).ok()?) };
+                let delivery = if reply.status == 204 {
+                    None
+                } else {
+                    Some(decode(&reply.body).ok().filter(valid_remote_delivery)?)
+                };
                 Some((runtime.client, delivery))
             });
             match next {
@@ -328,6 +343,8 @@ fn remote_updates(cx: &mut App) {
                     }
                 }
                 None => {
+                    // A coordinator that restarted no longer has it.
+                    reported = false;
                     std::thread::sleep(wait);
                     wait = (wait * 2).min(Duration::from_secs(10));
                 }
@@ -342,6 +359,19 @@ fn remote_updates(cx: &mut App) {
     .detach();
 }
 fn deliver(client: Client, delivery: RemoteUpdateDelivery, cx: &mut App) {
+    if let Some(request) = delivery.app {
+        let result = json!({
+            "requestId": request.request_id,
+            "ok": false,
+            "message": "This copy of Versionstead cannot update itself. Update it on that PC.",
+        });
+        let client = client.clone();
+        cx.spawn(async move |_| {
+            let path = "/api/remote-updates/result";
+            blocking(move || client.send("POST", path, Some(&result), None, TIMEOUT).is_ok()).await
+        })
+        .detach();
+    }
     if let Some(request) = delivery.start {
         tools::start_all(
             request.items,

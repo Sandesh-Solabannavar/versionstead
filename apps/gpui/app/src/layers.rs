@@ -156,6 +156,10 @@ pub fn set_dismissible(id: LayerId, dismissible: bool, cx: &mut App) {
         }
     });
 }
+/// Whether it is still up; one that slides out is not.
+pub fn is_open(id: LayerId, cx: &App) -> bool {
+    layers(cx).read(cx).stack.iter().any(|layer| layer.id == id)
+}
 pub fn is_dismissible(id: LayerId, cx: &App) -> bool {
     layers(cx).read(cx).stack.iter().find(|layer| layer.id == id).is_none_or(|layer| layer.dismissible)
 }

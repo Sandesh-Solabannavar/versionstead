@@ -246,12 +246,14 @@ pub fn valid_target_version(version: &str) -> bool {
 }
 /// The same for a paired PC's request: check it before anything runs.
 pub fn valid_remote_delivery(delivery: &RemoteUpdateDelivery) -> bool {
+    let from = |id: &str, label: &str| {
+        id.len() == 36
+            && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
+            && label.encode_utf16().count() <= 100
+    };
     delivery.start.as_ref().is_none_or(|start| {
-        start.request_id.len() == 36
-            && start.request_id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
-            && start.client_label.encode_utf16().count() <= 100
-            && valid_update_requests(&start.items)
-    })
+        from(&start.request_id, &start.client_label) && valid_update_requests(&start.items)
+    }) && delivery.app.as_ref().is_none_or(|app| from(&app.request_id, &app.client_label))
 }
 /// One Update all: 1 to 1000 valid requests. The runner still refuses a repeated installation.
 pub fn valid_update_requests(items: &[GlobalToolUpdateRequest]) -> bool {

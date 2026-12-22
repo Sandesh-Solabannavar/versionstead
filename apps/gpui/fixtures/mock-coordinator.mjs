@@ -48,6 +48,36 @@ const progress = () => ({
   notificationSummary: monitoring.notificationSummary,
   notificationNextAt: monitoring.notificationNextAt,
 });
+/** Each paired PC's own updates: its tools take 4 seconds, and Versionstead 4 to download and 4 to restart. */
+const paired = Object.fromEntries(
+  application.computers.map(({ id }) => [
+    id,
+    { app: "0.4.16", batch: null, started: null, fail: 0 },
+  ]),
+);
+const pairedStatus = (pc) => {
+  const at = pc.started === null ? null : (Date.now() - pc.started) / 1000;
+  if (at !== null && at >= 4 && at < 8) return null;
+  if (at !== null && at >= 8) Object.assign(pc, { app: "0.4.17", started: null });
+  if (pc.batch?.status === "running" && Date.now() - Date.parse(pc.batch.startedAt) >= 4000) {
+    Object.assign(pc.batch, { status: "finished", finishedAt: new Date().toISOString() });
+    // `fail` of them fail, once.
+    for (const [index, item] of pc.batch.items.entries())
+      item.status = index < pc.fail ? "failed" : "succeeded";
+    pc.fail = 0;
+  }
+  const percent = Math.min(100, Math.round((at ?? 0) * 25));
+  const state =
+    at === null
+      ? { status: "idle" }
+      : { status: "downloading", version: "0.4.17", percent, transferred: percent, total: 100 };
+  return {
+    allowed: true,
+    appRunning: true,
+    batch: pc.batch,
+    app: { version: pc.app, update: { state, refusal: null } },
+  };
+};
 /** Every request as `METHOD path body`, so a test can compare what each app sends. */
 const log = join(dataDir, "requests.log");
 
@@ -67,7 +97,7 @@ const server = createServer(async (request, response) => {
   if (path === "/api/status")
     return send({
       app: "Versionstead",
-      appVersion: "0.4.13",
+      appVersion: "0.4.16",
       protocolVersion: 1,
       startedAt: monitoring.runtime.startedAt,
       environment: {
@@ -94,6 +124,42 @@ const server = createServer(async (request, response) => {
   if (path === "/api/application") return send(application);
   const computer = /^\/api\/application\/computers\/([^/]+)\/snapshot$/.exec(path)?.[1];
   if (computer) return send(computers[computer]);
+  const [, updated, order] =
+    /^\/api\/application\/computers\/([^/]+)\/updates(\/\w+)?$/.exec(path) ?? [];
+  if (updated) {
+    const pc = paired[updated];
+    if (order === "/app") pc.started = Date.now();
+    else if (request.method === "POST") {
+      const { installations } = computers[updated].snapshot.inventory;
+      pc.batch = {
+        id: `01234567-89ab-cdef-0123-${String(Date.now()).slice(-12)}`,
+        status: "running",
+        stopped: false,
+        startedAt: new Date().toISOString(),
+        finishedAt: null,
+        note: null,
+        items: input.items.map((item) => {
+          const { rootId, manager, name, packageId } = installations.find(
+            ({ id }) => id === item.installationId,
+          );
+          return {
+            installationId: item.installationId,
+            rootId,
+            manager,
+            name,
+            packageId,
+            previousVersion: item.expectedVersion,
+            targetVersion: item.targetVersion,
+            status: "updating",
+            message: "",
+          };
+        }),
+      };
+    }
+    if (request.method === "POST") return send({ accepted: true });
+    const status = pairedStatus(pc);
+    return status ? send(status) : send({ error: "The computer did not answer." }, 400);
+  }
   if (path === "/api/application/ssh-hosts")
     return send({
       available: true,
@@ -114,6 +180,15 @@ const server = createServer(async (request, response) => {
   if (path === "/mock/monitoring") {
     Object.assign(monitoring, input);
     changed("monitoring");
+    return send({ accepted: true });
+  }
+  if (path === "/mock/application") {
+    Object.assign(application, input);
+    changed("application");
+    return send({ accepted: true });
+  }
+  if (path === "/mock/paired") {
+    Object.assign(paired[input.id], input);
     return send({ accepted: true });
   }
   if (path === "/mock/fail") {

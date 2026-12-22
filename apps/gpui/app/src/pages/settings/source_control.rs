@@ -9,7 +9,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use serde_json::{Value, json};
 use versionstead_core::{
-    model::{ApplicationSnapshot, MonitoringSnapshot, ProviderConnection, ProviderKind, RuntimeMode},
+    model::{ApplicationSnapshot, MonitoringSnapshot, ProviderConnection, ProviderKind},
     settings::SettingsPath,
     sources::{
         ProviderStatus, credential_storage_location, credential_storage_message, provider_presentation,
@@ -567,9 +567,7 @@ impl Render for Connect {
                 "Use a GitLab token with read_api access for your selected projects. Versionstead reads repository files and never pushes changes.",
             ),
         };
-        let cli_ready = ready
-            && tool.is_some_and(|tool| tool.available)
-            && runtime.is_some_and(|runtime| runtime.mode == RuntimeMode::Interactive);
+        let cli_ready = ready && tool.is_some_and(|tool| tool.available);
         let location = credential_storage_location(runtime.map_or("", |runtime| &runtime.platform));
         let storage = application.and_then(|item| credential_storage_message(item)).map(str::to_owned);
         let has_token = !self.token.read(cx).value().trim().is_empty();

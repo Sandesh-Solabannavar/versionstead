@@ -342,8 +342,8 @@ pub fn release_summary(markdown: &str) -> ReleaseSummary {
             && starts(apostrophe.as_str(), "s changed");
         if index == 0 {
             summary.written.extend(release_note_blocks(section));
-        } else if starts(section, "installing on windows") {
-            summary.install = release_note_blocks(&format!("## {section}"));
+        } else if starts(section, "installing on ") {
+            summary.install.extend(release_note_blocks(&format!("## {section}")));
         } else if changed {
             for line in section.lines() {
                 let Some(entry) = bullet(line.trim_start_matches(blank)).filter(|entry| !entry.is_empty())

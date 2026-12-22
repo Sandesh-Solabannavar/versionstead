@@ -6,6 +6,7 @@ use gpui::{
 };
 use serde_json::json;
 use versionstead_core::{
+    everything::NO_INSTALLER,
     model::{AppUpdateState, AppUpdateStatus},
     release::{NoteBlock, NoteText, NoteTextKind, release_summary},
     view::{
@@ -13,7 +14,10 @@ use versionstead_core::{
     },
 };
 
-use super::shared::error_text;
+use super::{
+    everything::{self, everything},
+    shared::error_text,
+};
 use crate::{
     layers::{self, LayerId},
     store::{Change, action, change_application, store, store_entity},
@@ -25,13 +29,11 @@ use crate::{
 
 const START_FAILED: &str =
     "Versionstead could not start the update. Try again, or download it from the release page.";
-const NO_INSTALLER: &str =
-    "No installer for this PC was found in the latest release. Download it from the release page.";
 
 /// Where the in-app updater stands.
 // ponytail: this port has no updater, so the drawer shows the steps for updating by hand; return its state
 // here, and call it from `UpdateDrawer::step`, once there is one.
-fn updater() -> AppUpdateState {
+pub fn updater() -> AppUpdateState {
     AppUpdateState::Unsupported
 }
 
@@ -48,6 +50,10 @@ pub fn open(window: &mut Window, cx: &mut App) {
     layers::drawer(window, cx, |layer, _, cx| {
         cx.new(|cx| {
             cx.observe(&store_entity(cx), |_, _, cx| cx.notify()).detach();
+            let everything = everything(cx);
+            cx.observe(&everything, |_, _, cx| cx.notify()).detach();
+            everything.update(cx, |this, cx| this.opened(layer, cx));
+            cx.on_release(move |_, cx| everything.update(cx, |this, cx| this.closed(layer, cx))).detach();
             UpdateDrawer { layer, refusal: None }
         })
     });
@@ -121,8 +127,9 @@ impl UpdateDrawer {
     }
 }
 impl Render for UpdateDrawer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = look(cx);
+        let everything = everything::panel(window, cx);
         let store = store(cx);
         let update = store.application.as_ref().map(|application| application.update.clone());
         let runtime = store.snapshot.as_ref().map(|snapshot| &snapshot.runtime);
@@ -195,6 +202,7 @@ impl Render for UpdateDrawer {
                             .child(update_instructions(packaged, &latest, &platform)),
                     )
             }))
+            .children(everything)
             .children(notes.zip(latest).map(|(notes, latest)| {
                 let current = update.as_ref().is_some_and(|update| update.current_version == latest);
                 let title =

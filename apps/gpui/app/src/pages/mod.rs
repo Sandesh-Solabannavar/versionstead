@@ -4,6 +4,7 @@ pub mod add_project;
 mod attention;
 mod computer;
 mod drift;
+pub mod everything;
 pub mod export_dialog;
 pub mod palette;
 mod project_detail;

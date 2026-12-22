@@ -12,6 +12,7 @@ import * as contracts from "../../../packages/contracts/src/application.ts";
 import * as projectSettings from "../../../packages/contracts/src/project-settings.ts";
 import * as toolUpdates from "../../../packages/contracts/src/global-tool-updates.ts";
 import * as evidence from "../../web/src/computer-evidence.ts";
+import * as everything from "../../web/src/update-everything.ts";
 import * as exporting from "../../web/src/exports.ts";
 import * as keys from "../../web/src/keybindings.ts";
 import * as actions from "../../web/src/monitoring-actions.ts";
@@ -1154,7 +1155,10 @@ golden(
     { ...provider, account: "example" },
     { ...provider, account: "example", error: "Token expired" },
     { ...provider, error: "", account: "" },
-  ].flatMap((value) => [true, false].map((available) => [value, { available, version: null }])),
+  ].flatMap((value) => [
+    ...[true, false].map((available) => [value, { available, version: null }]),
+    ...[true, false, null].map((signedIn) => [value, { available: true, version: null, signedIn }]),
+  ]),
   sourceControl.providerPresentation,
 );
 golden(
@@ -1429,8 +1433,225 @@ golden(
       { items: [] },
       { items: [request, requests[1]] },
     ].map((changes) => ({ start: { ...start, ...changes }, stop: false })),
+    ...[{}, { requestId: "x" }, { clientLabel: "x".repeat(101) }].map((changes) => ({
+      start: null,
+      stop: false,
+      app: { requestId: start.requestId, clientLabel: "Desk PC", ...changes },
+    })),
+    { start: null, stop: false, app: null },
   ].map((value) => [value]),
   accepts(toolUpdates.decodeRemoteUpdateDelivery),
+);
+
+// update-everything.ts
+const pcApp = (version, state = { status: "idle" }, refusal = null) => ({
+  version,
+  update: state && { state, refusal },
+});
+const reply = (changes = {}) => ({ ...ready, app: pcApp("0.4.14"), ...changes });
+snapshots.updatable = (() => {
+  const { device, findings, inventory } = base.monitoring;
+  // The first tool stays quiet, and the others get a rule, a warning, or no known release time.
+  const item = (name, changes = {}) => ({
+    ...inventory.installations.find((one) => one.manager === "npm"),
+    id: name.padEnd(32, "0"),
+    name,
+    packageId: name,
+    rootId: "b".repeat(32),
+    origin: "registry",
+    version: "1.0.0",
+    availableVersion: "1.1.0",
+    updateStatus: "available",
+    ...changes,
+  });
+  const update = (one, changes) => ({
+    ...findings.find(({ kind }) => kind === "update"),
+    id: `update-${one.name}`,
+    subjectId: device.id,
+    name: one.name,
+    packageName: one.packageId,
+    installedVersion: one.version,
+    availableVersion: one.availableVersion,
+    source: one.source,
+    publishedAt: at(-60 * 24 * 90),
+    ruleId: undefined,
+    ...changes,
+  });
+  const [plain, recent, snoozed, unknown] = ["plain", "recent", "snoozed", "unknown"].map((name) =>
+    item(name),
+  );
+  return {
+    ...small,
+    device,
+    inventory: {
+      ...small.inventory,
+      evidence: scanned("complete"),
+      installations: [
+        plain,
+        recent,
+        snoozed,
+        unknown,
+        item("current", { updateStatus: "current" }),
+      ],
+    },
+    findings: [
+      update(plain),
+      update(recent, { publishedAt: at(-60) }),
+      update(snoozed, { ruleId: "rule" }),
+      update(unknown, { publishedAt: undefined }),
+    ],
+  };
+})();
+const { inventory: updatable } = snapshots.updatable;
+snapshots.held = {
+  ...snapshots.updatable,
+  inventory: { ...updatable, installations: updatable.installations.slice(1, 3) },
+};
+snapshots.failedScan = {
+  ...snapshots.updatable,
+  inventory: { ...updatable, evidence: scanned("failed") },
+};
+const unknownState = { version: "0.4.14", update: { state: { status: "paused" }, refusal: null } };
+const plans = [
+  ["Open Versionstead on Studio PC", "updatable", reply(), "0.4.15"],
+  [null, "updatable", reply(), "0.4.15"],
+  [null, "failedScan", reply(), "0.4.15"],
+  [null, "failedScan", reply({ app: pcApp("0.4.15") }), "0.4.15"],
+  [null, "updatable", ready, "0.4.15"],
+  [null, "empty", ready, "0.4.15"],
+  [null, "updatable", reply({ app: pcApp("0.4.14", { status: "unsupported" }) }), "0.4.15"],
+  [null, "empty", reply({ app: pcApp("0.4.14", { status: "unsupported" }) }), "0.4.15"],
+  [null, "empty", reply({ app: pcApp("0.4.15", { status: "unsupported" }) }), "0.4.15"],
+  [null, "empty", reply({ app: pcApp("0.4.15") }), null],
+  [null, "held", reply({ app: pcApp("0.4.15") }), "0.4.15"],
+  [null, "held", reply(), "0.4.15"],
+  [null, null, reply({ app: pcApp("0.4.15") }), "0.4.15"],
+  [null, "empty", reply({ app: unknownState }), "0.4.15"],
+];
+const planPc = (hold, name, status, latestVersion) =>
+  everything.planPc({
+    id: "studio",
+    label: "Studio PC",
+    local: false,
+    hold,
+    snapshot: snapshots[name] ?? null,
+    status: toolUpdates.decodeRemoteUpdateStatus(status),
+    latestVersion,
+    now,
+  });
+golden("planPc", plans, planPc);
+const batch = (status, results, stopped = false) => ({
+  id: "1".repeat(36),
+  status,
+  stopped,
+  startedAt: at(0),
+  finishedAt: status === "finished" ? at(1) : null,
+  note: null,
+  items: results.map((result, index) => ({
+    installationId: String(index).repeat(32),
+    rootId: "b".repeat(32),
+    manager: "npm",
+    name: `tool-${index}`,
+    packageId: `tool-${index}`,
+    previousVersion: "1.0.0",
+    targetVersion: "1.1.0",
+    status: result,
+    message: "",
+  })),
+});
+const finished = (results, stopped) => reply({ batch: batch("finished", results, stopped) });
+const downloading = (percent) =>
+  reply({
+    app: pcApp("0.4.14", {
+      status: "downloading",
+      version: "0.4.15",
+      percent,
+      transferred: percent,
+      total: 100,
+    }),
+  });
+const downloaded = { status: "downloaded", version: "0.4.15" };
+const appOnly = { ...planPc(null, "empty", reply(), "0.4.15") };
+const toolsOnly = planPc(null, "updatable", reply({ app: pcApp("0.4.15") }), "0.4.15");
+const both = planPc(null, "updatable", reply(), "0.4.15");
+const failure = (state, refusal) => [
+  appOnly,
+  [
+    reply({ app: pcApp("0.4.14", null) }),
+    downloading(50),
+    null,
+    reply({ app: pcApp("0.4.14", state, refusal) }),
+  ],
+];
+// A plan, the PC's answers (`null` is none, `[times, answer]` repeats one, and the last one lasts), and
+// what refuses the start of its tools and of its app update.
+const runs = [
+  [
+    both,
+    [
+      reply(),
+      reply({ batch: batch("running", ["updating"]) }),
+      finished(["succeeded"]),
+      reply({ app: pcApp("0.4.14", null) }),
+      downloading(10),
+      reply({ app: pcApp("0.4.14", downloaded) }),
+      null,
+      null,
+      reply({ app: pcApp("0.4.15", null) }),
+    ],
+  ],
+  [both, [finished(["failed", "succeeded"]), reply({ app: pcApp("0.4.15") })]],
+  [
+    both,
+    [
+      finished(["succeeded", "failed"]),
+      reply({ app: pcApp("0.4.14", { status: "error", message: "The download failed." }) }),
+    ],
+  ],
+  [toolsOnly, [finished(["failed", "failed"])]],
+  [both, [finished(["succeeded", "skipped"], true)]],
+  failure({ status: "idle" }, null),
+  failure({ status: "unsupported" }, null),
+  failure({ status: "error", message: "The download failed." }, null),
+  failure(downloaded, "Wait for the tools."),
+  failure({ status: "current" }, null),
+  [appOnly, [downloading(50), null]],
+  [both, [reply({ batch: batch("running", ["updating"]) }), null]],
+  [
+    appOnly,
+    [...[1, 2, 3].map((percent) => [240, downloading(percent)]), reply({ app: pcApp("0.4.15") })],
+  ],
+  [both, [reply()], "Studio PC has not allowed updates from this PC."],
+  [appOnly, [reply()], null, "Studio PC has not allowed updates from this PC."],
+];
+cases.updatePc = await Promise.all(
+  runs.map(async (input) => {
+    const [plan, reads, toolsRefusal, appRefusal] = input;
+    const answers = reads.flatMap((read) =>
+      Array.isArray(read) ? Array.from({ length: read[0] }, () => read[1]) : [read],
+    );
+    const [stages, calls] = [[], []];
+    let clock = 0;
+    let index = 0;
+    const order = (name, refusal) => async () => {
+      calls.push(name);
+      if (refusal) throw new Error(refusal);
+    };
+    const result = await everything.updatePc(plan, {
+      read: async () => {
+        calls.push("read");
+        const answer = answers[Math.min(index++, answers.length - 1)];
+        if (answer === null) throw new Error("unreachable");
+        return answer;
+      },
+      startTools: order("startTools", toolsRefusal),
+      startApp: order("startApp", appRefusal),
+      sleep: async (ms) => void (clock += ms),
+      now: () => clock,
+      onStage: (stage) => stages.push(stage),
+    });
+    return { input, output: { ...result, stages, calls: calls.slice(0, 8), clock } };
+  }),
 );
 
 // scan-timeline.ts

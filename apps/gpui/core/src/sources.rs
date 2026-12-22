@@ -84,14 +84,20 @@ pub fn provider_presentation(provider: &ProviderConnection, tool: &ToolStatus) -
         };
     }
     let cli = if provider.kind == ProviderKind::Github { "gh" } else { "glab" };
-    let description = if tool.available {
-        format!("Available. Connect with a read-only token or your signed-in {cli} CLI.")
-    } else {
-        format!(
+    let description = match tool.signed_in {
+        _ if !tool.available => format!(
             "{cli} CLI is not installed on this PC. Connect with a read-only token to scan selected repositories."
-        )
+        ),
+        Some(true) => {
+            format!("{cli} CLI is signed in on this PC. Connect to let Versionstead use that sign-in.")
+        }
+        Some(false) => format!(
+            "{cli} CLI is not signed in on this PC. Run {cli} auth login, or connect with a read-only token."
+        ),
+        None => format!("Available. Connect with a read-only token or your signed-in {cli} CLI."),
     };
-    shown(ProviderStatus::Attention, Some("Not authenticated"), description)
+    // Not "Not authenticated": the CLI may well be signed in while Versionstead has no account.
+    shown(ProviderStatus::Attention, Some("Not connected"), description)
 }
 
 /// Why protected connections are off on this monitoring host, or `None` when they are available. An

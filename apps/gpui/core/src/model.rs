@@ -12,6 +12,11 @@ pub(crate) fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     Option::<T>::deserialize(d).map(Some)
 }
 
+/// A value this release can read, or none.
+fn known<'de, T: serde::de::DeserializeOwned, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    serde_json::Value::deserialize(d).map(|value| serde_json::from_value(value).ok())
+}
+
 macro_rules! literals {
     ($(#[$meta:meta])* $name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
         $(#[$meta])*
@@ -505,7 +510,13 @@ record!(ApplicationPreferences {
     automatic_repository_scans: bool,
     automatic_app_update_checks: bool,
 });
-record!(ToolStatus { available: bool, version: Option<String> });
+record!(ToolStatus {
+    available: bool,
+    version: Option<String>,
+    /// Whether the tool's own sign-in was found; absent when it was not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signed_in: Option<bool>,
+});
 record!(TailscaleStatus {
     running: bool,
     ip: Option<String>,
@@ -668,8 +679,30 @@ pub fn batch_active(batch: Option<&GlobalToolUpdateBatch>) -> bool {
     batch.is_some_and(|batch| batch.status != BatchStatus::Finished)
 }
 record!(RemoteUpdateStart { request_id: String, client_label: String, items: Vec<GlobalToolUpdateRequest> });
-record!(RemoteUpdateDelivery { start: Option<RemoteUpdateStart>, stop: bool });
-record!(RemoteUpdateStatus { allowed: bool, app_running: bool, batch: Option<GlobalToolUpdateBatch> });
+record!(RemoteAppStart { request_id: String, client_label: String });
+record!(RemoteUpdateDelivery {
+    start: Option<RemoteUpdateStart>,
+    stop: bool,
+    /// A request to update Versionstead itself.
+    #[serde(default)]
+    app: Option<RemoteAppStart>,
+});
+record!(RemoteAppUpdate { state: AppUpdateState, refusal: Option<String> });
+record!(RemoteApp {
+    version: String,
+    /// What the PC's desktop app last reported. A later release may report a state this one does not know:
+    /// that must not cost the rest of the status.
+    #[serde(default, deserialize_with = "known")]
+    update: Option<RemoteAppUpdate>,
+});
+record!(RemoteUpdateStatus {
+    allowed: bool,
+    app_running: bool,
+    batch: Option<GlobalToolUpdateBatch>,
+    /// Absent from builds up to 0.4.14.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app: Option<RemoteApp>,
+});
 
 literals!(ActionRunStatus { Running = "running", Completed = "completed", Failed = "failed", Stopped = "stopped" });
 record!(ActionRun {

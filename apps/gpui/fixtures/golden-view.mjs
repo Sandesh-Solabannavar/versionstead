@@ -556,7 +556,7 @@ process.on("exit", () => {
     "# \n####### seven\n#tag\n###### six",
     "a\n\nb\nc\n- d\n\n* e\n-f\n  - g",
     "<!-- a\nb -->x<!-- open",
-    "  ## What’s changed\n* feat(web)!: é stays by @a in https://x.test/1\n* fix: no link\n* perf(core): faster  \n- odd: kept in https://x.test\n* docs: hidden\n* feat:no space\n* test!: broke\n* in https://x.test/2\n* by @a in https://x.test/3\n* ship it in  https://x.test/4\n\nText\n## INSTALLING ON WINDOWS now\nRun it.\n## New contributors\n* one\n## Notes\n`code`",
+    "  ## What’s changed\n* feat(web)!: é stays by @a in https://x.test/1\n* fix: no link\n* perf(core): faster  \n- odd: kept in https://x.test\n* docs: hidden\n* feat:no space\n* test!: broke\n* in https://x.test/2\n* by @a in https://x.test/3\n* ship it in  https://x.test/4\n\nText\n## INSTALLING ON WINDOWS now\nRun it.\n## Installing on Linux\nMake it executable.\n## New contributors\n* one\n## Notes\n`code`",
     "What's changed\n* feat: only a heading counts",
     "\t# \ttabbed\ntext",
   ];
