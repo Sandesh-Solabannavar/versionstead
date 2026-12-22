@@ -12,6 +12,7 @@ import type { InventoryResult } from "../dist/adapters/inventory.js";
 import {
   createSourceCache,
   lookupDependencies,
+  packageMetadataLimit,
   plainMessage,
   publicPackageVersions,
 } from "../dist/adapters/lookups.js";
@@ -56,6 +57,41 @@ const registryName = (url: string | URL | Request) =>
       1,
     ),
   );
+
+test("registry metadata larger than 16 MiB is read, and metadata over the limit is still refused", async () => {
+  // next's abbreviated metadata passed 16 MiB, which failed every scan of a project depending on it.
+  const large = await publicPackageVersions("example", async () =>
+    Response.json({
+      name: "example",
+      "dist-tags": { latest: "1.0.0" },
+      versions: { "1.0.0": {} },
+      padding: "x".repeat(20 * 1024 * 1024),
+    }),
+  );
+  assert.equal(large.latest, "1.0.0");
+
+  const chunk = new Uint8Array(1024 * 1024).fill(0x20);
+  let sent = 0;
+  await assert.rejects(
+    publicPackageVersions(
+      "example",
+      async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              if (sent > packageMetadataLimit) controller.close();
+              else {
+                sent += chunk.length;
+                controller.enqueue(chunk);
+              }
+            },
+          }),
+        ),
+    ),
+    /exceeded its response limit/,
+  );
+  assert.ok(sent <= packageMetadataLimit + chunk.length, "Reading stops once the limit is passed");
+});
 
 test("publisher messages become bounded plain text in the cached details, and install scripts are read per version", async () => {
   const { details } = await publicPackageVersions("example", async () =>
