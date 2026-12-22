@@ -576,7 +576,7 @@ export async function runSmoke() {
     `document.querySelector('[aria-label="Setup required for GitHub"]').click()`,
   );
   await waitSettings(
-    "document.querySelector('h1')?.textContent==='Source Control' && !document.querySelector('dialog[open]')",
+    "document.querySelector('h1')?.textContent==='Source control' && !document.querySelector('dialog[open]')",
   );
   const setAppearanceMode = async (mode: "light" | "dark", destination: string) => {
     if (!window) throw new Error("Smoke window unavailable");
@@ -844,10 +844,12 @@ export async function runSmoke() {
     );
   }
   for (const [path, title] of [
+    ["scanning", "Scanning"],
+    ["notifications", "Notifications"],
     ["general", "General"],
     ["appearance", "Appearance"],
     ["keybindings", "Keybindings"],
-    ["source-control", "Source Control"],
+    ["source-control", "Source control"],
     ["connections", "Connections"],
   ]) {
     await window.loadURL(`versionstead://app/settings/${path}`);
@@ -857,9 +859,9 @@ export async function runSmoke() {
     await expectOutline(`${title} settings`);
     if (path === "source-control") {
       await waitSettings(
-        "document.querySelectorAll('.source-control-row').length===7 && document.querySelectorAll('.source-control-mark svg').length===7",
+        "document.querySelectorAll('.source-control-row').length===3 && document.querySelectorAll('.source-control-mark svg').length===3",
       );
-      for (const label of ["Automatically scan repositories", "Enable Git context"]) {
+      for (const label of ["Enable Git context"]) {
         const original = await window.webContents.executeJavaScript(`(() => {
           const control=document.querySelector('[aria-label="${label}"]');
           if(control.disabled)return null;
@@ -900,25 +902,23 @@ export async function runSmoke() {
         document.querySelector('dialog[open] button[aria-label="Close dialog"]').click();
       })()`);
       await waitSettings("!document.querySelector('dialog[open]')");
+      // The project interval is set once, in Scanning, and survives a reload.
+      const interval = `document.querySelector('button[aria-label="Project scan interval"]')`;
+      await window.loadURL("versionstead://app/settings/scanning");
+      await waitSettings(`${interval} && !${interval}.disabled`);
       const originalInterval = await window.webContents.executeJavaScript(
-        `document.querySelector('button[aria-label="Repository scan interval"]')?.textContent?.trim()`,
+        `${interval}.textContent.trim()`,
       );
-      await selectOption("Repository scan interval", "15 minutes");
+      await selectOption("Project scan interval", "15 minutes");
+      await waitSettings(`${interval}.textContent.trim()==='15 minutes' && !${interval}.disabled`);
+      await window.loadURL("versionstead://app/settings/scanning");
+      await waitSettings(`${interval}?.textContent?.trim()==='15 minutes'`);
+      await selectOption("Project scan interval", originalInterval);
       await waitSettings(
-        "document.querySelector('button[aria-label=\"Repository scan interval\"]')?.textContent?.trim()==='15 minutes' && !document.querySelector('button[aria-label=\"Repository scan interval\"]').disabled",
-      );
-      await window.loadURL("versionstead://app/settings/general");
-      await waitSettings(
-        "document.querySelector('button[aria-label=\"Project scan interval\"]')?.textContent?.trim()==='15 minutes'",
+        `${interval}.textContent.trim()===${JSON.stringify(originalInterval)} && !${interval}.disabled`,
       );
       await window.loadURL("versionstead://app/settings/source-control");
-      await waitSettings(
-        "document.querySelector('button[aria-label=\"Repository scan interval\"]')?.textContent?.trim()==='15 minutes'",
-      );
-      await selectOption("Repository scan interval", originalInterval);
-      await waitSettings(
-        `document.querySelector('button[aria-label="Repository scan interval"]')?.textContent?.trim()===${JSON.stringify(originalInterval)} && !document.querySelector('button[aria-label="Repository scan interval"]').disabled`,
-      );
+      await waitSettings("document.querySelector('[aria-label=\"Refresh source control tools\"]')");
       await window.webContents.executeJavaScript(
         `document.querySelector('[aria-label="Refresh source control tools"]').click()`,
       );
@@ -927,7 +927,7 @@ export async function runSmoke() {
       );
       if (screenshotDirectory) {
         await setAppearanceMode("dark", "settings/source-control");
-        await waitSettings("document.querySelectorAll('.source-control-row').length===7");
+        await waitSettings("document.querySelectorAll('.source-control-row').length===3");
         window.setContentSize(1280, 1040);
         await window.webContents.executeJavaScript("new Promise(resolve=>setTimeout(resolve,150))");
         await writeFile(
@@ -980,7 +980,7 @@ export async function runSmoke() {
           ).toPNG(),
         );
         await setAppearanceMode("light", "settings/source-control");
-        await waitSettings("document.querySelectorAll('.source-control-row').length===7");
+        await waitSettings("document.querySelectorAll('.source-control-row').length===3");
       }
     }
     if (path === "connections") {
@@ -1009,19 +1009,6 @@ export async function runSmoke() {
       await waitSettings("!document.querySelector('dialog[open]')");
       await waitSettings(
         "document.querySelector('.empty-environments') && document.querySelector('[aria-label=\"Enable network access\"]')",
-      );
-      const original = await window.webContents.executeJavaScript(`(() => {
-        const control = document.querySelector('[aria-label="Local environment"]');
-        const value = control.getAttribute('aria-checked'); control.click(); return value;
-      })()`);
-      await waitSettings(
-        `document.querySelector('[aria-label="Local environment"]').getAttribute('aria-checked')!==${JSON.stringify(original)} && !document.querySelector('[aria-label="Local environment"]').disabled`,
-      );
-      await window.webContents.executeJavaScript(
-        `document.querySelector('[aria-label="Local environment"]').click()`,
-      );
-      await waitSettings(
-        `document.querySelector('[aria-label="Local environment"]').getAttribute('aria-checked')===${JSON.stringify(original)} && !document.querySelector('[aria-label="Local environment"]').disabled`,
       );
       await clickButton("Add environment");
       await waitSettings(
@@ -1090,7 +1077,7 @@ export async function runSmoke() {
   }
   await window.loadURL("versionstead://app/settings/project");
   await waitSettings(
-    "document.querySelector('h1')?.textContent==='Project' && document.querySelector('[data-testid=\"connection-state\"]')?.getAttribute('data-state')==='online'",
+    "document.querySelector('h1')?.textContent==='Projects' && document.querySelector('[data-testid=\"connection-state\"]')?.getAttribute('data-state')==='online'",
   );
   if (projects.length > 0) {
     const project = projects.find((p) => !p.repository);
@@ -1143,7 +1130,7 @@ export async function runSmoke() {
     await fillProjectField('dialog[open] [aria-label="Monogram"]', "VS");
     await clickButton("Use icon");
     await waitSettings(
-      "!document.querySelector('dialog[open]') && document.querySelector('.project-overview .project-badge')?.textContent==='VS'",
+      "!document.querySelector('dialog[open]') && document.querySelector('.split-detail .setting-group .project-badge')?.textContent==='VS'",
     );
     if ((await selectedProject())?.icon?.kind !== "monogram")
       throw new Error("Project icon must persist");
@@ -1156,10 +1143,10 @@ export async function runSmoke() {
       const context=canvas.getContext('2d');context.fillStyle='#3978d4';context.fillRect(0,0,48,48);
       const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
       const transfer=new DataTransfer();transfer.items.add(new File([blob],'project.png',{type:'image/png'}));
-      const input=document.querySelector('.project-overview input[type="file"]');input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));
+      const input=document.querySelector('.split-detail .setting-group input[type="file"]');input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));
     })()`);
     await waitSettings(
-      "document.querySelector('.project-overview .project-badge img') && !document.querySelector('[aria-label=\"Project name\"]').disabled",
+      "document.querySelector('.split-detail .setting-group .project-badge img') && !document.querySelector('[aria-label=\"Project name\"]').disabled",
     );
     if ((await selectedProject())?.icon?.kind !== "image")
       throw new Error("Uploaded project icon must normalize and persist");
@@ -1479,7 +1466,18 @@ export async function runSmoke() {
     modifiers: ["control"],
   });
   await waitSettings(
-    "location.pathname==='/settings/general' && document.querySelector('[aria-label=\"Scheduled scans\"]')",
+    "location.pathname==='/settings/general' && document.getElementById('settings-search')",
+  );
+  // Login items belong to the owner's account, so the smoke only reads this one and never toggles it.
+  const loginItem = await readLoginItem(loginContext());
+  // The switch reads Off and is disabled until the renderer's read of the OS state resolves, so a
+  // matching state alone would pass while it is still loading.
+  await waitSettings(
+    `(() => { const toggle = document.querySelector('[aria-label="Open Versionstead at login"]'); return toggle?.getAttribute('aria-checked') === ${JSON.stringify(String(loginItem.openAtLogin))} && toggle.getAttribute('aria-disabled') !== 'true'; })()`,
+  );
+  await window.loadURL("versionstead://app/settings/scanning");
+  await waitSettings(
+    "document.querySelector('[aria-label=\"Scheduled scans\"]') && !document.querySelector('[aria-label=\"Scheduled scans\"]').disabled",
   );
   const scheduled = (await readyCoordinator())?.snapshot.settings.paused;
   await window.webContents.executeJavaScript(
@@ -1490,13 +1488,6 @@ export async function runSmoke() {
   );
   if ((await readyCoordinator())?.snapshot.settings.paused === scheduled)
     throw new Error("Native monitoring switch did not persist");
-  // Login items belong to the owner's account, so the smoke only reads this one and never toggles it.
-  const loginItem = await readLoginItem(loginContext());
-  // The switch reads Off and is disabled until the renderer's read of the OS state resolves, so a
-  // matching state alone would pass while it is still loading.
-  await waitSettings(
-    `(() => { const toggle = document.querySelector('[aria-label="Open Versionstead at login"]'); return toggle?.getAttribute('aria-checked') === ${JSON.stringify(String(loginItem.openAtLogin))} && toggle.getAttribute('aria-disabled') !== 'true'; })()`,
-  );
   // The command dialog names the shell that runs commands; the renderer asks the desktop for it through IPC.
   const commandShell: unknown = await window.webContents.executeJavaScript(
     "window.versionstead.projectActionShell()",
@@ -1769,6 +1760,11 @@ export async function runSmoke() {
     filter: "updates",
   };
   console.log("Desktop smoke: checking validated notification summary");
+  // The notification switches live on the Notifications page.
+  await window.loadURL("versionstead://app/settings/notifications");
+  await waitSettings(
+    "document.querySelector('[data-testid=\"connection-state\"]')?.dataset.state==='online' && document.querySelector('[aria-label=\"Notify about new findings\"]')",
+  );
   window.webContents.send(desktopChannels.notificationSummary, {
     ...summary,
     filter: "invalid",
@@ -1802,7 +1798,9 @@ export async function runSmoke() {
     "document.querySelector('[data-slot=\"toast-viewport\"]')?.contains(document.activeElement)",
   );
   key("Escape");
-  await waitSettings(`location.pathname==='/settings/general' && ${summarySelector}.length===1`);
+  await waitSettings(
+    `location.pathname==='/settings/notifications' && ${summarySelector}.length===1`,
+  );
   if (screenshotDirectory) {
     window.setMinimumSize(320, 500);
     window.setContentSize(390, 900);
@@ -1826,7 +1824,7 @@ export async function runSmoke() {
     `location.pathname==='/' && location.search==='?filter=updates' && ${updatesOpen}`,
   );
   await expectOutline("Needs attention");
-  await window.loadURL("versionstead://app/settings/general");
+  await window.loadURL("versionstead://app/settings/notifications");
   await waitSettings(
     "document.querySelector('[data-testid=\"connection-state\"]')?.dataset.state==='online'",
   );

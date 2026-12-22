@@ -14,9 +14,14 @@ import { workspaceHref } from "./settings-navigation";
 import { hasOpenModal } from "./ui";
 
 let mainAppHref = "/";
+export const sidebarWidths = { min: 180, default: 205, max: 400 } as const;
+export const clampSidebarWidth = (value: number) =>
+  Math.round(Math.min(sidebarWidths.max, Math.max(sidebarWidths.min, value)));
 const Chrome = createContext<{
   collapsed: boolean;
   setCollapsed: (value: boolean) => void;
+  sidebarWidth: number;
+  setSidebarWidth: (value: number) => void;
   back: () => void;
   focusSettingsSearch: () => void;
 } | null>(null);
@@ -30,6 +35,22 @@ export function WorkspaceChromeProvider({ children }: { children: ReactNode }) {
       return false;
     }
   });
+  const [sidebarWidth, setWidth] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem("versionstead.sidebar-width"));
+      return saved ? clampSidebarWidth(saved) : sidebarWidths.default;
+    } catch {
+      return sidebarWidths.default;
+    }
+  });
+  const setSidebarWidth = useCallback((value: number) => setWidth(clampSidebarWidth(value)), []);
+  useEffect(() => {
+    try {
+      localStorage.setItem("versionstead.sidebar-width", String(sidebarWidth));
+    } catch {
+      /* Current session still works. */
+    }
+  }, [sidebarWidth]);
   const pendingSearchFocus = useRef(false);
   const focusSettingsSearch = useCallback(() => {
     if (collapsed) {
@@ -103,8 +124,8 @@ export function WorkspaceChromeProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("keydown", escape);
   }, [href, back]);
   const value = useMemo(
-    () => ({ collapsed, setCollapsed, back, focusSettingsSearch }),
-    [collapsed, back, focusSettingsSearch],
+    () => ({ collapsed, setCollapsed, sidebarWidth, setSidebarWidth, back, focusSettingsSearch }),
+    [collapsed, sidebarWidth, setSidebarWidth, back, focusSettingsSearch],
   );
   return <Chrome value={value}>{children}</Chrome>;
 }

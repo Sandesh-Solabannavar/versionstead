@@ -19,7 +19,6 @@ import {
   type SshTarget,
   type ConnectedComputer,
 } from "@versionstead/contracts/application";
-import { decodeMonitoringSettings } from "@versionstead/contracts/monitoring";
 import { useApplication } from "./application";
 import { request, useMonitoring } from "./monitoring";
 import { actionKeys } from "./monitoring-actions";
@@ -582,18 +581,6 @@ export function ConnectionsSettings() {
     setPort(String(app.sharing.port));
     setNetworkOpen(true);
   };
-  const updateLabel =
-    app.update.status === "current"
-      ? "Up to date"
-      : app.update.status === "available"
-        ? `v${app.update.latestVersion} available`
-        : app.update.status === "checking"
-          ? "Checking…"
-          : app.update.status === "unpublished"
-            ? "No published release"
-            : app.update.status === "failed"
-              ? "Check failed"
-              : "Check for updates";
   return (
     <div className="connections-settings">
       {storageNote && (
@@ -648,43 +635,6 @@ export function ConnectionsSettings() {
           </Menu>
         }
       >
-        <SettingRow
-          label="Local environment"
-          description="Scan selected sources on this computer. Turn off to pause scheduled scans; manual scans remain available."
-        >
-          <Switch
-            aria-label="Local environment"
-            checked={!snapshot.settings.paused}
-            disabled={waiting(actionKeys.setting("paused"))}
-            onCheckedChange={(enabled) => {
-              void mutate(
-                "/api/settings",
-                { paused: !enabled },
-                decodeMonitoringSettings,
-                enabled ? "Local scheduled scans resumed." : "Local scheduled scans paused.",
-                "PATCH",
-                { key: actionKeys.setting("paused") },
-              );
-            }}
-          />
-        </SettingRow>
-        <SettingRow
-          label="Version"
-          description={`${app.update.currentVersion} · ${app.localOrigin ?? (window.location.protocol === "versionstead:" ? "Local coordinator" : window.location.origin)}`}
-        >
-          <Button
-            variant="ghost"
-            className="connection-version-status"
-            disabled={waiting(actionKeys.update) || app.update.status === "checking"}
-            onClick={() => {
-              void change("update", {}, "Versionstead release check finished.", "POST", {
-                key: actionKeys.update,
-              });
-            }}
-          >
-            {updateLabel}
-          </Button>
-        </SettingRow>
         <SettingRow
           label="Network access"
           description={

@@ -2,6 +2,7 @@ import type { AppUpdateState } from "@versionstead/contracts/desktop";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  Bell,
   CircleAlert,
   Download,
   Folder,
@@ -29,6 +30,7 @@ import {
   useNavigate,
 } from "@tanstack/react-router";
 import { AddProjectDialog } from "./add-project";
+import { SidebarResizer } from "./components/sidebar-resizer";
 import { CommandPalette } from "./command-palette";
 import { Attention } from "./pages/attention-page";
 import { ExportDialog } from "./pages/shared";
@@ -37,7 +39,7 @@ import { AppearanceProvider, useAppearance } from "./theme";
 import { ApplicationProvider, useApplication } from "./application";
 import { latestEvidence } from "./computer-evidence";
 import { hasDesktopSettings, searchSettings, settingsSections } from "./settings-navigation";
-import { WorkspaceChromeProvider, useWorkspaceChrome } from "./workspace-chrome";
+import { WorkspaceChromeProvider, sidebarWidths, useWorkspaceChrome } from "./workspace-chrome";
 import { commands, defaultBindings, hasCommandModifier, isMac, keyChord } from "./keybindings";
 import { defaultAppearance, readThemeHalves } from "./appearance";
 import {
@@ -206,7 +208,7 @@ function ConnectionNotice() {
 }
 
 function ShellContent() {
-  const { collapsed, setCollapsed } = useWorkspaceChrome();
+  const { collapsed, setCollapsed, sidebarWidth } = useWorkspaceChrome();
   const { snapshot, connection, refreshing, refresh } = useMonitoring();
   const path = useLocation({ select: (location) => location.pathname });
   const hash = useLocation({ select: (location) => location.hash });
@@ -266,7 +268,11 @@ function ShellContent() {
           ? `${bootHostBadge(snapshot.runtime.platform)} connected`
           : "Session coordinator running";
   return (
-    <div className="app-shell" data-sidebar-collapsed={collapsed}>
+    <div
+      className="app-shell"
+      data-sidebar-collapsed={collapsed}
+      style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}
+    >
       <a className="skip-link" href="#content">
         Skip to content
       </a>
@@ -332,6 +338,7 @@ function ShellContent() {
         </div>
       </header>
       <aside className="sidebar" id="workspace-sidebar" {...workspaceAreaProps("sidebar", 1)}>
+        <SidebarResizer />
         <div className="sidebar-inner">
           {!settings && (
             <div className="device-summary">
@@ -577,12 +584,14 @@ function Shortcuts() {
 }
 
 const sectionIcons = {
+  Scanning: Timer,
+  Notifications: Bell,
+  Projects: FolderCog,
+  "Source control": GitBranch,
+  Connections: Link2,
   General: Settings2,
-  Project: FolderCog,
   Appearance: Palette,
   Keybindings: Keyboard,
-  "Source Control": GitBranch,
-  Connections: Link2,
 };
 const sections = settingsSections.map((section) => ({
   ...section,
@@ -669,12 +678,21 @@ function SettingsNavigation() {
           )}
         </div>
       ) : (
-        <nav aria-label="Settings navigation">
-          {sections.map(({ path, label, icon: Icon }) => (
-            <Link key={path} to={path}>
-              <Icon size={16} aria-hidden />
-              {label}
-            </Link>
+        <nav aria-label="Settings navigation" className="settings-nav">
+          {[...new Set(sections.map((section) => section.group))].map((group) => (
+            <div role="group" aria-label={group} key={group}>
+              <p className="nav-heading eyebrow" aria-hidden>
+                {group}
+              </p>
+              {sections
+                .filter((section) => section.group === group)
+                .map(({ path, label, icon: Icon }) => (
+                  <Link key={path} to={path}>
+                    <Icon size={16} aria-hidden />
+                    {label}
+                  </Link>
+                ))}
+            </div>
           ))}
         </nav>
       )}
@@ -693,9 +711,10 @@ function RestoreDeviceDefaults() {
     themes,
     restoreDeviceDefaults,
   } = useAppearance();
-  const { collapsed, setCollapsed } = useWorkspaceChrome();
+  const { collapsed, setCollapsed, sidebarWidth, setSidebarWidth } = useWorkspaceChrome();
   const changed =
     collapsed ||
+    sidebarWidth !== sidebarWidths.default ||
     theme !== "system" ||
     compact ||
     reducedMotion ||
@@ -718,7 +737,7 @@ function RestoreDeviceDefaults() {
       {open && (
         <Dialog
           title="Restore device defaults?"
-          description="Reset appearance, keyboard shortcuts, and sidebar visibility on this device. Custom themes, monitoring schedules, projects, and connections are kept."
+          description="Reset appearance, keyboard shortcuts, and sidebar visibility and width on this device. Custom themes, monitoring schedules, projects, and connections are kept."
           onClose={() => setOpen(false)}
         >
           <div className="dialog-actions">
@@ -728,6 +747,7 @@ function RestoreDeviceDefaults() {
               onClick={() => {
                 restoreDeviceDefaults();
                 setCollapsed(false);
+                setSidebarWidth(sidebarWidths.default);
                 setOpen(false);
                 toast.add({
                   id: "action-feedback",
@@ -897,6 +917,16 @@ const generalRoute = createRoute({
   path: "/settings/general",
   component: SettingsPage,
 });
+const scanningRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/settings/scanning",
+  component: SettingsPage,
+});
+const notificationsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/settings/notifications",
+  component: SettingsPage,
+});
 const appearanceRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings/appearance",
@@ -945,6 +975,8 @@ export const router = createRouter({
     projectsRoute,
     serviceRoute,
     welcomeRoute,
+    scanningRoute,
+    notificationsRoute,
     generalRoute,
     appearanceRoute,
     keybindingsRoute,

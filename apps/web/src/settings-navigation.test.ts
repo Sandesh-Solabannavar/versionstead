@@ -8,10 +8,12 @@ test("settings search finds actual controls across sections, ignores case, and m
   assert.equal(searchSettings("appearance font").length, 2);
   assert.deepEqual(searchSettings("connections scan"), []);
   assert.equal(
-    searchSettings("source control automatically")[0]?.target,
-    "setting-automatically-scan",
+    searchSettings("scanning automatically")[0]?.target,
+    "setting-scan-selected-repositories-automatically",
   );
-  assert.equal(searchSettings("local environment")[0]?.path, "/settings/connections");
+  assert.equal(searchSettings("tailscale")[0]?.path, "/settings/connections");
+  assert.equal(searchSettings("quiet")[0]?.path, "/settings/notifications");
+  assert.equal(searchSettings("version")[0]?.path, "/settings/general");
   assert.equal(searchSettings("github")[0]?.path, "/settings/source-control");
   assert.equal(searchSettings("ssh")[0]?.path, "/settings/connections");
   assert.equal(searchSettings("shortcuts")[0]?.path, "/settings/keybindings");
