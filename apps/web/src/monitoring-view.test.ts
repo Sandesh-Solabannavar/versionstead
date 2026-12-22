@@ -73,6 +73,7 @@ import {
   supportStateLabel,
   suppressedCount,
   uniqueRowLabels,
+  unlistedPcFindings,
   workspaceLabel,
 } from "./monitoring-view.ts";
 
@@ -533,6 +534,37 @@ test("global tools group by source with updates first, and only a full check say
     assert.deepEqual(result, { tone: "neutral", text: "No confirmed updates" });
   assert.equal(headline([row("z", update)], "failed").tone, "warning");
   assert.equal(headline([], "not-scanned").text, "Ready to check for updates");
+  // Results kept from a PC that cannot be read now are never presented as current.
+  assert.equal(
+    pcHeadline(
+      { installations: [row("a")], evidence, updateEvidence: { ...evidence, status: "complete" } },
+      true,
+    ).tone,
+    "warning",
+  );
+});
+
+test("a PC finding without a row in the tool list is listed on its own, unless a rule hides it", () => {
+  const { tool, pc, update } = upgradeFixture();
+  const { inventory } = pc([tool()]);
+  const own: Finding = { ...update, subjectId: "pc", source: "npm" };
+  const runtime: Finding = {
+    ...own,
+    id: "node",
+    kind: "lifecycle",
+    name: "Node.js",
+    packageName: null,
+  };
+  const unlisted = (findings: Finding[]) =>
+    unlistedPcFindings({
+      device: { id: "pc", label: "PC", platform: "linux" },
+      inventory,
+      findings,
+    });
+  assert.deepEqual(unlisted([own, runtime]), [runtime]);
+  assert.deepEqual(unlisted([{ ...own, availableVersion: "1.0.9" }]), [], "a replaced candidate");
+  assert.deepEqual(unlisted([{ ...runtime, ruleId: "r" }]), []);
+  assert.deepEqual(unlisted([{ ...runtime, subjectId: "project" }]), []);
 });
 
 test("a vendor update's finding offers the vendor's own command", () => {

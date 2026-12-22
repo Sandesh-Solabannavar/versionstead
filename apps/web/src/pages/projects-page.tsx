@@ -9,22 +9,10 @@ import {
 import { useLiveMonitoringSnapshot, useMonitoring } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import { AddProjectDialog } from "../add-project";
-import { ProjectBadge } from "../project-icons";
 import { compareProjects } from "../project-rows";
 import { versionDrift } from "../version-drift";
-import { findingCounts, plural } from "../monitoring-view";
-import {
-  Badge,
-  Button,
-  Dialog,
-  EmptyState,
-  EvidenceBadge,
-  Input,
-  PageHeading,
-  ScanProgress,
-  StaleBadge,
-  useFailure,
-} from "../ui";
+import { plural } from "../monitoring-view";
+import { Button, Dialog, EmptyState, Input, PageHeading, ScanProgress, useFailure } from "../ui";
 import { VersionDriftDetails, VersionDriftTable } from "./drift-view";
 import { DependencyDetails, ProjectDetail } from "./project-detail";
 import {
@@ -36,7 +24,8 @@ import {
   ScanButton,
   WorkspaceSkeleton,
 } from "./shared";
-import { SeverityBar, SplitGroup, SplitRow, SplitView, useSplitView } from "./split-view";
+import { ProjectRow } from "./project-row";
+import { SplitGroup, SplitRow, SplitView, useSplitView } from "./split-view";
 
 /** Confirms removing a project. A failure shows here, and the dialog stays until the request ends. */
 function RemoveProjectDialog({
@@ -89,20 +78,6 @@ function RemoveProjectDialog({
         </Button>
       </div>
     </Dialog>
-  );
-}
-
-/** "41 advisories · 106 updates", from the findings no rule hides. */
-function projectSummary(findings: readonly Finding[], deviceId: string): string {
-  const counts = findingCounts(findings, deviceId);
-  return (
-    [
-      counts.advisories && plural(counts.advisories, "advisory", "advisories"),
-      counts.updates && plural(counts.updates, "update"),
-      counts.lifecycle && plural(counts.lifecycle, "lifecycle notice"),
-    ]
-      .filter(Boolean)
-      .join(" · ") || "No recorded findings"
   );
 }
 
@@ -284,35 +259,13 @@ export function Projects() {
                     <p className="split-empty muted">No projects match this search.</p>
                   )}
                   {visible.map(({ project, open }) => (
-                    <SplitRow
+                    <ProjectRow
                       key={project.id}
+                      project={project}
+                      open={open}
+                      snapshot={snapshot}
                       current={project === current}
                       onSelect={() => choose(project.id)}
-                      icon={<ProjectBadge project={project} />}
-                      title={project.name}
-                      detail={
-                        <>
-                          {projectSummary(open, snapshot.device.id)}
-                          <SeverityBar
-                            advisories={open.filter((finding) => finding.kind === "advisory")}
-                          />
-                        </>
-                      }
-                      trailing={
-                        <>
-                          {project.evidence.status !== "complete" && (
-                            <EvidenceBadge status={project.evidence.status} />
-                          )}
-                          <StaleBadge
-                            lastSuccess={project.evidence.lastSuccess}
-                            intervalMinutes={snapshot.settings.projectIntervalMinutes}
-                          />
-                          {snapshot.scanProgress?.queued.some(
-                            (target) => target.targetId === project.id,
-                          ) && <Badge tone="info">Queued</Badge>}
-                        </>
-                      }
-                      rowProps={{ "data-project-id": project.id, "data-testid": "project-row" }}
                     />
                   ))}
                 </SplitGroup>

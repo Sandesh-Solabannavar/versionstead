@@ -5,6 +5,7 @@ import {
   decodeProject,
   type Dependency,
   type Finding,
+  type MonitoringSnapshot,
   type Project,
 } from "@versionstead/contracts/monitoring";
 import { comparePackages, packageItems } from "../attention-queue";
@@ -66,13 +67,17 @@ import {
 export function DependencyDetails({
   dependency,
   project,
+  remote,
   close,
 }: {
   dependency: Dependency;
   project: Project;
+  /** The paired PC's evidence the project is from; this PC's own when absent. */
+  remote?: MonitoringSnapshot;
   close: () => void;
 }) {
-  const { snapshot } = useMonitoring();
+  const { snapshot: own } = useMonitoring();
+  const snapshot = remote ?? own;
   const cooldownDays = snapshot?.settings.releaseCooldownDays ?? 3;
   const recorded = snapshot?.findings.filter((finding) => finding.subjectId === project.id) ?? [];
   const related = dependencyFindings(dependency, recorded);
@@ -620,15 +625,20 @@ export function ProjectDetail({
   search,
   select,
   remove,
+  remote,
 }: {
   project: Project;
   findings: readonly Finding[];
   search: string;
   select: (projectId: string, dependencyId: string) => void;
-  remove: () => void;
-}) {
+} & (
+  | { remove: () => void; remote?: undefined }
+  // A paired PC's project is view-only here: its scans and settings belong to that PC.
+  | { remove?: undefined; remote: MonitoringSnapshot }
+)) {
   const { connection, pending, mutate } = useMonitoring();
-  const snapshot = useLiveMonitoringSnapshot();
+  const own = useLiveMonitoringSnapshot();
+  const snapshot = remote ?? own;
   const [chosen, setChosen] = useState<DependencyView | null>(null);
   const [upgrading, setUpgrading] = useState(false);
   const tabs = useRef<HTMLDivElement>(null);
@@ -673,41 +683,49 @@ export function ProjectDetail({
         </div>
         <div className="split-detail-actions">
           <EvidenceBadge status={project.evidence.status} />
-          <ScanButton compact target="projects" projectId={project.id} subject={project.name} />
+          {!remote && (
+            <ScanButton compact target="projects" projectId={project.id} subject={project.name} />
+          )}
           <RowActions label={`More actions for ${project.name}`}>
             <PackageMenuItems packageName={null} upgrades={[]} project={project} />
-            <MenuItem
-              disabled={
-                connection !== "connected" || pending.has(actionKeys.removeProject(project.id))
-              }
-              onClick={remove}
-            >
-              Remove from monitoring…
-            </MenuItem>
+            {remove && (
+              <MenuItem
+                disabled={
+                  connection !== "connected" || pending.has(actionKeys.removeProject(project.id))
+                }
+                onClick={remove}
+              >
+                Remove from monitoring…
+              </MenuItem>
+            )}
           </RowActions>
         </div>
       </div>
       <div className="group-context">
         <p className="muted mono path">{project.path}</p>
-        <div className="action-row">
-          <SelectControl
-            label={"Maintenance intent for " + project.name}
-            value={project.mode}
-            items={maintenanceItems}
-            disabled={connection !== "connected" || pending.has(actionKeys.projectMode(project.id))}
-            onChange={(mode) => {
-              void mutate(
-                "/api/projects/" + encodeURIComponent(project.id),
-                { mode },
-                decodeProject,
-                "Maintenance intent saved.",
-                "PATCH",
-                { key: actionKeys.projectMode(project.id) },
-              );
-            }}
-          />
-          <ProjectCommands project={project} />
-        </div>
+        {!remote && (
+          <div className="action-row">
+            <SelectControl
+              label={"Maintenance intent for " + project.name}
+              value={project.mode}
+              items={maintenanceItems}
+              disabled={
+                connection !== "connected" || pending.has(actionKeys.projectMode(project.id))
+              }
+              onChange={(mode) => {
+                void mutate(
+                  "/api/projects/" + encodeURIComponent(project.id),
+                  { mode },
+                  decodeProject,
+                  "Maintenance intent saved.",
+                  "PATCH",
+                  { key: actionKeys.projectMode(project.id) },
+                );
+              }}
+            />
+            <ProjectCommands project={project} />
+          </div>
+        )}
       </div>
       {project.evidence.errors.length > 0 && (
         <section className="notice warning group-coverage">
@@ -732,20 +750,22 @@ export function ProjectDetail({
               </li>
             ))}
           </ul>
-          <div className="mt-2">
-            <Link
-              className="text-link"
-              to="/"
-              search={{
-                filter: notices.some((notice) => notice.ruleId === undefined)
-                  ? "lifecycle"
-                  : "suppressed",
-              }}
-              aria-label={`Review in Needs attention: ${project.name}`}
-            >
-              Review in Needs attention
-            </Link>
-          </div>
+          {!remote && (
+            <div className="mt-2">
+              <Link
+                className="text-link"
+                to="/"
+                search={{
+                  filter: notices.some((notice) => notice.ruleId === undefined)
+                    ? "lifecycle"
+                    : "suppressed",
+                }}
+                aria-label={`Review in Needs attention: ${project.name}`}
+              >
+                Review in Needs attention
+              </Link>
+            </div>
+          )}
         </section>
       )}
       {project.dependencies.length === 0 ? (
@@ -761,7 +781,7 @@ export function ProjectDetail({
                 ? "This project has not been scanned"
                 : "No dependency records collected"
             }
-            action={<ScanButton target="projects" projectId={project.id} />}
+            action={!remote && <ScanButton target="projects" projectId={project.id} />}
           >
             <p>
               {project.evidence.status === "not-scanned"

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { latestEvidence, pollApplicationSnapshot, staleEvidence } from "./computer-evidence.ts";
+import {
+  computerStatus,
+  latestEvidence,
+  pollApplicationSnapshot,
+  staleEvidence,
+} from "./computer-evidence.ts";
 
 const computer = (id: string, snapshotDigest: string | null) => ({ id, snapshotDigest });
 const held = (entries: Record<string, string>) =>
@@ -90,4 +95,12 @@ test("pollApplicationSnapshot does not store an ETag when body decoding fails, p
   assert.equal(notModified.snapshot, undefined);
   assert.equal(notModified.etag, '"tag-1"');
   assert.deepEqual(sentHeaders, [null, null, '"tag-1"']);
+});
+
+test("a PC that has sent nothing yet is connecting, never connected", () => {
+  const status = (over: object) => computerStatus({ error: null, snapshotDigest: "d1", ...over });
+  assert.deepEqual(status({}), { label: "Connected", tone: "connected" });
+  assert.deepEqual(status({ snapshotDigest: null }), { label: "Connecting…", tone: "idle" });
+  assert.equal(status({ error: "Unreachable" }).label, "Disconnected");
+  assert.equal(status({ error: "Unreachable", enabled: false }).label, "Disabled");
 });

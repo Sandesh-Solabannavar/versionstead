@@ -176,7 +176,7 @@ export function useGlobalToolUpdates() {
     remote: false,
   };
 }
-type Updater = ReturnType<typeof useGlobalToolUpdates>;
+export type Updater = ReturnType<typeof useGlobalToolUpdates>;
 
 const noRuns: GlobalToolUpdateRun[] = [];
 // The coordinator passes a paired PC's refusal on as a 400 with an owner-safe message.
@@ -486,6 +486,7 @@ export function GlobalToolUpdateDetails({
       !availableVersion ||
       updateStatus !== "available" ||
       origin !== "registry" ||
+      updater.remote ||
       updater.blocked
     )
       return;
@@ -513,7 +514,16 @@ export function GlobalToolUpdateDetails({
     return () => {
       mounted = false;
     };
-  }, [id, version, availableVersion, updateStatus, origin, updater.blocked, commandKey]);
+  }, [
+    id,
+    version,
+    availableVersion,
+    updateStatus,
+    origin,
+    updater.remote,
+    updater.blocked,
+    commandKey,
+  ]);
   if (item.vendor && item.origin !== undefined)
     return (
       <p className="muted small my-4">
@@ -558,9 +568,11 @@ export function GlobalToolUpdateDetails({
       {updater.desktop && <GlobalToolUpdateButton item={item} updater={updater} />}
       <p className="muted small">
         {item.vendor
-          ? updater.desktop
-            ? `Updates run only when you launch them. ${item.name}'s own updater installs the newest release, which may be newer than the one shown. Quitting Versionstead does not stop it.`
-            : "Updates run in the Versionstead desktop app."
+          ? updater.remote
+            ? "Versionstead cannot start this update from another PC. Update it on that PC."
+            : updater.desktop
+              ? `Updates run only when you launch them. ${item.name}'s own updater installs the newest release, which may be newer than the one shown. Quitting Versionstead does not stop it.`
+              : "Updates run in the Versionstead desktop app."
           : updater.desktop
             ? "Updates run only when you launch them. The package manager uses its normal installation and lifecycle-script settings."
             : "Updates run in the Versionstead desktop app."}

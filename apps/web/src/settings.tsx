@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useLocation, useMatch } from "@tanstack/react-router";
+import { Link, useMatch } from "@tanstack/react-router";
 import { type ProviderKind } from "@versionstead/contracts/application";
 import {
   decodeCommandItemState,
@@ -27,12 +27,6 @@ import {
   providerPresentation,
 } from "./source-control-status";
 import { AddProjectDialog } from "./add-project";
-import {
-  GlobalToolUpdateButton,
-  UpdateAllButton,
-  UpdateAllProgress,
-  useRemoteGlobalToolUpdates,
-} from "./global-tool-updates";
 import { RedactedSensitiveText } from "./components/redacted-sensitive-text";
 import { RefreshIcon } from "./components/ui/refresh-icon";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "./components/ui/tooltip";
@@ -49,28 +43,15 @@ import {
 import { Switch } from "./components/ui/switch";
 import {
   Button,
-  Badge,
   ConfirmDialog,
   Dialog,
   Input,
   useFailure,
-  PageHeading,
   EmptyState,
-  Evidence,
   EvidenceBadge,
-  FindingBadge,
-  ScanProgress,
   reportError,
-  timestamp,
 } from "./ui";
-import {
-  attentionGroups,
-  hostLabel,
-  installationCandidate,
-  plural,
-  workspaceLabel,
-} from "./monitoring-view";
-import { latestEvidence } from "./computer-evidence";
+import { hostLabel } from "./monitoring-view";
 import { settingsSections } from "./settings-navigation";
 import { SettingsSearchTargets } from "./components/settings-controls";
 
@@ -1046,278 +1027,5 @@ export function SettingsPage() {
         )}
       </div>
     </SettingsSearchTargets>
-  );
-}
-
-export function ComputerPage() {
-  const path = useLocation({ select: (l) => l.pathname });
-  const id = path.split("/").at(-1);
-  const {
-    snapshot: app,
-    computerEvidence,
-    unreadableEvidence,
-    retryEvidence,
-    error,
-    refresh,
-    change,
-  } = useApplication();
-  const { pending, connection } = useMonitoring();
-  const computer = app?.computers.find((c) => c.id === id);
-  // The provider reads a PC's evidence when its digest changes, which includes this page's Refresh.
-  const snapshot = computer && computerEvidence.get(computer.id)?.snapshot;
-  const updater = useRemoteGlobalToolUpdates(computer, snapshot ?? null);
-  // Until the coordinator's settings arrive, no PC is known to be missing.
-  if (!app)
-    return error ? (
-      <EmptyState
-        title="Paired PCs could not be read"
-        action={
-          <Button
-            onClick={() => {
-              void refresh();
-            }}
-          >
-            Retry
-          </Button>
-        }
-      >
-        {error}
-      </EmptyState>
-    ) : connection === "connected" ? (
-      <EmptyState title="Loading…">Reading this PC from your local coordinator.</EmptyState>
-    ) : (
-      <EmptyState title="Waiting for your coordinator">
-        Connect to your local coordinator to read paired PCs.
-      </EmptyState>
-    );
-  if (!computer)
-    return (
-      <EmptyState title="PC is not connected">
-        <Link to="/settings/connections" className="text-link">
-          Open Connections to pair a PC
-        </Link>
-        .
-      </EmptyState>
-    );
-  // The page's actions and Connections' environment menu share one key, so they wait for each other.
-  const key = actionKeys.environment(computer.id);
-  const unavailable = pending.has(key) || connection !== "connected" || computer.enabled === false;
-  // Held evidence of an earlier digest is not what this PC last sent, so it says so.
-  const latest = latestEvidence(computer, computerEvidence, unreadableEvidence);
-  const retry = (
-    <Button disabled={connection !== "connected"} onClick={() => retryEvidence(computer.id)}>
-      Retry
-    </Button>
-  );
-  return (
-    <>
-      <PageHeading
-        title={computer.label}
-        description={
-          <>
-            Paired PC · {computer.origin} · Last received {timestamp(computer.checkedAt)}
-          </>
-        }
-        actions={
-          <>
-            <Button
-              disabled={unavailable}
-              onClick={() => {
-                void change(
-                  "computers/refresh",
-                  { id: computer.id },
-                  "Paired evidence refreshed.",
-                  "POST",
-                  { key },
-                );
-              }}
-            >
-              Refresh
-            </Button>
-            <Button
-              variant="primary"
-              disabled={unavailable}
-              onClick={() => {
-                void change(
-                  "computers/scan",
-                  { id: computer.id },
-                  "Paired scan requested.",
-                  "POST",
-                  { key },
-                );
-              }}
-            >
-              Scan selected sources
-            </Button>
-          </>
-        }
-      />
-      {computer.enabled === false && (
-        <p className="connection-banner">
-          This environment is disabled. Enable it in Connections to resume refreshing and scanning.
-          Saved evidence is retained.
-        </p>
-      )}
-      {computer.error && (
-        <div className="connection-banner warning" role="status">
-          {computer.error}
-        </div>
-      )}
-      {!snapshot ? (
-        latest === "none" ? (
-          <EmptyState title="No evidence received">
-            Check that the other PC is running and reachable on your LAN or tailnet.
-          </EmptyState>
-        ) : latest === "failed" ? (
-          <EmptyState title="Evidence could not be read" action={retry}>
-            Your coordinator holds what this PC last sent, but reading it failed.
-          </EmptyState>
-        ) : (
-          <EmptyState title="Loading evidence">Reading what this PC last sent.</EmptyState>
-        )
-      ) : (
-        <>
-          {latest !== "current" && (
-            <div
-              className={`connection-banner${latest === "failed" ? " warning" : ""}`}
-              role="status"
-            >
-              <p>
-                {latest === "failed"
-                  ? "The latest evidence this PC sent could not be read. Earlier evidence is shown."
-                  : "Earlier evidence is shown while the latest this PC sent is read."}
-              </p>
-              {latest === "failed" && retry}
-            </div>
-          )}
-          <ScanProgress
-            snapshot={snapshot}
-            connected={!computer.error && connection === "connected"}
-          />
-          <section className="setting-section">
-            <h2>Needs attention</h2>
-            {attentionGroups(snapshot).length === 0 ? (
-              <p className="muted">
-                No findings need attention in the received evidence. Review timestamps and coverage
-                below.
-              </p>
-            ) : (
-              attentionGroups(snapshot).map((group) => (
-                <details key={group.id} className="remote-group">
-                  <summary>
-                    <span>{group.label}</span>
-                    <span className="muted">
-                      {plural(group.counts.updates, "update available", "updates available")} ·{" "}
-                      {plural(group.counts.advisories, "advisory", "advisories")} ·{" "}
-                      {plural(group.counts.lifecycle, "lifecycle finding")} ·{" "}
-                      <EvidenceBadge status={group.evidence.status} />
-                    </span>
-                  </summary>
-                  <Evidence level={3} evidence={group.evidence} />
-                  {group.findings.map((finding) => (
-                    <div className="preference-row" key={finding.id}>
-                      <div>
-                        <strong>{finding.name}</strong>
-                        <p className="muted">{finding.description}</p>
-                      </div>
-                      <FindingBadge
-                        finding={finding}
-                        cooldownDays={snapshot.settings.releaseCooldownDays ?? 3}
-                      />
-                    </div>
-                  ))}
-                </details>
-              ))
-            )}
-          </section>
-          <section className="setting-section">
-            <div className="section-title-row">
-              <h2>Global tools · {snapshot.inventory.installations.length}</h2>
-              <UpdateAllButton updater={updater} />
-            </div>
-            {updater.error && (
-              <p role="alert" className="error-text small mb-4">
-                {updater.error}
-              </p>
-            )}
-            <UpdateAllProgress updater={updater} />
-            <Evidence level={3} evidence={snapshot.inventory.evidence} />
-            {snapshot.inventory.updateEvidence && (
-              <Evidence level={3} evidence={snapshot.inventory.updateEvidence} />
-            )}
-            <div className="setting-group">
-              {snapshot.inventory.installations.map((installation) => (
-                <SettingRow
-                  key={installation.id}
-                  label={installation.name}
-                  description={`${installation.manager ?? installation.source} · ${installation.version ?? "Unknown version"}`}
-                >
-                  {/* Retained evidence from an unreachable PC, or a failed check, is not current:
-                      it reads "previous, unverified" as This PC's own rows do. */}
-                  <div className="flex flex-wrap items-center justify-end gap-2">
-                    <Badge>
-                      {installation.availableVersion
-                        ? `Update available: ${installationCandidate(
-                            installation,
-                            Boolean(computer.error) ||
-                              snapshot.inventory.updateEvidence?.status === "failed",
-                          )}`
-                        : "No verified update"}
-                    </Badge>
-                    <GlobalToolUpdateButton item={installation} updater={updater} />
-                  </div>
-                </SettingRow>
-              ))}
-            </div>
-          </section>
-          <section className="setting-section">
-            <h2>Selected projects · {snapshot.projects.length}</h2>
-            {snapshot.projects.map((project) => (
-              <details className="remote-group" key={project.id}>
-                <summary>
-                  <strong>{project.name}</strong>
-                  <span className="muted">
-                    <EvidenceBadge status={project.evidence.status} /> ·{" "}
-                    {plural(project.dependencies.length, "dependency", "dependencies")}
-                  </span>
-                </summary>
-                {project.repository && (
-                  <p className="muted">
-                    {project.repository.provider} · {project.repository.ref} ·{" "}
-                    {project.repository.commit ?? "Commit not checked"}
-                  </p>
-                )}
-                <Evidence level={3} evidence={project.evidence} />
-                {project.dependencies
-                  .filter(
-                    (d) =>
-                      d.availableVersion ||
-                      d.latestVersion ||
-                      d.advisoryIds.length ||
-                      d.versionStatus === "failed" ||
-                      d.advisoryStatus === "failed",
-                  )
-                  .map((dependency, index) => (
-                    <SettingRow
-                      key={`${dependency.name}:${dependency.importer}:${index}`}
-                      label={dependency.name}
-                      description={`${workspaceLabel(dependency.importer)} · ${dependency.resolved ?? dependency.requested}`}
-                    >
-                      <span className="muted">
-                        {dependency.availableVersion ??
-                          dependency.latestVersion ??
-                          "Attention needed"}
-                        {dependency.advisoryIds.length
-                          ? ` · ${plural(dependency.advisoryIds.length, "advisory", "advisories")}`
-                          : ""}
-                      </span>
-                    </SettingRow>
-                  ))}
-              </details>
-            ))}
-          </section>
-        </>
-      )}
-    </>
   );
 }
