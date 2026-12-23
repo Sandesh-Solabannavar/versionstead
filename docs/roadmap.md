@@ -92,7 +92,7 @@ Acceptance:
 
 ## 5 — Releases and updates
 
-Stage 1 is built and unverified on hardware: a per-user Windows installer (unsigned NSIS, x64) with upgrade and uninstall hooks, the `versionstead` command from the installed app, and a CI workflow that builds, smoke-tests and drafts a release from a version tag. CI built it and passed its smoke on a Windows runner on December 19, 2026; no real PC has run it. The first release, [v0.1.0](https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.1.0), was published on December 19, 2026. See [development](development.md#packages-and-releases).
+Stage 1 is built: a per-user Windows installer (unsigned NSIS, x64) with upgrade and uninstall hooks, the `versionstead` command from the installed app, and a CI workflow that builds, smoke-tests and drafts a release from a version tag. CI built it and passed its smoke on a Windows runner on December 19, 2026, and the owner's Windows PC has run it through the in-app updater (stage 2). The first release, [v0.1.0](https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.1.0), was published on December 19, 2026. See [development](development.md#packages-and-releases).
 
 Stage 2, the in-app updater, is built: the update drawer downloads the release's installer (electron-updater, only in the installed Windows app) and, on Restart to install, runs it silently and relaunches. It is verified by unit tests, the installer smoke (`app-update.yml`), and a real update between published releases on the owner's Windows PC, reported on December 20, 2026. Installs of 0.1.0 to 0.3.0 need one manual install of the first release that has it.
 

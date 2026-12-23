@@ -57,7 +57,7 @@ See [development](docs/development.md) for the individual commands and process b
 
 See the [background service and `versionstead` command](docs/background-host.md) for Windows, macOS and Linux, and [coding agents](docs/coding-agents.md) to let Claude Code, Codex or another MCP client read findings and request rescans. The [implementation plan](docs/monitoring-implementation.md) records the accepted workflow and remaining acceptance gates. The mockup design has been absorbed into the real React application.
 
-Verification results and limitations are recorded in [development](docs/development.md). The Windows installer is unsigned and unverified on a real PC. The first release, [v0.1.0](https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.1.0), was published on December 19, 2026.
+Verification results and limitations are recorded in [development](docs/development.md). The Windows installer is unsigned; the owner's Windows PC has updated itself with it between published releases (reported December 20, 2026). The first release, [v0.1.0](https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.1.0), was published on December 19, 2026.
 
 ## Platform support
 
