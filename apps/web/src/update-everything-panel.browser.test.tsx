@@ -237,19 +237,32 @@ test("each PC shows what will change, what is left out, or why it is skipped", a
     .element(row("Studio-PC"))
     .toMatchTextContent("1 tool · Versionstead 0.4.14 → 0.4.15");
   await expect.element(row("Studio-PC")).toMatchTextContent("1 tool left out");
-  await expect
-    .element(row("Work-laptop"))
-    .toMatchTextContent("Skipped: Open Versionstead on Work-laptop");
+  await expect.element(row("Work-laptop")).toMatchTextContent("Open Versionstead on Work-laptop");
   await userEvent.click(row("Studio-PC").getByRole("button"));
   await expect.element(row("Studio-PC")).toMatchTextContent("vercel 1.0.0 → 1.1.0");
   await expect.element(button("Update 2 PCs")).toBeEnabled();
 });
 
+test("a PC with no Versionstead update still shows the version it runs", async () => {
+  desktop();
+  const app = { version: "0.4.15", update: null };
+  await open({ studio: peer({ app }), work: peer({ allowed: false }) });
+  await expect.element(row("Studio-PC")).toMatchTextContent("Version 0.4.15");
+  await expect.element(row("Work-laptop")).toMatchTextContent("Version 0.4.14");
+  await expect
+    .element(row("Work-laptop"))
+    .toMatchTextContent(
+      "Needs permission: On Work-laptop, allow updates from Desk-PC in Connections › Authorized clients",
+    );
+  await expect.element(panel()).not.toMatchTextContent("Skipped");
+  // The upgrade line already names the running version.
+  await expect.element(row("This PC")).toMatchTextContent("Versionstead 0.4.14 → 0.4.15");
+  await expect.element(row("This PC")).not.toMatchTextContent("Version 0.4.14");
+});
+
 test("without the desktop app this PC is skipped", async () => {
   await open({ studio: peer() });
-  await expect
-    .element(row("This PC"))
-    .toMatchTextContent("Skipped: Open the desktop app to update this PC");
+  await expect.element(row("This PC")).toMatchTextContent("Open the desktop app to update this PC");
   await userEvent.click(button("Update 1 PC"));
   await expect.element(row("Studio-PC")).toMatchTextContent("Updated");
   expect(peers.studio!.posts).toEqual(["updates", "updates/app"]);
