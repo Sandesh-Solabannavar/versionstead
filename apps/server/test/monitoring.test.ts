@@ -295,6 +295,19 @@ test("pnpm lockfiles parse on a worker thread, leaving the coordinator's event l
   }
 });
 
+// `node --watch`, which `pnpm dev` runs, sets this variable; a worker that inherits it posts the files
+// it loads before its own reply.
+test("a coordinator run under node --watch still reads a pnpm lockfile", async (t) => {
+  process.env.WATCH_REPORT_DEPENDENCIES = "1";
+  t.after(() => delete process.env.WATCH_REPORT_DEPENDENCIES);
+  const files = {
+    "package.json": "{}",
+    "pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
+  };
+  const inspected = await inspectProjectFiles(async (name) => files[name] ?? null);
+  assert.equal(inspected.packageManager, "pnpm");
+});
+
 test("a pnpm lockfile that starts with pnpm's own document is read from its project document", async () => {
   // pnpm 11 and later record their own version and config dependencies in a first document.
   const own = `---

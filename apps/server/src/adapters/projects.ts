@@ -413,6 +413,8 @@ function parseYaml(text: string, signal?: AbortSignal): Promise<Record<string, u
     // worker would rerun the coordinator's entry point.
     const worker = new Worker(new URL(import.meta.url), {
       workerData: { pnpmLockfile: text },
+      // It needs none, and under `node --watch` an inherited one makes it post the files it loads first.
+      env: {},
       // A legitimate 3.4 MiB lockfile peaks near 400 MB.
       resourceLimits: { maxOldGenerationSizeMb: 1024 },
     });
