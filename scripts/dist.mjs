@@ -186,28 +186,51 @@ const built = [
 // Not `versionstead`: /usr/bin would then hold the app where users expect the command.
 const linuxExecutable = "versionstead-desktop";
 
+// What pnpm needs to install the desktop app's packages from the lockfile.
+const manifests = [
+  "package.json",
+  "pnpm-workspace.yaml",
+  ".npmrc",
+  "apps/desktop/package.json",
+  "apps/server/package.json",
+  "packages/contracts/package.json",
+];
+
 async function stage(temp, version) {
+  const workspace = join(temp, "workspace");
   const deploy = join(temp, "deploy");
   const app = join(temp, "app");
-  await step("deploy", () =>
+  // pnpm deploys from the lockfile only with injected workspace packages, a setting the lockfile must
+  // name too. Both are set on a copy: in the repository they would replace the links development uses.
+  await step("deploy", async () => {
+    for (const file of manifests) await cp(join(repo, file), join(workspace, file));
+    const lock = await readFile(join(repo, "pnpm-lock.yaml"), "utf8");
+    const injected = lock.replace(/^settings:$/m, "settings:\n  injectWorkspacePackages: true");
+    check(injected !== lock, "pnpm-lock.yaml has no settings.");
+    await writeFile(join(workspace, "pnpm-lock.yaml"), injected);
     pnpm(
       [
+        "--dir",
+        workspace,
         "--filter",
         "@versionstead/desktop",
         "deploy",
         "--prod",
-        "--legacy",
+        "--config.inject-workspace-packages=true",
         "--config.node-linker=hoisted",
         deploy,
       ],
       { cwd: repo, timeout: 600_000 },
-    ),
-  );
+    );
+  });
   await step("stage", async () => {
     await mkdir(app);
     await rename(join(deploy, "node_modules"), join(app, "node_modules"));
     // Command shims (symlinks on Unix), including those of nested dependency copies; the app never runs them.
     const modules = join(app, "node_modules");
+    // pnpm's own records name the build machine's folders; hoisted packages are not kept in .pnpm.
+    for (const record of [".modules.yaml", ".pnpm", ".pnpm-workspace-state-v1.json"])
+      await rm(join(modules, record), { recursive: true, force: true });
     for (const entry of await readdir(modules, { recursive: true, withFileTypes: true }))
       if (entry.isDirectory() && entry.name === ".bin")
         await rm(join(entry.parentPath, entry.name), { recursive: true, force: true });
@@ -223,7 +246,8 @@ async function stage(temp, version) {
     // Never ship the unpackaged smoke harness inside the production installer.
     for (const file of ["smoke.js", "smoke.d.ts", "smoke.js.map"])
       await rm(join(app, "apps/desktop/dist", file), { force: true });
-    const { dependencies } = JSON.parse(await readFile(join(deploy, "package.json"), "utf8"));
+    // From the repository: the deployed manifest names workspace packages by their path on this machine.
+    const { dependencies } = await readJson("apps/desktop/package.json");
     await writeFile(
       join(app, "package.json"),
       `${JSON.stringify(
@@ -275,6 +299,38 @@ async function checkStage(temp, app) {
     check(
       !existsSync(join(app, "apps/desktop/dist/smoke.js")),
       "the stage must not include apps/desktop/dist/smoke.js.",
+    );
+    // The release must hold the versions the tests ran against, not what the registry offers on the day.
+    const [desktop] = JSON.parse(
+      pnpm(
+        ["--filter", "@versionstead/desktop", "list", "--prod", "--depth", "Infinity", "--json"],
+        { cwd: repo, timeout: 60_000, capture: true },
+      ),
+    );
+    const tested = new Set();
+    const collect = (dependencies = {}) => {
+      for (const [name, entry] of Object.entries(dependencies)) {
+        if (!name.startsWith("@versionstead/")) tested.add(`${name}@${entry.version}`);
+        collect(entry.dependencies);
+      }
+    };
+    collect(desktop.dependencies);
+    const staged = new Set();
+    for (const entry of await readdir(join(app, "node_modules"), {
+      recursive: true,
+      withFileTypes: true,
+    })) {
+      const folder = relative(app, entry.parentPath).replaceAll("\\", "/");
+      // A package's own manifest, at the top or nested; not a package.json deeper inside one.
+      const [, name] = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)$/.exec(folder) ?? [];
+      if (entry.name !== "package.json" || !name || name.startsWith("@versionstead/")) continue;
+      const manifest = await readFile(join(entry.parentPath, entry.name), "utf8");
+      staged.add(`${name}@${JSON.parse(manifest).version}`);
+    }
+    const differing = [...staged.symmetricDifference(tested)].sort();
+    check(
+      staged.size > 0 && differing.length === 0,
+      `the stage and the installed packages differ: ${differing.join(", ")}.`,
     );
     const help = run(process.execPath, [join(app, "scripts/versionstead.mjs"), "help"], {
       cwd: temp,
