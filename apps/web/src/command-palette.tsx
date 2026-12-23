@@ -1,5 +1,16 @@
 import { useDeferredValue, useEffect, useId, useMemo, useState } from "react";
-import { Search } from "lucide-react";
+import {
+  Folder,
+  type LucideIcon,
+  Package,
+  PanelsTopLeft,
+  Palette,
+  Search,
+  Settings2,
+  ShieldAlert,
+  Terminal,
+  Zap,
+} from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   decodeAcceptedResponse,
@@ -17,6 +28,8 @@ import {
   paletteItems,
   paletteKey,
   resultsNotice,
+  groupedItems,
+  type PaletteGroup,
   type PaletteItem,
 } from "./palette-items";
 import { hasDesktopSettings } from "./settings-navigation";
@@ -24,10 +37,21 @@ import { useOptionalAppearance } from "./theme";
 import { builtInThemes } from "./theme-palettes";
 import { Dialog } from "./ui";
 
+const groupIcons: Record<PaletteGroup, LucideIcon> = {
+  Pages: PanelsTopLeft,
+  Actions: Zap,
+  Projects: Folder,
+  Packages: Package,
+  "Global tools": Terminal,
+  Advisories: ShieldAlert,
+  Settings: Settings2,
+  Appearance: Palette,
+};
+
 /**
- * Ctrl+K (⌘K): a combobox over one listbox of pages, settings, projects, packages, and actions. An
- * action that needs a dialog asks `open` for it after the palette has closed. Escape clears the
- * search, then closes it.
+ * Ctrl+K (⌘K): a combobox over one listbox of pages, settings, projects, packages, advisories, and
+ * actions, grouped under headings. An action that needs a dialog asks `open` for it after the palette
+ * has closed. Escape clears the search, then closes it.
  */
 export function CommandPalette({
   close,
@@ -130,7 +154,7 @@ export function CommandPalette({
         <Input
           type="search"
           role="combobox"
-          aria-label="Search or run a command: pages, settings, projects, packages, and actions"
+          aria-label="Search or run a command: pages, settings, projects, packages, advisories, and actions"
           aria-autocomplete="list"
           aria-expanded={items.length > 0}
           aria-controls={listId}
@@ -168,29 +192,51 @@ export function CommandPalette({
         aria-label="Commands"
         tabIndex={-1}
       >
-        {items.map((item, index) => {
-          const shortcut = item.command ? formatShortcut(bindings[item.command]) : "";
+        {groupedItems(items).map(([group, options]) => {
+          const Icon = groupIcons[group];
           return (
-            <button
-              type="button"
-              key={item.id}
-              id={`${listId}-${index}`}
-              role="option"
-              tabIndex={-1}
-              aria-selected={index === selected}
-              onClick={() => run(item)}
-            >
-              <span>{item.label}</span>
-              <span className="inline-flex items-center gap-2">
-                <small>{item.detail}</small>
-                {shortcut && <Kbd>{shortcut}</Kbd>}
-              </span>
-            </button>
+            <div key={group} role="group" aria-label={group}>
+              <p aria-hidden="true">{group}</p>
+              {options.map((item) => {
+                const index = items.indexOf(item);
+                const shortcut = item.command ? formatShortcut(bindings[item.command]) : "";
+                return (
+                  <button
+                    type="button"
+                    key={item.id}
+                    id={`${listId}-${index}`}
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={index === selected}
+                    onClick={() => run(item)}
+                  >
+                    <Icon size={14} aria-hidden="true" />
+                    <span>{item.label}</span>
+                    {/* A page or an action is named by its heading; other options say where they are. */}
+                    {item.detail !== "Page" && item.detail !== "Action" && (
+                      <small>{item.detail}</small>
+                    )}
+                    {shortcut && <Kbd>{shortcut}</Kbd>}
+                  </button>
+                );
+              })}
+            </div>
           );
         })}
       </div>
       <p className={items.length ? "sr-only" : "muted small"} role="status">
         {resultsNotice(items.length)}
+      </p>
+      <p className="command-palette-keys" aria-hidden="true">
+        <span>
+          <Kbd>↑</Kbd> <Kbd>↓</Kbd> Move
+        </span>
+        <span>
+          <Kbd>Enter</Kbd> Open
+        </span>
+        <span>
+          <Kbd>Esc</Kbd> {query ? "Clear" : "Close"}
+        </span>
       </p>
     </Dialog>
   );

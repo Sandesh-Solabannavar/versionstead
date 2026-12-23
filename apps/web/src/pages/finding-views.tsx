@@ -18,6 +18,7 @@ import {
   Input,
   ReleaseFacts,
   RowActions,
+  RowContextMenu,
   safeExternalUrl,
   timestamp,
 } from "../ui";
@@ -279,68 +280,72 @@ export const FindingsTable = memo(
           </tr>
         }
         rows={findings}
-        renderRow={(finding) => (
-          <tr key={finding.id} data-finding-row={finding.id} tabIndex={-1}>
-            {selectable && (
-              <td className="table-select-col">
-                <input
-                  type="checkbox"
-                  aria-label={`Select ${names.get(finding.id) ?? finding.name}`}
-                  checked={selectedIds.has(finding.id)}
-                  onChange={() => onToggleSelect(finding.id)}
-                />
+        renderRow={(finding) => {
+          const menu = (
+            <FindingMenuItems
+              finding={finding}
+              project={project}
+              ignore={ignore}
+              onRuleApplied={handleRuleApplied}
+            />
+          );
+          const cells = (
+            <tr data-finding-row={finding.id} tabIndex={-1}>
+              {selectable && (
+                <td className="table-select-col">
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${names.get(finding.id) ?? finding.name}`}
+                    checked={selectedIds.has(finding.id)}
+                    onChange={() => onToggleSelect(finding.id)}
+                  />
+                </td>
+              )}
+              <td>
+                <div className="package-label">
+                  <PackageIcon size={14} aria-hidden="true" />
+                  <button className="item-label" onClick={() => select(finding.id)}>
+                    {finding.name}
+                  </button>
+                </div>
+                {finding.packageName && finding.packageName !== finding.name && (
+                  <span className="table-subtext mono">{finding.packageName}</span>
+                )}
               </td>
-            )}
-            <td>
-              <div className="package-label">
-                <PackageIcon size={14} aria-hidden="true" />
-                <button className="item-label" onClick={() => select(finding.id)}>
-                  {finding.name}
-                </button>
-              </div>
-              {finding.packageName && finding.packageName !== finding.name && (
-                <span className="table-subtext mono">{finding.packageName}</span>
+              <td className="mono">
+                {finding.installedVersion ?? "Unknown"}
+                {finding.availableVersion &&
+                  (finding.kind === "advisory" ? (
+                    <span className="table-subtext">
+                      Provider boundary: {finding.availableVersion}
+                    </span>
+                  ) : (
+                    <> → {finding.availableVersion}</>
+                  ))}
+                {finding.kind === "lifecycle" && isEffectiveDay(finding.effectiveDate) && (
+                  <span className="table-subtext">Effective {finding.effectiveDate}</span>
+                )}
+                {retained && <span className="table-subtext">Previous, unverified</span>}
+              </td>
+              <td>
+                <FindingBadge finding={finding} cooldownDays={cooldownDays} />
+                {finding.ruleId !== undefined && rules.get(finding.ruleId) && (
+                  <span className="table-subtext">{ruleLabel(rules.get(finding.ruleId)!)}</span>
+                )}
+              </td>
+              {!compact && (
+                <>
+                  <td className="muted">{finding.source}</td>
+                  <td className="muted">{timestamp(finding.lastSeenAt)}</td>
+                </>
               )}
-            </td>
-            <td className="mono">
-              {finding.installedVersion ?? "Unknown"}
-              {finding.availableVersion &&
-                (finding.kind === "advisory" ? (
-                  <span className="table-subtext">
-                    Provider boundary: {finding.availableVersion}
-                  </span>
-                ) : (
-                  <> → {finding.availableVersion}</>
-                ))}
-              {finding.kind === "lifecycle" && isEffectiveDay(finding.effectiveDate) && (
-                <span className="table-subtext">Effective {finding.effectiveDate}</span>
-              )}
-              {retained && <span className="table-subtext">Previous, unverified</span>}
-            </td>
-            <td>
-              <FindingBadge finding={finding} cooldownDays={cooldownDays} />
-              {finding.ruleId !== undefined && rules.get(finding.ruleId) && (
-                <span className="table-subtext">{ruleLabel(rules.get(finding.ruleId)!)}</span>
-              )}
-            </td>
-            {!compact && (
-              <>
-                <td className="muted">{finding.source}</td>
-                <td className="muted">{timestamp(finding.lastSeenAt)}</td>
-              </>
-            )}
-            <td>
-              <RowActions label={`Actions for ${names.get(finding.id)}`}>
-                <FindingMenuItems
-                  finding={finding}
-                  project={project}
-                  ignore={ignore}
-                  onRuleApplied={handleRuleApplied}
-                />
-              </RowActions>
-            </td>
-          </tr>
-        )}
+              <td>
+                <RowActions label={`Actions for ${names.get(finding.id)}`}>{menu}</RowActions>
+              </td>
+            </tr>
+          );
+          return <RowContextMenu key={finding.id} row={cells} items={menu} />;
+        }}
       />
     );
   },

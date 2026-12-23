@@ -1,6 +1,12 @@
-import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
+import type { Finding, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import type { Command } from "./keybindings.ts";
-import { failedTargetCount, uniqueRowLabels, workspaceLabel } from "./monitoring-view.ts";
+import {
+  advisoryName,
+  dependencyFindings,
+  failedTargetCount,
+  uniqueRowLabels,
+  workspaceLabel,
+} from "./monitoring-view.ts";
 import { searchSettings, settingsSections, type SettingsPath } from "./settings-navigation.ts";
 import { builtInThemes } from "./theme-palettes.ts";
 
@@ -22,8 +28,19 @@ export type PaletteAction =
   | { kind: "theme-palette"; paletteId: string; label: string }
   | { kind: "add-project" }
   | { kind: "export" };
+/** The heading an option is listed under. */
+export type PaletteGroup =
+  | "Pages"
+  | "Actions"
+  | "Projects"
+  | "Packages"
+  | "Global tools"
+  | "Advisories"
+  | "Settings"
+  | "Appearance";
 export type PaletteItem = {
   id: string;
+  group: PaletteGroup;
   label: string;
   detail: string;
   action: PaletteAction;
@@ -85,6 +102,7 @@ function getProjectIndex(projectsList: MonitoringSnapshot["projects"]): ProjectS
   const projects = projectsList.map((project) =>
     indexEntry({
       id: `project:${project.id}`,
+      group: "Projects",
       label: names.get(project.id) ?? project.name,
       detail: "Project",
       action: { kind: "project", projectId: project.id },
@@ -98,6 +116,7 @@ function getProjectIndex(projectsList: MonitoringSnapshot["projects"]): ProjectS
       dependencies.push(
         indexEntry({
           id: `dependency:${project.id}:${dependency.id}`,
+          group: "Packages",
           label: dependency.name,
           detail: `${dependency.resolved ?? dependency.requested ?? "Unresolved"} · ${projectName} (${workspaceLabel(dependency.importer)})`,
           action: { kind: "project", projectId: project.id, dependencyId: dependency.id },
@@ -118,6 +137,7 @@ function getInstallationIndex(
   const installations = installationsList.map((installation) =>
     indexEntry({
       id: `installation:${installation.id}`,
+      group: "Global tools",
       label: installation.name,
       detail: `${installation.version} · This PC · ${installation.source}`,
       action: { kind: "installation", installationId: installation.id },
@@ -133,10 +153,41 @@ function getSearchIndex(snapshot: MonitoringSnapshot) {
   return { names, projects, installations, dependencies };
 }
 
+/** Options under their headings, in the order each heading first appears. */
+export function groupedItems(items: readonly PaletteItem[]): [PaletteGroup, PaletteItem[]][] {
+  const groups = new Map<PaletteGroup, PaletteItem[]>();
+  for (const item of items) groups.set(item.group, [...(groups.get(item.group) ?? []), item]);
+  return [...groups];
+}
+
+/** Opens the package an advisory affects, or the project when its package is no longer listed. */
+function advisoryAction(snapshot: MonitoringSnapshot, finding: Finding): PaletteAction {
+  const project = snapshot.projects.find((item) => item.id === finding.subjectId);
+  if (project) {
+    const dependency = project.dependencies.find(
+      (item) => dependencyFindings(item, [finding]).length > 0,
+    );
+    return {
+      kind: "project",
+      projectId: project.id,
+      ...(dependency ? { dependencyId: dependency.id } : {}),
+    };
+  }
+  const installation = snapshot.inventory.installations.find(
+    (item) =>
+      (item.packageId ?? item.name) === finding.packageName &&
+      item.version === finding.installedVersion,
+  );
+  return installation
+    ? { kind: "installation", installationId: installation.id }
+    : { kind: "go", to: "/pc" };
+}
+
 /**
  * The palette's options: pages, settings rows (the settings search), projects, direct dependencies
- * and global tools (each opens its evidence sheet), appearance switches, and actions while connected.
- * An empty query lists pages and actions. Labels that start with the query come first; at most
+ * and global tools (each opens its evidence sheet), advisories by ID (each opens the package it
+ * affects), appearance switches, and actions while connected. An empty query lists pages and actions.
+ * Labels that start with the query come first and bring their group with them; at most
  * `paletteLimit`. `desktop` adds settings rows only the desktop app has.
  */
 export function paletteItems(
@@ -159,6 +210,7 @@ export function paletteItems(
   const items: PaletteItem[] = pages
     .map(([to, label, command]) => ({
       id: `page:${to}`,
+      group: "Pages" as const,
       label,
       detail: "Page",
       action: { kind: "go" as const, to },
@@ -169,6 +221,7 @@ export function paletteItems(
     for (const setting of searchSettings(query, desktop))
       items.push({
         id: `setting:${setting.id}`,
+        group: "Settings",
         label: setting.label,
         detail:
           setting.target === null
@@ -186,6 +239,7 @@ export function paletteItems(
     for (const [mode, label, detail] of themeModes) {
       const item: PaletteItem = {
         id: `theme-mode:${mode}`,
+        group: "Appearance",
         label,
         detail,
         action: { kind: "theme-mode", theme: mode },
@@ -194,6 +248,7 @@ export function paletteItems(
     }
     const welcomeItem: PaletteItem = {
       id: "page:/welcome",
+      group: "Pages",
       label: "Welcome checklist",
       detail: "Page · Quick start setup",
       action: { kind: "go", to: "/welcome" },
@@ -202,6 +257,7 @@ export function paletteItems(
     for (const palette of themes) {
       const item: PaletteItem = {
         id: `theme-palette:${palette.id}`,
+        group: "Appearance",
         label: `Palette: ${palette.label}`,
         detail: "Appearance · Color theme",
         action: { kind: "theme-palette", paletteId: palette.id, label: palette.label },
@@ -228,6 +284,7 @@ export function paletteItems(
       command?: Command,
     ): PaletteItem => ({
       id: `action:${id}`,
+      group: "Actions",
       label,
       detail: "Action",
       action: run,
@@ -275,8 +332,33 @@ export function paletteItems(
     ];
     items.push(...actions.filter(matches));
   }
+  if (snapshot && index) {
+    // By ID only: a package's name lists the package, not each of its advisories. Nearly every ID
+    // holds any one letter, so a word needs three.
+    const parts = words.filter((word) => word.length > 2);
+    const found = snapshot.findings.filter(
+      ({ kind, advisoryUrl }) =>
+        kind === "advisory" &&
+        advisoryUrl &&
+        parts.some((word) => advisoryName(advisoryUrl).toLowerCase().includes(word)),
+    );
+    for (const finding of found.slice(0, paletteLimit)) {
+      const item: PaletteItem = {
+        id: `advisory:${finding.id}`,
+        group: "Advisories",
+        label: advisoryName(finding.advisoryUrl!),
+        detail:
+          `${finding.name} ${finding.installedVersion ?? ""}`.trim() +
+          ` · ${index.names.get(finding.subjectId) ?? "This PC"}`,
+        action: advisoryAction(snapshot, finding),
+      };
+      if (matches(item)) items.push(item);
+    }
+  }
   const later = (item: PaletteItem) => Number(!item.label.toLowerCase().startsWith(text));
-  return items.sort((a, b) => later(a) - later(b)).slice(0, paletteLimit);
+  const best = items.sort((a, b) => later(a) - later(b)).slice(0, paletteLimit);
+  // A group sits where its best option does, and keeps its options together.
+  return groupedItems(best).flatMap(([, options]) => options);
 }
 
 /**
@@ -308,5 +390,5 @@ export const activeIndex = (items: readonly { id: string }[], id: string | null)
 /** The line under the options: how many there are, or that none match (read aloud as the list changes). */
 export const resultsNotice = (count: number) =>
   count === 0
-    ? "No matching pages, settings, projects, packages, or actions"
+    ? "No matching pages, settings, projects, packages, advisories, or actions"
     : `${count} ${count === 1 ? "result" : "results"}`;

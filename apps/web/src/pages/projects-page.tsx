@@ -14,7 +14,7 @@ import { driftCoverage, versionDrift } from "../version-drift";
 import { plural } from "../monitoring-view";
 import { Button, Dialog, EmptyState, Input, PageHeading, ScanProgress, useFailure } from "../ui";
 import { VersionDriftDetails, VersionDriftTable } from "./drift-view";
-import { DependencyDetails, ProjectDetail } from "./project-detail";
+import { DependencyDetails, ProjectDetail, ProjectMenuItems } from "./project-detail";
 import {
   CancelScanButton,
   ExportButton,
@@ -267,6 +267,12 @@ export function Projects() {
                       snapshot={snapshot}
                       current={project === current}
                       onSelect={() => choose(project.id)}
+                      menu={
+                        <ProjectMenuItems
+                          project={project}
+                          remove={() => setRemovingId(project.id)}
+                        />
+                      }
                     />
                   ))}
                 </SplitGroup>

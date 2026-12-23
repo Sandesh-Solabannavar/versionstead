@@ -47,6 +47,7 @@ import {
   FindingBadge,
   ReleaseFacts,
   RowActions,
+  RowContextMenu,
   safeExternalUrl,
   timestamp,
   UpdateKindBadge,
@@ -393,8 +394,15 @@ const DependencyTable = memo(function DependencyTable({
               .map((option) => [option.command, option]),
           ).values(),
         ];
-        return (
-          <tr key={row.key} tabIndex={-1}>
+        const menu = (
+          <PackageMenuItems
+            packageName={lead.origin === "registry" ? lead.packageName : null}
+            upgrades={upgrades}
+            project={project}
+          />
+        );
+        const cells = (
+          <tr tabIndex={-1}>
             <td>
               <div className="dependency-name">
                 <ToolIcon item={{ name: lead.name, packageId: lead.packageName }} />
@@ -455,16 +463,11 @@ const DependencyTable = memo(function DependencyTable({
               </div>
             </td>
             <td>
-              <RowActions label={`Actions for ${names.get(row.key)}`}>
-                <PackageMenuItems
-                  packageName={lead.origin === "registry" ? lead.packageName : null}
-                  upgrades={upgrades}
-                  project={project}
-                />
-              </RowActions>
+              <RowActions label={`Actions for ${names.get(row.key)}`}>{menu}</RowActions>
             </td>
           </tr>
         );
+        return <RowContextMenu key={row.key} row={cells} items={menu} />;
       }}
     />
   );
@@ -619,6 +622,30 @@ function bySeverity(a: DependencyRow, b: DependencyRow): number {
     : Number(right !== undefined) - Number(left !== undefined) || byName(a, b);
 }
 
+/** What can be done with a project: its "…" menu and its row's right-click menu. */
+export function ProjectMenuItems({
+  project,
+  remove,
+}: {
+  project: Project;
+  remove?: (() => void) | undefined;
+}) {
+  const { connection, pending } = useMonitoring();
+  return (
+    <>
+      <PackageMenuItems packageName={null} upgrades={[]} project={project} />
+      {remove && (
+        <MenuItem
+          disabled={connection !== "connected" || pending.has(actionKeys.removeProject(project.id))}
+          onClick={remove}
+        >
+          Remove from monitoring…
+        </MenuItem>
+      )}
+    </>
+  );
+}
+
 /** Everything about one selected project: what to do next, its packages, and the evidence behind them. */
 export function ProjectDetail({
   project,
@@ -694,17 +721,7 @@ export function ProjectDetail({
             <ScanButton compact target="projects" projectId={project.id} subject={project.name} />
           )}
           <RowActions label={`More actions for ${project.name}`}>
-            <PackageMenuItems packageName={null} upgrades={[]} project={project} />
-            {remove && (
-              <MenuItem
-                disabled={
-                  connection !== "connected" || pending.has(actionKeys.removeProject(project.id))
-                }
-                onClick={remove}
-              >
-                Remove from monitoring…
-              </MenuItem>
-            )}
+            <ProjectMenuItems project={project} remove={remove} />
           </RowActions>
         </div>
       </div>

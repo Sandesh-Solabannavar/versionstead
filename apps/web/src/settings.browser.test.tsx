@@ -213,3 +213,23 @@ test("a gh sign-in shows as signed in, and the switch connects with it without a
     .element(page.getByRole("dialog", { name: "Connect GitHub" }))
     .not.toBeInTheDocument();
 });
+
+test("Back and Forward move between pages of the app and stop at its first page", async () => {
+  await page.viewport(1280, 900);
+  render("/settings/general");
+  // The router outlives each test, so load this one's page rather than keep the last one's.
+  await router.load();
+  const title = (name: string) => page.getByRole("heading", { name, level: 1, exact: true });
+  await expect.element(title("General")).toBeVisible();
+  // On the first page Back does nothing: in a browser it would leave the app.
+  const leave = vi.spyOn(window.history, "back");
+  await userEvent.keyboard("{Alt>}{ArrowLeft}{/Alt}");
+  await expect.element(title("General")).toBeVisible();
+  expect(leave).not.toHaveBeenCalled();
+  await userEvent.click(page.getByRole("link", { name: "Appearance", exact: true }));
+  await expect.element(title("Appearance")).toBeVisible();
+  await userEvent.keyboard("{Alt>}{ArrowLeft}{/Alt}");
+  await expect.element(title("General")).toBeVisible();
+  await userEvent.keyboard("{Alt>}{ArrowRight}{/Alt}");
+  await expect.element(title("Appearance")).toBeVisible();
+});

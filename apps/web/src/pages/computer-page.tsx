@@ -15,7 +15,7 @@ import { actionKeys } from "../monitoring-actions";
 import { findingCounts, findingSummary, plural, unlistedPcFindings } from "../monitoring-view";
 import { compareProjects } from "../project-rows";
 import { Button, EmptyState, Input, PageHeading, ScanProgress, timestamp } from "../ui";
-import { DependencyDetails, ProjectDetail } from "./project-detail";
+import { DependencyDetails, ProjectDetail, ProjectMenuItems } from "./project-detail";
 import { ProjectRow } from "./project-row";
 import { matchesDependency, matchesProject } from "./shared";
 import { SplitGroup, SplitView, useSplitView } from "./split-view";
@@ -82,6 +82,7 @@ function ConnectedProjects({ snapshot }: { snapshot: MonitoringSnapshot }) {
                   setSelection(project.id);
                   split.show();
                 }}
+                menu={<ProjectMenuItems project={project} />}
               />
             ))}
           </SplitGroup>
