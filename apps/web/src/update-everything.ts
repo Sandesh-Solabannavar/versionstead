@@ -73,7 +73,7 @@ export function planPc(input: {
     (latestVersion === null
       ? "Check for Versionstead updates"
       : leftOut
-        ? "Its updates need a look first"
+        ? "Needs your review"
         : UP_TO_DATE);
   return {
     ...pc,
