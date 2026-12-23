@@ -64,12 +64,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends dbus gnome-keyring libsecret-tools xvfb
       # Rendered component tests need a real Chromium, so they run outside pnpm check.
+      # No --with-deps: the runner image already has the libraries Chromium needs, and the fonts it adds
+      # once took the whole five minutes to download.
       - name: Linux browser component tests
         id: browser
         if: runner.os == 'Linux'
         timeout-minutes: 5
         run: |
-          pnpm --filter @versionstead/web exec playwright install --with-deps chromium
+          pnpm --filter @versionstead/web exec playwright install chromium
           pnpm test:browser
           pnpm --filter @versionstead/web verify:boot
       # Vitest saves a screenshot of the page for each failed browser test.
