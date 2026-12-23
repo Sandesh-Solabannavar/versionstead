@@ -388,4 +388,4 @@ On Omarchy Linux with Node 24.24.0, formatting, lint, types, the build, 19 scrip
 
 `pnpm desktop:smoke` does not pass on this machine. On a headless Wayland display its first launch passes and its second stops at "Native select option unavailable"; an untouched checkout of `92684dd` stops at the same place with the same message.
 
-Not verified: an update of Versionstead started from another real PC, on any platform. That needs two releases: update every PC by hand to the first one that has this, publish the next, run Update everything, and record the result per PC here.
+The owner has run it between their own PCs with the 0.4.18 release, without problems (reported December 24, 2026); the platforms and per-PC results were not recorded.
