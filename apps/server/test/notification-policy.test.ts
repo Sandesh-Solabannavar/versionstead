@@ -1419,3 +1419,25 @@ test("narrowing Notify about leaves a pending event pending, outside the summary
   coordinator.changeSettings({ notificationScope: "all" });
   assert.equal(read().newUpdateCount, 1, "widened, the same event is presented");
 });
+
+test("what the owner has marked as seen is kept across a restart, and never set ahead of the clock", async (t) => {
+  const root = await temporary();
+  const options = {
+    dataDir: join(root, "state"),
+    lookup: false as const,
+    now: () => Date.parse("2026-10-08T12:00:00.000Z"),
+  };
+  const first = new MonitoringCoordinator(options);
+  t.after(() => first.close());
+  first.changeSettings({ paused: true });
+  assert.equal(first.snapshot().settings.reviewedAt, undefined, "unset until the owner uses it");
+  assert.throws(() => first.changeSettings({ reviewedAt: "yesterday" }), /not a valid time/);
+  first.changeSettings({ reviewedAt: "2026-10-08T11:00:00.000Z" });
+  await first.close();
+  const second = new MonitoringCoordinator(options);
+  t.after(() => second.close());
+  assert.equal(second.snapshot().settings.reviewedAt, "2026-10-08T11:00:00.000Z");
+  // A later time would hide findings nobody has seen yet.
+  second.changeSettings({ reviewedAt: "2030-01-01T00:00:00.000Z" });
+  assert.equal(second.snapshot().settings.reviewedAt, "2026-10-08T12:00:00.000Z");
+});

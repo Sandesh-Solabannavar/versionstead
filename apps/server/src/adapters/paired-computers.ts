@@ -198,7 +198,7 @@ export function sharedEvidence(
   // not know, so the marker is never shared. Nor are the snooze and ignore rules: they hold the
   // owner's own reasons, and a receiving PC needs only each finding's `ruleId`. Nor is the resolved
   // history, which no receiving PC reads, the count of events waiting to notify, or the owner's
-  // quiet hours and digest time, which say when they want silence.
+  // quiet hours, digest time and what they have seen, which are theirs alone.
   const {
     features: _marker,
     findingRules: _rules,
@@ -206,7 +206,12 @@ export function sharedEvidence(
     notificationsWaiting: _waiting,
     ...evidence
   } = snapshot;
-  const { quietHours: _quiet, digestAt: _digest, ...settings } = snapshot.settings;
+  const {
+    quietHours: _quiet,
+    digestAt: _digest,
+    reviewedAt: _reviewed,
+    ...settings
+  } = snapshot.settings;
   // The declared value is request input: only an exact marker counts, anything else reads as none.
   const declared = /^settings-repositories-connections-v([1-9]\d{0,3})$/.exec(clientFeatures ?? "");
   const readsWave4 = declared !== null && Number(declared[1]) >= 10;

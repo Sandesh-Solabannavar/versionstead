@@ -4,12 +4,14 @@ import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
   decodeAcceptedResponse,
   decodeFindingRule,
+  decodeMonitoringSettings,
   type Finding,
 } from "@versionstead/contracts/monitoring";
 import {
   attentionQueue,
   gapSummary,
   majorUpdates,
+  onlyStale,
   type FindingSection,
   type PackageItem,
 } from "../attention-queue";
@@ -24,6 +26,7 @@ import {
   findingsRetained,
   findingTotal,
   localOnlyFilter,
+  newestDetection,
   plural,
   suppressedCount,
   uniqueRowLabels,
@@ -31,7 +34,16 @@ import {
   type AttentionGroup,
 } from "../monitoring-view";
 import { toast } from "../components/ui/toast";
-import { Badge, Button, EmptyState, Input, PageHeading, ScanProgress, timestamp } from "../ui";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Input,
+  PageHeading,
+  ScanProgress,
+  timestamp,
+  useNow,
+} from "../ui";
 import { FindingSections, GapDetail, PackageDetail, TargetIcon } from "./attention-detail";
 import { BulkIgnoreDialog, EMPTY_SELECTION, FindingDetails, ResolvedTable } from "./finding-views";
 import {
@@ -70,7 +82,8 @@ function findingNames(sections: readonly FindingSection[]): string {
 }
 
 export function Attention() {
-  const { connection, pending, refresh } = useMonitoring();
+  const { connection, pending, refresh, mutate } = useMonitoring();
+  const now = useNow();
   const snapshot = useScanTargetsSnapshot();
   const { snapshot: application, computerEvidence, unreadableEvidence } = useApplication();
   const { filter = "all" } = useSearch({ from: "/" });
@@ -125,11 +138,11 @@ export function Attention() {
   const groups = useMemo(
     () =>
       snapshot
-        ? attentionGroups(snapshot, view, search).filter(
+        ? attentionGroups(snapshot, view, search, now).filter(
             (group) => target === "all" || group.id === target,
           )
         : [],
-    [snapshot, view, search, target],
+    [snapshot, view, search, target, now],
   );
   const bulkSelectable = !localOnlyFilter(view);
   const queue = useMemo(
@@ -351,6 +364,20 @@ export function Attention() {
     (project) => project.id,
   );
   const hidden = snapshot ? suppressedCount(snapshot) : 0;
+  const reviewedAt = snapshot?.settings.reviewedAt;
+  const newest = newestDetection(findings);
+  const markAllSeen = async () => {
+    const saved = await mutate(
+      "/api/settings",
+      { reviewedAt: newest },
+      decodeMonitoringSettings,
+      "Marked all findings as seen.",
+      "PATCH",
+      { key: actionKeys.setting("reviewedAt") },
+    );
+    // The button leaves with the last new finding, so focus moves to the tab it belongs to.
+    if (saved) page.current?.querySelector<HTMLElement>('.tabs [aria-pressed="true"]')?.focus();
+  };
   const selected = findings.find((finding) => finding.id === selectedId);
   const queueRows = [
     ...queue.fixable.map((item) => item.key),
@@ -566,6 +593,19 @@ export function Attention() {
               ))}
             </div>
             <div className="toolbar-filters">
+              {/* It covers every finding, so it is offered only while every new one is listed. */}
+              {view === "new" && changes.new > 0 && target === "all" && !searching && newest && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={
+                    connection !== "connected" || pending.has(actionKeys.setting("reviewedAt"))
+                  }
+                  onClick={() => void markAllSeen()}
+                >
+                  Mark all as seen
+                </Button>
+              )}
               <SelectControl
                 label="Show findings for"
                 value={target}
@@ -656,7 +696,9 @@ export function Attention() {
                   : groups.length > 0
                     ? "Collection is in progress"
                     : view === "new"
-                      ? "Nothing new since each target's previous scan"
+                      ? reviewedAt
+                        ? "Nothing new since you last marked findings as seen"
+                        : "Nothing new since each target's previous scan"
                       : view === "resolved"
                         ? "No resolved findings recorded"
                         : "No recorded findings"
@@ -666,12 +708,18 @@ export function Attention() {
                 Change your filters to inspect other evidence. Missing or unsupported checks cannot
                 establish safety.
               </p>
-              {view === "new" && (
-                <p>
-                  New means first detected after the target's previous successful scan. Targets last
-                  scanned by an older version start comparing at their next successful scan.
-                </p>
-              )}
+              {view === "new" &&
+                (reviewedAt ? (
+                  <p>
+                    You marked everything detected up to {timestamp(reviewedAt)} as seen. Anything
+                    found after that is listed here until you mark it too.
+                  </p>
+                ) : (
+                  <p>
+                    New means first detected after the target's previous successful scan. Targets
+                    last scanned by an older version start comparing at their next successful scan.
+                  </p>
+                ))}
               {view === "resolved" && (
                 <p>
                   A finding is listed for 30 days after a successful check stops reporting it.
@@ -785,7 +833,13 @@ export function Attention() {
                           onSelect={() => choose(gapKey(group))}
                           icon={<CircleDashed className="split-glyph" aria-hidden="true" />}
                           title={group.kind === "pc" ? "This PC" : group.label}
-                          detail={gapSummary(group)}
+                          detail={
+                            onlyStale(group) ? (
+                              <>Last checked {timestamp(group.evidence.lastSuccess)}</>
+                            ) : (
+                              gapSummary(group)
+                            )
+                          }
                           trailing={chevron}
                           rowProps={{ "data-finding-row": gapKey(group) }}
                         />

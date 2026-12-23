@@ -12,6 +12,7 @@ Source: https://github.com/pingdotgg/t3code
 - Account redaction, tooltip/refresh components, visible-animation handling, and the Add Project source/back/confirmation flow are adapted from T3 Code.
 - Connections section layout, environment mode cards, pairing dialog structure, and menu interactions are adapted from T3 Code `ConnectionsSettings.tsx` and its Base UI menu.
 - Native caption geometry/appearance and window restoration in `apps/desktop/src/window.ts`, and the settings search, breadcrumb, sidebar, and return navigation patterns are adapted from T3 Code `DesktopWindow.ts`, `WorkspacePageHeader.tsx`, `SettingsSidebarNav.tsx`, and `settings.tsx`.
+- The path shortened from the left in `apps/web/src/components/path-text.tsx` is adapted from T3 Code.
 - Project settings layout, icon picker/editor flow, action editor/list, and identity/color helpers are adapted from T3 Code `ProjectSettingsPanel.tsx`, `ProjectActionsSettings.tsx`, `ProjectIconPickerDialog.tsx`, `projectScriptEditor.tsx`, and `projectIdentity.ts`.
 - The global tool **Update now** control and Windows CLI fallback directories are adapted from T3 Code `ProviderInstanceCard.tsx`, `providerMaintenance.ts`, `providerMaintenanceRunner.ts`, and `packages/shared/src/shell.ts`.
 

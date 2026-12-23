@@ -1,6 +1,11 @@
 import { ExternalLink, Laptop, ShieldAlert, ShieldCheck } from "lucide-react";
-import type { Finding } from "@versionstead/contracts/monitoring";
-import { installedCopies, type FindingSection, type PackageItem } from "../attention-queue";
+import type { Finding, ScanEvidence } from "@versionstead/contracts/monitoring";
+import {
+  installedCopies,
+  onlyStale,
+  type FindingSection,
+  type PackageItem,
+} from "../attention-queue";
 import { ToolIcon } from "../components/tool-icons";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
 import { useMonitoring } from "../monitoring";
@@ -363,13 +368,24 @@ export function GapDetail({
   const label = group.kind === "pc" ? "This PC" : group.label;
   const gaps = group.findings.filter((finding) => finding.kind === "coverage");
   const updateEvidence = group.kind === "pc" ? snapshot?.inventory.updateEvidence : undefined;
+  // A gap's description already holds the scan's errors, so the evidence below repeats none of them.
+  const unsaid = (evidence: ScanEvidence) => ({
+    ...evidence,
+    errors: evidence.errors.filter(
+      (error) => !gaps.some((finding) => finding.description.includes(error)),
+    ),
+  });
   return (
     <>
       <div className="split-detail-head">
         <TargetIcon group={group} />
         <div>
           <h2>{label}</h2>
-          <p className="muted">Checks that did not finish could hide a problem.</p>
+          <p className="muted">
+            {onlyStale(group)
+              ? "The evidence is older than twice its scan interval, so newer problems may be missing."
+              : "Checks that did not finish could hide a problem."}
+          </p>
         </div>
         <div className="split-detail-actions">
           <TargetBadges group={group} />
@@ -401,11 +417,13 @@ export function GapDetail({
       })}
       <Evidence
         level={3}
-        evidence={group.kind === "pc" && snapshot ? snapshot.inventory.evidence : group.evidence}
+        evidence={unsaid(
+          group.kind === "pc" && snapshot ? snapshot.inventory.evidence : group.evidence,
+        )}
         {...(group.project ? { inputFingerprint: group.project.inputFingerprint ?? null } : {})}
       />
       {updateEvidence && (
-        <Evidence level={3} evidence={updateEvidence} title="Global tool upgrade checks" />
+        <Evidence level={3} evidence={unsaid(updateEvidence)} title="Global tool upgrade checks" />
       )}
     </>
   );

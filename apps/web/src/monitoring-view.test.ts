@@ -49,6 +49,8 @@ import {
   installationFindings,
   installationUpdate,
   isNewFinding,
+  newestDetection,
+  unfinishedTargetCount,
   isEffectiveDay,
   lifecycleNote,
   lifecycleRows,
@@ -2428,6 +2430,17 @@ test("New since last scan compares detection with each target's previous success
   assert.equal(isNewFinding({ detectedAt: "2026-10-07T10:05:00Z" }, "2026-10-07T10:05:00Z"), false);
   assert.equal(isNewFinding({ detectedAt: "2026-10-07T10:05:01Z" }, "2026-10-07T10:05:00Z"), true);
   assert.equal(isNewFinding({ detectedAt: "not a time" }, "2026-10-07T10:05:00Z"), false);
+  // Once the owner has marked findings as seen, only that decides what is new: a later scan does not.
+  const seen: MonitoringSnapshot = {
+    ...snapshot,
+    settings: { ...snapshot.settings, reviewedAt: "2026-10-08T10:01:00Z" },
+  };
+  assert.deepEqual(
+    attentionGroups(seen, "new").flatMap((group) => group.findings.map((f) => f.id)),
+    ["compared-new", "older-unknown"],
+  );
+  assert.equal(newestDetection(snapshot.findings), "2026-10-08T10:03:00Z");
+  assert.equal(newestDetection([{ detectedAt: "not a time" }]), null);
   assert.equal(isNewFinding({ detectedAt: "2026-10-08T10:02:00Z" }, "not a time"), false);
   assert.equal(
     findingTotal(
@@ -2688,4 +2701,77 @@ test("severity segments list each severity once, worst first, and leave out the 
   );
   assert.deepEqual(severitySegments([]), []);
   assert.equal(severityName("critical"), "Critical");
+});
+
+test("a target that is only out of date is listed, and an idle scan line counts the other targets that failed", () => {
+  const evidence = (changes: Partial<ScanEvidence> = {}): ScanEvidence => ({
+    status: "complete",
+    lastAttempt: "2026-10-08T10:00:00Z",
+    lastSuccess: "2026-10-08T10:00:00Z",
+    coverage: [],
+    errors: [],
+    ...changes,
+  });
+  const project = (id: string, changes?: Partial<ScanEvidence>): Project => ({
+    id,
+    name: id,
+    path: `/work/${id}`,
+    mode: "maintained",
+    packageManager: "npm",
+    manifestPath: null,
+    lockfilePath: null,
+    evidence: evidence(changes),
+    dependencies: [],
+    createdAt: "2026-10-01T00:00:00Z",
+  });
+  const snapshot: MonitoringSnapshot = {
+    protocolVersion: 1,
+    runtime: {
+      startedAt: "2026-10-08T00:00:00Z",
+      mode: "interactive",
+      host: "session",
+      platform: "linux",
+      nextScanAt: null,
+    },
+    device: { id: "pc", label: "My PC", platform: "linux" },
+    settings: {
+      paused: false,
+      pcIntervalMinutes: 360,
+      projectIntervalMinutes: 60,
+      notifyNewFindings: true,
+    },
+    inventory: { evidence: evidence(), installations: [] },
+    projects: [
+      project("old", { lastSuccess: "2026-10-05T10:00:00Z" }),
+      project("queued", { lastSuccess: "2026-10-05T10:00:00Z" }),
+      project("fresh"),
+      project("failed", { status: "failed", lastSuccess: null }),
+    ],
+    findings: [],
+    history: [],
+    notifications: [],
+    scanProgress: {
+      active: null,
+      queued: [{ kind: "project", targetId: "queued", targetLabel: "queued" }],
+    },
+  };
+  const now = Date.parse("2026-10-08T10:30:00Z");
+  const groups = attentionGroups(snapshot, "all", "", now);
+  // One already waiting for its scan is about to be fresh, so it is not called out of date.
+  assert.deepEqual(
+    groups.map((group) => [group.id, group.stale, group.counts.incomplete]),
+    [
+      ["old", true, 0],
+      ["queued", false, 0],
+      ["failed", false, 1],
+    ],
+  );
+  assert.deepEqual(attentionGroups(snapshot, "new", "", now), []);
+  const every = () => true;
+  assert.equal(unfinishedTargetCount(snapshot, every, "fresh"), 1);
+  assert.equal(unfinishedTargetCount(snapshot, every, "failed"), 0, "its own status says so");
+  assert.equal(
+    unfinishedTargetCount(snapshot, (target) => target.kind === "pc", "pc"),
+    0,
+  );
 });

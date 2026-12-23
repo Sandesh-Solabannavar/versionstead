@@ -13,6 +13,7 @@ import {
   installedCopies,
   majorUpdates,
   missedLookups,
+  onlyStale,
   packageItems,
 } from "./attention-queue.ts";
 import { attentionGroups } from "./monitoring-view.ts";
@@ -202,4 +203,12 @@ test("the queue sorts findings by what can be done and always lists targets with
     gapSummary({ evidence: { ...evidence, status: "partial" }, project: null }),
     "Some checks did not finish",
   );
+  const now = Date.parse(evidence.lastSuccess) + 3 * 24 * 60 * 60_000;
+  const fresh = { ...data, projects: [project([])], findings: [] };
+  const [stale] = attentionQueue(attentionGroups(fresh, "all", "", now), true).incomplete.filter(
+    (group) => group.id === "app",
+  );
+  assert.ok(stale, "an out-of-date target could hide a problem too");
+  assert.equal(onlyStale(stale), true, "its checks did finish");
+  assert.equal(onlyStale(queue.incomplete[0]!), false);
 });

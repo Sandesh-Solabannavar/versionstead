@@ -584,6 +584,7 @@ export async function startServer(
                   : { notifyWatchOnly: body.notifyWatchOnly }),
                 ...(body.quietHours === undefined ? {} : { quietHours: body.quietHours }),
                 ...(body.digestAt === undefined ? {} : { digestAt: body.digestAt }),
+                ...(body.reviewedAt === undefined ? {} : { reviewedAt: body.reviewedAt }),
               }),
             ),
           );

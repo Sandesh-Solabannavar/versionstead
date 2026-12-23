@@ -18,6 +18,7 @@ import {
   scanStage,
   severityPresentation,
   supportStateLabel,
+  unfinishedTargetCount,
 } from "./monitoring-view";
 import { failureRouter } from "./monitoring-actions";
 import {
@@ -632,10 +633,13 @@ export function ScanProgress({
       </>
     );
   } else if (last) {
+    const others = unfinishedTargetCount(snapshot, matches, last.targetId);
     status = (
       <>
         <strong>{last.targetLabel}</strong> ·{" "}
         {last.cancelled ? "Cancelled by you" : (scanOutcomes[last.status] ?? "Unavailable")}
+        {others > 0 &&
+          ` · ${others} other ${others === 1 ? "target did not finish its" : "targets did not finish their"} checks`}
         {!connected ? " · Last received evidence" : ""}
       </>
     );
