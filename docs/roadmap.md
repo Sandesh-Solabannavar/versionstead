@@ -98,7 +98,7 @@ Stage 2, the in-app updater, is built: the update drawer downloads the release's
 
 Linux x64 packages are built: an AppImage and a `.deb`, attached to the same release. Both passed the package smoke in Ubuntu containers on December 22, 2026. The in-app updater covers the AppImage from 0.4.14 (tested between local builds in a container, and from the published 0.4.14 to 0.4.15 on a desktop); the `.deb` is updated by hand.
 
-Updating Versionstead on paired PCs from one place (Update everything) is built and covered by automated tests. It has not run between real PCs: that needs every PC on the first release that has it, and then one more release.
+Updating Versionstead on paired PCs from one place (Update everything) is built and covered by automated tests. The owner has run it between their own PCs with the 0.4.18 release, without problems (reported December 24, 2026).
 
 Stage 3: code signing, so an update can be checked against a publisher as well as the SHA-512 in `latest.yml`. Not started.
 
