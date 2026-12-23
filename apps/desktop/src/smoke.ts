@@ -891,8 +891,9 @@ export async function runSmoke() {
       await waitSettings(
         "document.querySelector('[aria-label=\"Toggle GitHub details\"]').getAttribute('aria-expanded')==='true' && [...document.querySelectorAll('.source-control-details button')].some(button=>button.textContent==='Connect GitHub')",
       );
+      // Not the switch: with gh signed in on this PC it would connect the owner's account.
       await window.webContents.executeJavaScript(
-        `document.querySelector('[aria-label="Enable GitHub repository scans"]').click()`,
+        `[...document.querySelectorAll('.source-control-details button')].find(button=>button.textContent==='Connect GitHub').click()`,
       );
       await waitSettings(
         "document.querySelector('dialog[open] h2')?.textContent==='Connect GitHub' && document.activeElement?.type==='password'",
