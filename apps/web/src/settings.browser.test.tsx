@@ -92,13 +92,19 @@ const application: ApplicationSnapshot = {
 };
 
 // The app's own router at `path`, served the fixtures below.
-function render(path: string) {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+function render(
+  path: string,
+  app = application,
+  answer?: (url: string, init?: RequestInit) => Response | undefined,
+) {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
+    const answered = answer?.(url, init);
+    if (answered) return answered;
     return url.endsWith("/api/monitoring")
       ? Response.json(monitoring)
       : url.endsWith("/api/application")
-        ? Response.json(application)
+        ? Response.json(app)
         : new Response("not found", { status: 404 });
   });
   router.update({ history: createMemoryHistory({ initialEntries: [path] }) });
@@ -157,4 +163,42 @@ test("the sidebar's edge resizes it within bounds, remembers the width, and rese
   await userEvent.dblClick(edge);
   await expect.element(edge).toHaveAttribute("aria-valuenow", "205");
   expect(width()).toBe(205);
+});
+
+test("a gh sign-in shows as signed in, and the switch connects with it without a dialog", async () => {
+  await page.viewport(1280, 900);
+  const github = { kind: "github" as const, checkedAt: null, error: null };
+  const signedIn: ApplicationSnapshot = {
+    ...application,
+    providers: [{ ...github, enabled: false, account: null }],
+    tools: {
+      ...application.tools,
+      github: { available: true, version: "gh version 2.108.0", signedIn: true, account: "owner" },
+    },
+  };
+  const connected: ApplicationSnapshot = {
+    ...signedIn,
+    providers: [{ ...github, enabled: true, account: "owner" }],
+  };
+  const posted: unknown[] = [];
+  render("/settings/source-control", signedIn, (url, init) => {
+    if (!url.endsWith("/api/application/providers/connect")) return undefined;
+    posted.push(JSON.parse(String(init?.body)));
+    return Response.json(connected);
+  });
+  // The router outlives each test, so it may still show the previous one's page.
+  await userEvent.click(page.getByRole("link", { name: "Source control", exact: true }));
+  const toggle = page.getByRole("switch", { name: "Enable GitHub repository scans" });
+  await expect.element(toggle).toHaveAttribute("aria-checked", "false");
+  await expect.element(page.getByText(/Authenticated as.*with the gh CLI/)).toBeVisible();
+  await expect.element(page.getByText("Not connected")).not.toBeInTheDocument();
+
+  // Showing the sign-in must not use it: only the owner's click does.
+  expect(posted).toEqual([]);
+  await userEvent.click(toggle);
+  await expect.element(toggle).toHaveAttribute("aria-checked", "true");
+  expect(posted).toEqual([{ kind: "github", useCli: true }]);
+  await expect
+    .element(page.getByRole("dialog", { name: "Connect GitHub" }))
+    .not.toBeInTheDocument();
 });

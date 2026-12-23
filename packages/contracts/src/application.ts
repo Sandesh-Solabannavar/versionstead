@@ -16,6 +16,8 @@ export const ToolStatus = Schema.Struct({
   // Whether the CLI itself holds a sign-in for its hosted service. Null when that could not be told;
   // absent for tools that are not asked and from older coordinators.
   signedIn: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  // The account of that sign-in. It is not a connected provider: Versionstead holds no token for it.
+  account: Schema.optional(Schema.String),
 });
 export const TailscaleStatus = Schema.Struct({
   running: Schema.Boolean,

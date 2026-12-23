@@ -744,7 +744,8 @@ function SourceControlSettings() {
         {app.providers.map((provider) => {
           const name = provider.kind === "github" ? "GitHub" : "GitLab";
           const Icon = provider.kind === "github" ? GitHubIcon : GitLabIcon;
-          const presentation = providerPresentation(provider, app.tools[provider.kind]);
+          const tool = app.tools[provider.kind];
+          const presentation = providerPresentation(provider, tool);
           const selected = snapshot.projects.filter(
             (p) => p.repository?.provider === provider.kind,
           );
@@ -753,20 +754,21 @@ function SourceControlSettings() {
               key={provider.kind}
               name={name}
               icon={<Icon />}
-              version={app.tools[provider.kind].version}
-              {...presentation}
+              version={tool.version}
+              status={presentation.status}
+              badge={presentation.badge}
               description={
-                provider.account && !provider.error ? (
+                presentation.account ? (
                   <>
                     Authenticated as{" "}
                     <RedactedSensitiveText
-                      key={`${provider.kind}:${provider.account}`}
-                      value={provider.account}
+                      key={`${provider.kind}:${presentation.account}`}
+                      value={presentation.account}
                       ariaLabel={`Toggle ${name} account visibility`}
                       revealTooltip="Click to reveal account"
                       hideTooltip="Click to hide account"
                     />
-                    {!provider.enabled && " · Repository scans paused"}
+                    {presentation.description}
                   </>
                 ) : (
                   <span role={provider.error ? "alert" : undefined}>
@@ -784,7 +786,16 @@ function SourceControlSettings() {
                   }
                   onCheckedChange={(enabled) => {
                     if (!provider.account) {
-                      setConnect(provider.kind);
+                      // The CLI's sign-in is all that is needed; Connect in the details takes a token instead.
+                      if (tool.available && tool.signedIn === true)
+                        void change(
+                          "providers/connect",
+                          { kind: provider.kind, useCli: true },
+                          `${name} connected from your signed-in CLI.`,
+                          "POST",
+                          { key: actionKeys.provider(provider.kind) },
+                        );
+                      else setConnect(provider.kind);
                       return;
                     }
                     void change(
