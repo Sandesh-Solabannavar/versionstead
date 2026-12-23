@@ -804,7 +804,7 @@ test("createRule re-checks the snooze length for a caller that bypasses the requ
   );
 });
 
-test("paired PCs never receive the owner's quiet hours or digest time", async (t) => {
+test("paired PCs never receive the owner's quiet hours, digest time, or what they have seen", async (t) => {
   const root = await temporary();
   const coordinator = new MonitoringCoordinator({ dataDir: join(root, "state"), lookup: false });
   t.after(() => coordinator.close());
@@ -812,6 +812,7 @@ test("paired PCs never receive the owner's quiet hours or digest time", async (t
     paused: true,
     quietHours: { start: "22:13", end: "06:47" },
     digestAt: "17:41",
+    reviewedAt: "2026-10-08T11:22:33.000Z",
     notificationScope: "advisories",
   });
   const live = coordinator.snapshot();
@@ -828,6 +829,7 @@ test("paired PCs never receive the owner's quiet hours or digest time", async (t
     const shared = sharedEvidence(live, features);
     assert.equal("quietHours" in shared.settings, false, String(features));
     assert.equal("digestAt" in shared.settings, false, String(features));
+    assert.equal("reviewedAt" in shared.settings, false, String(features));
     assert.equal(shared.settings.paused, true, "everything else a receiving PC reads stays");
     assert.equal(shared.settings.notificationScope, "advisories");
     assert.equal(/22:13|06:47|17:41/.test(JSON.stringify(shared)), false, "no copy of the times");

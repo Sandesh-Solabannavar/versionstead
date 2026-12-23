@@ -46,7 +46,7 @@ import {
   decodeAcceptedResponse,
   decodeMonitoringSettings,
 } from "@versionstead/contracts/monitoring";
-import { CommandBlock, Button, Dialog, hasOpenModal } from "./ui";
+import { CommandBlock, Button, Dialog, hasOpenModal, useNow } from "./ui";
 import { actionKeys } from "./monitoring-actions";
 import { Input } from "./components/ui/input";
 import { SharedTooltip, SharedTooltipProvider } from "./components/ui/shared-tooltip";
@@ -215,9 +215,10 @@ function ShellContent() {
   const hash = useLocation({ select: (location) => location.hash });
   const settings = path.startsWith("/settings/");
   const { snapshot: application, computerEvidence, unreadableEvidence } = useApplication();
+  const now = useNow();
   const attentionCount = useMemo(
     () =>
-      (snapshot ? attentionGroups(snapshot).length : 0) +
+      (snapshot ? attentionGroups(snapshot, "all", "", now).length : 0) +
       (application?.computers.reduce((total, computer) => {
         // A PC whose evidence has not arrived, is still being read, or whose latest evidence could
         // not be read counts as at least one target.
@@ -234,7 +235,7 @@ function ShellContent() {
           )
         );
       }, 0) ?? 0),
-    [snapshot, application, computerEvidence, unreadableEvidence],
+    [snapshot, application, computerEvidence, unreadableEvidence, now],
   );
   const title = settings
     ? (settingsSections.find((section) => section.path === path)?.label ?? "Settings")

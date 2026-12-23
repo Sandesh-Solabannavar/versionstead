@@ -618,7 +618,14 @@ export class MonitoringCoordinator {
       throw new InputError("Quiet hours need different start and end times (HH:MM).");
     if (input.digestAt !== undefined && input.digestAt !== null && !isHourMinute(input.digestAt))
       throw new InputError("The digest time must be HH:MM.");
+    if (input.reviewedAt !== undefined && Number.isNaN(Date.parse(input.reviewedAt)))
+      throw new InputError("The reviewed time is not a valid time.");
     this.state.settings = { ...this.state.settings, ...input };
+    // Never ahead of the clock: a later time would hide findings nobody has seen yet.
+    if (input.reviewedAt !== undefined)
+      this.state.settings.reviewedAt = new Date(
+        Math.min(Date.parse(input.reviewedAt), this.now()),
+      ).toISOString();
     // Keep a copy of the window, not the caller's object, and only its two times.
     if (input.quietHours)
       this.state.settings.quietHours = { start: input.quietHours.start, end: input.quietHours.end };

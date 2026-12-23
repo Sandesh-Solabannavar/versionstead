@@ -295,6 +295,58 @@ test("pnpm lockfiles parse on a worker thread, leaving the coordinator's event l
   }
 });
 
+test("a pnpm lockfile that starts with pnpm's own document is read from its project document", async () => {
+  // pnpm 11 and later record their own version and config dependencies in a first document.
+  const own = `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies: {}
+    packageManagerDependencies:
+      pnpm: {specifier: 12.26.0, version: 12.26.0}
+packages:
+  pnpm@12.26.0: {resolution: {integrity: sha512-AA==}}
+snapshots:
+  pnpm@12.26.0: {}
+`;
+  const project = `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      zod: {specifier: ^3.0.0, version: 3.1.0}
+packages:
+  zod@3.1.0: {resolution: {integrity: sha512-AA==}}
+snapshots:
+  zod@3.1.0: {}
+`;
+  const files = {
+    "package.json": JSON.stringify({ dependencies: { zod: "^3.0.0" } }),
+    "pnpm-lock.yaml": own + project,
+  };
+  const read = async (name) => files[name] ?? null;
+  const inputs = await inspectProjectFiles(read);
+  assert.deepEqual(
+    inputs.dependencies.map((d) => [d.name, d.resolved]),
+    [["zod", "3.1.0"]],
+  );
+  assert.deepEqual(inputs.errors, []);
+  assert.ok(
+    inputs.coverage.some((line) => /pnpm's own version and config dependencies/.test(line)),
+    "what was not inspected is said",
+  );
+  // Only pnpm's own document: the project was never resolved, which is not "no dependencies".
+  files["pnpm-lock.yaml"] = own;
+  await assert.rejects(
+    inspectProjectFiles(read),
+    (e) => e instanceof InputError && /does not record this project's dependencies/.test(e.message),
+  );
+  for (const lockfile of [own + project + project, project + project]) {
+    files["pnpm-lock.yaml"] = lockfile;
+    await assert.rejects(inspectProjectFiles(read), /pnpm lockfile is malformed/);
+  }
+});
+
 test("large crafted lockfiles reach their verdicts", async () => {
   // Each shape takes yaml seconds to minutes through its default paths, which rescan earlier input.
   const keys = Array.from({ length: 40000 }, (_, i) => `  pkg-${i}@1.0.0: {}`).join("\n");

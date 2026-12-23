@@ -14,6 +14,7 @@ import {
   Package,
   RotateCcw,
 } from "lucide-react";
+import { PathText } from "./components/path-text";
 import {
   decodeProject,
   decodeAcceptedResponse,
@@ -984,7 +985,9 @@ export function ProjectSettings() {
                   onSelect={() => choose(group.key, environment.id)}
                   icon={<ProjectBadge project={first} />}
                   title={group.name}
-                  detail={projectLocation(first)}
+                  detail={
+                    first.repository ? projectLocation(first) : <PathText path={first.path} />
+                  }
                 />
               );
             })}

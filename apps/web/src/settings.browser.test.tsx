@@ -127,6 +127,17 @@ test("Project settings opens from another settings page", async () => {
   await expect.element(page.getByText("Something went wrong")).not.toBeInTheDocument();
 });
 
+test("the notices for code Versionstead includes are readable in the app", async () => {
+  await page.viewport(1280, 900);
+  render("/settings/general");
+  await userEvent.click(page.getByRole("link", { name: "General", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: "View notices" }));
+  const dialog = page.getByRole("dialog", { name: "Open source notices" });
+  await expect.element(dialog.getByText(/Copyright \(c\) 2026 T3 Tools Inc\./)).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).not.toBeInTheDocument();
+});
+
 test("the sidebar's edge resizes it within bounds, remembers the width, and resets on double click", async () => {
   await page.viewport(1280, 900);
   render("/settings/appearance");

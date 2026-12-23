@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Dependency, Finding } from "@versionstead/contracts/monitoring";
-import { compareProjects, dependencyRows } from "./project-rows.ts";
+import { compareProjects, dependencyRows, projectSummary } from "./project-rows.ts";
 
 const dependency = (id: string, changes: Partial<Dependency> = {}): Dependency => ({
   id,
@@ -93,4 +93,19 @@ test("projects sort by their worst advisory, then by how much they have", () => 
     sorted.map((item) => item.project.name),
     ["critical", "low", "updates", "a-clean", "clean"],
   );
+});
+
+test("a project without findings says whether a scan ever succeeded, never that nothing was found when none did", () => {
+  const evidence = (status: "complete" | "failed" | "not-scanned", lastSuccess: string | null) => ({
+    status,
+    lastAttempt: null,
+    lastSuccess,
+    coverage: [],
+    errors: [],
+  });
+  const at = "2026-12-20T00:00:00Z";
+  assert.equal(projectSummary(evidence("complete", at), [], "pc"), "No recorded findings");
+  assert.equal(projectSummary(evidence("failed", null), [], "pc"), "No successful scan yet");
+  assert.equal(projectSummary(evidence("not-scanned", null), [], "pc"), "No successful scan yet");
+  assert.equal(projectSummary(evidence("failed", at), [], "pc"), "No findings in earlier evidence");
 });

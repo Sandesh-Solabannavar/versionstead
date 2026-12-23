@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
-import { isAlias, isScalar, parseDocument, visit } from "yaml";
+import { isAlias, isScalar, parseAllDocuments, visit } from "yaml";
 import semver from "semver";
 import { parseTree, getNodeValue, type ParseError } from "jsonc-parser";
 import { decodeBunConfiguration } from "./bun-config.ts";
@@ -350,7 +350,7 @@ async function npmInputs(
   };
 }
 
-// Runs only when parseYaml starts this module as its worker, and posts { lockfile } or { rejected }.
+// Runs only when parseYaml starts this module as its worker, and posts { documents } or { rejected }.
 // Several yaml paths rescan earlier input, which is quadratic on crafted files. Its duplicate-key check
 // and pretty errors are off: a Set per map finds duplicates with yaml's verdicts (and also rejects
 // repeated .nan keys). Anchors, aliases and collection keys, which pnpm never writes, are rejected as
@@ -358,17 +358,23 @@ async function npmInputs(
 if (!isMainThread && typeof workerData?.pnpmLockfile === "string") {
   let reply: unknown = { rejected: "malformed" };
   try {
-    const document = parseDocument(workerData.pnpmLockfile, {
-      uniqueKeys: false,
-      prettyErrors: false,
-      schema: "core",
-    });
-    let rejected: "malformed" | "unsupported" | null = document.errors.length ? "malformed" : null;
+    const documents = [
+      ...parseAllDocuments(workerData.pnpmLockfile, {
+        uniqueKeys: false,
+        prettyErrors: false,
+        schema: "core",
+      }),
+    ];
+    let rejected: "malformed" | "unsupported" | null =
+      documents.length < 1 || documents.length > 2 || documents.some((item) => item.errors.length)
+        ? "malformed"
+        : null;
     const found = (verdict: "malformed" | "unsupported") => {
       rejected = verdict;
       return visit.BREAK;
     };
-    if (!rejected)
+    for (const document of documents) {
+      if (rejected) break;
       visit(document, {
         Node: (_, node) => (isAlias(node) || node.anchor ? found("unsupported") : undefined),
         Map(_, map) {
@@ -378,7 +384,10 @@ if (!isMainThread && typeof workerData?.pnpmLockfile === "string") {
           if (keys.size < map.items.length) return found("malformed");
         },
       });
-    reply = rejected ? { rejected } : { lockfile: document.toJS({ maxAliasCount: 0 }) };
+    }
+    reply = rejected
+      ? { rejected }
+      : { documents: documents.map((document) => document.toJS({ maxAliasCount: 0 })) };
   } catch {
     // Malformed YAML or nesting deeper than the stack.
   }
@@ -392,7 +401,7 @@ const malformedLockfile = "The pnpm lockfile is malformed.";
 // ponytail: the YAML pnpm writes parses in linear time, and anything else is cut off by the 30 s
 // deadline and the 1 GiB heap cap. Scans run one at a time, so a hostile lockfile can still delay the
 // queue by 30 s at each rescan; lower the deadline if that matters.
-function parseYaml(text: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+function parseYaml(text: string, signal?: AbortSignal): Promise<Record<string, unknown>[]> {
   return new Promise((resolveParsed, reject) => {
     const fail = (message: string, status?: InputError["status"]) =>
       reject(new InputError(message, status));
@@ -422,7 +431,8 @@ function parseYaml(text: string, signal?: AbortSignal): Promise<Record<string, u
             "The pnpm lockfile uses YAML features pnpm does not write (anchors, aliases or collection keys).",
             "unsupported",
           );
-        else resolveParsed(object(reply.lockfile));
+        else if (Array.isArray(reply.documents)) resolveParsed(reply.documents.map(object));
+        else fail(malformedLockfile);
       } catch {
         fail(malformedLockfile);
       }
@@ -450,12 +460,32 @@ function pnpmIdentity(key: string) {
   return { name: match[1], version: match[2], reference: key.slice(match[1].length + 1) };
 }
 
+/** Whether a lockfile document holds only what pnpm itself needs, not a project's dependencies. */
+function pnpmOwnDocument(document: Record<string, unknown>): boolean {
+  const importers = object(document.importers);
+  const root = Object.keys(importers).length === 1 && importers["."];
+  const entries = root ? Object.keys(object(root)) : [];
+  return (
+    entries.length > 0 &&
+    entries.every((key) => key === "configDependencies" || key === "packageManagerDependencies")
+  );
+}
+
 async function pnpmInputs(
   read: ProjectReader,
   text: string,
   signal?: AbortSignal,
 ): Promise<ProjectInputs> {
-  const lock = await parseYaml(text, signal);
+  // pnpm 11 and later write two documents when they record their own version or config dependencies:
+  // those first, the project last (https://pnpm.io/lockfile). Alone, they say nothing of the project.
+  const documents = await parseYaml(text, signal);
+  const lock = documents.at(-1)!;
+  if (documents.length === 2 && !pnpmOwnDocument(documents[0]!))
+    throw new InputError(malformedLockfile);
+  if (pnpmOwnDocument(lock))
+    throw new InputError(
+      "The pnpm lockfile does not record this project's dependencies yet. Run pnpm install, then scan again.",
+    );
   if (String(lock.lockfileVersion) !== "9.0" && lock.lockfileVersion !== 9) {
     throw new InputError("Only pnpm lockfile version 9 is supported.", "unsupported");
   }
@@ -567,6 +597,9 @@ async function pnpmInputs(
       "pnpm lockfile v9: workspace importers and resolved snapshots",
       `${Object.keys(importers).length} selected workspace importer(s)`,
       "Lockfile evidence only; node_modules is not inspected",
+      ...(documents.length === 2
+        ? ["pnpm's own version and config dependencies in this lockfile are not inspected."]
+        : []),
     ],
   };
 }

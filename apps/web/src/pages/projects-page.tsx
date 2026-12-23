@@ -10,7 +10,7 @@ import { useLiveMonitoringSnapshot, useMonitoring } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import { AddProjectDialog } from "../add-project";
 import { compareProjects } from "../project-rows";
-import { versionDrift } from "../version-drift";
+import { driftCoverage, versionDrift } from "../version-drift";
 import { plural } from "../monitoring-view";
 import { Button, Dialog, EmptyState, Input, PageHeading, ScanProgress, useFailure } from "../ui";
 import { VersionDriftDetails, VersionDriftTable } from "./drift-view";
@@ -123,6 +123,7 @@ export function Projects() {
       project.dependencies.some((item) => matchesDependency(item, search)),
   );
   const drift = useMemo(() => (snapshot ? versionDrift(snapshot) : []), [snapshot]);
+  const coverage = useMemo(() => (snapshot ? driftCoverage(snapshot) : null), [snapshot]);
   const driftRow = drift.find((row) => row.key === driftKey);
   const current =
     selection === driftView
@@ -278,7 +279,13 @@ export function Projects() {
                     detail={
                       drift.length
                         ? `${plural(drift.length, "package")} at different versions`
-                        : "None in collected evidence"
+                        : coverage && coverage.compared > 0
+                          ? `${plural(coverage.compared, "shared package")} ${coverage.compared === 1 ? "matches" : "match"}${
+                              coverage.unchecked.length
+                                ? ` · ${plural(coverage.unchecked.length, "target")} not compared`
+                                : ""
+                            }`
+                          : "Nothing to compare yet"
                     }
                     trailing={<ChevronRight className="split-chevron" aria-hidden="true" />}
                   />
@@ -286,7 +293,7 @@ export function Projects() {
               </>
             }
           >
-            {selection === driftView ? (
+            {selection === driftView && coverage ? (
               <>
                 <div className="split-detail-head">
                   <div>
@@ -300,6 +307,7 @@ export function Projects() {
                 </div>
                 <VersionDriftTable
                   rows={drift}
+                  coverage={coverage}
                   projects={snapshot.projects}
                   deviceId={snapshot.device.id}
                   search={search}

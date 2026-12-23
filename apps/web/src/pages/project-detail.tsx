@@ -9,6 +9,7 @@ import {
   type Project,
 } from "@versionstead/contracts/monitoring";
 import { comparePackages, packageItems } from "../attention-queue";
+import { PathText } from "../components/path-text";
 import { ToolIcon } from "../components/tool-icons";
 import { MenuItem } from "../components/ui/menu";
 import { Switch } from "../components/ui/switch";
@@ -675,10 +676,16 @@ export function ProjectDetail({
         <div>
           <h2>{project.name}</h2>
           <p className="muted">
-            {project.packageManager}
-            {branch && ` · ${branch}`}
-            {workspaces > 1 && ` · ${workspaces} workspaces`} · checked{" "}
-            {timestamp(project.evidence.lastSuccess)}
+            {project.packageManager !== "unknown" && `${project.packageManager} · `}
+            {branch && `${branch} · `}
+            {workspaces > 1 && `${workspaces} workspaces · `}
+            {project.evidence.lastSuccess ? (
+              <>checked {timestamp(project.evidence.lastSuccess)}</>
+            ) : project.evidence.lastAttempt ? (
+              "No successful scan yet"
+            ) : (
+              "Not scanned yet"
+            )}
           </p>
         </div>
         <div className="split-detail-actions">
@@ -702,7 +709,9 @@ export function ProjectDetail({
         </div>
       </div>
       <div className="group-context">
-        <p className="muted mono path">{project.path}</p>
+        <div className="muted mono path">
+          <PathText path={project.path} />
+        </div>
         {!remote && (
           <div className="action-row">
             <SelectControl

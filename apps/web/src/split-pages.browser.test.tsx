@@ -24,15 +24,18 @@ import { MonitoringProvider } from "./monitoring";
 import { attentionSearch } from "./monitoring-view";
 import { Attention } from "./pages/attention-page";
 import { Projects } from "./pages/projects-page";
+import { reportError } from "./ui";
 import { Service } from "./pages/service-page";
 
 let container: HTMLDivElement;
 let root: Root;
 const posted: string[] = [];
+const patched: Record<string, unknown>[] = [];
 
 beforeEach(async () => {
   await page.viewport(1280, 900);
   posted.length = 0;
+  patched.length = 0;
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
 });
@@ -150,7 +153,7 @@ const snapshot = (): MonitoringSnapshot => ({
   scanProgress: { active: null, queued: [] },
 });
 
-function open(path: string) {
+function open(path: string, data: () => MonitoringSnapshot = snapshot) {
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), {
       status,
@@ -165,7 +168,11 @@ function open(path: string) {
         notificationSummary: null,
         notificationNextAt: null,
       });
-    if (url.endsWith("/api/monitoring")) return json(snapshot());
+    if (url.endsWith("/api/monitoring")) return json(data());
+    if (url.endsWith("/api/settings") && init?.method === "PATCH") {
+      patched.push(JSON.parse(String(init.body)));
+      return json({ ...data().settings, ...patched.at(-1) });
+    }
     if (url.endsWith("/api/findings/rules") && init?.method === "POST") {
       const { findingId } = JSON.parse(String(init.body)) as { findingId: string };
       posted.push(findingId);
@@ -307,4 +314,113 @@ test("the scan timeline says in words what each row shows, and plans nothing whi
     .element(page.getByText("Schedules are paused, so nothing is planned."))
     .toBeVisible();
   await expect.element(page.getByText("One lookup failed.")).toBeVisible();
+});
+
+const failedProject = (id: string, errors: string[]): Project => ({
+  ...project(id, []),
+  packageManager: "unknown",
+  evidence: { status: "failed", lastAttempt: scanned, lastSuccess: null, coverage: [], errors },
+});
+
+test("projects that never scanned are not reported as clean, matching, or covered by a later success", async () => {
+  open("/projects", () => ({
+    ...snapshot(),
+    inventory: {
+      evidence: { ...evidence, lastSuccess: null, status: "failed" },
+      installations: [],
+    },
+    projects: [failedProject("broken", ["The lockfile is malformed."])],
+    findings: [],
+    history: [{ ...snapshot().history[0]!, status: "complete", errors: [] }],
+  }));
+  await expect.element(heading("broken")).toBeVisible();
+  const row = page.getByTestId("project-row");
+  await expect.element(row.getByText("No successful scan yet")).toBeVisible();
+  await expect.element(page.getByText("No successful scan yet").nth(1)).toBeVisible();
+  expect(document.body.textContent).not.toMatch(/unknown · checked|No recorded findings/);
+  await expect.element(page.getByText(/1 other target did not finish its checks/)).toBeVisible();
+  await page.getByRole("button", { name: /Version drift/ }).click();
+  await expect
+    .element(page.getByRole("heading", { name: "No versions to compare yet" }))
+    .toBeVisible();
+  await expect
+    .element(page.getByText(/Not compared, no successful scan yet: broken, This PC/))
+    .toBeVisible();
+});
+
+test("New lists what the owner has not marked as seen, up to the newest finding on screen", async () => {
+  let reviewedAt: string | undefined;
+  const data = () => {
+    const base = snapshot();
+    return {
+      ...base,
+      settings: { ...base.settings, ...(reviewedAt ? { reviewedAt } : {}) },
+      projects: base.projects.map((item) => ({
+        ...item,
+        evidence: { ...item.evidence, previousSuccess: null },
+      })),
+    };
+  };
+  open("/?filter=new", data);
+  const seen = page.getByRole("button", { name: "Mark all as seen" });
+  await expect.element(seen).toBeVisible();
+  // A search hides some of them, and marking those as seen too would be a surprise.
+  await page.getByRole("searchbox").fill("vite");
+  await expect.element(seen).not.toBeInTheDocument();
+  await page.getByRole("searchbox").fill("");
+  reviewedAt = scanned;
+  await seen.click();
+  await expect.poll(() => patched).toEqual([{ reviewedAt: scanned }]);
+  await expect
+    .element(
+      page.getByRole("heading", { name: "Nothing new since you last marked findings as seen" }),
+    )
+    .toBeVisible();
+});
+
+test("a failed check states its error once, and an out-of-date target says when it was last checked", async () => {
+  const message = "The lockfile is malformed.";
+  open("/?filter=coverage", () => ({
+    ...snapshot(),
+    projects: [failedProject("broken", [message]), project("shop", [])],
+    findings: [
+      finding("gap", "broken", "coverage", {
+        kind: "coverage",
+        severity: "unknown",
+        packageName: null,
+        installedVersion: null,
+        availableVersion: null,
+        description: message,
+        advisoryUrl: null,
+      }),
+    ],
+  }));
+  await expect.element(heading("broken")).toBeVisible();
+  expect(document.body.textContent!.split(message).length - 1).toBe(1);
+  await expect.element(page.getByText(/^Last checked/).first()).toBeVisible();
+  await page.getByRole("button", { name: "shop", exact: true }).click();
+  await expect.element(page.getByText(/older than twice its scan interval/)).toBeVisible();
+});
+
+test("an error message can be copied from its toast", async () => {
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  open("/service");
+  await expect.element(heading("Scan timeline")).toBeVisible();
+  reportError("The scan could not start.");
+  await page.getByRole("button", { name: "Copy error" }).click();
+  expect(write).toHaveBeenCalledWith("Versionstead needs attention\nThe scan could not start.");
+  await expect.element(page.getByRole("button", { name: "Error copied" })).toBeVisible();
+});
+
+test("a long project path keeps its folder name on one line", async () => {
+  const path = `/home/owner/${"nested-folder/".repeat(12)}the-project`;
+  open("/projects", () => ({ ...snapshot(), projects: [{ ...project("long", []), path }] }));
+  const shown = page.getByText(path, { exact: true });
+  await expect.element(shown).toBeVisible();
+  const box = shown.element().parentElement!;
+  expect(box.scrollWidth).toBeGreaterThan(box.clientWidth);
+  // Clipped on the left: the end of the path lines up with the end of its box.
+  expect(
+    Math.abs(shown.element().getBoundingClientRect().right - box.getBoundingClientRect().right),
+  ).toBeLessThan(2);
 });

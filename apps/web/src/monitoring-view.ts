@@ -539,16 +539,34 @@ export function findingTotal(findings: readonly Finding[], deviceId: string): nu
 }
 
 /**
- * Whether a finding appeared after its target's previous successful scan. Null means the latest
- * success was the first, so everything is new; undefined (evidence saved before this version) is
- * unknown, so nothing is claimed as new until the next success.
+ * Whether the owner has not seen a finding yet: detected after the time they last marked everything
+ * as seen. Until they first do, new means found after the target's previous successful scan. Null
+ * means the latest success was the first, so everything is new; undefined (evidence saved before
+ * this version) is unknown, so nothing is claimed as new until the next success.
  */
 export function isNewFinding(
   finding: Pick<Finding, "detectedAt">,
   previousSuccess: string | null | undefined,
+  reviewedAt?: string,
 ): boolean {
+  if (reviewedAt !== undefined) return Date.parse(finding.detectedAt) > Date.parse(reviewedAt);
   if (previousSuccess === undefined) return false;
   return previousSuccess === null || Date.parse(finding.detectedAt) > Date.parse(previousSuccess);
+}
+
+/**
+ * The latest detection among findings on screen: what "Mark all as seen" records, so one that
+ * arrives while the owner is reading stays new. Null when no time can be read.
+ */
+export function newestDetection(findings: readonly Pick<Finding, "detectedAt">[]): string | null {
+  return findings.reduce<string | null>(
+    (newest, { detectedAt }) =>
+      !Number.isNaN(Date.parse(detectedAt)) &&
+      (newest === null || Date.parse(detectedAt) > Date.parse(newest))
+        ? detectedAt
+        : newest,
+    null,
+  );
 }
 
 export function dependencyFindings(
@@ -791,6 +809,30 @@ export function failedTargetCount(snapshot: {
   return (pc ? 1 : 0) + snapshot.projects.filter((project) => retryable(project.evidence)).length;
 }
 
+/**
+ * Targets other than `except` whose checks failed or left gaps. The idle scan line names only the
+ * last scan, so without this a success would cover up a failure just before it.
+ */
+export function unfinishedTargetCount(
+  snapshot: Pick<MonitoringSnapshot, "device" | "inventory" | "projects">,
+  matches: (target: { kind: "pc" | "project"; targetId: string }) => boolean,
+  except: string,
+): number {
+  const { evidence, updateEvidence } = snapshot.inventory;
+  return [
+    {
+      kind: "pc" as const,
+      targetId: snapshot.device.id,
+      failed: retryable(evidence) || retryable(updateEvidence),
+    },
+    ...snapshot.projects.map((project) => ({
+      kind: "project" as const,
+      targetId: project.id,
+      failed: retryable(project.evidence),
+    })),
+  ].filter((target) => target.failed && target.targetId !== except && matches(target)).length;
+}
+
 export type AttentionGroup = {
   id: string;
   label: string;
@@ -801,12 +843,16 @@ export type AttentionGroup = {
   counts: ReturnType<typeof findingCounts>;
   active: boolean;
   queued: boolean;
+  /** Its evidence is out of date and no scan of it is running or waiting. */
+  stale: boolean;
 };
 
+/** Pass `now` to also list, under all, targets with nothing to show but evidence that is out of date. */
 export function attentionGroups(
   snapshot: MonitoringSnapshot,
   filter: AttentionFilter = "all",
   query = "",
+  now?: number,
 ): AttentionGroup[] {
   const search = query.trim().toLowerCase();
   const kind = filter === "updates" ? "update" : filter === "advisories" ? "advisory" : filter;
@@ -869,7 +915,8 @@ export function attentionGroups(
           finding.subjectId === target.id &&
           (finding.ruleId !== undefined) === hiddenView &&
           (everyKind || finding.kind === kind) &&
-          (filter !== "new" || isNewFinding(finding, target.newSince)) &&
+          (filter !== "new" ||
+            isNewFinding(finding, target.newSince, snapshot.settings.reviewedAt)) &&
           (matchesTarget ||
             `${finding.name} ${finding.packageName ?? ""} ${finding.source} ${finding.description}`
               .toLowerCase()
@@ -881,6 +928,17 @@ export function attentionGroups(
       target.evidence.status === "scanning";
     const queued =
       snapshot.scanProgress?.queued.some((item) => item.targetId === target.id) ?? false;
+    const stale =
+      now !== undefined &&
+      !active &&
+      !queued &&
+      evidenceStale(
+        target.evidence.lastSuccess,
+        target.kind === "pc"
+          ? snapshot.settings.pcIntervalMinutes
+          : snapshot.settings.projectIntervalMinutes,
+        now,
+      );
     const diagnosticMatch =
       matchesTarget ||
       [...target.evidence.errors, ...target.evidence.coverage].some((text) =>
@@ -890,7 +948,7 @@ export function attentionGroups(
       findings.length === 0 &&
       !(
         diagnosticMatch &&
-        ((filter === "all" && (target.incomplete || active || queued)) ||
+        ((filter === "all" && (target.incomplete || active || queued || stale)) ||
           (filter === "coverage" && target.incomplete))
       )
     )
@@ -910,6 +968,7 @@ export function attentionGroups(
         },
         active,
         queued,
+        stale,
       },
     ];
   });

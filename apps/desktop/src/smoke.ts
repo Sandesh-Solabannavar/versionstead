@@ -654,10 +654,12 @@ export async function runSmoke() {
     await clickButton("Version drift");
     await waitSettings("document.querySelector('.split-detail h2')?.textContent==='Version drift'");
     const driftView: unknown = await window.webContents.executeJavaScript(
-      "new Promise(resolve => setTimeout(() => resolve(Boolean(document.querySelector('.table-wrap[aria-label=\"Version drift\"]') || document.body.textContent.includes('No version drift in collected evidence'))), 250))",
+      "new Promise(resolve => setTimeout(() => resolve(Boolean(document.querySelector('.table-wrap[aria-label=\"Version drift\"]') || /No version drift in compared packages|No versions to compare yet/.test(document.body.textContent))), 250))",
     );
     if (driftView !== true)
-      throw new Error("Version drift must show its table or say there is none");
+      throw new Error(
+        "Version drift must show its table, say there is none, or say nothing was compared",
+      );
     await expectOutline("Version drift");
     nativeVersionDrift = true;
     await window.webContents.executeJavaScript(`${projectRow(projects[0]!.id)}.focus()`);

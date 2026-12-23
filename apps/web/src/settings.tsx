@@ -15,6 +15,7 @@ import { useApplication } from "./application";
 import { useMonitoring } from "./monitoring";
 import { actionKeys } from "./monitoring-actions";
 import { useAppearance } from "./theme";
+import notices from "../../../THIRD_PARTY_NOTICES.md?raw";
 import { ConnectionsSettings } from "./connections-settings";
 import { ProjectSettings } from "./project-settings";
 import { AppearanceSettings } from "./appearance-settings";
@@ -462,6 +463,7 @@ function NotificationSettings() {
 
 function GeneralSettings() {
   const { snapshot, app, change, unavailable, preference } = useSettingsSaves();
+  const [showNotices, setShowNotices] = useState(false);
   if (!snapshot || !app) return null;
   const updateLabel =
     app.update.status === "current"
@@ -507,7 +509,20 @@ function GeneralSettings() {
             }
           />
         </SettingRow>
+        <SettingRow
+          label="Open source notices"
+          description="Licenses for the code and icons Versionstead adapted from other projects."
+        >
+          <Button variant="ghost" onClick={() => setShowNotices(true)}>
+            View notices
+          </Button>
+        </SettingRow>
       </SettingGroup>
+      {showNotices && (
+        <Dialog title="Open source notices" onClose={() => setShowNotices(false)} drawer>
+          <div className="text-sm break-words whitespace-pre-wrap">{notices}</div>
+        </Dialog>
+      )}
       <DesktopAppSettings />
       <p className="muted">
         Host: {hostLabel(snapshot.runtime.host, snapshot.runtime.platform)}.{" "}

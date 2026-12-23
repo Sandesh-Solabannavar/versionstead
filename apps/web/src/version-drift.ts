@@ -4,7 +4,7 @@ import type {
   MonitoringSnapshot,
   Project,
 } from "@versionstead/contracts/monitoring";
-import { workspaceLabel } from "./monitoring-view.ts";
+import { findingsRetained, workspaceLabel } from "./monitoring-view.ts";
 import { dependencyUpgradeCommand, globalUpgradeCommand } from "./upgrade-commands.ts";
 import { parseSemver, versionAtLeast } from "./versions.ts";
 
@@ -96,31 +96,73 @@ function grouped<T>(items: readonly T[], key: (item: T) => string): Map<string, 
   return groups;
 }
 
+type Compared = Pick<MonitoringSnapshot, "device" | "projects" | "inventory">;
+
+/** Every copy that can be compared, by package: direct registry dependencies, and managed global tools. */
+function comparableCopies(snapshot: Compared) {
+  return {
+    projects: grouped(
+      snapshot.projects.flatMap((project) =>
+        project.dependencies
+          .filter(
+            (dependency) =>
+              dependency.origin === "registry" &&
+              dependency.role !== "transitive" &&
+              parseSemver(dependency.resolved) !== null,
+          )
+          .map((dependency): { project: Project; dependency: Dependency } => ({
+            project,
+            dependency,
+          })),
+      ),
+      ({ dependency }) => dependency.packageName,
+    ),
+    global: grouped(
+      snapshot.inventory.installations.filter(
+        (installation: Installation) =>
+          installation.origin === "registry" &&
+          installation.manager !== undefined &&
+          parseSemver(installation.version) !== null,
+      ),
+      (installation) => installation.packageId ?? installation.name,
+    ),
+  };
+}
+
+/**
+ * What a drift result rests on, so "none" is never said of nothing: how many packages had more than
+ * one copy to compare, which targets have no evidence at all, and which only have earlier evidence.
+ */
+export function driftCoverage(snapshot: Compared): {
+  compared: number;
+  unchecked: string[];
+  earlier: string[];
+} {
+  const { projects, global } = comparableCopies(snapshot);
+  const targets = [
+    ...snapshot.projects.map(({ name, evidence }) => ({ name, evidence })),
+    { name: "This PC", evidence: snapshot.inventory.evidence },
+  ];
+  const named = (matches: (evidence: Project["evidence"]) => boolean) =>
+    targets.filter(({ evidence }) => matches(evidence)).map(({ name }) => name);
+  return {
+    compared: [...projects.values(), ...global.values()].filter((copies) => copies.length > 1)
+      .length,
+    unchecked: named((evidence) => evidence.lastSuccess === null),
+    earlier: named(
+      (evidence) => evidence.lastSuccess !== null && findingsRetained(evidence.status),
+    ),
+  };
+}
+
 /**
  * Packages in use at more than one version: direct registry dependencies across the selected
  * projects and their workspaces, and npm and Bun copies of the same global tool. Only SemVer
  * versions from collected evidence are compared; this is a view, never a notification.
  */
-export function versionDrift(
-  snapshot: Pick<MonitoringSnapshot, "device" | "projects" | "inventory">,
-): DriftRow[] {
+export function versionDrift(snapshot: Compared): DriftRow[] {
   const rows: DriftRow[] = [];
-  const uses = grouped(
-    snapshot.projects.flatMap((project) =>
-      project.dependencies
-        .filter(
-          (dependency) =>
-            dependency.origin === "registry" &&
-            dependency.role !== "transitive" &&
-            parseSemver(dependency.resolved) !== null,
-        )
-        .map((dependency): { project: Project; dependency: Dependency } => ({
-          project,
-          dependency,
-        })),
-    ),
-    ({ dependency }) => dependency.packageName,
-  );
+  const { projects: uses, global: tools } = comparableCopies(snapshot);
   for (const [packageName, copies] of uses) {
     const { versions, target } = alignment(copies.map(({ dependency }) => dependency.resolved!));
     if (versions.length < 2) continue;
@@ -146,15 +188,6 @@ export function versionDrift(
         .sort(byPlace),
     });
   }
-  const tools = grouped(
-    snapshot.inventory.installations.filter(
-      (installation: Installation) =>
-        installation.origin === "registry" &&
-        installation.manager !== undefined &&
-        parseSemver(installation.version) !== null,
-    ),
-    (installation) => installation.packageId ?? installation.name,
-  );
   for (const [packageName, copies] of tools) {
     const { versions, target } = alignment(copies.map((copy) => copy.version));
     if (versions.length < 2) continue;

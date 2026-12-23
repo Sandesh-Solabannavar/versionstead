@@ -317,6 +317,8 @@ export const MonitoringSettings = Schema.Struct({
   quietHours: Schema.optional(Schema.NullOr(QuietHours)),
   /** Local HH:MM of the daily digest; null delivers after each scan cycle. */
   digestAt: Schema.optional(Schema.NullOr(HourMinute)),
+  /** Findings detected up to this time are ones the owner marked as seen; absent until first used. */
+  reviewedAt: Schema.optional(Schema.String),
 });
 export type MonitoringSettings = typeof MonitoringSettings.Type;
 
@@ -395,6 +397,7 @@ export const ChangeSettings = Schema.Struct({
   notifyWatchOnly: Schema.optional(Schema.Boolean),
   quietHours: Schema.optional(Schema.NullOr(QuietHours)),
   digestAt: Schema.optional(Schema.NullOr(HourMinute)),
+  reviewedAt: Schema.optional(Schema.String.check(Schema.isMaxLength(40))),
 });
 /** A snooze (7, 30, or 90 days, or until a newer version) or an ignore with a reason, for one finding. */
 export const CreateFindingRule = Schema.Struct({

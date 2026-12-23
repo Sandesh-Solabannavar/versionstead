@@ -77,7 +77,7 @@ const entries: readonly [SettingsPath, readonly string[]][] = [
       "Notification delivery",
     ],
   ],
-  ["/settings/general", ["Version", "Check for Versionstead releases"]],
+  ["/settings/general", ["Version", "Check for Versionstead releases", "Open source notices"]],
   [
     "/settings/appearance",
     [
