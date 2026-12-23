@@ -589,6 +589,7 @@ if (import.meta.main)
     (last) => console.log(last),
     (error) => {
       console.error(error instanceof Error ? error.message : "dist failed.");
-      process.exitCode = 1;
+      // Set at exit: electron-builder's async-exit-hook ends the process with 0 whatever was set before.
+      process.on("exit", () => (process.exitCode = 1));
     },
   );
