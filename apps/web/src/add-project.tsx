@@ -32,9 +32,7 @@ export function AddProjectDialog({
   const { connection, pending } = useMonitoring();
   const navigate = useNavigate();
   // Adding a project, from a folder or a repository, is one action with one key.
-  // Several projects are added one request at a time, so that form says when it is between two.
-  const [addingSeveral, setAddingSeveral] = useState(false);
-  const adding = addingSeveral || pending.has(actionKeys.addProject);
+  const adding = pending.has(actionKeys.addProject);
   const [source, setSource] = useState<Source>(initialSource ?? "sources");
   const [query, setQuery] = useState("");
   const [url, setUrl] = useState("");
@@ -217,7 +215,7 @@ export function AddProjectDialog({
       ) : source === "local" ? (
         <LocalProjectForm close={close} added={added} back={back} />
       ) : source === "parent" ? (
-        <ParentFolderForm close={close} added={added} back={back} setAdding={setAddingSeveral} />
+        <ParentFolderForm close={close} added={added} back={back} />
       ) : source === "url" ? (
         <form
           className="project-url-form"

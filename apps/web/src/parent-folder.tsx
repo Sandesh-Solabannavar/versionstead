@@ -114,12 +114,10 @@ export function ParentFolderForm({
   close,
   added,
   back,
-  setAdding,
 }: {
   close: () => void;
   added: (id: string) => void;
   back: () => void;
-  setAdding: (adding: boolean) => void;
 }) {
   const { snapshot, connection, mutate } = useMonitoring();
   const [path, setPath] = useState("");
@@ -136,14 +134,18 @@ export function ParentFolderForm({
   const open = found?.projects.filter((project) => !monitored.has(key(project.path))) ?? [];
   const chosen = open.filter((project) => selected.has(project.path));
   const room = maxProjects - (snapshot?.projects.length ?? 0);
+  const search = useRef<AbortController | null>(null);
+  useEffect(() => () => search.current?.abort(), []);
   const previous = () => {
-    if (working) return;
+    // Escape stops a running search, and waits for projects being added.
+    if (working) {
+      if (!found) search.current?.abort();
+      return;
+    }
     clearError();
     if (found) setFound(null);
     else back();
   };
-  const search = useRef<AbortController | null>(null);
-  useEffect(() => () => search.current?.abort(), []);
   const find = async () => {
     const current = new AbortController();
     search.current = current;
@@ -168,7 +170,6 @@ export function ParentFolderForm({
   };
   const add = async () => {
     setWorking(true);
-    setAdding(true);
     clearError();
     try {
       let first: string | null = null;
@@ -193,7 +194,6 @@ export function ParentFolderForm({
       if (first) added(first);
       close();
     } finally {
-      setAdding(false);
       setWorking(false);
     }
   };
@@ -280,7 +280,7 @@ export function ParentFolderForm({
           id="find-projects"
           onSubmit={(event) => {
             event.preventDefault();
-            void find();
+            if (!working) void find();
           }}
         >
           <FolderField
@@ -325,14 +325,14 @@ export function ParentFolderForm({
           </>
         ) : (
           <>
-            <Button onClick={close} disabled={working}>
-              Cancel
-            </Button>
+            <Button onClick={close}>Cancel</Button>
             <Button
               variant="primary"
               type="submit"
               form="find-projects"
-              disabled={disabled || !path.trim()}
+              // Disabled, it would lose focus, and Escape would close the dialog instead of stopping the search.
+              aria-disabled={working}
+              disabled={connection !== "connected" || !path.trim()}
             >
               {working ? "Searching…" : "Find projects"}
             </Button>

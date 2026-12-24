@@ -375,8 +375,13 @@ test("a parent folder lists its projects to tick, and adds only those", async ()
   await expect.element(add("Add 0 projects")).toBeDisabled();
 
   // One that fails stays ticked with its reason; the one before it is added and says so.
-  await userEvent.click(page.getByRole("button", { name: "Select all" }));
-  await userEvent.click(box("wiki"));
+  await userEvent.click(box("admin"));
+  await userEvent.click(box("docs"));
+  // Closing between two requests would hide why a later one failed, so it stays off for all of them.
+  const closeButton = page.getByRole("button", { name: "Close dialog" }).element();
+  const closable: boolean[] = [];
+  const watcher = new MutationObserver(() => closable.push(!closeButton.hasAttribute("disabled")));
+  watcher.observe(closeButton, { attributes: true, attributeFilter: ["disabled"] });
   await userEvent.click(add("Add 2 projects"));
   await expect
     .element(
@@ -387,6 +392,8 @@ test("a parent folder lists its projects to tick, and adds only those", async ()
     .toBeVisible();
   await expect.element(box("admin")).toBeDisabled();
   await expect.element(box("docs")).toBeChecked();
+  await expect.poll(() => closable).toEqual([false, true]);
+  watcher.disconnect();
   expect(added).toEqual(["/work/admin maintained"]);
 
   refuse = false;
@@ -421,11 +428,30 @@ test("a failed search keeps the keyboard in the dialog, and closing it stops a r
   await expect.element(page.getByRole("button", { name: /^Several projects/ })).toBeVisible();
   await userEvent.click(page.getByRole("button", { name: "Close dialog" }));
 
+  // Escape stops a running search and keeps the path, whether a click or Enter started it.
   await openSeveral();
-  await expect.poll(() => signals.length).toBe(2);
-  await userEvent.click(page.getByRole("button", { name: "Close dialog" }));
-  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  const field = page.getByRole("textbox", { name: "Parent folder path" });
+  const searching = page.getByRole("button", { name: "Searching…" });
+  await expect.element(searching).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("button", { name: "Find projects" })).toBeEnabled();
   expect(signals[1]!.aborted).toBe(true);
+  await expect.element(field).toHaveValue("/work");
+  await userEvent.click(field);
+  await userEvent.keyboard("{Enter}");
+  await expect.element(searching).toBeVisible();
+  // A second Enter does not start a second search.
+  await userEvent.keyboard("{Enter}");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("button", { name: "Find projects" })).toBeEnabled();
+  expect(signals.length).toBe(3);
+  expect(signals[2]!.aborted).toBe(true);
+
+  await userEvent.click(page.getByRole("button", { name: "Find projects" }));
+  await expect.poll(() => signals.length).toBe(4);
+  await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  expect(signals[3]!.aborted).toBe(true);
   await new Promise((resolve) => setTimeout(resolve, 200));
   await expect.element(page.getByText("Stopped by closing")).not.toBeInTheDocument();
 });
