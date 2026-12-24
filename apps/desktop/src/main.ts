@@ -47,11 +47,13 @@ import { externalApplicationUrl } from "./navigation.js";
 import { decodeAcceptedResponse } from "@versionstead/contracts/monitoring";
 import {
   decodeActionRequest,
+  decodeOpenProjectRequest,
   decodeRunActionRequest,
   decodeActionRun,
   decodeActionShell,
 } from "@versionstead/contracts/project-settings";
-import { ProjectActionRunner, projectActionShell } from "./project-actions.js";
+import { openTerminal } from "./open-project.js";
+import { ProjectActionRunner, projectActionShell, projectDirectory } from "./project-actions.js";
 import {
   decodeGlobalToolUpdateBatch,
   decodeGlobalToolUpdateBatchRequest,
@@ -914,6 +916,16 @@ if (!app.requestSingleInstanceLock()) {
         if (project.actions?.find((a) => a.id === actionId)?.command !== expectedCommand)
           throw new Error("This command changed. Refresh and review it before running.");
         return decodeActionRun(await projectActionRunner.start(project, actionId));
+      });
+      ipcMain.handle(desktopChannels.openProject, async (event, input: unknown) => {
+        assertActionSender(event);
+        const { projectId, target } = decodeOpenProjectRequest(input);
+        const connected = await readyCoordinator();
+        const project = connected?.snapshot.projects.find((p) => p.id === projectId);
+        if (!project) throw new Error("This selected project is unavailable. Refresh and retry.");
+        const path = await projectDirectory(project);
+        if (target === "terminal") await openTerminal(path);
+        else if (await shell.openPath(path)) throw new Error("The folder could not be opened.");
       });
       ipcMain.handle(desktopChannels.projectActionShell, async (event) => {
         assertActionSender(event);

@@ -64,6 +64,7 @@ import {
   PagedTable,
   ScanButton,
   SelectControl,
+  useOpenProject,
 } from "./shared";
 
 export function DependencyDetails({
@@ -217,6 +218,7 @@ export function UpgradeCommandsDialog({
 }) {
   const [major, setMajor] = useState(false);
   const [status, say] = useStatusLine();
+  const openProject = useOpenProject(project);
   const now = useNow();
   const plan = useMemo(
     () => projectUpgradePlan(project, findings, major, cooldownDays, now),
@@ -309,6 +311,9 @@ export function UpgradeCommandsDialog({
       {status}
       <div className="form-actions">
         <Button onClick={close}>Close</Button>
+        {openProject && plan.commands.length > 0 && (
+          <Button onClick={() => openProject("terminal", say)}>Open terminal here</Button>
+        )}
         <Button
           variant="primary"
           disabled={plan.commands.length === 0}

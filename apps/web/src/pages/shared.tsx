@@ -9,6 +9,7 @@ import {
   type Project,
 } from "@versionstead/contracts/monitoring";
 import type { DesktopBridge } from "@versionstead/contracts/desktop";
+import type { OpenProjectTarget } from "@versionstead/contracts/project-settings";
 import { useLiveMonitoringSnapshot, useMonitoring, useMonitoringProgress } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import {
@@ -42,6 +43,7 @@ import {
   Dialog,
   LinkMenuItem,
   ReleaseAgeBadge,
+  reportError,
   useFocusPageOnUnmount,
   safeExternalUrl,
   Input,
@@ -164,6 +166,28 @@ export const matchesDependency = (item: Dependency, search: string) =>
   `${item.name} ${item.packageName} ${item.importer} ${item.origin}`.toLowerCase().includes(search);
 export const noFindings: readonly Finding[] = [];
 
+/** Opens a project's folder, or a terminal in it; null where that is not possible. */
+export function useOpenProject(project: Project | null) {
+  const { snapshot } = useMonitoring();
+  const openProject = window.versionstead?.openProject;
+  // A paired PC's project has its folder on that PC, and a provider's repository has none.
+  if (
+    !openProject ||
+    !project ||
+    project.repository ||
+    !snapshot?.projects.some(({ id }) => id === project.id)
+  )
+    return null;
+  return (target: OpenProjectTarget, onError: (message: string) => void = reportError) =>
+    void openProject(project.id, target).catch(() =>
+      onError(
+        target === "folder"
+          ? "The folder could not be opened. Check that it still exists."
+          : "A terminal could not be opened. Check that the folder still exists and that this PC has a terminal app.",
+      ),
+    );
+}
+
 /** Where a package can be copied or opened from; items mount only while the menu is open. */
 export function PackageMenuItems({
   packageName,
@@ -179,6 +203,7 @@ export function PackageMenuItems({
   const npm = packageName ? npmPackageUrl(packageName) : null;
   const advisory = safeExternalUrl(advisoryUrl);
   const repository = safeExternalUrl(project?.repository?.url ?? null);
+  const openProject = useOpenProject(project);
   return (
     <>
       {upgrades.map(({ where, command }) => (
@@ -198,6 +223,12 @@ export function PackageMenuItems({
       {repository && <LinkMenuItem label="Open repository" href={repository} />}
       {project && !project.repository && (
         <CopyMenuItem label="Copy path" text={project.path} done="Path copied." />
+      )}
+      {openProject && (
+        <>
+          <MenuItem onClick={() => openProject("folder")}>Open folder</MenuItem>
+          <MenuItem onClick={() => openProject("terminal")}>Open terminal here</MenuItem>
+        </>
       )}
     </>
   );
