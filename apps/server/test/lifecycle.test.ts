@@ -341,16 +341,29 @@ test("lifecycle verdicts follow end of life, the 90-day window, and active suppo
   // Every cycle the test reads a severity from is a finding.
   const verdict = (cycle) =>
     lifecycleVerdict(
-      { product: "nodejs", cycle, version: `${cycle}.1.0`, sources: ["engines.node"] },
+      { product: "nodejs", cycle, version: `${cycle}.1.0`, sources: [".nvmrc"] },
       data,
       fixedNow,
     ) as Extract<import("../dist/adapters/lifecycle.js").LifecycleVerdict, { kind: "finding" }>;
+  // Only the engines floor: the lowest version allowed, which is not said to be the one in use.
+  const floor = lifecycleVerdict(
+    { product: "nodejs", cycle: "20", version: ">=20", sources: ["engines.node"] },
+    data,
+    fixedNow,
+  ) as typeof verdict extends (cycle: string) => infer R ? R : never;
+  assert.deepEqual(floor, {
+    kind: "finding",
+    severity: "high",
+    effectiveDate: "2026-04-30",
+    description:
+      "Node.js 20, the lowest version engines.node allows, reached end of life on 2026-04-30 (endoflife.date, checked 2026-10-08). Source: engines.node. Name the version in use in .nvmrc or .node-version to check that one instead.",
+  });
   assert.deepEqual(verdict("24"), {
     kind: "finding",
     severity: "low",
     effectiveDate: "2026-10-20",
     description:
-      "Node.js 24 leaves active support on 2026-10-20; security support ends 2028-04-30 (endoflife.date, checked 2026-10-08). Source: engines.node.",
+      "Node.js 24 leaves active support on 2026-10-20; security support ends 2028-04-30 (endoflife.date, checked 2026-10-08). Source: .nvmrc.",
   });
   assert.equal(verdict("22").severity, "low");
   assert.match(
@@ -661,14 +674,17 @@ test("a project's declared runtimes become lifecycle findings that never notify 
       f.packageName,
       f.source,
     ]),
-    [
-      ["Node.js 20", "high", isoDay(-30), ">=20", null, "endoflife.date"],
-      ["Node.js 24", "low", isoDay(12), "24.1.0", null, "endoflife.date"],
-    ],
+    // .nvmrc names the version in use; the end-of-life floor engines.node allows is a note.
+    [["Node.js 24", "low", isoDay(12), "24.1.0", null, "endoflife.date"]],
   );
   assert.match(
-    lifecycle[1].description,
+    lifecycle[0].description,
     /^Node\.js 24 leaves active support on .* Source: \.nvmrc\.$/,
+  );
+  assert.ok(
+    snapshot.projects[0].evidence.coverage.includes(
+      "engines.node allows Node.js 20 and later; .nvmrc names the version in use, so only that is checked for end of life.",
+    ),
   );
   assert.equal(snapshot.notifications.length, 0, "Lifecycle findings do not notify");
   assert.ok(

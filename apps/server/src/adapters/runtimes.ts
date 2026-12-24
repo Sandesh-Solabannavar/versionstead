@@ -44,9 +44,11 @@ function versionFile(
 }
 
 /**
- * The runtime lines a project declares: the lowest major `engines.node` allows, numeric `.nvmrc` and
- * `.node-version` versions, a pnpm `packageManager`, and each locked public `electron` version. One
- * entry per product and major lists every place that declared it; what cannot be read is a note.
+ * The runtime lines a project declares: numeric `.nvmrc` and `.node-version` versions, the lowest
+ * major `engines.node` allows, a pnpm `packageManager`, and each locked public `electron` version.
+ * One entry per product and major lists every place that declared it; what cannot be read is a note.
+ * A version file names the Node.js in use, so an `engines.node` floor on another major beside one is
+ * a note: the floor says what is allowed, not what runs.
  */
 export function declaredRuntimes(
   manifest: Record<string, unknown>,
@@ -55,6 +57,9 @@ export function declaredRuntimes(
 ): { runtimes: DeclaredRuntime[]; notes: string[] } {
   const found: Found = new Map();
   const notes: string[] = [];
+  versionFile(".nvmrc", files.nvmrc, found, notes);
+  versionFile(".node-version", files.nodeVersion, found, notes);
+  const inUse = [...new Set([...found.values()].flatMap((runtime) => runtime.sources))];
   const engines = manifest.engines;
   const range =
     engines && typeof engines === "object" && !Array.isArray(engines)
@@ -71,10 +76,13 @@ export function declaredRuntimes(
       notes.push(
         "engines.node does not set a minimum Node.js major version; its end of life was not checked.",
       );
-    else add(found, "nodejs", String(minimum.major), range.trim(), "engines.node");
+    else if (!inUse.length || found.has(`nodejs@${minimum.major}`))
+      add(found, "nodejs", String(minimum.major), range.trim(), "engines.node");
+    else
+      notes.push(
+        `engines.node allows Node.js ${minimum.major} and later; ${inUse.join(" and ")} name${inUse.length === 1 ? "s" : ""} the version in use, so only that is checked for end of life.`,
+      );
   }
-  versionFile(".nvmrc", files.nvmrc, found, notes);
-  versionFile(".node-version", files.nodeVersion, found, notes);
   const manager = manifest.packageManager;
   if (typeof manager === "string" && manager.length <= 300) {
     const pnpm = pnpmManager.exec(manager);

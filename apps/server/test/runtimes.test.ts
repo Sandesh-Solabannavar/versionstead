@@ -79,12 +79,8 @@ test("declared runtimes use the lowest engines major, numeric version files, pnp
     ],
   );
   assert.deepEqual(runtimes, [
-    {
-      product: "nodejs",
-      cycle: "20",
-      version: "^20.9.0 || >=22",
-      sources: ["engines.node", ".nvmrc"],
-    },
+    // The version file's own version is the one in use; the engines floor agrees with it.
+    { product: "nodejs", cycle: "20", version: "20.11.1", sources: [".nvmrc", "engines.node"] },
     { product: "nodejs", cycle: "22", version: "22", sources: [".node-version"] },
     { product: "pnpm", cycle: "9", version: "9.15.0", sources: ["packageManager"] },
     { product: "electron", cycle: "38", version: "38.2.1", sources: ["electron in the lockfile"] },
@@ -93,6 +89,30 @@ test("declared runtimes use the lowest engines major, numeric version files, pnp
   assert.equal(
     declaredRuntimes({ engines: { node: ">=18 <20 || >=22" } }, none, []).runtimes[0].cycle,
     "18",
+  );
+});
+
+test("a version file names the Node.js in use, so an engines.node floor below it is a note, not a runtime", () => {
+  const floor = { engines: { node: ">=16" } };
+  assert.deepEqual(declaredRuntimes(floor, { nvmrc: "22.3.0", nodeVersion: null }, []), {
+    runtimes: [{ product: "nodejs", cycle: "22", version: "22.3.0", sources: [".nvmrc"] }],
+    notes: [
+      "engines.node allows Node.js 16 and later; .nvmrc names the version in use, so only that is checked for end of life.",
+    ],
+  });
+  assert.deepEqual(declaredRuntimes(floor, { nvmrc: "20", nodeVersion: "22" }, []).notes, [
+    "engines.node allows Node.js 16 and later; .nvmrc and .node-version name the version in use, so only that is checked for end of life.",
+  ]);
+  // Nothing else names a version: the floor is all that is declared, and it is still checked.
+  assert.deepEqual(declaredRuntimes(floor, none, []), {
+    runtimes: [{ product: "nodejs", cycle: "16", version: ">=16", sources: ["engines.node"] }],
+    notes: [],
+  });
+  // A version file that names no number does not say what is in use.
+  const alias = declaredRuntimes(floor, { nvmrc: "lts/*", nodeVersion: null }, []);
+  assert.deepEqual(
+    alias.runtimes.map((runtime) => [runtime.cycle, runtime.sources]),
+    [["16", ["engines.node"]]],
   );
 });
 
@@ -235,7 +255,14 @@ test("project inputs carry runtimes without failing on an unreadable runtime fil
   await writeFile(join(root, ".nvmrc"), "22\n");
   const changed = await inspectProject(root);
   assert.notEqual(changed.inputFingerprint, before, "Runtime files are collected inputs");
-  assert.equal(changed.runtimes.length, 2);
+  assert.deepEqual(
+    changed.runtimes.map((runtime) => [runtime.cycle, runtime.sources]),
+    [["22", [".nvmrc"]]],
+    "The readable file names the version in use, and the engines floor becomes a note",
+  );
+  assert.ok(
+    changed.coverage.some((line) => /^engines\.node allows Node\.js 20 and later/.test(line)),
+  );
 });
 
 test("selected GitHub repositories read .nvmrc and .node-version at the resolved commit", async () => {

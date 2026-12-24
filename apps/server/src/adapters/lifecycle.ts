@@ -189,17 +189,20 @@ export function lifecycleVerdict(
   data: LifecycleData,
   now: number,
 ): LifecycleVerdict | null {
-  const label = `${lifecycleLabels[runtime.product]} ${runtime.cycle}`;
+  const name = `${lifecycleLabels[runtime.product]} ${runtime.cycle}`;
+  // Declared by engines.node alone: the lowest version allowed, which nothing says is the one in use.
+  const floor = runtime.sources.length === 1 && runtime.sources[0] === "engines.node";
+  const label = floor ? `${name}, the lowest version engines.node allows,` : name;
   const checkedOn = data.fetchedAt.slice(0, 10);
   const release = data.releases.find((item) => item.cycle === runtime.cycle);
   if (!release)
     return {
       kind: "note",
-      text: `${label} is not listed by endoflife.date (checked ${checkedOn}); its lifecycle is unknown.`,
+      text: `${name} is not listed by endoflife.date (checked ${checkedOn}); its lifecycle is unknown.`,
     };
   const today = new Date(now).toISOString().slice(0, 10);
   const daysUntil = (date: string) => Math.round((Date.parse(date) - Date.parse(today)) / day);
-  const evidence = `(endoflife.date, checked ${checkedOn}). Source: ${runtime.sources.join(", ")}.`;
+  const evidence = `(endoflife.date, checked ${checkedOn}). Source: ${runtime.sources.join(", ")}.${floor ? " Name the version in use in .nvmrc or .node-version to check that one instead." : ""}`;
   const ended = release.eolFrom !== null ? release.eolFrom <= today : release.isEol;
   if (ended)
     return {
