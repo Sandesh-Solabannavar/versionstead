@@ -627,6 +627,67 @@ test("an advisory hidden at one rating shows again when it is rated higher, also
   await waitFor(() => coordinator.snapshot().findingRules.length === 0);
 });
 
+test("the counts for the tray follow scans, and leave out what a rule hides", async (t) => {
+  const root = await temporary();
+  const projectRoot = join(root, "project");
+  await mkdir(projectRoot);
+  const manifest = { name: "fixture", dependencies: { "public-example": "^1.0.0" } };
+  await writeFile(join(projectRoot, "package.json"), JSON.stringify(manifest));
+  await writeFile(
+    join(projectRoot, "package-lock.json"),
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        "": manifest,
+        "node_modules/public-example": {
+          version: "1.0.0",
+          resolved: "https://registry.npmjs.org/public-example/-/public-example-1.0.0.tgz",
+        },
+      },
+    }),
+  );
+  // Evidence is stamped with the real time.
+  let clock = Date.now();
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    now: () => clock,
+    dependencyLookup: async (dependencies: readonly Dependency[]) => ({
+      ...(await withUpdate(null)(dependencies)),
+      advisories: new Map<string, Advisory[]>(
+        dependencies.map((d) => [
+          d.id,
+          [
+            {
+              id: "GHSA-test",
+              summary: "Prototype pollution",
+              severity: "high",
+              url: "https://osv.dev/vulnerability/GHSA-test",
+              fixed: "1.0.1",
+              detailsUnavailable: false,
+            },
+          ],
+        ]),
+      ),
+    }),
+  });
+  t.after(() => coordinator.close());
+  coordinator.changeSettings({ paused: true });
+  const attention = () => coordinator.progressSnapshot().attention;
+  assert.deepEqual(attention(), { fixable: 0, incomplete: 1 }, "this PC is not scanned yet");
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  await finishScan(coordinator, project.id);
+  assert.deepEqual(attention(), { fixable: 1, incomplete: 1 });
+  assert.equal("attention" in JSON.parse(coordinator.snapshotJson()), false);
+  // Nothing durable changes while evidence ages, so the counts cannot be kept per revision.
+  const { revision } = coordinator;
+  clock += 30 * 24 * 60 * 60_000;
+  assert.deepEqual(attention(), { fixable: 1, incomplete: 2 }, "the project is out of date");
+  assert.equal(coordinator.revision, revision);
+  const advisory = coordinator.snapshot().findings.find((f) => f.kind === "advisory");
+  coordinator.addFindingRule({ findingId: advisory.id, mode: "ignore", reason: "Not reachable" });
+  assert.equal(attention().fixable, 0);
+});
+
 test("rule routes validate requests, change nothing on rejection, and require the capability", async (t) => {
   const root = await temporary();
   const projectRoot = join(root, "project");

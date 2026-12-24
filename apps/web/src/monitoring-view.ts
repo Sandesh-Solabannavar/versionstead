@@ -1,4 +1,9 @@
 import type { AppUpdate } from "@versionstead/contracts/application";
+import {
+  attentionTargets,
+  dependencyFindings,
+  evidenceStale,
+} from "@versionstead/contracts/attention";
 import type { AppUpdateState } from "@versionstead/contracts/desktop";
 import {
   vendorTools,
@@ -15,6 +20,8 @@ import {
 } from "@versionstead/contracts/monitoring";
 import { dependencyUpgradeCommand, globalUpgradeCommand } from "./upgrade-commands.ts";
 import { parseSemver, versionAtLeast } from "./versions.ts";
+
+export { dependencyFindings, evidenceStale };
 
 export type InventoryFilter = "updates" | "all" | "current" | "unverified";
 export type AttentionFilter =
@@ -47,18 +54,6 @@ export function relativeTime(value: string, now: number): string {
   if (age < 45_000) return elapsed < 0 ? "in under a minute" : "just now";
   const [unit, size] = relativeUnits.find(([, span]) => age >= span) ?? relativeUnits[3];
   return relativeFormat.format(-Math.sign(elapsed) * Math.max(1, Math.floor(age / size)), unit);
-}
-
-/**
- * Whether evidence is older than twice its scan interval. A pause does not make it fresher, and
- * a target that never succeeded has no age to call stale.
- */
-export function evidenceStale(
-  lastSuccess: string | null,
-  intervalMinutes: number,
-  now: number,
-): boolean {
-  return now - (lastSuccess ? Date.parse(lastSuccess) : Number.NaN) > 2 * intervalMinutes * minute;
 }
 
 const severities = {
@@ -572,23 +567,6 @@ export function newestDetection(findings: readonly Pick<Finding, "detectedAt">[]
 /** An advisory's ID, which its link ends with. */
 export const advisoryName = (url: string) => url.split("/").filter(Boolean).at(-1) ?? "Advisory";
 
-export function dependencyFindings(
-  dependency: Dependency,
-  findings: readonly Finding[],
-): Finding[] {
-  return findings.filter(
-    (finding) =>
-      dependency.origin === "registry" &&
-      finding.kind !== "coverage" &&
-      finding.packageName === dependency.packageName &&
-      finding.name === dependency.name &&
-      finding.installedVersion === dependency.resolved &&
-      (finding.kind === "advisory" ||
-        finding.kind === "lifecycle" ||
-        finding.availableVersion === (dependency.availableVersion ?? dependency.latestVersion)),
-  );
-}
-
 /** Dependencies whose update a snooze or ignore rule hides, so bulk commands leave them out. */
 export function heldDependencies(
   project: Pick<Project, "dependencies">,
@@ -781,10 +759,6 @@ export function findingUpgradeCommands(
   return [...options.values()];
 }
 
-function incompleteEvidence(evidence: ScanEvidence): boolean {
-  return evidence.status !== "complete" && evidence.status !== "scanning";
-}
-
 /**
  * Whether a target's findings were kept from earlier scans rather than confirmed by its last one:
  * a failed or unsupported scan keeps them, so they read "previous, unverified".
@@ -864,51 +838,10 @@ export function attentionGroups(
     kind === "all" || kind === "suppressed" || kind === "new" || kind === "resolved";
   const source: readonly Finding[] =
     filter === "resolved" ? (snapshot.resolvedFindings ?? []) : snapshot.findings;
-  // Snoozed and ignored findings appear only in their own view. A snoozed incomplete check takes its
-  // target out of the incomplete count, while the target's evidence keeps its Partial or Failed status.
+  // Snoozed and ignored findings appear only in their own view.
   const hiddenView = filter === "suppressed";
-  const snoozedGaps = new Set(
-    snapshot.findings
-      .filter((finding) => finding.kind === "coverage" && finding.ruleId !== undefined)
-      .map((finding) => finding.subjectId),
-  );
-  const pcEvidence = snapshot.inventory.evidence;
-  const updateEvidence = snapshot.inventory.updateEvidence;
-  const targets = [
-    {
-      id: snapshot.device.id,
-      label: snapshot.device.label,
-      kind: "pc" as const,
-      project: null,
-      evidence:
-        updateEvidence &&
-        (filter === "updates" ||
-          (!incompleteEvidence(pcEvidence) && incompleteEvidence(updateEvidence)))
-          ? updateEvidence
-          : pcEvidence,
-      incomplete:
-        !snoozedGaps.has(snapshot.device.id) &&
-        (incompleteEvidence(pcEvidence) ||
-          (!!updateEvidence && incompleteEvidence(updateEvidence))),
-      newSince: pcEvidence.previousSuccess,
-    },
-    ...snapshot.projects.map((project) => ({
-      id: project.id,
-      label: project.name,
-      kind: "project" as const,
-      project,
-      evidence: project.evidence,
-      incomplete:
-        !snoozedGaps.has(project.id) &&
-        (incompleteEvidence(project.evidence) ||
-          project.dependencies.some(
-            (dependency) =>
-              dependency.versionStatus === "failed" || dependency.advisoryStatus === "failed",
-          )),
-      newSince: project.evidence.previousSuccess,
-    })),
-  ];
-  return targets.flatMap((target) => {
+  return attentionTargets(snapshot, now, filter === "updates").flatMap((target) => {
+    const { active, queued, stale } = target;
     const matchesTarget = `${target.label} ${target.project?.path ?? ""}`
       .toLowerCase()
       .includes(search);
@@ -926,22 +859,6 @@ export function attentionGroups(
               .includes(search)),
       )
       .sort(compareFindings);
-    const active =
-      snapshot.scanProgress?.active?.targetId === target.id ||
-      target.evidence.status === "scanning";
-    const queued =
-      snapshot.scanProgress?.queued.some((item) => item.targetId === target.id) ?? false;
-    const stale =
-      now !== undefined &&
-      !active &&
-      !queued &&
-      evidenceStale(
-        target.evidence.lastSuccess,
-        target.kind === "pc"
-          ? snapshot.settings.pcIntervalMinutes
-          : snapshot.settings.projectIntervalMinutes,
-        now,
-      );
     const diagnosticMatch =
       matchesTarget ||
       [...target.evidence.errors, ...target.evidence.coverage].some((text) =>

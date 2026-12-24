@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
+import { attentionCounts } from "@versionstead/contracts/attention";
 import { validateProjectChanges } from "@versionstead/contracts/project-settings";
 import {
   decodeMonitoringProgress,
@@ -373,10 +374,15 @@ export class MonitoringCoordinator {
 
   /** Validated live fields; computed per request because summaries freeze when presented. */
   progressSnapshot(): MonitoringProgress {
+    const scanProgress = this.scanProgress();
     return decodeMonitoringProgress({
       revision: this.revision,
       settings: this.state.settings,
-      scanProgress: this.scanProgress(),
+      attention: attentionCounts(
+        { ...this.state, findings: this.annotatedFindings(), scanProgress },
+        this.now(),
+      ),
+      scanProgress,
       notificationSummary: this.prepareNotificationSummary(),
       notificationNextAt: this.state.notificationNextAt ?? null,
     });

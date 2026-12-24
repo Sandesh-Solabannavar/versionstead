@@ -102,7 +102,9 @@ import {
   secondInstanceAction,
   titleBarHeight,
   titleBarOptions,
+  trayAttention,
   traySignature,
+  trayTooltip,
   windowBoundsFit,
   wireWindowReveal,
 } from "./window.js";
@@ -475,14 +477,18 @@ async function updateTray() {
       .catch(() => console.error("Monitoring stopped unexpectedly and could not restart."));
   runtime = connected?.runtime ?? null;
   const paused = connected?.settings.paused ?? false;
-  const signature = traySignature(runtime, paused);
+  const attention = connected?.attention ?? null;
+  const counts = trayAttention(attention);
+  const signature = traySignature(runtime, paused, attention);
   if (tray && signature !== lastTraySignature) {
     lastTraySignature = signature;
-    tray.setToolTip(
-      `Versionstead — ${connected ? (paused ? "scans paused" : "monitoring") : "coordinator disconnected"}`,
-    );
+    tray.setToolTip(trayTooltip(Boolean(connected), paused, attention));
     tray.setContextMenu(
       Menu.buildFromTemplate([
+        // Some Linux trays show no tooltip, so the menu says it too.
+        ...(counts
+          ? [{ label: counts, click: () => void showWindow("/?filter=all").catch(reopenFailed) }]
+          : []),
         {
           label: "Open Versionstead",
           click: () => {

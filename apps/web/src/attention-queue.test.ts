@@ -6,6 +6,7 @@ import type {
   MonitoringSnapshot,
   Project,
 } from "@versionstead/contracts/monitoring";
+import { attentionCounts } from "@versionstead/contracts/attention";
 import {
   attentionQueue,
   gapSummary,
@@ -211,4 +212,93 @@ test("the queue sorts findings by what can be done and always lists targets with
   assert.ok(stale, "an out-of-date target could hide a problem too");
   assert.equal(onlyStale(stale), true, "its checks did finish");
   assert.equal(onlyStale(queue.incomplete[0]!), false);
+});
+
+test("the tray's counts are the lengths of Fix now and Not checked", () => {
+  const partial = { ...evidence, status: "partial" as const };
+  const gap = (subjectId: string, changes: Partial<Finding> = {}) =>
+    advisory("Coverage", "gap", { kind: "coverage", subjectId, packageName: null, ...changes });
+  const app = project([
+    dependency("vite"),
+    dependency("vite", { importer: "apps/web" }),
+    dependency("left"),
+    dependency("deep", { role: "transitive" }),
+    dependency("alias", { packageName: "real" }),
+    dependency("muted"),
+  ]);
+  const findings = [
+    advisory("vite", "a"),
+    advisory("vite", "b", { availableVersion: "1.0.9" }),
+    advisory("left", "c", { availableVersion: null }),
+    advisory("deep", "d"),
+    advisory("alias", "e", { packageName: "real" }),
+    advisory("muted", "f", { ruleId: "rule" }),
+    advisory("vite", "a", { subjectId: "other" }),
+    advisory("zod", "g", { kind: "update" }),
+  ];
+  const other = project([dependency("vite")], { id: "other", name: "other" });
+  const base = snapshot(findings, [app, other]);
+  const at = Date.parse(evidence.lastSuccess);
+  const day = 24 * 60 * 60_000;
+  const failedLookup = project([dependency("lost", { advisoryStatus: "failed" })]);
+  const cases: [string, MonitoringSnapshot, number, { fixable: number; incomplete: number }][] = [
+    ["one entry per package and project", base, at, { fixable: 2, incomplete: 0 }],
+    ["everything is out of date", base, at + 3 * day, { fixable: 2, incomplete: 3 }],
+    [
+      "a target being scanned or waiting is not out of date",
+      {
+        ...base,
+        scanProgress: {
+          active: {
+            targetId: "app",
+            targetLabel: "app",
+            kind: "project",
+            scanId: "scan",
+            stage: "project-inputs",
+            completed: null,
+            total: null,
+            startedAt: evidence.lastSuccess,
+            updatedAt: evidence.lastSuccess,
+          },
+          queued: [{ targetId: "pc", targetLabel: "PC", kind: "pc" }],
+        },
+      },
+      at + 3 * day,
+      { fixable: 2, incomplete: 1 },
+    ],
+    ["a failed lookup", snapshot([], [failedLookup]), at, { fixable: 0, incomplete: 1 }],
+    [
+      "a partial scan",
+      snapshot([gap("app")], [project([], { evidence: partial })]),
+      at,
+      { fixable: 0, incomplete: 1 },
+    ],
+    [
+      "a snoozed gap",
+      snapshot([gap("app", { ruleId: "rule" })], [project([], { evidence: partial })]),
+      at,
+      { fixable: 0, incomplete: 0 },
+    ],
+    [
+      "this PC's update check failed",
+      {
+        ...snapshot([], []),
+        inventory: {
+          ...base.inventory,
+          updateEvidence: { ...evidence, status: "failed" },
+        },
+      },
+      at,
+      { fixable: 0, incomplete: 1 },
+    ],
+  ];
+  for (const [name, data, now, expected] of cases) {
+    const queue = attentionQueue(attentionGroups(data, "all", "", now), true);
+    assert.deepEqual(attentionCounts(data, now), expected, name);
+    assert.deepEqual(
+      { fixable: queue.fixable.length, incomplete: queue.incomplete.length },
+      expected,
+      `${name}, on the page`,
+    );
+  }
 });
