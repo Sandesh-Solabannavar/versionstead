@@ -920,6 +920,7 @@ const fullFinding: Finding = finding({
   installScript: true,
   candidateDeprecated: "Use 6.x instead.",
   candidateAdvisories: ["GHSA-next"],
+  candidateSeenAt: "2026-10-08T10:30:00.000Z",
   latest: {
     version: "6.0.0",
     firstSeenAt: "2026-10-07T09:00:00.000Z",
@@ -943,6 +944,7 @@ test("JSON lists the finding fields it carries, and every contract field is carr
     "description",
     "advisoryUrl",
     "detectedAt",
+    "candidateSeenAt",
     "lastSeenAt",
     "effectiveDate",
     "installScript",
@@ -984,6 +986,7 @@ test("JSON lists the finding fields it carries, and every contract field is carr
     description: "A newer stable release is available from the public npm registry.",
     advisoryUrl: "https://osv.dev/vulnerability/GHSA-full",
     detectedAt: "2026-10-08T10:00:00.000Z",
+    candidateSeenAt: "2026-10-08T10:30:00.000Z",
     lastSeenAt: "2026-10-08T11:00:00.000Z",
     effectiveDate: "2026-12-31",
     installScript: true,

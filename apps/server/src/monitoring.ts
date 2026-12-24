@@ -41,7 +41,7 @@ import {
   latestDailyTime,
   notificationEligible,
 } from "./notification-policy.ts";
-import { keepResolved, newlyResolved, resolvedDays } from "./resolved-findings.ts";
+import { keepResolved, newlyResolved, problem, resolvedDays } from "./resolved-findings.ts";
 import {
   identity,
   InputError,
@@ -1768,9 +1768,40 @@ export class MonitoringCoordinator {
       new Date(this.now()).toISOString(),
       unresolved,
     );
+    // A newer release for the same installed version continues the update it replaces: outdated
+    // since that one was first seen, and announced once.
+    const earlier = new Map<string, Finding[]>();
+    for (const f of this.state.findings)
+      if (f.kind === "update" && f.subjectId === subjectId)
+        earlier.set(problem(f), [...(earlier.get(problem(f)) ?? []), f]);
+    const replaced = (f: Finding) =>
+      f.kind === "update" && !previous.has(f.id) ? (earlier.get(problem(f)) ?? []) : [];
+    // A notification not shown yet is dropped with its finding, so its successor takes its place.
+    const waiting = new Set(
+      this.state.notifications.filter((n) => n.deliveredAt === null).map((n) => n.findingId),
+    );
+    const announced = new Set(
+      deduped
+        .filter((f) => replaced(f).some((old) => this.notified.has(old.id) && !waiting.has(old.id)))
+        .map((f) => f.id),
+    );
     this.state.findings = [
       ...this.state.findings.filter((f) => f.subjectId !== subjectId),
-      ...deduped.map((f) => ({ ...f, detectedAt: previous.get(f.id)?.detectedAt ?? f.detectedAt })),
+      ...deduped.map((f) => {
+        const same = previous.get(f.id);
+        const first = replaced(f)
+          .map((old) => old.detectedAt)
+          .sort()[0];
+        return same
+          ? {
+              ...f,
+              detectedAt: same.detectedAt,
+              ...(same.candidateSeenAt ? { candidateSeenAt: same.candidateSeenAt } : {}),
+            }
+          : first
+            ? { ...f, detectedAt: first, candidateSeenAt: f.detectedAt }
+            : f;
+      }),
     ] as Mutable<Finding>[];
     this.state.resolvedFindings = keepResolved(
       [...resolved, ...(this.state.resolvedFindings ?? [])],
@@ -1784,6 +1815,7 @@ export class MonitoringCoordinator {
       // Recorded even when it does not notify (notifications off, a hidden, watch-only or
       // out-of-scope finding, any lifecycle finding), so a later change announces only newer findings.
       this.notified.add(finding.id);
+      if (announced.has(finding.id)) continue;
       if (!this.state.settings.notifyNewFindings || !eligible(finding)) continue;
       this.state.notifications.push({
         id: randomUUID(),

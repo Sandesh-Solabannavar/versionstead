@@ -26,6 +26,7 @@ import { failureRouter } from "./monitoring-actions";
 import {
   candidateAdvisoriesText,
   candidateDeprecationText,
+  candidateSeen,
   installScriptText,
   licenseText,
   provenanceText,
@@ -259,6 +260,7 @@ export function FindingBadge({
     | "packageName"
     | "lastSeenAt"
     | "detectedAt"
+    | "candidateSeenAt"
     | "effectiveDate"
     | "installScript"
     | "candidateAdvisories"
@@ -288,7 +290,7 @@ export function FindingBadge({
           {finding.installScript === true && <Badge tone="warning">Adds an install script</Badge>}
           <ReleaseAgeBadge
             publishedAt={finding.publishedAt}
-            firstSeenAt={finding.detectedAt}
+            firstSeenAt={candidateSeen(finding)}
             cooldownDays={cooldownDays}
           />
         </>
@@ -337,6 +339,7 @@ export function ReleaseFacts({
     | "candidateAdvisories"
     | "latest"
     | "detectedAt"
+    | "candidateSeenAt"
     | "publishedAt"
     | "license"
     | "provenance"
@@ -344,7 +347,7 @@ export function ReleaseFacts({
   cooldownDays: number;
 }) {
   const now = useNow();
-  const age = releaseAge(finding.publishedAt, cooldownDays, now, finding.detectedAt);
+  const age = releaseAge(finding.publishedAt, cooldownDays, now, candidateSeen(finding));
   const latestAge = releaseAge(
     finding.latest?.publishedAt,
     cooldownDays,

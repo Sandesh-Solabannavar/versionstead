@@ -2369,6 +2369,78 @@ test("severity/fix changes notify, while failed detail and version refreshes ret
   assert.equal(advisory.availableVersion, "1.7.0");
 });
 
+test("a newer release of an update already found keeps its first-detected time and is not announced again", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  const projectRoot = join(root, "project");
+  await npmFixture(projectRoot);
+  let available = "1.5.0";
+  coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    dependencyLookup: async (dependencies) => {
+      const alias = dependencies.find((d) => d.name === "alias");
+      return {
+        dependencies: dependencies.map((d) => ({
+          ...d,
+          availableVersion: d.id === alias.id ? available : null,
+          versionStatus: d.role === "transitive" ? "unsupported" : "checked",
+          advisoryStatus: "checked",
+        })),
+        advisories: new Map(),
+        coverage: [],
+        errors: [],
+      };
+    },
+  });
+  coordinator.changeSettings({ paused: true });
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  const update = () =>
+    JSON.parse(coordinator.snapshotJson()).findings.find((f) => f.kind === "update");
+  const release = async (version: string) => {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    available = version;
+    await scan(coordinator, project.id);
+    return update();
+  };
+  const first = await release("1.5.0");
+  assert.equal("candidateSeenAt" in first, false, "Its own first sighting is detectedAt");
+
+  // Still waiting to be shown when a newer release replaces it: that one is announced in its place.
+  const second = await release("1.5.1");
+  assert.notEqual(second.id, first.id);
+  assert.equal(second.detectedAt, first.detectedAt, "Outdated since the first release was seen");
+  assert.ok(
+    Date.parse(second.candidateSeenAt) > Date.parse(first.detectedAt),
+    "The release cooldown counts from when this release was first seen",
+  );
+  const pending = coordinator.snapshot().notifications;
+  assert.deepEqual(
+    pending.map((n) => [n.findingId, n.deliveredAt]),
+    [[second.id, null]],
+  );
+  coordinator.acknowledgeNotification(pending[0].id);
+
+  // Announced once: later releases for the same installed version stay quiet.
+  const third = await release("1.6.0");
+  assert.equal(third.detectedAt, first.detectedAt);
+  assert.ok(Date.parse(third.candidateSeenAt) > Date.parse(second.candidateSeenAt));
+  assert.deepEqual(
+    coordinator.snapshot().notifications.map((n) => n.findingId),
+    [second.id],
+    "Only the notification already shown remains",
+  );
+  const again = await release("1.6.0");
+  assert.deepEqual(
+    [again.id, again.detectedAt, again.candidateSeenAt],
+    [third.id, third.detectedAt, third.candidateSeenAt],
+    "An unchanged release keeps both times",
+  );
+  await release("1.7.0");
+  assert.equal(coordinator.snapshot().notifications.length, 1, "And stays quiet after that too");
+  assert.deepEqual(coordinator.snapshot().resolvedFindings ?? [], [], "Nothing was resolved");
+});
+
 test("mixed project refreshes clear checked identities while retaining failed identities and quiet notifications", async (t) => {
   let coordinator;
   t.after(() => coordinator?.close());
@@ -2958,6 +3030,10 @@ test("findings seen while notifications are off are not announced when they are 
     0,
     "The backlog recorded while notifications were off is not new",
   );
+  // A newer release would continue the update already seen, so the later finding is a new one:
+  // the update goes away and is found again.
+  available = null;
+  await scan(coordinator, project.id);
   available = "1.7.0";
   await scan(coordinator, project.id);
   assert.equal(coordinator.snapshot().notifications.length, 1, "A later finding still notifies");

@@ -1,7 +1,12 @@
 import type { GlobalToolUpdateBatch } from "@versionstead/contracts/global-tool-updates";
 import type { Installation, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { installationUpdate, ruleLabel } from "./monitoring-view.ts";
-import { releaseAge, updateWarnings, type UpdateWarning } from "./release-signals.ts";
+import {
+  candidateSeen,
+  releaseAge,
+  updateWarnings,
+  type UpdateWarning,
+} from "./release-signals.ts";
 import { updateKind, type UpdateKind } from "./versions.ts";
 
 export type UpdateAllEntry = {
@@ -61,8 +66,8 @@ export function updateAllEntries(
         affected: warnings.some((warning) => warning.kind === "affected-candidate"),
         tooNew: warnings.some((warning) => warning.kind === "too-new"),
         ageUnknown:
-          releaseAge(update?.publishedAt, cooldownDays, now, update?.detectedAt)?.kind ===
-          "unknown",
+          releaseAge(update?.publishedAt, cooldownDays, now, update && candidateSeen(update))
+            ?.kind === "unknown",
         held: update?.ruleId === undefined ? null : rule ? ruleLabel(rule) : "Snoozed or ignored",
       };
     })

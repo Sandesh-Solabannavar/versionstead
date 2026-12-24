@@ -169,6 +169,12 @@ export const Finding = Schema.Struct({
   description: Schema.String,
   advisoryUrl: NullableString,
   detectedAt: Schema.String,
+  /**
+   * Update findings that continue an earlier one for the same installed version, so `detectedAt` is
+   * when the package was first seen outdated: when this candidate version was first seen. Absent
+   * when that is `detectedAt`.
+   */
+  candidateSeenAt: Schema.optional(Schema.String),
   lastSeenAt: Schema.String,
   /** Lifecycle findings: the YYYY-MM-DD day the support change takes effect, when announced. */
   effectiveDate: Schema.optional(Schema.String),

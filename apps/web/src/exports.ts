@@ -337,6 +337,7 @@ const findingFields = [
   "description",
   "advisoryUrl",
   "detectedAt",
+  "candidateSeenAt",
   "lastSeenAt",
   "effectiveDate",
   "installScript",

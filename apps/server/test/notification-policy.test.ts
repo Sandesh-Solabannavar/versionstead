@@ -76,8 +76,10 @@ async function aliasFixture(root) {
   );
   return root;
 }
+// A newer release for the same installed version continues the update already found, so a test
+// that needs a new finding passes null (the update goes away) and then a version (found again).
 const withUpdate =
-  (version: string, advisory: Advisory | null = null): DependencyLookup =>
+  (version: string | null, advisory: Advisory | null = null): DependencyLookup =>
   async (dependencies) => {
     const alias = dependencies.find((d) => d.name === "alias");
     return {
@@ -185,7 +187,7 @@ test("only updates and advisories notify, never a hidden one, a watch-only proje
 
 test("watch-only projects and Notify about decide which new findings create notification events", async (t) => {
   const root = await temporary();
-  let candidate = "1.5.0";
+  let candidate: string | null = "1.5.0";
   let advisory = null;
   const coordinator = new MonitoringCoordinator({
     dataDir: join(root, "state"),
@@ -230,8 +232,17 @@ test("watch-only projects and Notify about decide which new findings create noti
   await finishScan(coordinator, watched.id);
   assert.equal(
     notifies(latest(watched.id, "update")),
+    false,
+    "A newer release of the update already seen is not a new finding",
+  );
+  candidate = null;
+  await finishScan(coordinator, watched.id);
+  candidate = "1.6.0";
+  await finishScan(coordinator, watched.id);
+  assert.equal(
+    notifies(latest(watched.id, "update")),
     true,
-    "A newer watch-only finding notifies after opting in",
+    "A new watch-only finding notifies after opting in",
   );
   coordinator.changeSettings({ notificationScope: "advisories" });
   candidate = "1.7.0";
@@ -322,7 +333,7 @@ test("a finding snoozed while its notification is pending leaves the summary", a
 
 test("a new finding that arrives while its package is snoozed creates no event, not even once the snooze ends", async (t) => {
   const root = await temporary();
-  let candidate = "1.5.0";
+  let candidate: string | null = "1.5.0";
   const coordinator = new MonitoringCoordinator({
     dataDir: join(root, "state"),
     dependencyLookup: async (dependencies) => withUpdate(candidate)(dependencies),
@@ -354,8 +365,18 @@ test("a new finding that arrives while its package is snoozed creates no event, 
   const third = coordinator.snapshot().findings.find((f) => f.kind === "update");
   assert.equal(
     coordinator.snapshot().notifications.some((n) => n.findingId === third.id),
+    false,
+    "A later candidate continues the update already seen, so it stays quiet too",
+  );
+  candidate = null;
+  await finishScan(coordinator, project.id);
+  candidate = "1.8.0";
+  await finishScan(coordinator, project.id);
+  const again = coordinator.snapshot().findings.find((f) => f.kind === "update");
+  assert.equal(
+    coordinator.snapshot().notifications.some((n) => n.findingId === again.id),
     true,
-    "A later candidate notifies again",
+    "Gone and found again, it is a new finding",
   );
 });
 
@@ -755,7 +776,7 @@ test("around every daylight-saving change quiet hours follow the wall clock", (t
 test("a daily digest waits for its local time, quiet hours mark only native delivery, and both use the injected clock", async (t) => {
   inZone(t, "UTC");
   const root = await temporary();
-  let candidate = "1.5.0";
+  let candidate: string | null = "1.5.0";
   let clock = Date.parse("2026-10-08T17:00:00.000Z");
   const coordinator = new MonitoringCoordinator({
     dataDir: join(root, "state"),
@@ -782,6 +803,8 @@ test("a daily digest waits for its local time, quiet hours mark only native deli
     "The cooldown follows the injected clock",
   );
   clock = Date.parse("2026-10-08T19:00:00.000Z");
+  candidate = null;
+  await finishScan(coordinator, project.id);
   candidate = "1.6.0";
   await finishScan(coordinator, project.id);
   clock = Date.parse("2026-10-08T23:00:00.000Z");
@@ -815,7 +838,7 @@ test("a daily digest waits for its local time, quiet hours mark only native deli
 test("a digest combines everything new since the previous one by the local clock, and quiet hours follow it too", async (t) => {
   inZone(t, "Asia/Kabul"); // UTC+04:30, so 18:00 here is 13:30 UTC and a UTC reading would differ.
   const root = await temporary();
-  let candidate = "1.5.0";
+  let candidate: string | null = "1.5.0";
   let clock = Date.parse("2026-10-08T04:30:00.000Z"); // 09:00
   const coordinator = new MonitoringCoordinator({
     dataDir: join(root, "state"),
@@ -878,8 +901,10 @@ test("a digest combines everything new since the previous one by the local clock
   assert.deepEqual(held(), [false, next.id]);
   // Back to "after each scan cycle": a new finding then waits only for the five-minute cooldown.
   coordinator.acknowledgeNotificationSummary(next.id); // the cooldown ends at 19:05
-  candidate = "1.6.0";
   clock = Date.parse("2026-10-09T14:31:00.000Z"); // 19:01
+  candidate = null;
+  await finishScan(coordinator, third.id);
+  candidate = "1.6.0";
   await finishScan(coordinator, third.id);
   coordinator.changeSettings({ digestAt: null });
   clock = Date.parse("2026-10-09T14:34:59.999Z"); // 19:04:59.999

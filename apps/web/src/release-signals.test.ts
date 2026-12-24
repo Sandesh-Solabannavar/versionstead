@@ -3,6 +3,7 @@ import test from "node:test";
 import type { Dependency, Finding } from "@versionstead/contracts/monitoring";
 import {
   affectedDependencies,
+  candidateSeen,
   candidateAdvisoriesText,
   candidateDeprecationText,
   installScriptText,
@@ -114,6 +115,18 @@ test("a release with no known date waits until Versionstead has known of it for 
     updateWarnings({ availableVersion: "2.0.0", detectedAt: "2026-10-01T00:00:00.000Z" }, 3, now),
     [],
   );
+  // Outdated for months, but this release was first seen today: the release's own time counts.
+  const continued = {
+    availableVersion: "2.0.0",
+    detectedAt: "2026-04-01T00:00:00.000Z",
+    candidateSeenAt: seen,
+  };
+  assert.deepEqual(
+    updateWarnings(continued, 3, now).map((warning) => warning.kind),
+    ["too-new"],
+  );
+  assert.equal(candidateSeen(continued), seen);
+  assert.equal(candidateSeen({ detectedAt: seen }), seen, "Without one, detectedAt is that time");
 });
 
 test("a release's age reads in whole units, and a publish time out of reach of our clock counts from now", () => {

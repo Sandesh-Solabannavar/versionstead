@@ -40,6 +40,14 @@ export function provenanceText(value: boolean | undefined): string {
   return value ? "Provenance attested" : "Unknown";
 }
 
+/**
+ * When this PC first saw an update's candidate version: what the cooldown counts from when the
+ * release date is unknown. `detectedAt` is when the package was first seen outdated, which is
+ * earlier once a newer release has replaced the first one.
+ */
+export const candidateSeen = (finding: Pick<Finding, "detectedAt" | "candidateSeenAt">): string =>
+  finding.candidateSeenAt ?? finding.detectedAt;
+
 export type ReleaseAge =
   | { kind: "too-new"; label: string; untilLabel: string }
   | { kind: "unknown"; label: "Release age unknown" };
@@ -96,13 +104,18 @@ export function updateWarnings(
         | "availableVersion"
         | "publishedAt"
       > &
-        Partial<Pick<Finding, "detectedAt">>)
+        Partial<Pick<Finding, "detectedAt" | "candidateSeenAt">>)
     | undefined,
   cooldownDays: number,
   now: number,
 ): UpdateWarning[] {
   if (!finding) return [];
-  const age = releaseAge(finding.publishedAt, cooldownDays, now, finding.detectedAt);
+  const age = releaseAge(
+    finding.publishedAt,
+    cooldownDays,
+    now,
+    finding.candidateSeenAt ?? finding.detectedAt,
+  );
   const advisories = finding.candidateAdvisories ?? [];
   return [
     ...(advisories.length > 0
@@ -152,7 +165,7 @@ function releasesWhere(
 ): Map<string, Set<string>> {
   const candidate = (finding: Finding): Release => ({
     publishedAt: finding.publishedAt,
-    firstSeenAt: finding.detectedAt,
+    firstSeenAt: candidateSeen(finding),
     advisories: finding.candidateAdvisories,
   });
   // Few findings pass, so only those are matched against each dependency.

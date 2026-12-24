@@ -86,6 +86,8 @@ const AgentFinding = Schema.Struct({
   description: Finding.fields.description,
   advisoryUrl: Finding.fields.advisoryUrl,
   detectedAt: Finding.fields.detectedAt,
+  /** Updates that continue an earlier one for the same installed version: when this candidate was first seen; detectedAt is then when the package was first seen outdated. */
+  candidateSeenAt: Finding.fields.candidateSeenAt,
   lastSeenAt: Finding.fields.lastSeenAt,
   effectiveDate: Finding.fields.effectiveDate,
   installScript: Finding.fields.installScript,

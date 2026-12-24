@@ -36,6 +36,7 @@ import {
   uniqueRowLabels,
   type UpgradeOption,
 } from "../monitoring-view";
+import { candidateSeen } from "../release-signals";
 import {
   AffectedCandidateBadge,
   Badge,
@@ -548,7 +549,7 @@ export function PackageSignals({
       {update && (
         <ReleaseAgeBadge
           publishedAt={update.publishedAt}
-          firstSeenAt={update.detectedAt}
+          firstSeenAt={candidateSeen(update)}
           cooldownDays={cooldownDays}
         />
       )}
