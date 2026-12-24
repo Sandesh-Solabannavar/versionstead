@@ -253,8 +253,11 @@ test("rule requests need a reason to ignore, exactly one end to snooze, and neve
     [{ findingId: "f", mode: "ignore", reason: "  ok " }, /at least 3 characters/],
     [{ findingId: "f", mode: "ignore", reason: "x".repeat(201) }, /200 characters/],
     [{ findingId: "f", mode: "ignore", reason: "Pinned", days: 7 }, /no end date/],
-    [{ findingId: "f", mode: "snooze" }, /7, 30, or 90 days/],
-    [{ findingId: "f", mode: "snooze", days: 7, untilNewerVersion: true }, /7, 30, or 90 days/],
+    [{ findingId: "f", mode: "snooze" }, /7, 30, or 90 days, until a date/],
+    [
+      { findingId: "f", mode: "snooze", days: 7, untilNewerVersion: true },
+      /7, 30, or 90 days, until a date/,
+    ],
   ];
   for (const [request, message] of requests)
     assert.throws(() => createRule(request, finding(), now, "x"), message);
@@ -389,6 +392,9 @@ test("rule contracts reject malformed requests and stored rules, and keep at mos
     { findingId: "f", mode: "pause" },
     { findingId: "f", mode: "snooze", days: 8 },
     { findingId: "f", mode: "snooze", days: "7" },
+    { findingId: "f", mode: "snooze", until: 1 },
+    { findingId: "f", mode: "snooze", until: "2026-11-07" },
+    { findingId: "f", mode: "snooze", until: "next week" },
     { findingId: "f", mode: "snooze", untilNewerVersion: "yes" },
     { findingId: "f".repeat(101), mode: "snooze", days: 7 },
     { findingId: "f", mode: "ignore", reason: "x".repeat(201) },
@@ -719,6 +725,7 @@ test("rule routes validate requests, change nothing on rejection, and require th
     { findingId: update.id, mode: "snooze" },
     { findingId: update.id, mode: "snooze", days: 8 },
     { findingId: update.id, mode: "snooze", days: 7, untilNewerVersion: true },
+    { findingId: update.id, mode: "snooze", until: "2020-01-01T00:00:00.000Z" },
     { findingId: update.id, mode: "ignore" },
     { findingId: update.id, mode: "ignore", reason: "  " },
     { findingId: update.id, mode: "ignore", reason: "\u200b\u200b\u200b" },
@@ -851,12 +858,38 @@ test("a snooze with neither a date nor a version hides nothing and is expired, w
   );
 });
 
+test("a snooze until a date hides the finding up to that moment, at most a year ahead", () => {
+  const snooze = (until: string, more = {}) =>
+    createRule({ findingId: "f", mode: "snooze", until, ...more }, finding(), now, "d");
+  const at = (milliseconds: number) => new Date(now + milliseconds).toISOString();
+  const rule = snooze(at(12 * day));
+  assert.equal(rule.until, at(12 * day));
+  assert.equal(hidden([rule], finding(), now + 12 * day - 1), "d");
+  assert.equal(hidden([rule], finding(), now + 12 * day), null);
+  assert.equal(snooze(at(366 * day)).until, at(366 * day), "The same date next year is allowed");
+  // A snooze always ends: one without a real end would be an ignore without a reason.
+  for (const until of [at(0), at(-day), at(366 * day + 1), "2027-99-99T00:00:00.000Z", "soon"])
+    assert.throws(() => snooze(until), /after now and within a year/, until);
+  for (const more of [{ days: 7 }, { untilNewerVersion: true }])
+    assert.throws(() => snooze(at(day), more), /or until a newer version/);
+  assert.throws(
+    () =>
+      createRule(
+        { findingId: "f", mode: "ignore", reason: "Pinned", until: at(day) },
+        finding(),
+        now,
+        "d",
+      ),
+    /no end date/,
+  );
+});
+
 test("createRule re-checks the snooze length for a caller that bypasses the request schema", () => {
   // Deliberately invalid lengths, including a string, that the request type would reject.
   for (const days of [0, 1, 8, -7, 1e9, Number.NaN, "7"] as any[])
     assert.throws(
       () => createRule({ findingId: "f", mode: "snooze", days }, finding(), now, "x"),
-      /7, 30, or 90 days/,
+      /7, 30, or 90 days, until a date/,
       String(days),
     );
   assert.equal(

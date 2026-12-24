@@ -224,11 +224,13 @@ export function WorkspaceSkeleton({ rows = 3 }: { rows?: number }) {
 export function FindingMenuItems({
   finding,
   project,
+  snoozeUntil,
   ignore,
   onRuleApplied,
 }: {
   finding: Finding;
   project: Project | null;
+  snoozeUntil: (findings: readonly Finding[]) => void;
   ignore: (finding: Finding) => void;
   onRuleApplied?: (findingId: string) => void;
 }) {
@@ -243,6 +245,7 @@ export function FindingMenuItems({
       />
       <RuleMenuItems
         finding={finding}
+        snoozeUntil={snoozeUntil}
         ignore={ignore}
         {...(onRuleApplied ? { onRuleApplied } : {})}
       />
@@ -253,10 +256,12 @@ export function FindingMenuItems({
 /** Snooze, ignore, or bring back a finding; the coordinator derives the rule's scope from the finding. */
 export function RuleMenuItems({
   finding,
+  snoozeUntil,
   ignore,
   onRuleApplied,
 }: {
   finding: Finding;
+  snoozeUntil: (findings: readonly Finding[]) => void;
   ignore: (finding: Finding) => void;
   onRuleApplied?: (findingId: string) => void;
 }) {
@@ -325,6 +330,9 @@ export function RuleMenuItems({
           {choice.label}
         </MenuItem>
       ))}
+      <MenuItem disabled={busy} onClick={() => snoozeUntil([finding])}>
+        Snooze until a date…
+      </MenuItem>
       {canIgnore(finding) && (
         <MenuItem disabled={busy} onClick={() => ignore(finding)}>
           Ignore…

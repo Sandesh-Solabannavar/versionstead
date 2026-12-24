@@ -428,11 +428,15 @@ export const ChangeSettings = Schema.Struct({
   digestAt: Schema.optional(Schema.NullOr(HourMinute)),
   reviewedAt: Schema.optional(Schema.String.check(Schema.isMaxLength(40))),
 });
-/** A snooze (7, 30, or 90 days, or until a newer version) or an ignore with a reason, for one finding. */
+/** A snooze (7, 30, or 90 days, until a moment, or until a newer version) or an ignore with a reason, for one finding. */
 export const CreateFindingRule = Schema.Struct({
   findingId: Schema.String.check(Schema.isMaxLength(100)),
   mode: Schema.Literals(["snooze", "ignore"]),
   days: Schema.optional(Schema.Literals([7, 30, 90])),
+  /** A UTC instant: the client turns the day its owner picked into one, as only it knows their time zone. */
+  until: Schema.optional(
+    Schema.String.check(Schema.isPattern(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/)),
+  ),
   untilNewerVersion: Schema.optional(Schema.Boolean),
   reason: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
 });

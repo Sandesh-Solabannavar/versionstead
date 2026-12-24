@@ -52,7 +52,13 @@ import {
   PackageRowMenu,
   TargetIcon,
 } from "./attention-detail";
-import { BulkIgnoreDialog, EMPTY_SELECTION, FindingDetails, ResolvedTable } from "./finding-views";
+import {
+  BulkIgnoreDialog,
+  EMPTY_SELECTION,
+  FindingDetails,
+  ResolvedTable,
+  SnoozeUntilDialog,
+} from "./finding-views";
 import {
   CancelScanButton,
   ExportButton,
@@ -115,9 +121,10 @@ export function Attention() {
   const [ignoring, setIgnoring] = useState<Finding | null>(null);
   const [adding, setAdding] = useState(false);
   const [triageIds, setTriageIds] = useState<ReadonlySet<string>>(EMPTY_SELECTION);
-  // Frozen snapshot of findings when opening BulkIgnoreDialog so background pushes cannot mutate it mid-save.
+  // Frozen snapshots of the findings a dialog opened for, so background pushes cannot mutate them mid-save.
   const [bulkIgnoring, setBulkIgnoring] = useState<readonly Finding[] | null>(null);
-  const [bulkIgnoreError, setBulkIgnoreError] = useState<string | null>(null);
+  const [snoozing, setSnoozing] = useState<readonly Finding[] | null>(null);
+  const [bulkError, setBulkError] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const findings = snapshot?.findings ?? [];
   const cooldownDays = snapshot?.settings.releaseCooldownDays ?? 3;
@@ -190,6 +197,10 @@ export function Attention() {
       return next.size === 0 ? EMPTY_SELECTION : next;
     });
   }, []);
+  const snoozeUntil = useCallback((targets: readonly Finding[]) => {
+    setBulkError(null);
+    setSnoozing(targets);
+  }, []);
   /** The rows on screen, in order; a package row stands for one finding per advisory. */
   const visibleRows = () =>
     [...(page.current?.querySelectorAll<HTMLElement>("[data-finding-row]") ?? [])].flatMap(
@@ -216,18 +227,27 @@ export function Attention() {
   };
   const applyBulkRule = async (
     targets: readonly Finding[],
-    payload: { mode: "snooze"; days: 7 | 30 | 90 } | { mode: "ignore"; reason: string },
+    payload:
+      | { mode: "snooze"; days: 7 | 30 | 90 }
+      | { mode: "snooze"; until: string }
+      | { mode: "ignore"; reason: string },
   ) => {
     if (targets.length === 0 || bulkBusy) return;
     setBulkBusy(true);
-    setBulkIgnoreError(null);
+    setBulkError(null);
     const rows = visibleRows();
-    const packages = new Map(
-      [...queue.fixable, ...queue.unresolved, ...queue.indirect].map((item) => [
-        item.key,
-        item.ruleTargets.map((finding) => finding.id),
-      ]),
-    );
+    const rowFindings = new Map([
+      ...[...queue.fixable, ...queue.unresolved, ...queue.indirect].map(
+        (item) => [item.key, item.ruleTargets.map((finding) => finding.id)] as const,
+      ),
+      ...queue.incomplete.map(
+        (group) =>
+          [
+            gapKey(group),
+            group.findings.flatMap((item) => (item.kind === "coverage" ? item.id : [])),
+          ] as const,
+      ),
+    ]);
 
     // Deduplicate surviving rule IDs by canonical rule scope: multiple selected findings (e.g.
     // the same package in two workspaces) share one rule scope, so addFindingRule replaces the
@@ -277,10 +297,12 @@ export function Attention() {
       if (succeededIds.size === 0) {
         if (unauthorized) {
           setBulkIgnoring(null);
+          setSnoozing(null);
           return;
         }
-        if (payload.mode === "ignore") {
-          setBulkIgnoreError(firstError ?? "Selected findings could not be ignored.");
+        // A dialog is open for these, and shows its own failure.
+        if (!("days" in payload)) {
+          setBulkError(firstError ?? "Selected findings could not be updated.");
           return;
         }
         toast.add({
@@ -291,7 +313,12 @@ export function Attention() {
         return;
       }
       setBulkIgnoring(null);
-      recoverFocus(rows, (row) => (packages.get(row) ?? [row]).every((id) => succeededIds.has(id)));
+      setSnoozing(null);
+      recoverFocus(rows, (row) => {
+        const ids = rowFindings.get(row) ?? [row];
+        // A target listed only as stale has no findings to hide, so its row stays.
+        return ids.length > 0 && ids.every((id) => succeededIds.has(id));
+      });
       const verb = payload.mode === "snooze" ? "snoozed" : "ignored";
       undoToast({
         id: `bulk-finding-rule-${Date.now()}-${undoRuleIds[0]}`,
@@ -418,6 +445,7 @@ export function Attention() {
     onToggleSelect: toggleSelectFinding,
     onToggleGroup: toggleSelectGroup,
     select: setSelectedId,
+    snoozeUntil,
     ignore: setIgnoring,
   };
   const updateCount = queue.updates.reduce((total, { group }) => total + group.counts.updates, 0);
@@ -433,7 +461,7 @@ export function Attention() {
     searching ||
     queue.indirect.findIndex((item) => item.key === current) >= indirectLimit;
   const ignorePackage = (targets: readonly Finding[]) => {
-    setBulkIgnoreError(null);
+    setBulkError(null);
     setBulkIgnoring(targets);
   };
   const packageRow = (item: PackageItem) => {
@@ -464,6 +492,7 @@ export function Attention() {
             item={item}
             busy={bulkBusy}
             snooze={(targets, days) => void applyBulkRule(targets, { mode: "snooze", days })}
+            snoozeUntil={snoozeUntil}
             ignore={ignorePackage}
           />
         }
@@ -684,8 +713,16 @@ export function Attention() {
                   size="sm"
                   variant="outline"
                   disabled={bulkBusy || connection !== "connected"}
+                  onClick={() => snoozeUntil([...activeSelection])}
+                >
+                  Snooze until…
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={bulkBusy || connection !== "connected"}
                   onClick={() => {
-                    setBulkIgnoreError(null);
+                    setBulkError(null);
                     setBulkIgnoring([...activeSelection]);
                   }}
                 >
@@ -878,12 +915,14 @@ export function Attention() {
                   openPackage={choose}
                   openFinding={setSelectedId}
                   snooze={(targets, days) => void applyBulkRule(targets, { mode: "snooze", days })}
+                  snoozeUntil={snoozeUntil}
                   ignore={ignorePackage}
                 />
               ) : currentGap ? (
                 <GapDetail
                   key={currentGap.id}
                   group={currentGap}
+                  snoozeUntil={snoozeUntil}
                   ignore={setIgnoring}
                   openFinding={setSelectedId}
                   onRuleApplied={() =>
@@ -980,12 +1019,24 @@ export function Attention() {
         <BulkIgnoreDialog
           findings={bulkIgnoring}
           saving={bulkBusy}
-          error={bulkIgnoreError}
+          error={bulkError}
           close={() => {
             setBulkIgnoring(null);
-            setBulkIgnoreError(null);
+            setBulkError(null);
           }}
           onSubmit={(reason) => void applyBulkRule(bulkIgnoring, { mode: "ignore", reason })}
+        />
+      )}
+      {snoozing && (
+        <SnoozeUntilDialog
+          findings={snoozing}
+          saving={bulkBusy}
+          error={bulkError}
+          close={() => {
+            setSnoozing(null);
+            setBulkError(null);
+          }}
+          onSubmit={(until) => void applyBulkRule(snoozing, { mode: "snooze", until })}
         />
       )}
       {adding && <AddProjectDialog close={() => setAdding(false)} added={() => {}} />}
