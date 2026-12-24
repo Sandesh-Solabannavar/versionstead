@@ -4161,6 +4161,7 @@ test("live progress carries only progress fields, never inventory or findings", 
   });
   // Polled every few seconds, so it must not grow with projects, inventory or findings.
   assert.deepEqual(Object.keys(coordinator.progressSnapshot()).sort(), [
+    "attention",
     "notificationNextAt",
     "notificationSummary",
     "revision",

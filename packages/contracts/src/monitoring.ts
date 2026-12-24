@@ -360,11 +360,19 @@ export const MonitoringSnapshot = Schema.Struct({
 });
 export type MonitoringSnapshot = typeof MonitoringSnapshot.Type;
 export const decodeMonitoringSnapshot = Schema.decodeUnknownSync(MonitoringSnapshot);
+/** What the tray says needs attention: packages to fix now, and targets not fully checked. */
+export const AttentionCounts = Schema.Struct({
+  fixable: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  incomplete: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export type AttentionCounts = typeof AttentionCounts.Type;
 // Live fields read without the snapshot; `revision` is the snapshot's ETag value. The settings are
-// durable, but carried here so the tray needs no snapshot for them; builds before v8 omit them.
+// durable, but carried here so the tray needs no snapshot for them; builds before v8 omit them, and
+// builds before the tray showed counts omit `attention`.
 export const MonitoringProgress = Schema.Struct({
   revision: Schema.String,
   settings: Schema.optional(MonitoringSettings),
+  attention: Schema.optional(AttentionCounts),
   scanProgress: ScanProgress,
   notificationSummary: Schema.NullOr(NotificationSummary),
   notificationNextAt: NullableString,
