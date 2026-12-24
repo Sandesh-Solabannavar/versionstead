@@ -29,6 +29,7 @@ test("settings search finds actual controls across sections, ignores case, and m
   assert.equal(searchSettings("delivery")[0]?.target, "setting-notification-delivery");
   assert.equal(searchSettings("digest")[0]?.target, "setting-notification-delivery");
   assert.equal(searchSettings("daily digest")[0]?.target, "setting-notification-delivery");
+  assert.equal(searchSettings("diagnostics")[0]?.target, "setting-database-and-log");
 });
 
 test("desktop-only settings are found only where the desktop app shows them", () => {
@@ -37,6 +38,7 @@ test("desktop-only settings are found only where the desktop app shows them", ()
     searchSettings("open at login", true)[0]?.target,
     "setting-open-versionstead-at-login",
   );
+  assert.equal(searchSettings("logs folder", true)[0]?.target, "setting-logs-folder");
   assert.deepEqual(
     searchSettings("startup").map((item) => item.target),
     [],

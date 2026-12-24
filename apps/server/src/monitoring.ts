@@ -10,6 +10,7 @@ import {
   notificationScopes,
   type ActiveScan,
   type CreateFindingRule,
+  type Diagnostics,
   type Finding,
   type FindingRule,
   type GlobalToolSource,
@@ -30,6 +31,7 @@ import {
   MonitoringStorage,
   type StoredMonitoring,
 } from "./storage.ts";
+import { readDiagnostics } from "./diagnostics.ts";
 import { createRule, expiredRuleIds, matchingRule, ruleIndex, scopeKey } from "./finding-rules.ts";
 import { inQuietHours, latestDailyTime, notificationEligible } from "./notification-policy.ts";
 import { keepResolved, newlyResolved, resolvedDays } from "./resolved-findings.ts";
@@ -129,6 +131,7 @@ export class MonitoringCoordinator {
   private projectInspection = (project: Project, signal?: AbortSignal) =>
     inspectProject(project.path, signal);
   private automaticProjectAllowed = (_project: Project) => true;
+  private readonly dataDir: string;
   private readonly storage: MonitoringStorage;
   private readonly now: () => number;
   private state: Mutable<MonitoringSnapshot>;
@@ -165,6 +168,7 @@ export class MonitoringCoordinator {
   constructor(options: MonitoringOptions) {
     this.now = options.now ?? Date.now;
     this.settledAt = this.now();
+    this.dataDir = options.dataDir;
     this.storage = new MonitoringStorage(options.dataDir);
     let stored: StoredMonitoring | null;
     try {
@@ -701,6 +705,11 @@ export class MonitoringCoordinator {
     this.pruneNotifications();
     this.persist();
     if (frozen) frozen.acknowledged = true;
+  }
+
+  diagnostics(): Diagnostics {
+    this.assertOpen();
+    return readDiagnostics(this.dataDir, this.now());
   }
 
   /** Snoozes or ignores a finding's scope; a rule for the same scope is replaced. */

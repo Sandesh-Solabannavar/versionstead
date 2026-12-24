@@ -494,3 +494,44 @@ test("the project limit counts every project, also two branches of one repositor
     .element(page.getByRole("alert"))
     .toHaveTextContent("a: The selected directory is missing. Untick it or try again.");
 });
+
+test("Diagnostics checks on request, copies a report without names, and says when a check fails", async () => {
+  await page.viewport(1280, 900);
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  let status = "ok";
+  let reads = 0;
+  render("/settings/general", application, (url) => {
+    if (!url.endsWith("/api/diagnostics")) return undefined;
+    reads += 1;
+    if (status === "refuse") return Response.json({ error: "Check refused." }, { status: 500 });
+    return Response.json({
+      checkedAt: at,
+      database: { status, schemaVersion: 2, sizeBytes: 410_000, reclaimableBytes: 0 },
+      logBytes: 12_000,
+    });
+  });
+  const run = page.getByRole("button", { name: "Run checks" });
+  await expect.element(run).toBeVisible();
+  // Nothing is read until the owner asks, and there is nothing to copy before that.
+  expect(reads).toBe(0);
+  const copy = page.getByRole("button", { name: "Copy report" });
+  await expect.element(copy).not.toBeInTheDocument();
+  // Only the desktop app can open a folder.
+  await expect.element(page.getByText("Logs folder")).not.toBeInTheDocument();
+
+  await run.click();
+  await expect.element(page.getByText(/passed its check \(410 KB\)/)).toBeVisible();
+  await copy.click();
+  expect(write.mock.calls[0]![0]).toMatch(/^Versionstead diagnostics\nVersion: 0\.0\.0\n/);
+  expect(write.mock.calls[0]![0]).not.toMatch(/shop|My PC|work/);
+
+  status = "damaged";
+  await run.click();
+  await expect.element(page.getByText(/database is damaged/)).toBeVisible();
+
+  // A check that did not run leaves the earlier result, which carries its own time.
+  status = "refuse";
+  await run.click();
+  await expect.element(page.getByText("Check refused.")).toBeVisible();
+  await expect.element(page.getByText(/database is damaged/)).toBeVisible();
+});

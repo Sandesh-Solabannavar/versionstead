@@ -86,6 +86,7 @@ export const desktopChannels = {
   loginItemSet: "versionstead:login-item-set",
   commandItem: "versionstead:command-item",
   commandItemSet: "versionstead:command-item-set",
+  openLogsFolder: "versionstead:open-logs-folder",
   globalToolUpdateStart: "versionstead:global-tool-update-start",
   globalToolUpdateCommand: "versionstead:global-tool-update-command",
   globalToolUpdateStatus: "versionstead:global-tool-update-status",
@@ -120,6 +121,7 @@ export interface DesktopBridge {
   setLoginItem?: (openAtLogin: boolean) => Promise<unknown>;
   commandItem?: () => Promise<unknown>;
   setCommandItem?: (installed: boolean) => Promise<unknown>;
+  openLogsFolder?: () => Promise<void>;
   updateGlobalTool: (input: unknown) => Promise<unknown>;
   globalToolUpdateCommand: (input: unknown) => Promise<unknown>;
   globalToolUpdateStatus: () => Promise<unknown>;

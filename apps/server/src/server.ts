@@ -14,6 +14,7 @@ import {
   ChangeGlobalToolSources,
   CreateFindingRule,
   RequestScan,
+  decodeDiagnostics,
   decodeFindingRule,
   decodeMonitoringSnapshot,
   decodeMonitoringSettings,
@@ -526,6 +527,10 @@ export async function startServer(
           (request.method === "GET" || request.method === "HEAD")
         ) {
           json(coordinator.progressSnapshot());
+          return;
+        }
+        if (path === "/api/diagnostics" && request.method === "GET") {
+          json(decodeDiagnostics(coordinator.diagnostics()));
           return;
         }
         if (path === "/api/projects" && request.method === "POST") {

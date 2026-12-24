@@ -169,6 +169,10 @@ export function coordinatorLogPath(dataDir: string): string {
   return join(dataDir, "logs", "coordinator.log");
 }
 
+/** The current log file's size; null when there is none. */
+export const coordinatorLogSize = (dataDir: string): number | null =>
+  statSync(coordinatorLogPath(dataDir), { throwIfNoEntry: false })?.size ?? null;
+
 function rotateIfNeeded(logPath: string, nextBytes: number, maxBytes: number, maxBackups: number) {
   if (!existsSync(logPath)) return;
   const size = statSync(logPath).size;

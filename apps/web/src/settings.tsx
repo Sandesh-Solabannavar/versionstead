@@ -7,12 +7,16 @@ import {
   type CommandItemState,
 } from "@versionstead/contracts/desktop";
 import {
+  decodeDiagnostics,
   decodeMonitoringSettings,
   isHourMinute,
+  type Diagnostics,
   type MonitoringSettings,
+  type MonitoringSnapshot,
 } from "@versionstead/contracts/monitoring";
 import { useApplication } from "./application";
-import { useMonitoring } from "./monitoring";
+import { databaseText, diagnosticsReport, fileSize } from "./diagnostics";
+import { request, useMonitoring } from "./monitoring";
 import { actionKeys } from "./monitoring-actions";
 import { useAppearance } from "./theme";
 import notices from "../../../THIRD_PARTY_NOTICES.md?raw";
@@ -50,7 +54,9 @@ import {
   useFailure,
   EmptyState,
   EvidenceBadge,
+  copyText,
   reportError,
+  timestamp,
 } from "./ui";
 import { hostLabel } from "./monitoring-view";
 import { settingsSections } from "./settings-navigation";
@@ -461,6 +467,95 @@ function NotificationSettings() {
   );
 }
 
+/** The checks `versionstead doctor` makes on a running coordinator, on request. */
+function DiagnosticsSettings({
+  runtime,
+  version,
+}: {
+  runtime: MonitoringSnapshot["runtime"];
+  version: string;
+}) {
+  const { connection } = useMonitoring();
+  const [result, setResult] = useState<Diagnostics | null>(null);
+  const [checking, setChecking] = useState(false);
+  const openLogsFolder = window.versionstead?.openLogsFolder;
+  const check = async () => {
+    setChecking(true);
+    try {
+      setResult(
+        await request("/api/diagnostics", decodeDiagnostics, {
+          signal: AbortSignal.timeout(30_000),
+        }),
+      );
+    } catch (failure) {
+      reportError(failure instanceof Error ? failure.message : "The checks could not run.");
+    } finally {
+      setChecking(false);
+    }
+  };
+  return (
+    <SettingGroup title="Diagnostics">
+      <SettingRow
+        label="Database and log"
+        description={
+          <>
+            Checks the files Versionstead keeps its data in. It changes and sends nothing.
+            <span role="status" className="block">
+              {result && (
+                <>
+                  {databaseText(result.database)}{" "}
+                  {result.logBytes === null
+                    ? "There is no log yet."
+                    : `The log holds ${fileSize(result.logBytes)}.`}{" "}
+                  Checked {timestamp(result.checkedAt)}.
+                </>
+              )}
+            </span>
+          </>
+        }
+      >
+        <div className="row-actions">
+          {result && (
+            <Button
+              variant="ghost"
+              onClick={() =>
+                void copyText(
+                  diagnosticsReport(result, runtime, version, Boolean(window.versionstead)),
+                  "Report copied. It holds no paths or names.",
+                )
+              }
+            >
+              Copy report
+            </Button>
+          )}
+          <Button
+            disabled={checking || connection !== "connected"}
+            onClick={() => {
+              void check();
+            }}
+          >
+            {checking ? "Checking…" : "Run checks"}
+          </Button>
+        </div>
+      </SettingRow>
+      {openLogsFolder && (
+        <SettingRow
+          label="Logs folder"
+          description="Logs record starts, stops and errors, without access codes or full paths."
+        >
+          <Button
+            onClick={() =>
+              void openLogsFolder().catch(() => reportError("The logs folder could not be opened."))
+            }
+          >
+            Open logs folder
+          </Button>
+        </SettingRow>
+      )}
+    </SettingGroup>
+  );
+}
+
 function GeneralSettings() {
   const { snapshot, app, change, unavailable, preference } = useSettingsSaves();
   const [showNotices, setShowNotices] = useState(false);
@@ -524,6 +619,7 @@ function GeneralSettings() {
         </Dialog>
       )}
       <DesktopAppSettings />
+      <DiagnosticsSettings runtime={snapshot.runtime} version={app.update.currentVersion} />
       <p className="muted">
         Host: {hostLabel(snapshot.runtime.host, snapshot.runtime.platform)}.{" "}
         <Link to="/service" className="text-link">

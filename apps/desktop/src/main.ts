@@ -804,6 +804,12 @@ if (!app.requestSingleInstanceLock()) {
         assertActionSender(event);
         return commandState();
       });
+      ipcMain.handle(desktopChannels.openLogsFolder, async (event) => {
+        assertActionSender(event);
+        // openPath answers with the reason it failed, which can name the path.
+        if (await shell.openPath(join(dataDir, "logs")))
+          throw new Error("The logs folder could not be opened.");
+      });
       ipcMain.handle(desktopChannels.commandItemSet, async (event, input: unknown) => {
         assertActionSender(event);
         const install = decodeCommandItemChange(input);
