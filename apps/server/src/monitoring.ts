@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { stat } from "node:fs/promises";
 import { hostname } from "node:os";
+import { join } from "node:path";
 import { attentionCounts } from "@versionstead/contracts/attention";
 import { validateProjectChanges } from "@versionstead/contracts/project-settings";
 import {
@@ -74,6 +76,12 @@ export const features = "settings-repositories-connections-v10" as const;
 const evidenceNotSaved = "Evidence could not be saved; the previous saved evidence is retained.";
 const notSaved = (error: unknown) => (isDamaged(error) ? damagedWhileRunning : evidenceNotSaved);
 const cancelledByOwner = "Cancelled by you";
+// When every lookup of a scan failed, the network was usually not up yet (a PC that just woke): the
+// next automatic scan comes after these minutes instead of a full interval, once each.
+const offlineRetryMinutes = [1, 5, 15];
+// How often local projects are checked for a changed lockfile or manifest.
+const inputCheckMs = 15_000;
+
 // What Retry failed checks rescans: a target whose last attempt failed or left gaps.
 const retryable = (evidence: ScanEvidence | undefined) =>
   evidence?.status === "failed" || evidence?.status === "partial";
@@ -141,6 +149,11 @@ export class MonitoringCoordinator {
   private due: Record<string, number>;
   private notified: Set<string>;
   private readonly queue = new Map<string, boolean>();
+  /** Quick retries already used per target; a scan that gets through clears it. */
+  private readonly offlineRetries = new Map<string, number>();
+  private inputsCheckedAt = 0;
+  /** The file time each project was last queued for, so one change starts one scan. */
+  private readonly inputsSeen = new Map<string, number>();
   private active: string | null = null;
   private activeScan: AbortController | null = null;
   private worker: Promise<void> | null = null;
@@ -877,7 +890,7 @@ export class MonitoringCoordinator {
   private scanProgress(): ScanProgress {
     return {
       active: this.progress,
-      queued: [...this.queue.keys()].flatMap<ScanTarget>((id) => {
+      queued: this.queueOrder().flatMap<ScanTarget>((id) => {
         const project = this.state.projects.find((p) => p.id === id);
         return id === "pc"
           ? [{ targetId: this.state.device.id, targetLabel: this.state.device.label, kind: "pc" }]
@@ -894,6 +907,11 @@ export class MonitoringCoordinator {
       this.emit("progress");
     }
   }
+  /** What the owner asked for goes before what the schedule queued; each group keeps its order. */
+  private queueOrder() {
+    const ids = [...this.queue.keys()];
+    return [...ids.filter((id) => this.queue.get(id)), ...ids.filter((id) => !this.queue.get(id))];
+  }
   private schedule() {
     if (this.closed) return;
     this.pruneRules();
@@ -901,13 +919,53 @@ export class MonitoringCoordinator {
     if (this.state.settings.paused) return;
     for (const [id, due] of Object.entries(this.due))
       if (due <= Date.now() && this.scansAutomatically(id)) this.enqueue(id);
+    if (Date.now() - this.inputsCheckedAt >= inputCheckMs) {
+      this.inputsCheckedAt = Date.now();
+      // File times that cannot be read are skipped inside; nothing may reject unobserved.
+      void this.rescanChangedInputs().catch(() => {});
+    }
+    this.runQueue();
+  }
+  /**
+   * Queues each local project whose lockfile or manifest changed after its last scan started, so a
+   * fix the owner just installed shows without waiting for the interval. Reads file times only.
+   */
+  private async rescanChangedInputs() {
+    for (const project of this.state.projects) {
+      const { lastAttempt } = project.evidence;
+      if (project.repository || !lastAttempt) continue;
+      const times = await Promise.all(
+        [project.manifestPath, project.lockfilePath].map((name) =>
+          name
+            ? stat(join(project.path, name)).then(
+                (file) => file.mtimeMs,
+                () => 0,
+              )
+            : 0,
+        ),
+      );
+      const changed = Math.max(...times);
+      // Decided after the wait above. A scan now running is asked again next time; a change already
+      // queued for is not, because a cancelled scan keeps its earlier attempt time.
+      if (
+        this.closed ||
+        this.state.settings.paused ||
+        this.active === project.id ||
+        !this.scansAutomatically(project.id) ||
+        changed <= Date.parse(lastAttempt) ||
+        this.inputsSeen.get(project.id) === changed
+      )
+        continue;
+      this.inputsSeen.set(project.id, changed);
+      this.enqueue(project.id);
+    }
     this.runQueue();
   }
   private runQueue() {
     if (this.worker || this.closed || !this.queue.size) return;
     this.worker = (async () => {
       while (this.queue.size && !this.closed) {
-        const id = this.queue.keys().next().value!;
+        const id = this.queueOrder()[0]!;
         const manual = this.queue.get(id);
         this.queue.delete(id);
         const project = this.state.projects.find((p) => p.id === id);
@@ -1464,6 +1522,17 @@ export class MonitoringCoordinator {
                 .map((i) => i.packageId ?? i.name),
         );
         this.mergeFindings(subjectId, [...retained, ...findings], unresolved);
+        const checkable = project?.dependencies.filter((d) => d.origin === "registry") ?? [];
+        const offline = project
+          ? checkable.length > 0 && checkable.every((d) => d.advisoryStatus === "failed")
+          : this.state.inventory.updateEvidence!.status === "failed";
+        const used = this.offlineRetries.get(id) ?? 0;
+        const retry = offlineRetryMinutes[used];
+        if (!offline) this.offlineRetries.delete(id);
+        else if (retry !== undefined) {
+          this.offlineRetries.set(id, used + 1);
+          this.due[id] = Math.min(this.due[id]!, Date.now() + retry * 60000);
+        }
         // New since last scan compares detection times with the success before this one. Stamped after
         // the incomplete-checks finding above, so nothing this scan found is detected later than it.
         if (attempt.status === "complete" || attempt.status === "partial") {

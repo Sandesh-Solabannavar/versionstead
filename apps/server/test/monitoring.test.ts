@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, open, writeFile, readFile, rm, symlink } from "node:fs/promises";
+import { mkdtemp, mkdir, open, writeFile, readFile, rm, symlink, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -255,6 +255,117 @@ test("a dependency the lockfile gives no usable version for is still an error", 
   const inputs = await inspectProject(root);
   assert.ok(inputs.errors.some((e) => /^1 dependency has no usable resolved version/.test(e)));
   assert.ok(!inputs.coverage.some((e) => /Git, private or unknown-source/.test(e)));
+});
+
+const asLookedUp = (dependencies, advisoryStatus) => ({
+  dependencies: dependencies.map((d) => ({
+    ...d,
+    advisoryStatus: d.origin === "registry" ? advisoryStatus : d.advisoryStatus,
+  })) as import("@versionstead/contracts/monitoring").Dependency[],
+  advisories: new Map(),
+  coverage: [],
+  errors: advisoryStatus === "failed" ? ["OSV could not be reached."] : [],
+});
+
+test("a scan the owner asked for runs before the ones the schedule queued", async (t) => {
+  let coordinator, release;
+  // A failed assertion must not leave the first scan waiting, which would keep close() waiting too.
+  t.after(() => (release(), coordinator?.close()));
+  const root = await temporary(t);
+  const gate = new Promise((resolve) => (release = resolve));
+  let lookups = 0;
+  coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    nativeVersionLookup: false,
+    dependencyLookup: async (dependencies) => {
+      if (++lookups === 1) await gate;
+      return asLookedUp(dependencies, "checked");
+    },
+  });
+  coordinator.changeSettings({ paused: true });
+  const projects = [];
+  for (const name of ["first", "scheduled", "asked"]) {
+    await npmFixture(join(root, name));
+    projects.push(await coordinator.addProject({ path: join(root, name), mode: "maintained" }));
+  }
+  coordinator.requestScan({ target: "projects", projectId: projects[0].id });
+  await waitFor(() => lookups === 1);
+  coordinator.changeSettings({ paused: false });
+  coordinator.due[projects[1].id] = 0;
+  coordinator.due[projects[2].id] = Date.now() + 3_600_000;
+  coordinator.schedule();
+  coordinator.requestScan({ target: "projects", projectId: projects[2].id });
+  assert.deepEqual(
+    coordinator.snapshot().scanProgress.queued.map((item) => item.targetLabel),
+    ["asked", "scheduled"],
+  );
+  release();
+  await waitFor(() => coordinator.snapshot().history.filter((a) => a.finishedAt).length === 3);
+  assert.deepEqual(
+    coordinator.snapshot().history.map((attempt) => attempt.targetLabel),
+    ["scheduled", "asked", "first"],
+  );
+});
+
+test("a scan whose lookups all failed is tried again soon, three times, then at the usual interval", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  let status = "failed";
+  coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    nativeVersionLookup: false,
+    dependencyLookup: async (dependencies) => asLookedUp(dependencies, status),
+  });
+  // Paused: the retry is only planned, so each scan here is asked for.
+  coordinator.changeSettings({ paused: true });
+  await npmFixture(join(root, "project"));
+  const project = await coordinator.addProject({ path: join(root, "project"), mode: "maintained" });
+  const minutesUntilDue = async () => {
+    await scan(coordinator, project.id);
+    return Math.round((coordinator.due[project.id] - Date.now()) / 60000);
+  };
+  const usual = coordinator.snapshot().settings.projectIntervalMinutes;
+  assert.ok(usual > 15);
+  assert.deepEqual(
+    [await minutesUntilDue(), await minutesUntilDue(), await minutesUntilDue()],
+    [1, 5, 15],
+  );
+  assert.equal(await minutesUntilDue(), usual, "No fourth quick retry");
+  status = "checked";
+  assert.equal(await minutesUntilDue(), usual);
+  status = "failed";
+  assert.equal(await minutesUntilDue(), 1, "A scan that got through starts the count again");
+});
+
+test("a project whose lockfile changed after its last scan is scanned again, once per change", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    nativeVersionLookup: false,
+    dependencyLookup: async (dependencies) => asLookedUp(dependencies, "checked"),
+  });
+  coordinator.changeSettings({ paused: true });
+  await npmFixture(join(root, "project"));
+  const project = await coordinator.addProject({ path: join(root, "project"), mode: "maintained" });
+  await scan(coordinator, project.id);
+  const attempts = () => coordinator.snapshot().history.length;
+
+  // Paused monitoring scans nothing on its own.
+  const later = new Date(Date.now() + 5000);
+  await utimes(join(root, "project", "package-lock.json"), later, later);
+  await coordinator.rescanChangedInputs();
+  assert.equal(attempts(), 1);
+
+  coordinator.changeSettings({ paused: false });
+  await coordinator.rescanChangedInputs();
+  await waitFor(() => attempts() === 2 && coordinator.snapshot().history[0].status !== "scanning");
+  // The file's time is still after the scan's start here, and must not start another one.
+  await coordinator.rescanChangedInputs();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(attempts(), 2);
 });
 
 test("a project scan applies the private scopes the last This PC scan captured", async (t) => {
