@@ -29,23 +29,35 @@ export type DependencyRow = {
   views: ReadonlySet<DependencyView>;
 };
 
-/** "41 advisories · 106 updates", from the findings no rule hides; without any, what that rests on. */
+/**
+ * "41 advisories · 106 updates", from the findings no rule hides; without any, what that rests on.
+ * Git and private packages, which no public source can check, are counted after it.
+ */
 export function projectSummary(
   evidence: Pick<ScanEvidence, "status" | "lastSuccess">,
   findings: readonly Finding[],
   deviceId: string,
+  dependencies: readonly Pick<Dependency, "origin" | "packageName">[] = [],
 ): string {
+  const outside = new Set(
+    dependencies
+      .filter((item) => item.origin === "git" || item.origin === "unknown")
+      .map((item) => item.packageName),
+  ).size;
+  const limit = outside ? ` · ${plural(outside, "package")} outside public checks` : "";
   const counts = findingCounts(findings, deviceId);
   const found = [
     counts.advisories && plural(counts.advisories, "advisory", "advisories"),
     counts.updates && plural(counts.updates, "update"),
     counts.lifecycle && plural(counts.lifecycle, "lifecycle notice"),
   ].filter(Boolean);
-  if (found.length) return found.join(" · ");
+  if (found.length) return found.join(" · ") + limit;
   if (evidence.lastSuccess === null) return "No successful scan yet";
-  return findingsRetained(evidence.status)
-    ? "No findings in earlier evidence"
-    : "No recorded findings";
+  return (
+    (findingsRetained(evidence.status)
+      ? "No findings in earlier evidence"
+      : "No recorded findings") + limit
+  );
 }
 
 /** A lookup that failed or never ran for a dependency it applies to: its result is unknown, not clean. */

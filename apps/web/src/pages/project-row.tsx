@@ -31,7 +31,7 @@ export function ProjectRow({
       title={project.name}
       detail={
         <>
-          {projectSummary(project.evidence, open, snapshot.device.id)}
+          {projectSummary(project.evidence, open, snapshot.device.id, project.dependencies)}
           <SeverityBar advisories={open.filter((finding) => finding.kind === "advisory")} />
         </>
       }

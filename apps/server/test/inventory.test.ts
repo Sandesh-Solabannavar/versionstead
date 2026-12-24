@@ -194,6 +194,25 @@ test("private, local, blocked-scope, unknown and prerelease names never reach pu
   assert.equal(result.updateChecks, "unsupported");
 });
 
+test("a linked or prerelease tool beside checked ones is a coverage note, not an error", async (t) => {
+  const { npm } = await fixture(t);
+  await packageAt(npm, "checked");
+  await packageAt(npm, "beta", { version: "2.0.0-beta.1" });
+  await packageAt(npm, "local-tool", { _from: "file:../source" });
+  const result = await inspectGlobalSources(
+    [source("npm", npm), absent("bun")],
+    undefined,
+    undefined,
+    registry([]),
+  );
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.inventoryChecks, "complete");
+  assert.equal(result.updateChecks, "complete");
+  assert.ok(
+    result.coverage.some((line) => /^2 private, linked, unknown-source or prerelease/.test(line)),
+  );
+});
+
 test("all global names are checked with bounded concurrency despite individual source failures", async (t) => {
   const { npm } = await fixture(t);
   const names = Array.from({ length: 125 }, (_, index) => `tool-${String(index).padStart(3, "0")}`);

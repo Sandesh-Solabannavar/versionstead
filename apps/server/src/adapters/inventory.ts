@@ -690,13 +690,13 @@ export async function inspectGlobalSources(
       }
     }),
   );
-  if (
-    result.installations.some(
-      (item) => !item.system && (item.origin !== "registry" || semver.prerelease(item.version)),
-    )
-  )
-    result.errors.push(
-      "Private, linked, unknown-source and prerelease global tools have no verified stable upgrade check.",
+  // No public source lists a stable upgrade for these: a limit of the check, not a failed one.
+  const uncheckable = result.installations.filter(
+    (item) => !item.system && (item.origin !== "registry" || semver.prerelease(item.version)),
+  ).length;
+  if (uncheckable)
+    result.coverage.push(
+      `${uncheckable} private, linked, unknown-source or prerelease global tools: a stable upgrade check is not applicable`,
     );
   result.updateChecks =
     eligible.length === 0 && result.installations.some((item) => !item.system)

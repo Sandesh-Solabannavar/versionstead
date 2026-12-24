@@ -108,4 +108,24 @@ test("a project without findings says whether a scan ever succeeded, never that 
   assert.equal(projectSummary(evidence("failed", null), [], "pc"), "No successful scan yet");
   assert.equal(projectSummary(evidence("not-scanned", null), [], "pc"), "No successful scan yet");
   assert.equal(projectSummary(evidence("failed", at), [], "pc"), "No findings in earlier evidence");
+  // Packages no public source can check are counted once each, so a complete scan never reads as clean.
+  const outside = [
+    dependency("a", { packageName: "@corp/secret", origin: "unknown" }),
+    dependency("b", { packageName: "@corp/secret", origin: "unknown" }),
+    dependency("c", { packageName: "fork", origin: "git" }),
+    dependency("d", { packageName: "internal", origin: "workspace" }),
+    dependency("e"),
+  ];
+  assert.equal(
+    projectSummary(evidence("complete", at), [], "pc", outside),
+    "No recorded findings · 2 packages outside public checks",
+  );
+  assert.equal(
+    projectSummary(evidence("complete", at), [finding("high")], "pc", outside),
+    "1 advisory · 2 packages outside public checks",
+  );
+  assert.equal(
+    projectSummary(evidence("failed", null), [], "pc", outside),
+    "No successful scan yet",
+  );
 });

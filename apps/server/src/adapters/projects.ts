@@ -930,9 +930,18 @@ export async function inspectProjectFiles(
       d.origin !== "local" &&
       (d.origin !== "registry" || !d.resolved || !semver.valid(d.resolved)),
   );
-  if (excluded.length)
+  // No public source can know a Git or private package: a limit of these checks, as for internal
+  // records above. A lockfile that gives no usable version left a check undone, which is an error.
+  const unresolved = excluded.filter(
+    (d) => d.origin !== "git" && (!d.resolved || !semver.valid(d.resolved)),
+  ).length;
+  if (unresolved)
     inputs.errors.push(
-      `${excluded.length} Git, private, unknown, or unresolved dependencies cannot use public-registry checks.`,
+      `${unresolved} ${unresolved === 1 ? "dependency has" : "dependencies have"} no usable resolved version in the lockfile and could not be checked.`,
+    );
+  if (excluded.length > unresolved)
+    inputs.coverage.push(
+      `${excluded.length - unresolved} Git, private or unknown-source dependency records: public-registry updates and OSV npm queries are not applicable`,
     );
   inputs.errors = [...new Set(inputs.errors)];
   inputs.coverage.push(

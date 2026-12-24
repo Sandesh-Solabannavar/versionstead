@@ -219,7 +219,9 @@ test("a scope the owner routes to another registry is private in a project that 
   assert.equal(secret(inputs).versionStatus, "unsupported");
   assert.equal(secret(inputs).advisoryStatus, "unsupported");
   assert.equal(inputs.dependencies.find((d) => d.name === "public-example").origin, "registry");
-  assert.ok(inputs.errors.some((e) => /^1 Git, private/.test(e)));
+  // Public sources cannot know a private package: that is a limit of the check, not a failed one.
+  assert.deepEqual(inputs.errors, []);
+  assert.ok(inputs.coverage.some((e) => /^1 Git, private or unknown-source/.test(e)));
   assert.ok(inputs.coverage.some((e) => e.includes("1 applied")));
 
   await writeFile(join(root, ".npmrc"), "@corp:registry=https://registry.npmjs.org/\n");
@@ -228,6 +230,31 @@ test("a scope the owner routes to another registry is private in a project that 
     "registry",
     "The project's own .npmrc decides, as it does for npm",
   );
+});
+
+test("a dependency the lockfile gives no usable version for is still an error", async (t) => {
+  const root = await temporary(t);
+  await writeFile(
+    join(root, "package.json"),
+    JSON.stringify({ dependencies: { odd: "^1.0.0", fine: "^1.0.0" } }),
+  );
+  await writeFile(
+    join(root, "package-lock.json"),
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        "": { dependencies: { odd: "^1.0.0", fine: "^1.0.0" } },
+        "node_modules/odd": { version: "next-build" },
+        "node_modules/fine": {
+          version: "1.0.0",
+          resolved: "https://registry.npmjs.org/fine/-/fine-1.0.0.tgz",
+        },
+      },
+    }),
+  );
+  const inputs = await inspectProject(root);
+  assert.ok(inputs.errors.some((e) => /^1 dependency has no usable resolved version/.test(e)));
+  assert.ok(!inputs.coverage.some((e) => /Git, private or unknown-source/.test(e)));
 });
 
 test("a project scan applies the private scopes the last This PC scan captured", async (t) => {
