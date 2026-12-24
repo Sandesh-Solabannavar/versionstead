@@ -96,7 +96,7 @@ const application: ApplicationSnapshot = {
 function render(
   path: string,
   app = application,
-  answer?: (url: string, init?: RequestInit) => Response | undefined,
+  answer?: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined,
 ) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
@@ -109,6 +109,8 @@ function render(
         : new Response("not found", { status: 404 });
   });
   router.update({ history: createMemoryHistory({ initialEntries: [path] }) });
+  // The tests share one router, which otherwise stays on the page the last one left.
+  void router.load();
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
   root.render(<RouterProvider router={router} />);
@@ -308,4 +310,161 @@ test("Back and Forward move between pages of the app and stop at its first page"
   await expect.element(title("General")).toBeVisible();
   await userEvent.keyboard("{Alt>}{ArrowRight}{/Alt}");
   await expect.element(title("Appearance")).toBeVisible();
+});
+
+test("a parent folder lists its projects to tick, and adds only those", async () => {
+  await page.viewport(1280, 900);
+  const added: string[] = [];
+  const found = {
+    path: "/work",
+    projects: ["admin", "docs", "shop", "wiki"].map((name) => ({
+      // Windows ignores case in a path, and the folder may have been renamed since it was added.
+      path: `/work/${name === "shop" ? "SHOP" : name}`,
+      name,
+      packageManager: "pnpm",
+    })),
+    unsupported: ["legacy"],
+    unreadable: [],
+    truncated: false,
+  };
+  let refuse = true;
+  render("/projects", application, (url, init) => {
+    if (url.endsWith("/api/projects/find")) {
+      expect([init?.method, init?.body]).toEqual(["POST", '{"path":"/work"}']);
+      return Response.json(found);
+    }
+    if (url.endsWith("/api/projects") && init?.method === "POST") {
+      const input = JSON.parse(String(init.body)) as { path: string; mode: string };
+      if (input.path === "/work/docs" && refuse)
+        return Response.json({ error: "The selected directory is missing." }, { status: 400 });
+      added.push(`${input.path} ${input.mode}`);
+      return Response.json(project(input.path), { status: 201 });
+    }
+    if (url.endsWith("/api/monitoring"))
+      return Response.json({
+        ...monitoring,
+        projects: [...monitoring.projects, ...added.map((entry) => project(entry.split(" ")[0]!))],
+      });
+    return undefined;
+  });
+  const project = (path: string) => ({
+    ...monitoring.projects[0]!,
+    id: path.slice(1).replace("/", "-"),
+    name: path.split("/").at(-1)!,
+    path,
+  });
+  await userEvent.click(page.getByRole("button", { name: "Add project", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: /^Several projects/ }));
+  await userEvent.fill(page.getByRole("textbox", { name: "Parent folder path" }), "/work");
+  await userEvent.click(page.getByRole("button", { name: "Find projects" }));
+
+  // Escape goes back one step with the path kept, instead of closing the dialog.
+  await expect.element(page.getByText("4 projects directly inside /work.")).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .element(page.getByRole("textbox", { name: "Parent folder path" }))
+    .toHaveValue("/work");
+  await userEvent.click(page.getByRole("button", { name: "Find projects" }));
+
+  // Nothing is ticked for the owner, and one already monitored cannot be added twice.
+  const box = (name: string) => page.getByRole("checkbox", { name: new RegExp(`^${name}`) });
+  await expect.element(box("admin")).not.toBeChecked();
+  await expect.element(box("shop")).toBeDisabled();
+  await expect.element(page.getByText(/legacy/)).toBeVisible();
+  const add = (name: string) => page.getByRole("button", { name, exact: true });
+  await expect.element(add("Add 0 projects")).toBeDisabled();
+
+  // One that fails stays ticked with its reason; the one before it is added and says so.
+  await userEvent.click(page.getByRole("button", { name: "Select all" }));
+  await userEvent.click(box("wiki"));
+  await userEvent.click(add("Add 2 projects"));
+  await expect
+    .element(
+      page
+        .getByRole("alert")
+        .getByText(/docs: The selected directory is missing.*1 project before it was added/),
+    )
+    .toBeVisible();
+  await expect.element(box("admin")).toBeDisabled();
+  await expect.element(box("docs")).toBeChecked();
+  expect(added).toEqual(["/work/admin maintained"]);
+
+  refuse = false;
+  await userEvent.click(add("Add 1 project"));
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  expect(added).toEqual(["/work/admin maintained", "/work/docs maintained"]);
+});
+
+const openSeveral = async () => {
+  await userEvent.click(page.getByRole("button", { name: "Add project", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: /^Several projects/ }));
+  await userEvent.fill(page.getByRole("textbox", { name: "Parent folder path" }), "/work");
+  await userEvent.click(page.getByRole("button", { name: "Find projects" }));
+};
+
+test("a failed search keeps the keyboard in the dialog, and closing it stops a running one", async () => {
+  await page.viewport(1280, 900);
+  const signals: AbortSignal[] = [];
+  render("/projects", application, (url, init) => {
+    if (!url.endsWith("/api/projects/find")) return undefined;
+    signals.push(init!.signal!);
+    if (signals.length === 1)
+      return Response.json({ error: "Network shares are not supported yet." }, { status: 400 });
+    return new Promise((_resolve, reject) =>
+      init!.signal!.addEventListener("abort", () => reject(new Error("Stopped by closing"))),
+    );
+  });
+  await openSeveral();
+  await expect.element(page.getByRole("alert").getByText(/Network shares/)).toBeVisible();
+  // Escape goes back one step instead of closing the dialog.
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("button", { name: /^Several projects/ })).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Close dialog" }));
+
+  await openSeveral();
+  await expect.poll(() => signals.length).toBe(2);
+  await userEvent.click(page.getByRole("button", { name: "Close dialog" }));
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  expect(signals[1]!.aborted).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await expect.element(page.getByText("Stopped by closing")).not.toBeInTheDocument();
+});
+
+test("the project limit counts every project, also two branches of one repository", async () => {
+  await page.viewport(1280, 900);
+  const projects = Array.from({ length: 49 }, (_, index) => ({
+    ...monitoring.projects[0]!,
+    id: `p${index}`,
+    name: `p${index}`,
+    path: index < 2 ? "https://github.com/owner/one" : `/other/p${index}`,
+  }));
+  render("/projects", application, (url, init) => {
+    if (url.endsWith("/api/monitoring")) return Response.json({ ...monitoring, projects });
+    if (url.endsWith("/api/projects/find"))
+      return Response.json({
+        path: "/work",
+        projects: ["a", "b"].map((name) => ({
+          path: `/work/${name}`,
+          name,
+          packageManager: "npm",
+        })),
+        unsupported: [],
+        unreadable: [],
+        truncated: false,
+      });
+    if (url.endsWith("/api/projects") && init?.method === "POST")
+      return Response.json({ error: "The selected directory is missing." }, { status: 400 });
+    return undefined;
+  });
+  await openSeveral();
+  await userEvent.click(page.getByRole("button", { name: "Select all" }));
+  await expect.element(page.getByRole("alert").getByText(/you can add 1 more/)).toBeVisible();
+  const add = page.getByRole("button", { name: /^Add \d projects?$/ });
+  await expect.element(add).toBeDisabled();
+  await userEvent.click(page.getByRole("checkbox", { name: /^b/ }));
+  await userEvent.click(add);
+  // With none added before it, the reason does not claim any were.
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("a: The selected directory is missing. Untick it or try again.");
 });
