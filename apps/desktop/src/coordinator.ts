@@ -130,6 +130,13 @@ export function startupFailureMessage(error: unknown) {
     : "Versionstead desktop initialization failed. Check Node.js 24, data-directory access, and background host status.";
 }
 
+/** What the window's requests get while no coordinator answers: the reason the start failed, when there is one, for its banner. */
+export function disconnectedResponse(problem: string | null): Response {
+  return problem
+    ? Response.json({ error: problem }, { status: 503 })
+    : new Response("Coordinator disconnected", { status: 503 });
+}
+
 /**
  * What must hold before a coordinator is started on Windows: PowerShell runs in full language mode, and
  * a data folder that does not exist yet can be restricted to its owner. Checking them before it starts
@@ -423,7 +430,7 @@ async function connectCoordinator(restart: boolean) {
   if (!existing) {
     const descriptor = await readRuntime(dataDir);
     if (descriptor && (descriptor.host !== "session" || descriptor.mode !== "interactive"))
-      throw new Error(backgroundRestartMessage());
+      throw new StartupError(backgroundRestartMessage());
   }
   if (existing) {
     const session = existing.runtime.host === "session" && existing.runtime.mode === "interactive";
@@ -432,7 +439,7 @@ async function connectCoordinator(restart: boolean) {
       existing.snapshot.features === "settings-repositories-connections-v10" &&
       existing.snapshot.inventory.collector === "npm-bun-global-v1";
     if (!restart && (current || !session)) return existing;
-    if (!session) throw new Error(backgroundRestartMessage());
+    if (!session) throw new StartupError(backgroundRestartMessage());
   }
   if (process.platform === "win32") await checkWindowsStartup(dataDir);
   const launch = await coordinatorLaunch(packaged);

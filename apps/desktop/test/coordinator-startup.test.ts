@@ -71,3 +71,37 @@ test("a host that holds the lock while it starts (a boot task at sign-in) is wai
     release();
   }
 });
+
+test("a background host that left its descriptor but does not answer gives the restart advice to show", async () => {
+  // Nothing listens here: the service is registered, and stopped or stuck.
+  await writeRuntime(dataDir, {
+    origin: "http://127.0.0.1:9",
+    pid: process.pid,
+    token: randomBytes(32).toString("base64url"),
+    mode: "background",
+    host: "boot-task",
+  });
+  try {
+    await assert.rejects(
+      desktop.ensureCoordinator(),
+      (error) =>
+        error instanceof desktop.StartupError &&
+        error.message === desktop.backgroundRestartMessage(),
+    );
+  } finally {
+    await removeRuntime(dataDir);
+  }
+});
+
+test("without monitoring the window's requests are answered with the reason the start failed", async () => {
+  const told = desktop.disconnectedResponse(
+    "Restart this coordinator with versionstead service restart.",
+  );
+  assert.equal(told.status, 503);
+  assert.deepEqual(await told.json(), {
+    error: "Restart this coordinator with versionstead service restart.",
+  });
+  const plain = desktop.disconnectedResponse(null);
+  assert.equal(plain.status, 503);
+  assert.equal(await plain.text(), "Coordinator disconnected");
+});

@@ -31,6 +31,7 @@ import {
   recoverCoordinator,
   restartCoordinator,
   restartUpdatedCoordinator,
+  disconnectedResponse,
   StartupError,
   startupFailureMessage,
   stopMonitoringDetail,
@@ -153,6 +154,8 @@ export let tray: Tray | null = null;
 // Set once the protocol handler and first window exist.
 let started = false;
 let monitoringStopped = false;
+/** Why monitoring could not be reached at launch, for the window's banner; null once it answers. */
+let startupProblem: string | null = null;
 let quitting = false;
 let polling = false;
 // The last good tray poll; the full snapshot is read again only when its revision changes.
@@ -472,6 +475,7 @@ async function updateTray() {
   const connected = await pollCoordinator(lastPoll, reconcile);
   if (connected) {
     lastPoll = connected;
+    startupProblem = null;
     if (reconcile && connected.projects) await projectActionRunner.reconcile(connected.projects);
   } else
     void recoverCoordinator(monitoringStopped)
@@ -961,7 +965,15 @@ if (!app.requestSingleInstanceLock()) {
             body: "Choose Restart monitoring in the tray menu, or run versionstead service restart.",
           }).show(),
         );
-      runtime = (await ensureCoordinator()).runtime;
+      // Monitoring that cannot be reached must not close the app: the window opens and says why, the
+      // tray offers Start monitoring, and the next poll connects once the coordinator answers.
+      try {
+        runtime = (await ensureCoordinator()).runtime;
+      } catch (error) {
+        if (smoke) throw error;
+        startupProblem = startupFailureMessage(error);
+        console.error(startupProblem);
+      }
       if (smoke) console.log("Desktop smoke: coordinator ready");
       protocol.handle("versionstead", async (request) => {
         const url = new URL(request.url);
@@ -987,7 +999,7 @@ if (!app.requestSingleInstanceLock()) {
           });
         }
         if (!runtime) runtime = (await readyCoordinator())?.runtime ?? null;
-        if (!runtime) return new Response("Coordinator disconnected", { status: 503 });
+        if (!runtime) return disconnectedResponse(startupProblem);
         const removingProject =
           request.method === "DELETE"
             ? /^\/api\/projects\/([a-zA-Z0-9-]{1,100})$/.exec(url.pathname)?.[1]
@@ -1020,7 +1032,7 @@ if (!app.requestSingleInstanceLock()) {
         );
         if (!response) {
           runtime = null;
-          return new Response("Coordinator disconnected", { status: 503 });
+          return disconnectedResponse(null);
         }
         if (
           response.ok &&
@@ -1039,7 +1051,8 @@ if (!app.requestSingleInstanceLock()) {
         void showWindow().catch(reopenFailed);
       });
       await updateTray();
-      await createWindow(!smoke && !startHidden);
+      // A failed start is shown even on a hidden launch, which has no other way to say so.
+      await createWindow(!smoke && (!startHidden || startupProblem !== null));
       started = true;
       if (pendingSecondInstance === "show") {
         pendingSecondInstance = null;
