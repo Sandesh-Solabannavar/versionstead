@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
 import type { Project } from "@versionstead/contracts/monitoring";
-import { openTerminal, terminalCommand } from "../dist/open-project.js";
-import { projectDirectory } from "../dist/project-actions.js";
+import { openProject, openTerminal, terminalCommand } from "../dist/open-project.js";
+import { loginShell, projectDirectory } from "../dist/project-actions.js";
 
 // A name that a shell would split, expand or run.
 const awkward = "my app & echo $HOME %PATH%";
@@ -57,10 +57,48 @@ test("each system's terminal is a fixed absolute program, and the folder is neve
   assert.equal(await terminalCommand("linux", { PATH: root }, [root]), null, "not executable");
   await chmod(xterm, 0o755);
   assert.deepEqual(await terminalCommand("linux", {}, [root]), { file: xterm, args: [] });
+  // Given a program to run, a terminal that is already open cannot answer from a folder of its own.
+  const shell = await loginShell({});
+  const ghostty = join(root, "ghostty");
+  await writeFile(ghostty, "#!/bin/sh\n", { mode: 0o755 });
+  assert.deepEqual(await terminalCommand("linux", {}, [root]), {
+    file: ghostty,
+    args: ["-e", shell],
+  });
   // The owner's own choice of terminal comes before any we know by name.
   const preferred = join(root, "xdg-terminal-exec");
   await writeFile(preferred, "#!/bin/sh\n", { mode: 0o755 });
-  assert.deepEqual(await terminalCommand("linux", {}, [root]), { file: preferred, args: [] });
+  assert.deepEqual(await terminalCommand("linux", {}, [root]), {
+    file: preferred,
+    args: [shell],
+  });
+});
+
+test("a folder is shown and never launched, and a failure names no path", async (t) => {
+  const { root, folder } = await fixture(t);
+  const bundle = join(root, "checkout.app");
+  await mkdir(bundle);
+  const calls: string[][] = [];
+  let failure = "";
+  const shell = {
+    openPath: async (path: string) => (calls.push(["open", path]), failure),
+    showItemInFolder: (path: string) => void calls.push(["show", path]),
+  };
+  const open = (path: string, platform: NodeJS.Platform) =>
+    openProject({ path } as Project, "folder", shell, platform);
+  await open(folder, "darwin");
+  // macOS runs a folder with this name as an app.
+  await open(bundle, "darwin");
+  await open(bundle, "linux");
+  assert.deepEqual(calls, [
+    ["open", folder],
+    ["show", bundle],
+    ["open", bundle],
+  ]);
+  const unnamed = (error: Error) => !`${error.stack} ${String(error.cause)}`.includes(root);
+  await assert.rejects(open(join(root, "gone"), "linux"), unnamed);
+  failure = `No application for ${folder}`;
+  await assert.rejects(open(folder, "linux"), unnamed);
 });
 
 test("a terminal starts in the project's folder, and one that does not start is reported", async (t) => {

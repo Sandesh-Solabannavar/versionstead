@@ -1,22 +1,28 @@
 import { spawn } from "node:child_process";
-import { win32 } from "node:path";
+import { extname, win32 } from "node:path";
+import type { Project } from "@versionstead/contracts/monitoring";
+import type { OpenProjectTarget } from "@versionstead/contracts/project-settings";
 import { toolDirectories, toolExecutable } from "@versionstead/server/adapters/tool-paths";
-import { actionEnvironment } from "./project-actions.js";
+import { actionEnvironment, loginShell, projectDirectory } from "./project-actions.js";
 
 type Command = { file: string; args: string[] };
 
-// The first two start the terminal the owner chose for the desktop (freedesktop, then Debian).
-const linuxTerminals = [
-  "xdg-terminal-exec",
-  "x-terminal-emulator",
-  "gnome-terminal",
-  "konsole",
-  "xfce4-terminal",
-  "foot",
-  "alacritty",
-  "kitty",
-  "ghostty",
-  "xterm",
+/**
+ * The first two start the terminal the owner chose for the desktop (freedesktop, then Debian). Where
+ * that can be Ghostty it is given a shell to run: without one, a Ghostty that is already open answers
+ * with a window in the folder of its last one.
+ */
+const linuxTerminals = (shell: string): readonly [string, string[]][] => [
+  ["xdg-terminal-exec", [shell]],
+  ["x-terminal-emulator", ["-e", shell]],
+  ["gnome-terminal", []],
+  ["konsole", []],
+  ["xfce4-terminal", []],
+  ["foot", []],
+  ["alacritty", []],
+  ["kitty", []],
+  ["ghostty", ["-e", shell]],
+  ["xterm", []],
 ];
 
 /**
@@ -39,9 +45,9 @@ export async function terminalCommand(
       args: ["/d", "/c", "start", "", powershell, "-NoLogo"],
     };
   }
-  for (const name of linuxTerminals) {
+  for (const [name, args] of linuxTerminals(await loginShell(env))) {
     const file = await toolExecutable(name, directories);
-    if (file) return { file, args: [] };
+    if (file) return { file, args };
   }
   return null;
 }
@@ -70,4 +76,28 @@ export async function openTerminal(cwd: string, command?: Command | null): Promi
     });
     child.unref();
   });
+}
+
+type Shell = {
+  openPath: (path: string) => Promise<string>;
+  showItemInFolder: (path: string) => void;
+};
+
+/** Opens a selected project's folder, or a terminal in it. */
+export async function openProject(
+  project: Project,
+  target: OpenProjectTarget,
+  shell: Shell,
+  platform: NodeJS.Platform = process.platform,
+): Promise<void> {
+  try {
+    const path = await projectDirectory(project);
+    if (target === "terminal") await openTerminal(path);
+    // macOS runs a folder whose name ends in .app, and other bundles by theirs, instead of showing it.
+    else if (platform === "darwin" && extname(path)) shell.showItemInFolder(path);
+    else if (await shell.openPath(path)) throw new Error("It was refused.");
+  } catch {
+    // Electron logs what a handler throws, and these reasons can name the path.
+    throw new Error(`The project's ${target} could not be opened.`);
+  }
 }

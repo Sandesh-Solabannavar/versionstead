@@ -170,12 +170,13 @@ export const noFindings: readonly Finding[] = [];
 export function useOpenProject(project: Project | null) {
   const { snapshot } = useMonitoring();
   const openProject = window.versionstead?.openProject;
-  // A paired PC's project has its folder on that PC, and a provider's repository has none.
+  // A paired PC's project has its folder on that PC, and a provider's repository has none. The path
+  // is compared too, so the folder that opens is always the one shown.
   if (
     !openProject ||
     !project ||
     project.repository ||
-    !snapshot?.projects.some(({ id }) => id === project.id)
+    !snapshot?.projects.some(({ id, path }) => id === project.id && path === project.path)
   )
     return null;
   return (target: OpenProjectTarget, onError: (message: string) => void = reportError) =>

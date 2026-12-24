@@ -52,8 +52,8 @@ import {
   decodeActionRun,
   decodeActionShell,
 } from "@versionstead/contracts/project-settings";
-import { openTerminal } from "./open-project.js";
-import { ProjectActionRunner, projectActionShell, projectDirectory } from "./project-actions.js";
+import { openProject } from "./open-project.js";
+import { ProjectActionRunner, projectActionShell } from "./project-actions.js";
 import {
   decodeGlobalToolUpdateBatch,
   decodeGlobalToolUpdateBatchRequest,
@@ -923,9 +923,7 @@ if (!app.requestSingleInstanceLock()) {
         const connected = await readyCoordinator();
         const project = connected?.snapshot.projects.find((p) => p.id === projectId);
         if (!project) throw new Error("This selected project is unavailable. Refresh and retry.");
-        const path = await projectDirectory(project);
-        if (target === "terminal") await openTerminal(path);
-        else if (await shell.openPath(path)) throw new Error("The folder could not be opened.");
+        await openProject(project, target, shell);
       });
       ipcMain.handle(desktopChannels.projectActionShell, async (event) => {
         assertActionSender(event);

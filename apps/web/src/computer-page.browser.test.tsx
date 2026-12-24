@@ -224,8 +224,8 @@ const mock = () =>
       });
     if (url.endsWith("/api/monitoring")) {
       const own = snap("pc", "My PC");
-      // Project IDs are random, so no two PCs share one.
-      const projects = own.projects.map((item) => ({ ...item, id: `pc-${item.id}` }));
+      // The same IDs on both PCs: a folder is offered only where the one shown is this PC's.
+      const projects = own.projects.map((item) => ({ ...item, path: `/pc${item.path}` }));
       return Response.json({ ...own, projects });
     }
     if (url.endsWith("/api/application")) return Response.json(app);
