@@ -47,15 +47,10 @@ import {
   startPeerServer,
   type PeerCertificate,
 } from "./adapters/paired-computers.ts";
-import {
-  discoverSshHosts,
-  SshConnectionError,
-  startSshTunnel,
-  validateSshTarget,
-} from "./adapters/ssh-connections.ts";
+import { discoverSshHosts, startSshTunnel, validateSshTarget } from "./adapters/ssh-connections.ts";
 import { probeTailscaleStatus } from "./adapters/tailscale.ts";
 import { readSource, SourceHttpError } from "./adapters/source-http.ts";
-import { peerFailureMessage, PeerSupervisor } from "./peer-supervisor.ts";
+import { peerFailure, PeerSupervisor } from "./peer-supervisor.ts";
 import type { CredentialOptions } from "./adapters/keychain.ts";
 import {
   CredentialStorageUnavailable,
@@ -67,8 +62,13 @@ import {
 } from "./runtime.ts";
 
 // A saved paired PC is its connection record with the evidence it last sent. The polled application
-// read leaves the evidence out, so the contract's record has the evidence's digest instead.
-const { snapshotDigest: _wireOnly, ...computerFields } = ConnectedComputer.fields;
+// read leaves the evidence out, so the contract's record has the evidence's digest instead. That
+// digest and how a failed connection stands are only sent, never saved.
+const {
+  snapshotDigest: _wireDigest,
+  failure: _wireFailure,
+  ...computerFields
+} = ConnectedComputer.fields;
 const StoredComputer = Schema.Struct({
   ...computerFields,
   snapshot: Schema.NullOr(MonitoringSnapshot),
@@ -668,7 +668,17 @@ export class ApplicationService {
             : this.state.sharing.error,
       },
       // The evidence is read per PC, through computerSnapshot(), not with every poll of this record.
-      computers: this.state.computers.map(({ snapshot: _evidence, ...computer }) => computer),
+      computers: this.state.computers.map(({ snapshot: _evidence, ...computer }) => {
+        const { phase, kind, nextAttemptAt } = this.peerSupervisor.read(computer.id);
+        if (!computer.error || (phase !== "backoff" && phase !== "blocked")) return computer;
+        return {
+          ...computer,
+          failure: {
+            steps: kind ? peerFailure(kind, computer).steps : [],
+            retryAt: phase === "blocked" ? null : new Date(nextAttemptAt).toISOString(),
+          },
+        };
+      }),
       update: this.update,
     });
   }
@@ -1303,23 +1313,24 @@ export class ApplicationService {
     } catch (error) {
       if (isStale()) return this.snapshot();
       let message: string;
-      if (error instanceof CredentialStorageUnavailable) {
-        // Local keyring state is already throttled by checkCredentialStorage(); do not apply network backoff.
-        message = `${error.message} Last received evidence is retained.`;
-      } else if (error instanceof SshConnectionError) {
-        // Preserve classified SSH diagnostics (host key changed, auth failed, etc.) for saved environments.
-        this.peerSupervisor.recordFailure(id, "transient");
-        message = `${error.message} Last received evidence is retained.`;
-      } else if (error instanceof PeerRequestError) {
-        this.peerSupervisor.recordFailure(id, error.kind);
-        message = peerFailureMessage(error.kind);
-      } else if (error instanceof InputError && error.message === unreadableCredential) {
-        // Local missing/unreadable credential retries are already throttled to once per minute by this.unreadable.
-        message = peerFailureMessage("transient");
+      const unreadable = error instanceof InputError && error.message === unreadableCredential;
+      if (error instanceof CredentialStorageUnavailable || unreadable) {
+        // This PC's own keyring failed, and its retries are already throttled: no network backoff, and
+        // no advice left over from an earlier network failure.
+        this.peerSupervisor.reset(id);
+        message = unreadable
+          ? `The saved credential for ${computer.label} could not be unlocked on this PC. Pair again with a new link from ${computer.label}.`
+          : error.message;
+      } else if (error instanceof InputError && !(error instanceof PeerRequestError)) {
+        // Already written for the owner: a classified SSH failure, or evidence that is too large.
+        this.peerSupervisor.recordFailure(id, null);
+        message = error.message;
       } else {
-        this.peerSupervisor.recordFailure(id, "transient");
-        message = peerFailureMessage("transient");
+        const kind = error instanceof PeerRequestError ? error.kind : "transient";
+        this.peerSupervisor.recordFailure(id, kind);
+        message = peerFailure(kind, computer).message;
       }
+      message += " Last received evidence is retained.";
       this.state.computers = this.state.computers.map((c) =>
         c.id === id && c.enabled !== false ? { ...c, error: message } : c,
       );

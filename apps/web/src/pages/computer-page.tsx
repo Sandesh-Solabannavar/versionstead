@@ -4,6 +4,7 @@ import { RefreshCw, Search } from "lucide-react";
 import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { useApplication } from "../application";
 import { computerStatus, latestEvidence } from "../computer-evidence";
+import { ConnectionFailure } from "../connection-failure";
 import {
   UpdateAllButton,
   UpdateAllProgress,
@@ -331,12 +332,10 @@ export function ComputerPage() {
         </p>
       )}
       {computer.error && (
-        <div className="notice warning connected-notice" role="status">
-          <p>
-            {computer.error}
-            {snapshot && " Showing what this PC last sent."}
-          </p>
-        </div>
+        <ConnectionFailure
+          computer={computer}
+          note={snapshot ? " Showing what it last sent." : ""}
+        />
       )}
       {!snapshot ? (
         latest === "none" ? (

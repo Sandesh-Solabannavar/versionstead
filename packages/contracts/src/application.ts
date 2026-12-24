@@ -67,6 +67,11 @@ export const ConnectedComputer = Schema.Struct({
   snapshotDigest: NullableString,
   enabled: Schema.optional(Schema.Boolean),
   ssh: Schema.optional(SshTarget),
+  // What to try about `error`, and when it is tried again (null: not by itself). Absent when `error`
+  // already says it all, and from older coordinators.
+  failure: Schema.optional(
+    Schema.Struct({ steps: Schema.Array(Schema.String), retryAt: NullableString }),
+  ),
 });
 export type ConnectedComputer = typeof ConnectedComputer.Type;
 /** One paired PC's received evidence with its digest, check time and connection error. */

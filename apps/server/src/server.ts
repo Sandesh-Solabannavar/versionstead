@@ -489,16 +489,19 @@ export async function startServer(
             if (action === "revoke") {
               application.revokeClient(input.id);
               json(decodeApplicationSnapshot(application.snapshot()));
-            } else
-              json(
-                decodeApplicationSnapshot(
-                  await (action === "refresh"
-                    ? application.refreshComputer(input.id)
-                    : action === "scan"
-                      ? application.scanComputer(input.id)
-                      : application.removeComputer(input.id)),
-                ),
+            } else {
+              const result = decodeApplicationSnapshot(
+                await (action === "refresh"
+                  ? application.refreshComputer(input.id)
+                  : action === "scan"
+                    ? application.scanComputer(input.id)
+                    : application.removeComputer(input.id)),
               );
+              // A refresh records why it failed instead of throwing; whoever asked for it is told.
+              const failed = result.computers.find((computer) => computer.id === input.id)?.error;
+              if (action === "refresh" && failed) throw new HttpError(400, failed);
+              json(result);
+            }
             return;
           }
           throw new HttpError(404, "Application route not found");

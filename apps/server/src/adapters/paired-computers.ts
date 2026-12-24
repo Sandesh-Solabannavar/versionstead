@@ -28,6 +28,9 @@ export type PeerErrorKind =
   | "rate-limited"
   | "not-found"
   | "malformed"
+  // It answered with another error, or refused the connection outright.
+  | "rejected"
+  | "refused"
   | "transient";
 
 /** Classified paired-PC request error so the supervisor can distinguish permanent blocks from transient network failures. */
@@ -542,7 +545,7 @@ export async function peerRequest(
                     ? "not-found"
                     : response.statusCode === 429
                       ? "rate-limited"
-                      : "transient";
+                      : "rejected";
               reject(
                 new PeerRequestError(
                   kind,
@@ -577,7 +580,10 @@ export async function peerRequest(
                 "Could not reach the paired PC or verify its certificate. Check its network route, firewall, and pairing.",
               )
             : new PeerRequestError(
-                "transient",
+                // A refused tunnel port is this PC's own end of the SSH connection.
+                (error as NodeJS.ErrnoException).code === "ECONNREFUSED" && !options.tunnelPort
+                  ? "refused"
+                  : "transient",
                 "Could not reach the paired PC or verify its certificate. Check its network route, firewall, and pairing.",
               ),
         ),
