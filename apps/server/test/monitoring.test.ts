@@ -338,6 +338,43 @@ test("a scan whose lookups all failed is tried again soon, three times, then at 
   assert.equal(await minutesUntilDue(), 1, "A scan that got through starts the count again");
 });
 
+test("a scan whose lookups all failed is not a success, so its target can go stale", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  let status = "failed";
+  coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    nativeVersionLookup: false,
+    dependencyLookup: async (dependencies) => asLookedUp(dependencies, status),
+  });
+  coordinator.changeSettings({ paused: true });
+  await npmFixture(join(root, "project"));
+  const project = await coordinator.addProject({ path: join(root, "project"), mode: "maintained" });
+  const evidence = async () => {
+    await scan(coordinator, project.id);
+    return coordinator.snapshot().projects[0].evidence;
+  };
+
+  // The lockfile was read, but nothing was checked: there is no success to date from.
+  const never = await evidence();
+  assert.notEqual(never.status, "complete");
+  assert.equal(never.lastSuccess, null);
+  assert.ok(coordinator.snapshot().projects[0].dependencies.length > 0);
+
+  status = "checked";
+  const checked = (await evidence()).lastSuccess;
+  assert.ok(checked);
+
+  // A later scan that reached nothing keeps that time, and the success before it.
+  status = "failed";
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const offline = await evidence();
+  assert.equal(offline.lastSuccess, checked);
+  assert.equal(offline.previousSuccess, null);
+  assert.ok(Date.parse(offline.lastAttempt) > Date.parse(checked));
+});
+
 test("a project whose lockfile changed after its last scan is scanned again, once per change", async (t) => {
   let coordinator;
   t.after(() => coordinator?.close());
@@ -1844,6 +1881,13 @@ test("global tool findings preserve failed roots and distinguish npm/Bun install
   assert.equal(failed.inventory.evidence.lastSuccess, inventorySuccess);
   assert.equal(failed.inventory.updateEvidence.status, "failed");
   assert.equal(failed.inventory.updateEvidence.lastSuccess, updateSuccess);
+  // The tools were listed but no update check got through: that is not a success either.
+  result = { ...result, inventoryChecks: "partial" };
+  await pcScan();
+  const unchecked = coordinator.snapshot().inventory;
+  assert.equal(unchecked.evidence.status, "partial");
+  assert.equal(unchecked.updateEvidence.status, "failed");
+  assert.equal(unchecked.evidence.lastSuccess, inventorySuccess);
   assert.equal(
     failed.notifications.length,
     1,

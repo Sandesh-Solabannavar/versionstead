@@ -1549,7 +1549,9 @@ export class MonitoringCoordinator {
         }
         // New since last scan compares detection times with the success before this one. Stamped after
         // the incomplete-checks finding above, so nothing this scan found is detected later than it.
-        if (attempt.status === "complete" || attempt.status === "partial") {
+        // A scan that reached no lookup at all read the files but checked nothing: it is not a
+        // success, so a target that stays offline goes stale instead of reading as freshly checked.
+        if ((attempt.status === "complete" || attempt.status === "partial") && !offline) {
           evidence.previousSuccess = evidence.lastSuccess;
           evidence.lastSuccess = timestamp();
         }
