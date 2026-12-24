@@ -107,14 +107,14 @@ test("a very large folder is searched up to a limit, and says so", async (t) => 
 test("the route finds projects without adding any, and needs the access code", async (t) => {
   const root = await temporary(t);
   await folder(root, "app", "package.json", "bun.lock");
-  const coordinator = new MonitoringCoordinator({
-    dataDir: join(await temporary(t), "state"),
-    lookup: false,
-  });
+  const data = await mkdtemp(join(tmpdir(), "versionstead-find-"));
+  const coordinator = new MonitoringCoordinator({ dataDir: join(data, "state"), lookup: false });
   const server = await startServer({ port: 0, monitoring: coordinator, authToken: "x".repeat(43) });
   t.after(async () => {
     await server.close();
     await coordinator.close();
+    // Windows cannot delete the database while it is open.
+    await rm(data, { recursive: true, force: true });
   });
   const find = (path: string, token = "x".repeat(43)) =>
     fetch(`${server.origin}/api/projects/find`, {
