@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
@@ -12,6 +13,7 @@ import {
   type Finding,
   type FindingRule,
 } from "@versionstead/contracts/monitoring";
+import { parsePairingInvitation } from "@versionstead/contracts/application";
 import * as Schema from "effect/Schema";
 import type { Advisory, DependencyLookup } from "../dist/adapters/lookups.js";
 import { sharedEvidence } from "../dist/adapters/paired-computers.js";
@@ -23,9 +25,11 @@ import {
   ruleIndex,
   ruleScope,
 } from "../dist/finding-rules.js";
+import { ApplicationService } from "../dist/application.js";
 import { MonitoringCoordinator } from "../dist/monitoring.js";
 import { startServer } from "../dist/server.js";
 import { MonitoringStorage } from "../dist/storage.js";
+import { fakeKeyring } from "./credentials.ts";
 
 // Windows cannot delete a SQLite database that is still open. The directories are removed once,
 // after every test has run its own `t.after` hooks and closed its coordinators and servers.
@@ -949,4 +953,82 @@ test("paired PCs never receive the owner's quiet hours, digest time, or what the
     assert.equal(shared.settings.notificationScope, "advisories");
     assert.equal(/22:13|06:47|17:41/.test(JSON.stringify(shared)), false, "no copy of the times");
   }
+});
+
+test("a paired PC snoozes and ignores this PC's findings only while the owner allows it, and the rule is saved here", async (t) => {
+  const root = await temporary();
+  const projectRoot = join(root, "project");
+  await aliasFixture(projectRoot);
+  const hostCore = new MonitoringCoordinator({
+    dataDir: join(root, "host"),
+    dependencyLookup: withUpdate("1.5.0"),
+  });
+  const clientCore = new MonitoringCoordinator({ dataDir: join(root, "client"), lookup: false });
+  for (const core of [hostCore, clientCore]) core.changeSettings({ paused: true });
+  const service = (core) =>
+    ApplicationService.create(core, undefined, undefined, undefined, fakeKeyring().options);
+  const host = await service(hostCore);
+  const client = await service(clientCore);
+  t.after(async () => {
+    await client.close();
+    await host.close();
+    await clientCore.close();
+    await hostCore.close();
+  });
+  const project = await hostCore.addProject({ path: projectRoot, mode: "maintained" });
+  await finishScan(hostCore, project.id);
+  const listener = createServer();
+  await new Promise((resolve) => listener.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const { port } = listener.address() as import("node:net").AddressInfo;
+  await new Promise((resolve) => listener.close(resolve));
+  await host.changeSharing(true, "127.0.0.1", port);
+  const link = parsePairingInvitation(host.createInvitation().invitation).url;
+  const computer = (await client.pairComputer(link)).computers[0];
+  const received = () => client.computerSnapshot(computer.id).snapshot.findings;
+  const update = received().find((f) => f.kind === "update");
+  const label = hostCore.snapshot().device.label;
+  const refused = {
+    message: `${label} has not allowed snoozing or ignoring its findings from this PC. Allow it there in Settings › Connections.`,
+  };
+  const snooze = { findingId: update.id, mode: "snooze", days: 30 } as const;
+
+  await assert.rejects(client.ruleComputer(computer.id, snooze), refused);
+  assert.deepEqual(hostCore.snapshot().findingRules ?? [], []);
+
+  const paired = host.snapshot().sharing.clients[0];
+  assert.notEqual(paired.canTriage, true);
+  assert.equal(host.changeClientTriage(paired.id, true).sharing.clients[0].canTriage, true);
+  assert.notEqual(host.snapshot().sharing.clients[0].canUpdate, true, "Updates stay off");
+  await client.ruleComputer(computer.id, snooze);
+  // Saved on the PC that owns the finding, naming who asked, and hidden in what the other PC reads next.
+  const [rule] = hostCore.snapshot().findingRules;
+  assert.deepEqual([rule.mode, rule.reason], ["snooze", `From ${paired.label}`]);
+  assert.equal(received().find((f) => f.id === update.id).ruleId, rule.id);
+  assert.deepEqual(
+    clientCore.snapshot().findingRules ?? [],
+    [],
+    "Nothing is saved on the asking PC",
+  );
+
+  // What this PC refuses comes back in its own words.
+  await assert.rejects(client.ruleComputer(computer.id, { ...snooze, findingId: "gone" }), {
+    message: "The finding no longer exists. Refresh and try again.",
+  });
+  await assert.rejects(
+    client.ruleComputer(computer.id, { findingId: update.id, mode: "ignore", reason: "x" }),
+    { message: /at least 3 characters/ },
+  );
+  await client.ruleComputer(computer.id, {
+    findingId: update.id,
+    mode: "ignore",
+    reason: "Pinned on purpose",
+  });
+  assert.deepEqual(
+    hostCore.snapshot().findingRules.map((item) => [item.mode, item.reason]),
+    [["ignore", `From ${paired.label}: Pinned on purpose`]],
+  );
+
+  host.changeClientTriage(paired.id, false);
+  await assert.rejects(client.ruleComputer(computer.id, snooze), refused);
+  assert.throws(() => host.changeClientTriage("unknown", true), /no longer paired/);
 });

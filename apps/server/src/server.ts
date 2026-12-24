@@ -434,11 +434,22 @@ export async function startServer(
             json(decodeSshHostList(await application.sshHosts()));
             return;
           }
-          if (path === "/api/application/clients/updates" && request.method === "PATCH") {
+          const permission = /^\/api\/application\/clients\/(updates|triage)$/.exec(path)?.[1];
+          if (permission && request.method === "PATCH") {
             const input = decode(ChangeClientUpdates, await readJson(request));
             json(
-              decodeApplicationSnapshot(application.changeClientUpdates(input.id, input.allowed)),
+              decodeApplicationSnapshot(
+                permission === "updates"
+                  ? application.changeClientUpdates(input.id, input.allowed)
+                  : application.changeClientTriage(input.id, input.allowed),
+              ),
             );
+            return;
+          }
+          const rulesOf = /^\/api\/application\/computers\/([a-f0-9-]{36})\/rules$/.exec(path)?.[1];
+          if (rulesOf && request.method === "POST") {
+            const input = decode(CreateFindingRule, await readJson(request));
+            json(decodeApplicationSnapshot(await application.ruleComputer(rulesOf, input)));
             return;
           }
           if (path === "/api/application/computers/enabled" && request.method === "PATCH") {

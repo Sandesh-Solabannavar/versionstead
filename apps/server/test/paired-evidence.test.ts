@@ -292,6 +292,7 @@ test("the evidence endpoint reads the client's declared marker; an undeclared cl
     authenticate: (token) => (token === "fixture-token" ? "fixture-client" : null),
     scan: () => {},
     revoke: () => {},
+    rule: () => {},
     updates: {
       checkAllowed: () => {},
       start: async () => {},

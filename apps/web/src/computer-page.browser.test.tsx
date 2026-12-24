@@ -212,6 +212,10 @@ const app = {
   },
 };
 const refreshed: string[] = [];
+/** Each request this PC sent to another PC's rules, or to its own permission route. */
+const sent: { url: string; body: unknown }[] = [];
+let refusal: string | null = null;
+const client = { id: "c1", label: "Laptop", deviceId: "d1", createdAt: at };
 const mock = () =>
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
@@ -228,7 +232,15 @@ const mock = () =>
       const projects = own.projects.map((item) => ({ ...item, path: `/pc${item.path}` }));
       return Response.json({ ...own, projects });
     }
-    if (url.endsWith("/api/application")) return Response.json(app);
+    if (url.endsWith("/api/application"))
+      return Response.json({ ...app, sharing: { ...app.sharing, clients: [client] } });
+    if (url.endsWith("/rules") || url.endsWith("/clients/triage")) {
+      sent.push({
+        url: new URL(url, location.href).pathname,
+        body: JSON.parse(String(init?.body)),
+      });
+      return refusal ? Response.json({ error: refusal }, { status: 400 }) : Response.json(app);
+    }
     if (url.endsWith("/computers/refresh")) {
       refreshed.push(JSON.parse(String(init?.body)).id);
       return Response.json(app);
@@ -242,12 +254,16 @@ let root: Root | undefined;
 afterEach(() => {
   root?.unmount();
   document.body.replaceChildren();
+  sent.length = 0;
+  refusal = null;
   vi.restoreAllMocks();
 });
 function render(path: string) {
   mock();
   const history = createMemoryHistory({ initialEntries: [path] });
   router.update({ history });
+  // The router is shared: without this a test starts where the one before it navigated to.
+  void router.load();
   root = createRoot(document.body.appendChild(document.createElement("div")));
   root.render(<RouterProvider router={router} />);
   return history;
@@ -325,4 +341,61 @@ test("a PC that failed says what to try and when it is tried again, on its page 
     .element(page.getByText("It is not tried again until you pair again or choose Retry now."))
     .toBeVisible();
   await expect.element(page.getByRole("button", { name: "Retry now: Den-PC" })).toBeVisible();
+});
+
+test("a connected PC's open findings are snoozed and ignored from here, by asking that PC", async () => {
+  await page.viewport(1280, 1000);
+  render("/computers/work");
+  const queue = page.getByRole("region", { name: "Needs attention on Work-laptop" });
+  // Worst first: the advisory leads the updates.
+  await expect
+    .element(
+      queue.getByRole("listitem").first().getByRole("button", { name: "Snooze or ignore hono" }),
+    )
+    .toBeVisible();
+  await userEvent.click(queue.getByRole("button", { name: "Snooze or ignore hono" }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Snooze 30 days" }));
+  await expect
+    .poll(() => sent)
+    .toEqual([
+      {
+        url: "/api/application/computers/work/rules",
+        body: { findingId: "advisoryapi-serverhono", mode: "snooze", days: 30 },
+      },
+    ]);
+
+  await userEvent.click(queue.getByRole("button", { name: "Snooze or ignore hono" }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Ignore…" }));
+  const save = page.getByRole("button", { name: "Ignore on Work-laptop" });
+  await expect.element(save).toBeDisabled();
+  await userEvent.fill(page.getByRole("textbox", { name: /^Reason/ }), "Not reachable");
+  // What that PC answers is shown in the dialog, which stays open.
+  refusal = "Work-laptop has not allowed snoozing or ignoring its findings from this PC.";
+  await userEvent.click(save);
+  await expect.element(page.getByRole("alert").getByText(refusal)).toBeVisible();
+  refusal = null;
+  await userEvent.click(save);
+  await expect
+    .poll(() => sent.at(-1)?.body)
+    .toEqual({
+      findingId: "advisoryapi-serverhono",
+      mode: "ignore",
+      reason: "Not reachable",
+    });
+  await expect.poll(() => save.elements()).toEqual([]);
+});
+
+test("Connections lets a paired PC snooze and ignore this PC's findings with its own switch", async () => {
+  await page.viewport(1280, 1000);
+  render("/settings/connections");
+  await expect.element(page.getByText("1 paired · One-time links")).toBeVisible();
+  document.querySelector<HTMLDetailsElement>(".authorized-clients")!.open = true;
+  const allow = page.getByRole("switch", {
+    name: "Allow Laptop to snooze and ignore this PC's findings",
+  });
+  await expect.element(allow).not.toBeChecked();
+  await userEvent.click(allow);
+  await expect
+    .poll(() => sent)
+    .toEqual([{ url: "/api/application/clients/triage", body: { id: "c1", allowed: true } }]);
 });

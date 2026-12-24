@@ -3,8 +3,16 @@ import { createServer, request as httpsRequest, Agent } from "node:https";
 import { connect } from "node:tls";
 import { networkInterfaces } from "node:os";
 import type { IncomingMessage } from "node:http";
-import type { ActiveScan, Finding, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
-import { decodeMonitoringSnapshot } from "@versionstead/contracts/monitoring";
+import type {
+  ActiveScan,
+  CreateFindingRule,
+  Finding,
+  MonitoringSnapshot,
+} from "@versionstead/contracts/monitoring";
+import {
+  decodeCreateFindingRule,
+  decodeMonitoringSnapshot,
+} from "@versionstead/contracts/monitoring";
 import {
   isTailscalePeerAddress,
   normalizePeerOrigin,
@@ -293,6 +301,8 @@ export async function startPeerServer(options: {
     read(client: string): RemoteUpdateStatus;
     stop(client: string): void;
   };
+  /** Snoozes or ignores one of this PC's findings for the authenticated client; throws the host's `RemoteUpdateRefused` when it may not. */
+  rule: (client: string, request: CreateFindingRule) => void;
 }) {
   if (
     !privateAddress(options.address) ||
@@ -381,6 +391,11 @@ export async function startPeerServer(options: {
           reply({ accepted: true });
           return;
         }
+        if (request.url === "/rules" && request.method === "POST") {
+          options.rule(client, decodeCreateFindingRule(await body(request)));
+          reply({ accepted: true }, 201);
+          return;
+        }
         if (request.url === "/updates" && request.method === "POST") {
           // Before the large body: a client without permission cannot make this PC read 512 KiB.
           options.updates.checkAllowed(client);
@@ -445,7 +460,15 @@ export async function startPeerServer(options: {
 export async function peerRequest(
   origin: string,
   fingerprint: string,
-  path: "/pair" | "/evidence" | "/scan" | "/revoke" | "/updates" | "/updates/app" | "/updates/stop",
+  path:
+    | "/pair"
+    | "/evidence"
+    | "/scan"
+    | "/revoke"
+    | "/rules"
+    | "/updates"
+    | "/updates/app"
+    | "/updates/stop",
   options: {
     token?: string;
     body?: unknown;
@@ -551,7 +574,7 @@ export async function peerRequest(
                   kind,
                   response.statusCode === 404 && options.notFound !== undefined
                     ? options.notFound
-                    : path === "/updates" || path.startsWith("/updates/")
+                    : path === "/rules" || path === "/updates" || path.startsWith("/updates/")
                       ? (hostError(chunks) ?? "The paired PC rejected access or is unavailable.")
                       : // The listener's per-client scan cooldown; the PC itself is reachable and paired.
                         response.statusCode === 429

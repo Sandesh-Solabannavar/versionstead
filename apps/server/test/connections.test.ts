@@ -549,6 +549,7 @@ test("a scan requested again within the peer's cooldown reads as recent, not as 
       scans++;
     },
     revoke: () => {},
+    rule: () => {},
     updates: noUpdates,
   });
   t.after(() => peer.close());
@@ -603,6 +604,7 @@ async function updatePeer(
     authenticate: (token) => (token === "fixture-token" ? "fixture-client" : null),
     scan: () => {},
     revoke: () => {},
+    rule: () => {},
     updates: { ...noUpdates, ...updates },
   });
   t.after(() => peer.close());
@@ -830,6 +832,7 @@ test(
       authenticate: (token) => (token === "fixture-token" ? "fixture-client" : null),
       scan: () => {},
       revoke: () => {},
+      rule: () => {},
       updates: noUpdates,
     });
     t.after(() => peer.close());

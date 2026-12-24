@@ -441,6 +441,7 @@ export const CreateFindingRule = Schema.Struct({
   reason: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
 });
 export type CreateFindingRule = typeof CreateFindingRule.Type;
+export const decodeCreateFindingRule = Schema.decodeUnknownSync(CreateFindingRule);
 /** What Settings › Diagnostics reads on request. It holds no path, name or evidence, so it can be shared. */
 export const Diagnostics = Schema.Struct({
   checkedAt: Schema.String,

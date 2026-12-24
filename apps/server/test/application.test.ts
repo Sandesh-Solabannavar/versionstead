@@ -296,6 +296,22 @@ test("application settings routes require local authentication and validate muta
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+  const rules = `/api/application/computers/${randomUUID()}/rules`;
+  assert.equal((await call(rules, { findingId: "f" })).status, 400, "A malformed rule is refused");
+  assert.equal(
+    (await call(rules, { findingId: "f", mode: "snooze", days: 7 })).status,
+    400,
+    "An unknown PC is refused",
+  );
+  const triage = await fetch(`${server.origin}/api/application/clients/triage`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ id: "x", allowed: true }),
+  });
+  assert.deepEqual(
+    [triage.status, await triage.json()],
+    [400, { error: "This client is no longer paired." }],
+  );
   assert.equal((await patch({ id: 1 })).status, 400);
   assert.equal((await patch({ id: "x", allowed: "yes" })).status, 400);
   assert.equal(
@@ -2072,7 +2088,9 @@ test("in-place re-pairing retains evidence, resets host update permission, and i
   const remoteId = firstPair.computers[0]!.id;
   const clientRecordId = host.snapshot().sharing.clients[0]!.id;
   host.changeClientUpdates(clientRecordId, true);
+  host.changeClientTriage(clientRecordId, true);
   assert.equal(host.snapshot().sharing.clients[0]?.canUpdate, true);
+  assert.equal(host.snapshot().sharing.clients[0]?.canTriage, true);
   assert.equal(client.computerSnapshot(remoteId)?.snapshot?.device.id, hostCore.device.id);
 
   // Start an in-flight poll using the old token, then re-pair while it is paused.
@@ -2093,6 +2111,7 @@ test("in-place re-pairing retains evidence, resets host update permission, and i
   // Host replaced the client entry and reset canUpdate to off (least privilege).
   assert.equal(host.snapshot().sharing.clients.length, 1);
   assert.equal(host.snapshot().sharing.clients[0]?.canUpdate, undefined);
+  assert.equal(host.snapshot().sharing.clients[0]?.canTriage, undefined);
 
   // Let the stale poll finish with 401 from the replaced token: it must NOT mark the re-paired PC blocked.
   releaseEvidence?.();

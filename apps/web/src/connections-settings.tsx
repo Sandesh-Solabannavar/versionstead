@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { Autocomplete } from "@base-ui/react/autocomplete";
 import {
@@ -732,39 +732,62 @@ export function ConnectionsSettings() {
               </Button>
             </SettingRow>
             {app.sharing.clients.map((client) => (
-              <SettingRow
-                key={client.id}
-                label={client.label}
-                searchable={false}
-                description={
-                  <>
-                    Paired {timestamp(client.createdAt)} ·{" "}
-                    {client.canUpdate === true ? "Can start updates" : "Cannot start updates"}
-                  </>
-                }
-              >
-                <Switch
-                  aria-label={`Allow updates from ${client.label}`}
-                  checked={client.canUpdate === true}
-                  disabled={waiting(actionKeys.client(client.id))}
-                  onCheckedChange={(value) => {
-                    if (value) {
-                      clearAllowError();
-                      setAllowing(client.id);
-                    } else void setClientUpdates(client.id, false);
-                  }}
-                />
-                <Button
-                  variant="ghost"
-                  disabled={waiting(actionKeys.client(client.id))}
-                  onClick={() => {
-                    clearRevokeError();
-                    setRevoking(client.id);
-                  }}
+              <Fragment key={client.id}>
+                <SettingRow
+                  label={client.label}
+                  searchable={false}
+                  description={
+                    <>
+                      Paired {timestamp(client.createdAt)} ·{" "}
+                      {client.canUpdate === true ? "Can start updates" : "Cannot start updates"}
+                    </>
+                  }
                 >
-                  Revoke access
-                </Button>
-              </SettingRow>
+                  <Switch
+                    aria-label={`Allow updates from ${client.label}`}
+                    checked={client.canUpdate === true}
+                    disabled={waiting(actionKeys.client(client.id))}
+                    onCheckedChange={(value) => {
+                      if (value) {
+                        clearAllowError();
+                        setAllowing(client.id);
+                      } else void setClientUpdates(client.id, false);
+                    }}
+                  />
+                  <Button
+                    variant="ghost"
+                    disabled={waiting(actionKeys.client(client.id))}
+                    onClick={() => {
+                      clearRevokeError();
+                      setRevoking(client.id);
+                    }}
+                  >
+                    Revoke access
+                  </Button>
+                </SettingRow>
+                <SettingRow
+                  label={`Snooze and ignore from ${client.label}`}
+                  searchable={false}
+                  description="Lets that PC hide this PC's findings. Each rule it makes is listed under Snoozed & ignored with its name."
+                >
+                  <Switch
+                    aria-label={`Allow ${client.label} to snooze and ignore this PC's findings`}
+                    checked={client.canTriage === true}
+                    disabled={waiting(actionKeys.client(client.id))}
+                    onCheckedChange={(allowed) => {
+                      void change(
+                        "clients/triage",
+                        { id: client.id, allowed },
+                        allowed
+                          ? "Snooze and ignore allowed."
+                          : "Snooze and ignore no longer allowed.",
+                        "PATCH",
+                        { key: actionKeys.client(client.id) },
+                      );
+                    }}
+                  />
+                </SettingRow>
+              </Fragment>
             ))}
           </div>
         </details>

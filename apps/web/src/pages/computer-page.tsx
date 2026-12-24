@@ -1,10 +1,12 @@
 import { useDeferredValue, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "@tanstack/react-router";
 import { RefreshCw, Search } from "lucide-react";
-import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
+import type { Finding, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { useApplication } from "../application";
+import { MenuItem } from "../components/ui/menu";
 import { computerStatus, latestEvidence } from "../computer-evidence";
 import { ConnectionFailure } from "../connection-failure";
+import { plainText } from "../exports";
 import {
   UpdateAllButton,
   UpdateAllProgress,
@@ -13,9 +15,29 @@ import {
 } from "../global-tool-updates";
 import { useMonitoring } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
-import { findingCounts, findingSummary, plural, unlistedPcFindings } from "../monitoring-view";
+import {
+  attentionGroups,
+  canIgnore,
+  compareFindings,
+  findingCounts,
+  findingSummary,
+  plural,
+  snoozeChoices,
+  unlistedPcFindings,
+} from "../monitoring-view";
 import { compareProjects } from "../project-rows";
-import { Button, EmptyState, Input, PageHeading, ScanProgress, timestamp } from "../ui";
+import {
+  Button,
+  Dialog,
+  EmptyState,
+  FindingBadge,
+  Input,
+  PageHeading,
+  RowActions,
+  ScanProgress,
+  timestamp,
+  useFailure,
+} from "../ui";
 import { DependencyDetails, ProjectDetail, ProjectMenuItems } from "./project-detail";
 import { ProjectRow } from "./project-row";
 import { matchesDependency, matchesProject } from "./shared";
@@ -209,6 +231,190 @@ function ConnectedEvidence({
   );
 }
 
+type PairedPc = { id: string; label: string };
+const shownAtFirst = 8;
+
+/**
+ * A paired PC's open findings, advisories first and then the most severe. Snooze and Ignore ask
+ * that PC, which saves the rule itself if its owner allowed this PC to; nothing is saved here.
+ */
+function ConnectedTriage({
+  computer,
+  snapshot,
+}: {
+  computer: PairedPc;
+  snapshot: MonitoringSnapshot;
+}) {
+  const { change } = useApplication();
+  const { pending, connection } = useMonitoring();
+  const [ignoring, setIgnoring] = useState<Finding | null>(null);
+  const [all, setAll] = useState(false);
+  const open = useMemo(
+    () =>
+      attentionGroups(snapshot, "all", "")
+        .flatMap((group) =>
+          group.findings.map((finding) => ({
+            finding,
+            target: group.kind === "pc" ? computer.label : group.label,
+          })),
+        )
+        .sort(
+          (a, b) =>
+            Number(b.finding.kind === "advisory") - Number(a.finding.kind === "advisory") ||
+            compareFindings(a.finding, b.finding),
+        ),
+    [snapshot, computer.label],
+  );
+  const hiding = new Set(snapshot.findings.flatMap((finding) => finding.ruleId ?? [])).size;
+  if (open.length === 0 && hiding === 0) return null;
+  const key = actionKeys.environment(computer.id);
+  const busy = connection !== "connected" || pending.has(key);
+  const cooldownDays = snapshot.settings.releaseCooldownDays ?? 3;
+  return (
+    <section className="setting-section" aria-label={`Needs attention on ${computer.label}`}>
+      <h2>Needs attention · {plural(open.length, "open finding")}</h2>
+      {open.length > 0 && (
+        <ul className="setting-group">
+          {(all ? open : open.slice(0, shownAtFirst)).map(({ finding, target }) => (
+            <li className="preference-row" key={finding.id}>
+              <div className="setting-description">
+                <h3>
+                  {finding.name}
+                  {finding.installedVersion && (
+                    <span className="mono muted"> {finding.installedVersion}</span>
+                  )}
+                </h3>
+                <p className="muted small">
+                  {target} · {finding.description}
+                </p>
+              </div>
+              <div className="row-actions">
+                <FindingBadge finding={finding} cooldownDays={cooldownDays} />
+                <RowActions label={`Snooze or ignore ${finding.name}`}>
+                  {snoozeChoices(finding).map((choice) => (
+                    <MenuItem
+                      key={choice.label}
+                      disabled={busy}
+                      onClick={() => {
+                        void change(
+                          `computers/${computer.id}/rules`,
+                          { findingId: finding.id, ...choice.body },
+                          `Snoozed on ${computer.label}.`,
+                          "POST",
+                          { key },
+                        );
+                      }}
+                    >
+                      {choice.label}
+                    </MenuItem>
+                  ))}
+                  {canIgnore(finding) && (
+                    <MenuItem disabled={busy} onClick={() => setIgnoring(finding)}>
+                      Ignore…
+                    </MenuItem>
+                  )}
+                </RowActions>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {open.length > shownAtFirst && (
+        <button
+          type="button"
+          className="text-link split-more"
+          aria-expanded={all}
+          onClick={() => setAll(!all)}
+        >
+          {all ? "Show fewer" : `Show ${open.length - shownAtFirst} more`}
+        </button>
+      )}
+      {hiding > 0 && (
+        <p className="muted small">
+          {plural(hiding, "snooze or ignore rule")} on {computer.label}{" "}
+          {hiding === 1 ? "hides" : "hide"} other findings. Review or remove them on that PC.
+        </p>
+      )}
+      {ignoring && (
+        <IgnoreOnComputer computer={computer} finding={ignoring} close={() => setIgnoring(null)} />
+      )}
+    </section>
+  );
+}
+
+/** Asks why, as ignoring one of this PC's own findings does; the paired PC keeps the reason with this PC's name. */
+function IgnoreOnComputer({
+  computer,
+  finding,
+  close,
+}: {
+  computer: PairedPc;
+  finding: Finding;
+  close: () => void;
+}) {
+  const { change } = useApplication();
+  const { pending, connection } = useMonitoring();
+  const [error, fail, clearError] = useFailure();
+  const [reason, setReason] = useState("");
+  const key = actionKeys.environment(computer.id);
+  const saving = pending.has(key);
+  const trimmed = plainText(reason);
+  return (
+    <Dialog
+      title={`Ignore ${finding.name} on ${computer.label}?`}
+      description={`${findingSummary(finding)} in ${finding.subjectLabel}. ${computer.label} saves the rule with this PC's name and lists it under Snoozed & ignored. Stop ignoring it there.`}
+      onClose={close}
+      dismissible={!saving}
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (trimmed.length < 3) return;
+          clearError();
+          void change(
+            `computers/${computer.id}/rules`,
+            { findingId: finding.id, mode: "ignore", reason: trimmed },
+            `Ignored on ${computer.label}.`,
+            "POST",
+            { key, onError: fail },
+          ).then((result) => {
+            if (result) close();
+          });
+        }}
+      >
+        <label className="field">
+          <span>Reason (3 to 200 characters)</span>
+          <Input
+            value={reason}
+            maxLength={200}
+            minLength={3}
+            required
+            autoComplete="off"
+            onChange={(event) => setReason(event.target.value)}
+          />
+        </label>
+        {error && (
+          <p className="error-text" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="form-actions">
+          <Button disabled={saving} onClick={close}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            type="submit"
+            disabled={connection !== "connected" || saving || trimmed.length < 3}
+          >
+            Ignore on {computer.label}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 export function ComputerPage() {
   const { computerId } = useParams({ from: "/computers/$computerId" });
   const {
@@ -374,6 +580,7 @@ export function ComputerPage() {
             </p>
           )}
           <UpdateAllProgress updater={updater} />
+          <ConnectedTriage key={`triage:${computer.id}`} computer={computer} snapshot={snapshot} />
           {/* Keyed by the PC, so a filter, search, or open sheet never carries over to another. */}
           <ConnectedEvidence
             key={computer.id}

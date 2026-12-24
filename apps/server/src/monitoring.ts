@@ -58,6 +58,7 @@ import {
   type DependencyLookup,
   type LookupResult,
   type PackageSignals,
+  plainMessage,
 } from "./adapters/lookups.ts";
 import {
   lifecycleLabels,
@@ -738,11 +739,19 @@ export class MonitoringCoordinator {
   }
 
   /** Snoozes or ignores a finding's scope; a rule for the same scope is replaced. */
-  addFindingRule(request: CreateFindingRule): FindingRule {
+  /** `from` names the paired PC that asked, and is kept at the start of the rule's reason. */
+  addFindingRule(request: CreateFindingRule, from?: string): FindingRule {
     this.assertOpen();
     const finding = this.state.findings.find((item) => item.id === request.findingId);
     if (!finding) throw new InputError("The finding no longer exists. Refresh and try again.");
-    const rule = createRule(request, finding, this.now(), randomUUID());
+    // The owner's own reason is checked first, so the name in front never stands in for one.
+    const made = createRule(request, finding, this.now(), randomUUID());
+    const rule = from
+      ? {
+          ...made,
+          reason: plainMessage(`From ${from}${made.reason ? `: ${made.reason}` : ""}`, 200),
+        }
+      : made;
     const key = scopeKey(rule.scope);
     const others = (this.state.findingRules ?? []).filter((item) => scopeKey(item.scope) !== key);
     if (others.length >= 500)

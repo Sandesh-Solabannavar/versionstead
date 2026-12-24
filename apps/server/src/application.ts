@@ -22,6 +22,7 @@ import {
 import {
   decodeAcceptedResponse,
   MonitoringSnapshot,
+  type CreateFindingRule,
   type Project,
 } from "@versionstead/contracts/monitoring";
 import {
@@ -1094,6 +1095,21 @@ export class ApplicationService {
         }),
         stop: (id) => this.remoteUpdates.stop(id),
       },
+      rule: (id, request) => {
+        const client = this.state.sharing.clients.find((c) => c.id === id);
+        if (client?.canTriage !== true)
+          throw new RemoteUpdateRefused(
+            403,
+            `${this.coordinator.device.label} has not allowed snoozing or ignoring its findings from this PC. Allow it there in Settings › Connections.`,
+          );
+        try {
+          this.coordinator.addFindingRule(request, client.label);
+        } catch (error) {
+          // The coordinator's own refusals (a finding that is gone, a missing reason) are for the owner.
+          if (error instanceof InputError) throw new RemoteUpdateRefused(409, error.message);
+          throw error;
+        }
+      },
     });
     this.state.sharing = {
       ...this.state.sharing,
@@ -1217,13 +1233,18 @@ export class ApplicationService {
     this.save();
   }
   changeClientUpdates(id: string, allowed: boolean) {
+    return this.#clientPermission(id, { canUpdate: allowed });
+  }
+  /** Whether this paired client may snooze and ignore this PC's findings. */
+  changeClientTriage(id: string, allowed: boolean) {
+    return this.#clientPermission(id, { canTriage: allowed });
+  }
+  #clientPermission(id: string, change: { canUpdate: boolean } | { canTriage: boolean }) {
     if (!this.state.sharing.clients.some((c) => c.id === id))
       throw new InputError("This client is no longer paired.");
     this.state.sharing = {
       ...this.state.sharing,
-      clients: this.state.sharing.clients.map((c) =>
-        c.id === id ? { ...c, canUpdate: allowed } : c,
-      ),
+      clients: this.state.sharing.clients.map((c) => (c.id === id ? { ...c, ...change } : c)),
     };
     this.save();
     return this.snapshot();
@@ -1445,6 +1466,23 @@ export class ApplicationService {
         ...(await this.transport(c)),
         token: await this.secret(`computer:${id}`),
         body: {},
+        signal: this.shutdown.signal,
+      }),
+    );
+    return this.refreshComputer(id);
+  }
+  /** Asks a paired PC to snooze or ignore one of its own findings; the rule is saved there, never here. */
+  async ruleComputer(id: string, request: CreateFindingRule) {
+    const c = this.state.computers.find((computer) => computer.id === id);
+    if (!c) throw new InputError("This PC is no longer connected.");
+    if (c.enabled === false)
+      throw new InputError("Enable this environment before snoozing its findings.");
+    decodeAcceptedResponse(
+      await this.peer(c.origin, c.fingerprint, "/rules", {
+        ...(await this.transport(c)),
+        token: await this.secret(`computer:${id}`),
+        body: request,
+        notFound: `Update Versionstead on ${c.label} to snooze or ignore its findings from here.`,
         signal: this.shutdown.signal,
       }),
     );
