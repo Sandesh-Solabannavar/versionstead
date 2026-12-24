@@ -466,7 +466,8 @@ export async function lookupDependencies(
     const advisories = dep.advisoryIds.map((id): Advisory => {
       const data = details.get(id);
       let fixed: string | null = null;
-      let severity: Advisory["severity"] = "unknown";
+      // OSV's malicious-package records (MAL-…) list no severity, and known malware is not "unknown".
+      let severity: Advisory["severity"] = id.startsWith("MAL-") ? "critical" : "unknown";
       const severityValue = data
         ? string(object(data.database_specific ?? {}).severity)?.toLowerCase()
         : null;

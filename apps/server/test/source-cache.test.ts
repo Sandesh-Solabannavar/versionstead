@@ -687,6 +687,42 @@ test("advisory details without a modified time are not reused, and failures are 
   assert.equal(flaky.count("detail"), 2);
 });
 
+test("a malicious-package advisory is critical although its record lists no severity", async () => {
+  // The shape of OSV's MAL-2025-20690 (flatmap-stream): no severity anywhere and no fixed version.
+  const malware = {
+    summary: "Malicious code in bad-pkg (npm)",
+    database_specific: { "malicious-packages-origins": [] },
+    affected: [
+      {
+        package: { ecosystem: "npm", name: "bad-pkg" },
+        ranges: [{ type: "SEMVER", events: [{ introduced: "0" }] }],
+      },
+    ],
+  };
+  const severityOf = async (id: string, detail: () => Response) => {
+    const { fetcher } = sources({
+      answer: {
+        querybatch: (queries) =>
+          Response.json({ results: queries.map(() => ({ vulns: [{ id }] })) }),
+        detail,
+      },
+    });
+    const result = await lookupDependencies([dependency("bad-pkg")], fetcher);
+    return result.advisories.get("bad-pkg@1.0.0")[0].severity;
+  };
+  assert.equal(await severityOf("MAL-2025-20690", () => Response.json(malware)), "critical");
+  assert.equal(
+    await severityOf("MAL-2025-20690", () => new Response("", { status: 404 })),
+    "critical",
+    "The ID alone names malware, so unavailable details do not lower it",
+  );
+  assert.equal(
+    await severityOf("GHSA-no-severity", () => Response.json(malware)),
+    "unknown",
+    "Any other advisory without a listed severity stays unknown",
+  );
+});
+
 test("projects scanned at the same time share one advisory-detail and one registry request", async (t) => {
   const time = clock(t);
   let release;
