@@ -17,9 +17,19 @@ let mainAppHref = "/";
 export const sidebarWidths = { min: 180, default: 205, max: 400 } as const;
 export const clampSidebarWidth = (value: number) =>
   Math.round(Math.min(sidebarWidths.max, Math.max(sidebarWidths.min, value)));
+// Below this the page needs the width more than the navigation does.
+const narrowWindow = "(max-width: 900px)";
 const Chrome = createContext<{
+  /** Whether the sidebar is hidden now: by the saved choice, or in a narrow window until opened. */
   collapsed: boolean;
   setCollapsed: (value: boolean) => void;
+  /** The choice this device keeps for wide windows. */
+  savedCollapsed: boolean;
+  setSavedCollapsed: (value: boolean) => void;
+  /** The window is narrow, so an open sidebar covers the page instead of sitting beside it. */
+  narrow: boolean;
+  /** Closes a sidebar that covers the page; one beside the page stays. */
+  dismissSidebar: () => void;
   sidebarWidth: number;
   setSidebarWidth: (value: number) => void;
   back: () => void;
@@ -28,13 +38,37 @@ const Chrome = createContext<{
 export function WorkspaceChromeProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const href = useLocation({ select: (l) => l.href });
-  const [collapsed, setCollapsed] = useState(() => {
+  const [savedCollapsed, setSavedCollapsed] = useState(() => {
     try {
       return localStorage.getItem("versionstead.sidebar-collapsed") === "true";
     } catch {
       return false;
     }
   });
+  const [narrow, setNarrow] = useState(() => matchMedia(narrowWindow).matches);
+  // The address the covering sidebar was opened at, so any navigation closes it.
+  const [openAt, setOpenAt] = useState<string | null>(null);
+  const covering = narrow && openAt === href;
+  const collapsed = narrow ? !covering : savedCollapsed;
+  const setCollapsed = useCallback(
+    (value: boolean) => (narrow ? setOpenAt(value ? null : href) : setSavedCollapsed(value)),
+    [narrow, href],
+  );
+  const dismissSidebar = useCallback(() => setOpenAt(null), []);
+  useEffect(() => {
+    const media = matchMedia(narrowWindow);
+    const update = () => {
+      setNarrow(media.matches);
+      setOpenAt(null);
+    };
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  // A sidebar that hides itself must not take the focus with it.
+  useLayoutEffect(() => {
+    if (collapsed && document.activeElement?.closest("#workspace-sidebar"))
+      document.querySelector<HTMLElement>('[aria-controls="workspace-sidebar"]')?.focus();
+  }, [collapsed]);
   const [sidebarWidth, setWidth] = useState(() => {
     try {
       const saved = Number(localStorage.getItem("versionstead.sidebar-width"));
@@ -57,7 +91,7 @@ export function WorkspaceChromeProvider({ children }: { children: ReactNode }) {
       pendingSearchFocus.current = true;
       setCollapsed(false);
     } else document.getElementById("settings-search")?.focus();
-  }, [collapsed]);
+  }, [collapsed, setCollapsed]);
   useLayoutEffect(() => {
     if (!collapsed && pendingSearchFocus.current) {
       pendingSearchFocus.current = false;
@@ -70,11 +104,11 @@ export function WorkspaceChromeProvider({ children }: { children: ReactNode }) {
   }, [href]);
   useEffect(() => {
     try {
-      localStorage.setItem("versionstead.sidebar-collapsed", String(collapsed));
+      localStorage.setItem("versionstead.sidebar-collapsed", String(savedCollapsed));
     } catch {
       /* Current session still works. */
     }
-  }, [collapsed]);
+  }, [savedCollapsed]);
   const back = useCallback(() => {
     void navigate({ href: mainAppHref });
   }, [navigate]);
@@ -95,7 +129,7 @@ export function WorkspaceChromeProvider({ children }: { children: ReactNode }) {
     };
   }, []);
   useEffect(() => {
-    if (!href.startsWith("/settings/")) return;
+    if (!covering && !href.startsWith("/settings/")) return;
     const escape = (event: KeyboardEvent) => {
       if (
         event.defaultPrevented ||
@@ -118,14 +152,36 @@ export function WorkspaceChromeProvider({ children }: { children: ReactNode }) {
       )
         return;
       event.preventDefault();
-      back();
+      if (covering) dismissSidebar();
+      else back();
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
-  }, [href, back]);
+  }, [href, back, covering, dismissSidebar]);
   const value = useMemo(
-    () => ({ collapsed, setCollapsed, sidebarWidth, setSidebarWidth, back, focusSettingsSearch }),
-    [collapsed, sidebarWidth, setSidebarWidth, back, focusSettingsSearch],
+    () => ({
+      collapsed,
+      setCollapsed,
+      savedCollapsed,
+      setSavedCollapsed,
+      narrow,
+      dismissSidebar,
+      sidebarWidth,
+      setSidebarWidth,
+      back,
+      focusSettingsSearch,
+    }),
+    [
+      collapsed,
+      setCollapsed,
+      savedCollapsed,
+      narrow,
+      dismissSidebar,
+      sidebarWidth,
+      setSidebarWidth,
+      back,
+      focusSettingsSearch,
+    ],
   );
   return <Chrome value={value}>{children}</Chrome>;
 }
