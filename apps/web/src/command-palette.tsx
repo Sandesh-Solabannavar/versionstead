@@ -32,7 +32,7 @@ import {
   type PaletteGroup,
   type PaletteItem,
 } from "./palette-items";
-import { hasDesktopSettings } from "./settings-navigation";
+import { desktopSettingRows } from "./settings-navigation";
 import { useOptionalAppearance } from "./theme";
 import { builtInThemes } from "./theme-palettes";
 import { Dialog } from "./ui";
@@ -78,7 +78,7 @@ export function CommandPalette({
         snapshot,
         deferredQuery,
         connection === "connected",
-        hasDesktopSettings(),
+        desktopSettingRows(),
         themes,
       ),
     [snapshot, deferredQuery, connection, themes],

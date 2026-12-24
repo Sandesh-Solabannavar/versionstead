@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { decodeDiagnostics } from "@versionstead/contracts/monitoring";
 import { readDiagnostics } from "../dist/diagnostics.js";
@@ -23,9 +24,44 @@ test("diagnostics tell a damaged database from one that cannot be opened or is n
   });
   await writeFile(file, "corrupt bytes");
   assert.equal(read().database.status, "damaged");
+  // SQLite calls an emptied file sound, but everything it held is gone.
+  await writeFile(file, "");
+  assert.equal(read().database.status, "damaged");
   await rm(file);
   await mkdir(file);
   assert.equal(read().database.status, "unreadable");
+});
+
+test("the size counts what is still in the write-ahead log, so it is never less than what is reclaimable", async (t) => {
+  const root = await temporary();
+  const database = new DatabaseSync(join(root, "monitoring.sqlite"));
+  t.after(async () => {
+    database.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  database.exec(
+    "PRAGMA journal_mode=WAL; PRAGMA user_version=2; CREATE TABLE a (b); INSERT INTO a VALUES (zeroblob(500000)); DELETE FROM a;",
+  );
+  const { status, sizeBytes, reclaimableBytes } = readDiagnostics(root, 0).database;
+  assert.equal(status, "ok");
+  assert.ok(reclaimableBytes > 400_000);
+  assert.ok(sizeBytes > reclaimableBytes, `${sizeBytes} bytes in all`);
+});
+
+test("a log that cannot be read does not hide the database's result", async (t) => {
+  const root = await temporary();
+  const logs = join(root, "logs");
+  t.after(async () => {
+    await chmod(logs, 0o700);
+    await rm(root, { recursive: true, force: true });
+  });
+  await writeFile(join(root, "monitoring.sqlite"), "corrupt bytes");
+  await mkdir(join(logs, "coordinator.log"), { recursive: true });
+  assert.equal(readDiagnostics(root, 0).logBytes, null, "a folder is not a log");
+  // Windows and root ignore this mode, and then the folder above answers again.
+  await chmod(logs, 0o000);
+  const { database, logBytes } = readDiagnostics(root, 0);
+  assert.deepEqual([database.status, logBytes], ["damaged", null]);
 });
 
 test("the diagnostics route reads the running coordinator's own data, needs the access code and names no path", async (t) => {

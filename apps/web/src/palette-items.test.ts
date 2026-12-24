@@ -130,11 +130,11 @@ test("an empty palette lists pages and actions; without the coordinator, only pa
 });
 
 test("the palette lists the login setting only in the desktop app", () => {
-  const login = (desktop?: boolean) =>
+  const login = (desktop?: string[]) =>
     paletteItems(snapshot, "login", true, desktop).some(
       (item) => item.label === "Open Versionstead at login",
     );
-  assert.equal(login(true), true);
+  assert.equal(login(["Open Versionstead at login"]), true);
   assert.equal(login(), false);
 });
 

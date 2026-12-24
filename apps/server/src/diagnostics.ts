@@ -10,10 +10,12 @@ import { inspectDatabase } from "./storage.ts";
 export function readDiagnostics(dataDir: string, now: number): Diagnostics {
   const { exists, readable, integrityOk, schemaVersion, sizeBytes, reclaimableBytes } =
     inspectDatabase(dataDir);
+  // SQLite calls an emptied file sound, but the coordinator's own database always has a version.
+  const sound = integrityOk && schemaVersion > 0;
   return {
     checkedAt: new Date(now).toISOString(),
     database: {
-      status: !exists ? "missing" : !readable ? "unreadable" : integrityOk ? "ok" : "damaged",
+      status: !exists ? "missing" : !readable ? "unreadable" : sound ? "ok" : "damaged",
       schemaVersion,
       sizeBytes,
       reclaimableBytes,

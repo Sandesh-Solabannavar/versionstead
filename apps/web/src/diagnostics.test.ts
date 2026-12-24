@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Diagnostics } from "@versionstead/contracts/monitoring";
-import { databaseText, diagnosticsReport } from "./diagnostics.ts";
+import { databaseText, diagnosticsReport, fileSize } from "./diagnostics.ts";
 
 const checked = (status: Diagnostics["database"]["status"]): Diagnostics => ({
   checkedAt: "2026-12-24T10:00:00.000Z",
   database: { status, schemaVersion: 2, sizeBytes: 5_340_000, reclaimableBytes: 12_400 },
   logBytes: 800,
+});
+
+test("a file that holds something never reads as 0 KB, nor as 1000 KB", () => {
+  assert.deepEqual([0, 130, 410_000, 999_600, 5_340_000].map(fileSize), [
+    "0 KB",
+    "1 KB",
+    "410 KB",
+    "1.0 MB",
+    "5.3 MB",
+  ]);
 });
 
 test("each database result says what it means, and only a passed check says so", () => {
@@ -22,7 +32,6 @@ test("the report holds versions, platform and results, and nothing that names th
     mode: "background",
     host: "boot-task",
     platform: "linux",
-    packaged: true,
     nextScanAt: null,
   } as const;
   assert.equal(
@@ -35,13 +44,12 @@ test("the report holds versions, platform and results, and nothing that names th
       "Window: desktop app",
       "Running since: 2026-12-24T08:00:00.000Z",
       "Checked: 2026-12-24T10:00:00.000Z",
-      "Database: ok, schema 2, 5.3 MB, 12 KB reclaimable",
+      "Database: ok, schema 2, 5.3 MB, 13 KB reclaimable",
       "Log: 1 KB",
     ].join("\n"),
   );
-  const { packaged: _packaged, ...older } = runtime;
   const empty = { ...checked("damaged"), logBytes: null };
-  const report = diagnosticsReport(empty, older, "0.4.20", false);
+  const report = diagnosticsReport(empty, runtime, "0.4.20", false);
   assert.match(report, /Window: browser\n/);
-  assert.match(report, /Database: damaged\nLog: none$/);
+  assert.match(report, /Database: damaged\nLog: not read$/);
 });

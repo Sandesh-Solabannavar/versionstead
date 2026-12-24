@@ -501,16 +501,18 @@ function DiagnosticsSettings({
           <>
             Checks the files Versionstead keeps its data in. It changes and sends nothing.
             <span role="status" className="block">
+              {/* Keyed, so a check that finds the same is announced again. */}
               {result && (
-                <>
+                <span key={result.checkedAt}>
                   {databaseText(result.database)}{" "}
                   {result.logBytes === null
-                    ? "There is no log yet."
-                    : `The log holds ${fileSize(result.logBytes)}.`}{" "}
-                  Checked {timestamp(result.checkedAt)}.
-                </>
+                    ? "No log could be read."
+                    : `The log holds ${fileSize(result.logBytes)}.`}
+                </span>
               )}
             </span>
+            {/* Outside the status: this counts up, and would be read out each minute. */}
+            {result && <span className="block">Checked {timestamp(result.checkedAt)}.</span>}
           </>
         }
       >

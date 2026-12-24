@@ -137,16 +137,19 @@ const rowKeywords: Readonly<Record<string, string>> = {
   "Database and log": "diagnostics doctor health report troubleshoot",
   "Logs folder": "diagnostics troubleshoot",
 };
-/** True where the desktop app's own settings rows render (the same bridge methods LoginItemRow needs). */
-export const hasDesktopSettings = () =>
-  Boolean(
-    globalThis.window?.versionstead?.loginItem && globalThis.window.versionstead.setLoginItem,
-  );
-/** `desktop`: include rows only the desktop app renders (see hasDesktopSettings). */
-export function searchSettings(query: string, desktop = false) {
+/** The desktop-only rows shown here: each needs its own bridge methods, which an older app can lack. */
+export function desktopSettingRows(): string[] {
+  const app = globalThis.window?.versionstead;
+  return [
+    ...(app?.loginItem && app.setLoginItem ? ["Open Versionstead at login"] : []),
+    ...(app?.openLogsFolder ? ["Logs folder"] : []),
+  ];
+}
+/** `desktop`: the desktop-only rows to include (see desktopSettingRows). */
+export function searchSettings(query: string, desktop: readonly string[] = []) {
   const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   if (!words.length) return [];
-  return (desktop ? [...searchableSettings, ...desktopSettings] : searchableSettings)
+  return [...searchableSettings, ...desktopSettings.filter((item) => desktop.includes(item.label))]
     .filter((item) => {
       const section = settingsSections.find((s) => s.path === item.path)!.label;
       const keywords =

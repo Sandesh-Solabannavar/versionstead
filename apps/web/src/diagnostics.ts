@@ -1,8 +1,9 @@
 import type { Diagnostics, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { hostLabel } from "./monitoring-view.ts";
 
+/** Kilobytes round up, so a file that holds something never reads as 0 KB. */
 export const fileSize = (bytes: number) =>
-  bytes < 1_000_000 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`;
+  bytes <= 999_000 ? `${Math.ceil(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`;
 
 /** What the database check found, and what to do when it did not pass. */
 export function databaseText({ status, sizeBytes }: Diagnostics["database"]): string {
@@ -38,6 +39,6 @@ export function diagnosticsReport(
         ? `, schema ${database.schemaVersion}, ${fileSize(database.sizeBytes)}, ${fileSize(database.reclaimableBytes)} reclaimable`
         : ""
     }`,
-    `Log: ${logBytes === null ? "none" : fileSize(logBytes)}`,
+    `Log: ${logBytes === null ? "not read" : fileSize(logBytes)}`,
   ].join("\n");
 }

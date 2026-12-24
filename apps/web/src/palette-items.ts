@@ -188,13 +188,13 @@ function advisoryAction(snapshot: MonitoringSnapshot, finding: Finding): Palette
  * and global tools (each opens its evidence sheet), advisories by ID (each opens the package it
  * affects), appearance switches, and actions while connected. An empty query lists pages and actions.
  * Labels that start with the query come first and bring their group with them; at most
- * `paletteLimit`. `desktop` adds settings rows only the desktop app has.
+ * `paletteLimit`. `desktop` names the desktop-only settings rows to list too.
  */
 export function paletteItems(
   snapshot: MonitoringSnapshot | null,
   query: string,
   connected: boolean,
-  desktop = false,
+  desktop: readonly string[] = [],
   themes: readonly { id: string; label: string }[] = builtInThemes,
 ): PaletteItem[] {
   const text = query.trim().toLowerCase();

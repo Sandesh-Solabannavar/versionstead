@@ -1,4 +1,5 @@
 import type { ApplicationSnapshot } from "@versionstead/contracts/application";
+import type { DesktopBridge } from "@versionstead/contracts/desktop";
 import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { createRoot, type Root } from "react-dom/client";
@@ -499,13 +500,15 @@ test("Diagnostics checks on request, copies a report without names, and says whe
   await page.viewport(1280, 900);
   const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
   let status = "ok";
+  let checkedAt = at;
   let reads = 0;
   render("/settings/general", application, (url) => {
     if (!url.endsWith("/api/diagnostics")) return undefined;
     reads += 1;
     if (status === "refuse") return Response.json({ error: "Check refused." }, { status: 500 });
+    if (status === "slow") throw new DOMException("signal timed out", "TimeoutError");
     return Response.json({
-      checkedAt: at,
+      checkedAt,
       database: { status, schemaVersion: 2, sizeBytes: 410_000, reclaimableBytes: 0 },
       logBytes: 12_000,
     });
@@ -521,6 +524,16 @@ test("Diagnostics checks on request, copies a report without names, and says whe
 
   await run.click();
   await expect.element(page.getByText(/passed its check \(410 KB\)/)).toBeVisible();
+  // The time counts up by itself, so it stays outside what a screen reader is told.
+  const spoken = page.getByRole("status").filter({ hasText: "passed its check" });
+  expect(spoken.element().textContent).toBe(
+    "The database passed its check (410 KB). The log holds 12 KB.",
+  );
+  // The same answer again is still an answer: its text is put in anew, so it is announced again.
+  const first = spoken.element().firstElementChild;
+  checkedAt = "2026-12-20T00:00:05Z";
+  await run.click();
+  await expect.poll(() => spoken.element().firstElementChild !== first).toBe(true);
   await copy.click();
   expect(write.mock.calls[0]![0]).toMatch(/^Versionstead diagnostics\nVersion: 0\.0\.0\n/);
   expect(write.mock.calls[0]![0]).not.toMatch(/shop|My PC|work/);
@@ -534,4 +547,24 @@ test("Diagnostics checks on request, copies a report without names, and says whe
   await run.click();
   await expect.element(page.getByText("Check refused.")).toBeVisible();
   await expect.element(page.getByText(/database is damaged/)).toBeVisible();
+  status = "slow";
+  await run.click();
+  await expect.element(page.getByText("The coordinator took too long to respond.")).toBeVisible();
+});
+
+test("the desktop app opens the logs folder from Settings, and says when it cannot", async () => {
+  await page.viewport(1280, 900);
+  const openLogsFolder = vi.fn().mockRejectedValue(new Error("/home/me/logs"));
+  window.versionstead = {
+    openLogsFolder,
+    setWindowTheme: async () => {},
+  } as unknown as DesktopBridge;
+  try {
+    render("/settings/general");
+    await page.getByRole("button", { name: "Open logs folder" }).click();
+    await expect.element(page.getByText("The logs folder could not be opened.")).toBeVisible();
+    expect(openLogsFolder).toHaveBeenCalledOnce();
+  } finally {
+    delete window.versionstead;
+  }
 });
