@@ -28,6 +28,7 @@ import {
   Outlet,
   useLocation,
   useNavigate,
+  useRouter,
 } from "@tanstack/react-router";
 import { AddProjectDialog } from "./add-project";
 import { SidebarResizer } from "./components/sidebar-resizer";
@@ -65,6 +66,7 @@ import { RenderErrorBoundary, RootRouteErrorView } from "./error-boundary";
 import { InAppNotifications } from "./in-app-notifications";
 import { AppLogo } from "./components/app-logo";
 import { announce } from "./lib/announce";
+import { undoLast } from "./undo";
 import { createWorkspaceFocusController, workspaceAreaProps } from "./lib/workspace-focus";
 import { UpdateDrawer, useAppUpdateState } from "./update-drawer";
 import { UpdateEverythingPanel, useUpdateEverything } from "./update-everything-panel";
@@ -479,6 +481,7 @@ function Shortcuts() {
   const { snapshot, connection, pending, refresh, mutate } = useMonitoring();
   const { refresh: refreshApplication } = useApplication();
   const navigate = useNavigate();
+  const { history } = useRouter();
   // The command palette, or the dialog one of its actions opened.
   const [overlay, setOverlay] = useState<"palette" | "add-project" | "export" | null>(null);
   const focusControllerRef = useRef<ReturnType<typeof createWorkspaceFocusController> | null>(null);
@@ -538,6 +541,16 @@ function Shortcuts() {
         else search?.focus();
         return;
       }
+      if (command === "undo") {
+        undoLast();
+        return;
+      }
+      if (command === "back" || command === "forward") {
+        // The app's first page has nothing before it; in a browser, Back there would leave the app.
+        if (command === "forward") history.forward();
+        else if (history.canGoBack()) history.back();
+        return;
+      }
       if (command === "refresh") {
         void refresh();
         void refreshApplication();
@@ -570,6 +583,7 @@ function Shortcuts() {
     return () => window.removeEventListener("keydown", handler);
   }, [
     bindings,
+    history,
     snapshot,
     connection,
     pending,

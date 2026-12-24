@@ -19,28 +19,33 @@ import "./index.css";
 import { AppearanceProvider } from "./theme";
 import { ApplicationProvider } from "./application";
 import { SharedTooltipProvider } from "./components/ui/shared-tooltip";
-import { Toaster } from "./components/ui/toast";
+import { Toaster, toast } from "./components/ui/toast";
 import { MonitoringProvider } from "./monitoring";
 import { attentionSearch } from "./monitoring-view";
 import { Attention } from "./pages/attention-page";
 import { Projects } from "./pages/projects-page";
 import { reportError } from "./ui";
+import { undoLast } from "./undo";
 import { Service } from "./pages/service-page";
 
 let container: HTMLDivElement;
 let root: Root;
 const posted: string[] = [];
 const patched: Record<string, unknown>[] = [];
+const deleted: string[] = [];
 
 beforeEach(async () => {
   await page.viewport(1280, 900);
   posted.length = 0;
   patched.length = 0;
+  deleted.length = 0;
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
 });
 
 afterEach(() => {
+  // Unmounting leaves a notice open, and its Undo on offer to the next test.
+  toast.close();
   root.unmount();
   container.remove();
   vi.restoreAllMocks();
@@ -186,6 +191,10 @@ function open(path: string, data: () => MonitoringSnapshot = snapshot) {
         },
         201,
       );
+    }
+    if (url.includes("/api/findings/rules/") && init?.method === "DELETE") {
+      deleted.push(url.split("/").at(-1)!);
+      return json({ accepted: true });
     }
     return new Response("not found", { status: 404 });
   });
@@ -423,4 +432,107 @@ test("a long project path keeps its folder name on one line", async () => {
   expect(
     Math.abs(shown.element().getBoundingClientRect().right - box.getBoundingClientRect().right),
   ).toBeLessThan(2);
+});
+
+const row = (name: string) => page.getByRole("button", { name, exact: true });
+
+test("arrow keys walk the list and the detail follows; a narrow window only moves", async () => {
+  open("/");
+  await expect.element(heading("vite")).toBeVisible();
+  (row("vite").element() as HTMLElement).focus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(row("ws")).toHaveFocus();
+  await expect.element(heading("ws")).toBeVisible();
+  await userEvent.keyboard("{End}");
+  await expect.element(row("shop")).toHaveFocus();
+  // The ends stop instead of wrapping, and a modified arrow belongs to someone else.
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(row("shop")).toHaveFocus();
+  await userEvent.keyboard("{Alt>}{ArrowUp}{/Alt}");
+  await expect.element(row("shop")).toHaveFocus();
+  await userEvent.keyboard("{Home}");
+  await expect.element(row("vite")).toHaveFocus();
+
+  await page.viewport(700, 900);
+  await userEvent.click(page.getByRole("button", { name: "All findings" }));
+  (row("vite").element() as HTMLElement).focus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(row("ws")).toHaveFocus();
+  await expect.element(heading("ws")).not.toBeInTheDocument();
+});
+
+test("a right-click on a package row opens its menu, and snoozing there covers every advisory", async () => {
+  open("/");
+  await expect.element(heading("vite")).toBeVisible();
+  await userEvent.click(row("ws"), { button: "right" });
+  await expect.element(page.getByRole("menuitem", { name: "Copy package name" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  // It acts on the row under the pointer, and leaves the selected one alone.
+  await expect.element(heading("vite")).toBeVisible();
+
+  await userEvent.click(row("vite"), { button: "right" });
+  await expect.element(page.getByRole("menuitem", { name: "Copy upgrade command" })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Snooze 7 days" }).click();
+  await expect.poll(() => posted).toEqual(["a", "b"]);
+  await expect.element(page.getByText(/2 findings snoozed/)).toBeVisible();
+});
+
+test("Shift+F10 opens the focused row's menu, and closing it returns there", async () => {
+  open("/");
+  await expect.element(heading("vite")).toBeVisible();
+  (row("ws").element() as HTMLElement).focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  await expect.element(page.getByRole("menuitem", { name: "Snooze 7 days" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(row("ws")).toHaveFocus();
+});
+
+test("a dialog opened from a row's menu returns focus to that row", async () => {
+  open("/");
+  await expect.element(heading("vite")).toBeVisible();
+  await userEvent.click(row("vite"), { button: "right" });
+  await page.getByRole("menuitem", { name: "Ignore…" }).click();
+  await expect.element(page.getByRole("dialog")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  await expect.element(row("vite")).toHaveFocus();
+});
+
+test("selected text keeps the system's own menu", async () => {
+  open("/");
+  await expect.element(heading("vite")).toBeVisible();
+  const target = row("ws").element();
+  const rightClick = () =>
+    target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  window.getSelection()!.selectAllChildren(heading("vite").element());
+  // Nothing prevented it, so the browser or the desktop app shows its menu with Copy.
+  expect(rightClick()).toBe(true);
+  window.getSelection()!.removeAllRanges();
+  expect(rightClick()).toBe(false);
+});
+
+test("a table row and a project row open their menus on right-click", async () => {
+  open("/projects?project=shop");
+  await expect.element(heading("shop")).toBeVisible();
+  await userEvent.click(row("vite"), { button: "right" });
+  await expect.element(page.getByRole("menuitem", { name: "Copy path" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  await userEvent.click(row("api"), { button: "right" });
+  await expect
+    .element(page.getByRole("menuitem", { name: "Remove from monitoring…" }))
+    .toBeVisible();
+});
+
+test("the last snooze can be undone while its notice is on screen, once", async () => {
+  open("/");
+  await expect.element(heading("vite")).toBeVisible();
+  expect(undoLast()).toBe(false);
+  await page.getByRole("button", { name: "Snooze vite" }).click();
+  await page.getByRole("menuitem", { name: "7 days" }).click();
+  await expect.element(page.getByRole("button", { name: "Undo" })).toBeVisible();
+  expect(undoLast()).toBe(true);
+  await expect.poll(() => deleted).toEqual(["rule-a", "rule-b"]);
+  expect(undoLast()).toBe(false);
 });

@@ -618,12 +618,12 @@ function KeybindingsSettings() {
                 return;
               }
               if (
-                !/^(?:(?:mod|ctrl|meta|alt|shift)\+)*(?:[a-z0-9,/.-]|f(?:[1-9]|1[0-2]))$/.test(
+                !/^(?:(?:(?:mod|ctrl|meta|alt|shift)\+)*(?:[a-z0-9,/.-]|f(?:[1-9]|1[0-2]))|(?:(?:mod|ctrl|meta|alt)\+)+(?:shift\+)?arrow(?:up|down|left|right))$/.test(
                   chord,
                 )
               ) {
                 setError(
-                  "This key is not supported. Use a letter, number, punctuation key, or function key.",
+                  "This key is not supported. Use a letter, number, punctuation key, or function key, or hold a modifier with an arrow key.",
                 );
                 return;
               }

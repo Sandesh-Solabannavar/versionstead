@@ -292,7 +292,10 @@ test("the highlight follows its option when a refresh adds options before it", (
 });
 
 test("the results line says how many options there are, or that none match", () => {
-  assert.equal(resultsNotice(0), "No matching pages, settings, projects, packages, or actions");
+  assert.equal(
+    resultsNotice(0),
+    "No matching pages, settings, projects, packages, advisories, or actions",
+  );
   assert.equal(resultsNotice(1), "1 result");
   assert.equal(resultsNotice(12), "12 results");
 });
@@ -343,5 +346,71 @@ test("typing a theme or palette query surfaces appearance switches and pages car
     orchid.some(
       (item) => item.action.kind === "theme-palette" && item.action.paletteId === "orchid",
     ),
+  );
+});
+
+test("options come in groups, the group with the best match first, and never split", () => {
+  const groups = (query: string) => paletteItems(snapshot, query, true).map((item) => item.group);
+  assert.deepEqual([...new Set(groups(""))], ["Pages", "Actions"]);
+  for (const query of ["", "scan", "app", "lodash", "s"]) {
+    const seen = groups(query);
+    const runs = seen.filter((group, index) => group !== seen[index - 1]);
+    assert.equal(runs.length, new Set(seen).size, `"${query}" lists each group once`);
+  }
+  assert.equal(groups("lodash")[0], "Packages");
+});
+
+test("an advisory is found by its ID and opens the package it affects", () => {
+  const advisory = (id: string, subjectId: string, name: string, installedVersion: string) => ({
+    id,
+    kind: "advisory" as const,
+    severity: "high" as const,
+    subjectId,
+    subjectLabel: subjectId,
+    name,
+    packageName: name,
+    installedVersion,
+    availableVersion: null,
+    source: "OSV",
+    description: "Prototype pollution",
+    detectedAt: "2026-10-08T00:00:00Z",
+    lastSeenAt: "2026-10-08T00:00:00Z",
+    advisoryUrl: `https://osv.dev/vulnerability/GHSA-${id}`,
+  });
+  const affected = {
+    ...snapshot,
+    findings: [
+      advisory("aaaa-1111-bbbb", "app", "lodash", "4.17.21"),
+      advisory("cccc-2222-dddd", "pc", "typescript", "5.9.3"),
+      advisory("eeee-3333-ffff", "app", "gone", "1.0.0"),
+    ],
+  };
+  const found = (query: string) =>
+    paletteItems(affected, query, true).map(({ label, detail, group, action }) => ({
+      label,
+      detail,
+      group,
+      action,
+    }));
+  assert.deepEqual(found("ghsa-aaaa"), [
+    {
+      label: "GHSA-aaaa-1111-bbbb",
+      detail: "lodash 4.17.21 · App",
+      group: "Advisories",
+      action: { kind: "project", projectId: "app", dependencyId: "app-lodash" },
+    },
+  ]);
+  assert.deepEqual(found("2222")[0]?.action, {
+    kind: "installation",
+    installationId: "npm-typescript",
+  });
+  assert.deepEqual(found("3333")[0]?.action, { kind: "project", projectId: "app" });
+  assert.ok(
+    !found("lodash").some((item) => item.group === "Advisories"),
+    "a package's name lists the package, not each of its advisories",
+  );
+  assert.ok(
+    !found("a").some((item) => item.group === "Advisories"),
+    "one letter is in nearly every ID",
   );
 });

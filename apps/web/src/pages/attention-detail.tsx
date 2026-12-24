@@ -9,7 +9,7 @@ import {
 import { ToolIcon } from "../components/tool-icons";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
 import { useMonitoring } from "../monitoring";
-import { plural, ruleLabel, type AttentionGroup } from "../monitoring-view";
+import { advisoryName, plural, ruleLabel, type AttentionGroup } from "../monitoring-view";
 import { ProjectBadge } from "../project-icons";
 import { dependencyWhyCommand } from "../upgrade-commands";
 import {
@@ -85,7 +85,36 @@ const advisoryTitle = (finding: Finding) => {
     ? title.slice(prefix.length).trim()
     : title;
 };
-const advisoryName = (url: string) => url.split("/").filter(Boolean).at(-1) ?? "Advisory";
+
+type PackageActions = {
+  item: PackageItem;
+  busy: boolean;
+  snooze: (findings: readonly Finding[], days: 7 | 30 | 90) => void;
+  ignore: (findings: readonly Finding[]) => void;
+};
+
+/** A package row's own menu: everything its detail offers, without opening it. */
+export function PackageRowMenu({ item, busy, snooze, ignore }: PackageActions) {
+  const { connection } = useMonitoring();
+  const held = busy || connection !== "connected";
+  return (
+    <>
+      <PackageMenuItems
+        packageName={item.packageName}
+        upgrades={item.fix?.commands ?? []}
+        project={item.project}
+      />
+      {([7, 30, 90] as const).map((days) => (
+        <MenuItem key={days} disabled={held} onClick={() => snooze(item.ruleTargets, days)}>
+          Snooze {days} days
+        </MenuItem>
+      ))}
+      <MenuItem disabled={held} onClick={() => ignore(item.ruleTargets)}>
+        Ignore…
+      </MenuItem>
+    </>
+  );
+}
 
 export function PackageDetail({
   item,
@@ -96,15 +125,11 @@ export function PackageDetail({
   openFinding,
   snooze,
   ignore,
-}: {
-  item: PackageItem;
+}: PackageActions & {
   checkedAt: string | null;
   alsoIn: readonly PackageItem[];
-  busy: boolean;
   openPackage: (key: string) => void;
   openFinding: (findingId: string) => void;
-  snooze: (findings: readonly Finding[], days: 7 | 30 | 90) => void;
-  ignore: (findings: readonly Finding[]) => void;
 }) {
   const { connection } = useMonitoring();
   const { fix, advisories } = item;

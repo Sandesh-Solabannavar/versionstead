@@ -1,5 +1,5 @@
 // readBindings gives a clashing chord to the earlier command, so a command added later never takes a
-// chord an owner already saved for another one: the palette stays last and its default yields.
+// chord an owner already saved for another one: add new ones at the end, so their defaults yield.
 export const commands = [
   { id: "settings", label: "Open settings", binding: "mod+," },
   { id: "attention", label: "Needs attention", binding: "mod+1" },
@@ -11,6 +11,9 @@ export const commands = [
   { id: "pause", label: "Pause or resume scheduled scans", binding: "mod+shift+p" },
   { id: "search", label: "Focus page search", binding: "/" },
   { id: "palette", label: "Open command palette", binding: "mod+k" },
+  { id: "undo", label: "Undo the last snooze or ignore", binding: "mod+z" },
+  { id: "back", label: "Back", binding: "alt+arrowleft" },
+  { id: "forward", label: "Forward", binding: "alt+arrowright" },
 ] as const;
 export type Command = (typeof commands)[number]["id"];
 export type Bindings = Record<Command, string>;

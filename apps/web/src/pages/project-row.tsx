@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { Finding, MonitoringSnapshot, Project } from "@versionstead/contracts/monitoring";
 import { ProjectBadge } from "../project-icons";
 import { projectSummary } from "../project-rows";
@@ -11,6 +12,7 @@ export function ProjectRow({
   snapshot,
   current,
   onSelect,
+  menu,
 }: {
   project: Project;
   /** Its findings that no rule hides. */
@@ -18,11 +20,13 @@ export function ProjectRow({
   snapshot: MonitoringSnapshot;
   current: boolean;
   onSelect: () => void;
+  menu: ReactNode;
 }) {
   return (
     <SplitRow
       current={current}
       onSelect={onSelect}
+      menu={menu}
       icon={<ProjectBadge project={project} />}
       title={project.name}
       detail={

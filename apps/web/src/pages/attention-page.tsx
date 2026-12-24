@@ -34,6 +34,7 @@ import {
   type AttentionGroup,
 } from "../monitoring-view";
 import { toast } from "../components/ui/toast";
+import { undoToast } from "../undo";
 import {
   Badge,
   Button,
@@ -44,7 +45,13 @@ import {
   timestamp,
   useNow,
 } from "../ui";
-import { FindingSections, GapDetail, PackageDetail, TargetIcon } from "./attention-detail";
+import {
+  FindingSections,
+  GapDetail,
+  PackageDetail,
+  PackageRowMenu,
+  TargetIcon,
+} from "./attention-detail";
 import { BulkIgnoreDialog, EMPTY_SELECTION, FindingDetails, ResolvedTable } from "./finding-views";
 import {
   CancelScanButton,
@@ -286,48 +293,43 @@ export function Attention() {
       setBulkIgnoring(null);
       recoverFocus(rows, (row) => (packages.get(row) ?? [row]).every((id) => succeededIds.has(id)));
       const verb = payload.mode === "snooze" ? "snoozed" : "ignored";
-      const toastId = `bulk-finding-rule-${Date.now()}-${undoRuleIds[0]}`;
-      toast.add({
-        id: toastId,
+      undoToast({
+        id: `bulk-finding-rule-${Date.now()}-${undoRuleIds[0]}`,
         title:
           failedIds.length > 0
             ? `${plural(succeededIds.size, "finding")} ${verb}; ${plural(failedIds.length, "finding")} failed.${firstError ? ` ${firstError}` : ""}`
             : `${plural(succeededIds.size, "finding")} ${verb}. Listed under Snoozed & ignored.`,
         type: failedIds.length > 0 ? "warning" : "success",
         timeout: 6000,
-        actionProps: {
-          children: "Undo",
-          onClick: () => {
-            toast.close(toastId);
-            void (async () => {
-              let undoFailed = 0;
-              for (const ruleId of undoRuleIds) {
-                try {
-                  await request(
-                    `/api/findings/rules/${encodeURIComponent(ruleId)}`,
-                    decodeAcceptedResponse,
-                    {
-                      method: "DELETE",
-                      headers: { "Content-Type": "application/json" },
-                      body: "{}",
-                      signal: AbortSignal.timeout(15_000),
-                    },
-                  );
-                } catch {
-                  undoFailed++;
-                }
+        undo: () => {
+          void (async () => {
+            let undoFailed = 0;
+            for (const ruleId of undoRuleIds) {
+              try {
+                await request(
+                  `/api/findings/rules/${encodeURIComponent(ruleId)}`,
+                  decodeAcceptedResponse,
+                  {
+                    method: "DELETE",
+                    headers: { "Content-Type": "application/json" },
+                    body: "{}",
+                    signal: AbortSignal.timeout(15_000),
+                  },
+                );
+              } catch {
+                undoFailed++;
               }
-              await refresh();
-              toast.add({
-                id: "action-feedback",
-                title:
-                  undoFailed > 0
-                    ? `Undid ${plural(undoRuleIds.length - undoFailed, "rule")}; ${plural(undoFailed, "rule")} could not be removed.`
-                    : `${payload.mode === "snooze" ? "Snooze" : "Ignore"} undone for ${plural(succeededIds.size, "finding")}.`,
-                type: undoFailed > 0 ? "warning" : "success",
-              });
-            })();
-          },
+            }
+            await refresh();
+            toast.add({
+              id: "action-feedback",
+              title:
+                undoFailed > 0
+                  ? `Undid ${plural(undoRuleIds.length - undoFailed, "rule")}; ${plural(undoFailed, "rule")} could not be removed.`
+                  : `${payload.mode === "snooze" ? "Snooze" : "Ignore"} undone for ${plural(succeededIds.size, "finding")}.`,
+              type: undoFailed > 0 ? "warning" : "success",
+            });
+          })();
         },
       });
     } finally {
@@ -430,6 +432,10 @@ export function Attention() {
     showAll ||
     searching ||
     queue.indirect.findIndex((item) => item.key === current) >= indirectLimit;
+  const ignorePackage = (targets: readonly Finding[]) => {
+    setBulkIgnoreError(null);
+    setBulkIgnoring(targets);
+  };
   const packageRow = (item: PackageItem) => {
     const ids = item.ruleTargets.map((finding) => finding.id);
     return (
@@ -453,6 +459,14 @@ export function Attention() {
           checked: ids.every((id) => activeSelectionSet.has(id)),
           onChange: (checked) => toggleSelectGroup(ids, checked),
         }}
+        menu={
+          <PackageRowMenu
+            item={item}
+            busy={bulkBusy}
+            snooze={(targets, days) => void applyBulkRule(targets, { mode: "snooze", days })}
+            ignore={ignorePackage}
+          />
+        }
         rowProps={{ "data-finding-row": item.key }}
       />
     );
@@ -864,10 +878,7 @@ export function Attention() {
                   openPackage={choose}
                   openFinding={setSelectedId}
                   snooze={(targets, days) => void applyBulkRule(targets, { mode: "snooze", days })}
-                  ignore={(targets) => {
-                    setBulkIgnoreError(null);
-                    setBulkIgnoring(targets);
-                  }}
+                  ignore={ignorePackage}
                 />
               ) : currentGap ? (
                 <GapDetail

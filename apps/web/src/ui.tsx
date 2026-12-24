@@ -1,3 +1,4 @@
+import { ContextMenu } from "@base-ui/react/context-menu";
 import {
   useCallback,
   useEffect,
@@ -6,6 +7,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactElement,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -453,8 +455,12 @@ export function useFocusPageOnUnmount(control: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
     const element = control.current;
     return () => {
-      if (element && element === document.activeElement)
-        queueMicrotask(() => document.getElementById("content")?.focus({ preventScroll: true }));
+      if (element?.contains(document.activeElement))
+        queueMicrotask(() => {
+          // The page may already have chosen where focus goes next.
+          if (document.activeElement === document.body)
+            document.getElementById("content")?.focus({ preventScroll: true });
+        });
     };
   }, [control]);
 }
@@ -473,6 +479,49 @@ export function RowActions({ label, children }: { label: string; children: React
         {children}
       </MenuPopup>
     </Menu>
+  );
+}
+
+/**
+ * A row whose menu also opens on right-click, Shift+F10, or the Menu key, at the pointer or the
+ * focused control. `row` is the row's own element; its items mount only while the menu is open.
+ */
+export function RowContextMenu({ row, items }: { row: ReactElement; items: ReactNode }) {
+  const trigger = useRef<HTMLDivElement>(null);
+  // The row's own button names the menu, and is where a dialog opened from it returns focus.
+  const [button, setButton] = useState<string>();
+  useFocusPageOnUnmount(trigger);
+  return (
+    <ContextMenu.Root>
+      <ContextMenu.Trigger
+        ref={trigger}
+        render={row}
+        onContextMenu={(event) => {
+          // Links and selected text keep the system's menu, which can copy them. Stopping here also
+          // keeps the event from the trigger's document listener, which would suppress that menu.
+          // shortcut: a Mac selects the word it right-clicks, which can bring up the system's menu
+          // over text; compare the selection from before the click if that gets in the way.
+          if (
+            (event.target instanceof Element && event.target.closest("a")) ||
+            window.getSelection()?.isCollapsed === false
+          ) {
+            event.preventBaseUIHandler();
+            event.stopPropagation();
+            return;
+          }
+          setButton(
+            event.currentTarget.querySelector('.split-row-button,[aria-haspopup="menu"]')?.id,
+          );
+        }}
+      />
+      <MenuPopup
+        align="start"
+        aria-labelledby={button}
+        className="max-h-[min(20rem,var(--available-height))] overflow-y-auto"
+      >
+        {items}
+      </MenuPopup>
+    </ContextMenu.Root>
   );
 }
 

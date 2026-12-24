@@ -569,6 +569,9 @@ export function newestDetection(findings: readonly Pick<Finding, "detectedAt">[]
   );
 }
 
+/** An advisory's ID, which its link ends with. */
+export const advisoryName = (url: string) => url.split("/").filter(Boolean).at(-1) ?? "Advisory";
+
 export function dependencyFindings(
   dependency: Dependency,
   findings: readonly Finding[],

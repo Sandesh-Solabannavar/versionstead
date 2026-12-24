@@ -22,7 +22,7 @@ import {
   type ExportScope,
 } from "../exports";
 import { MenuItem } from "../components/ui/menu";
-import { toast } from "../components/ui/toast";
+import { undoToast } from "../undo";
 import { npmPackageUrl } from "../upgrade-commands";
 import {
   advisoryTone,
@@ -303,25 +303,20 @@ export function RuleMenuItems({
             ).then((result) => {
               if (!result) return;
               onRuleApplied?.(finding.id);
-              const toastId = `finding-rule-${result.id}`;
-              toast.add({
-                id: toastId,
+              undoToast({
+                id: `finding-rule-${result.id}`,
                 title: "Finding snoozed. It is listed under Snoozed & ignored.",
                 type: "success",
                 timeout: 5000,
-                actionProps: {
-                  children: "Undo",
-                  onClick: () => {
-                    toast.close(toastId);
-                    void mutate(
-                      `/api/findings/rules/${encodeURIComponent(result.id)}`,
-                      {},
-                      decodeAcceptedResponse,
-                      "Snooze undone. The finding is back in Needs attention.",
-                      "DELETE",
-                      { key },
-                    );
-                  },
+                undo: () => {
+                  void mutate(
+                    `/api/findings/rules/${encodeURIComponent(result.id)}`,
+                    {},
+                    decodeAcceptedResponse,
+                    "Snooze undone. The finding is back in Needs attention.",
+                    "DELETE",
+                    { key },
+                  );
                 },
               });
             });
@@ -380,25 +375,20 @@ export function IgnoreFindingDialog({
             if (!result) return;
             close();
             onIgnored?.(finding.id);
-            const toastId = `finding-rule-${result.id}`;
-            toast.add({
-              id: toastId,
+            undoToast({
+              id: `finding-rule-${result.id}`,
               title: "Finding ignored. It is listed under Snoozed & ignored.",
               type: "success",
               timeout: 5000,
-              actionProps: {
-                children: "Undo",
-                onClick: () => {
-                  toast.close(toastId);
-                  void mutate(
-                    `/api/findings/rules/${encodeURIComponent(result.id)}`,
-                    {},
-                    decodeAcceptedResponse,
-                    "Ignore undone. The finding is back in Needs attention.",
-                    "DELETE",
-                    { key },
-                  );
-                },
+              undo: () => {
+                void mutate(
+                  `/api/findings/rules/${encodeURIComponent(result.id)}`,
+                  {},
+                  decodeAcceptedResponse,
+                  "Ignore undone. The finding is back in Needs attention.",
+                  "DELETE",
+                  { key },
+                );
               },
             });
           });

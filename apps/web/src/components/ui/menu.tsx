@@ -5,10 +5,15 @@ import { cn } from "../../lib/utils";
 
 export const Menu = MenuPrimitive.Root;
 export const MenuTrigger = MenuPrimitive.Trigger;
-export function MenuPopup({ children, className, ...props }: MenuPrimitive.Popup.Props) {
+export function MenuPopup({
+  children,
+  className,
+  align = "end",
+  ...props
+}: MenuPrimitive.Popup.Props & Pick<MenuPrimitive.Positioner.Props, "align">) {
   return (
     <MenuPrimitive.Portal container={useContext(DialogPortalContainer)}>
-      <MenuPrimitive.Positioner align="end" sideOffset={4} className="z-[130]">
+      <MenuPrimitive.Positioner align={align} sideOffset={4} className="z-[130]">
         <MenuPrimitive.Popup className={cn("connection-menu dropdown-glass", className)} {...props}>
           {children}
         </MenuPrimitive.Popup>
