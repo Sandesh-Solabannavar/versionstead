@@ -2127,16 +2127,25 @@ test("snoozed and ignored findings leave counts and badges, and a snoozed gap ke
 
   // The date reads in local time, so the expected label comes from the same formatter.
   const day = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
+  const inOctober = new Date(2026, 9, 8).getTime();
   assert.equal(
-    ruleLabel(snapshot.findingRules![0]!),
+    ruleLabel(snapshot.findingRules![0]!, inOctober),
     `Snoozed until ${day.format(new Date("2026-11-07T12:00:00.000Z"))}`,
   );
   // It is the owner's local day even when UTC is already on another one, in any zone.
   for (const hour of [0, 23])
     assert.equal(
-      ruleLabel({ mode: "snooze", until: new Date(2026, 10, 7, hour, 30).toISOString() }),
+      ruleLabel(
+        { mode: "snooze", until: new Date(2026, 10, 7, hour, 30).toISOString() },
+        inOctober,
+      ),
       "Snoozed until Nov 7",
     );
+  // Another year is named, or a date next autumn would read as one that has already passed.
+  assert.equal(
+    ruleLabel({ mode: "snooze", until: new Date(2027, 9, 1).toISOString() }, inOctober),
+    "Snoozed until Oct 1, 2027",
+  );
   assert.equal(
     ruleLabel({ mode: "snooze", untilVersion: "1.3.0" }),
     "Snoozed until a version newer than 1.3.0",

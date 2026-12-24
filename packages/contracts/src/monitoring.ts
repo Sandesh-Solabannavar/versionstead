@@ -434,9 +434,7 @@ export const CreateFindingRule = Schema.Struct({
   mode: Schema.Literals(["snooze", "ignore"]),
   days: Schema.optional(Schema.Literals([7, 30, 90])),
   /** A UTC instant: the client turns the day its owner picked into one, as only it knows their time zone. */
-  until: Schema.optional(
-    Schema.String.check(Schema.isPattern(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/)),
-  ),
+  until: Schema.optional(Schema.String.check(Schema.isMaxLength(40))),
   untilNewerVersion: Schema.optional(Schema.Boolean),
   reason: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
 });

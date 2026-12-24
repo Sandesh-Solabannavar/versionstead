@@ -381,6 +381,8 @@ test("rule contracts reject malformed requests and stored rules, and keep at mos
     mode: "snooze",
     days: 30,
   });
+  const until = "2026-11-07T00:00:00.000Z";
+  assert.equal(request({ findingId: "f", mode: "snooze", until }).until, until);
   assert.deepEqual(request({ findingId: "f", mode: "ignore", reason: "Pinned" }), {
     findingId: "f",
     mode: "ignore",
@@ -393,8 +395,7 @@ test("rule contracts reject malformed requests and stored rules, and keep at mos
     { findingId: "f", mode: "snooze", days: 8 },
     { findingId: "f", mode: "snooze", days: "7" },
     { findingId: "f", mode: "snooze", until: 1 },
-    { findingId: "f", mode: "snooze", until: "2026-11-07" },
-    { findingId: "f", mode: "snooze", until: "next week" },
+    { findingId: "f", mode: "snooze", until: "2".repeat(41) },
     { findingId: "f", mode: "snooze", untilNewerVersion: "yes" },
     { findingId: "f".repeat(101), mode: "snooze", days: 7 },
     { findingId: "f", mode: "ignore", reason: "x".repeat(201) },
@@ -749,6 +750,14 @@ test("rule routes validate requests, change nothing on rejection, and require th
     { method: "DELETE" },
   );
   assert.equal(anonymousDelete.status, 401, "Removing a rule needs the capability too");
+  const until = new Date(Date.now() + 12 * day).toISOString();
+  const dated = await call("/api/findings/rules", "POST", {
+    findingId: update.id,
+    mode: "snooze",
+    until,
+  });
+  assert.equal(dated.status, 201);
+  assert.equal(((await dated.json()) as FindingRule).until, until);
   const created = await call("/api/findings/rules", "POST", {
     findingId: update.id,
     mode: "ignore",
@@ -866,9 +875,21 @@ test("a snooze until a date hides the finding up to that moment, at most a year 
   assert.equal(rule.until, at(12 * day));
   assert.equal(hidden([rule], finding(), now + 12 * day - 1), "d");
   assert.equal(hidden([rule], finding(), now + 12 * day), null);
-  assert.equal(snooze(at(366 * day)).until, at(366 * day), "The same date next year is allowed");
-  // A snooze always ends: one without a real end would be an ignore without a reason.
-  for (const until of [at(0), at(-day), at(366 * day + 1), "2027-99-99T00:00:00.000Z", "soon"])
+  // The same date next year is up to 366 days away, and clocks can go back in between.
+  const furthest = 366 * day + 3_600_000;
+  assert.equal(snooze(at(furthest)).until, at(furthest));
+  // A snooze always ends: one without a real end would be an ignore without a reason. A day that does
+  // not exist is refused, as reading February 31 as March 3 would hide the finding longer than asked.
+  for (const until of [
+    at(0),
+    at(-day),
+    at(367 * day + 1),
+    "2027-02-31T00:00:00.000Z",
+    "2027-99-99T00:00:00.000Z",
+    "2027-02-01",
+    "2027",
+    "soon",
+  ])
     assert.throws(() => snooze(until), /after now and within a year/, until);
   for (const more of [{ days: 7 }, { untilNewerVersion: true }])
     assert.throws(() => snooze(at(day), more), /or until a newer version/);

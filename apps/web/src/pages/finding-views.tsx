@@ -21,6 +21,7 @@ import {
   RowContextMenu,
   safeExternalUrl,
   timestamp,
+  useFailure,
   useNow,
 } from "../ui";
 import { FindingMenuItems, PagedTable } from "./shared";
@@ -128,16 +129,15 @@ export const EMPTY_SELECTION: ReadonlySet<string> = new Set();
 export function BulkIgnoreDialog({
   findings,
   saving,
-  error,
   onSubmit,
   close,
 }: {
   findings: readonly Finding[];
   saving: boolean;
-  error: string | null;
-  onSubmit: (reason: string) => void;
+  onSubmit: (reason: string, fail: (message: string) => void) => void;
   close: () => void;
 }) {
+  const [error, fail, clearError] = useFailure();
   const [reason, setReason] = useState("");
   const trimmed = plainText(reason);
   return (
@@ -151,7 +151,8 @@ export function BulkIgnoreDialog({
         onSubmit={(event) => {
           event.preventDefault();
           if (trimmed.length < 3) return;
-          onSubmit(trimmed);
+          clearError();
+          onSubmit(trimmed, fail);
         }}
       >
         <label className="field">
@@ -193,16 +194,16 @@ const dayValue = (date: Date) =>
 export function SnoozeUntilDialog({
   findings,
   saving,
-  error,
   onSubmit,
   close,
 }: {
   findings: readonly Finding[];
   saving: boolean;
-  error: string | null;
-  onSubmit: (until: string) => void;
+  onSubmit: (until: string, fail: (message: string) => void) => void;
   close: () => void;
 }) {
+  const { connection } = useMonitoring();
+  const [error, fail, clearError] = useFailure();
   const [day, setDay] = useState("");
   const today = new Date(useNow());
   const [year, month, date] = [today.getFullYear(), today.getMonth(), today.getDate()];
@@ -217,8 +218,9 @@ export function SnoozeUntilDialog({
       <form
         onSubmit={(event) => {
           event.preventDefault();
+          clearError();
           // Without a zone, a date and time are read as local time.
-          onSubmit(new Date(`${day}T00:00`).toISOString());
+          onSubmit(new Date(`${day}T00:00`).toISOString(), fail);
         }}
       >
         <label className="field">
@@ -241,7 +243,11 @@ export function SnoozeUntilDialog({
           <Button disabled={saving} onClick={close}>
             Cancel
           </Button>
-          <Button variant="primary" type="submit" disabled={saving || !day}>
+          <Button
+            variant="primary"
+            type="submit"
+            disabled={connection !== "connected" || saving || !day}
+          >
             {saving ? "Snoozing…" : "Snooze"}
           </Button>
         </div>

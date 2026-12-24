@@ -121,8 +121,14 @@ export function createRule(
     throw new InputError("Snooze for 7, 30, or 90 days, until a date, or until a newer version.");
   const until =
     request.days !== undefined ? now + request.days * day : Date.parse(request.until ?? "");
-  // A snooze for ever would be an ignore without its reason. 366 days reach the same date next year.
-  if (!byVersion && !(until > now && until <= now + 366 * day))
+  // A snooze for ever would be an ignore without its reason. The same date next year is up to 366 days
+  // away, and a little more when clocks go back in between.
+  if (
+    !byVersion &&
+    (!(until > now && until <= now + 367 * day) ||
+      // Date.parse reads February 31 as March 3, which would hide the finding longer than asked.
+      (request.until !== undefined && new Date(until).toISOString() !== request.until))
+  )
     throw new InputError("Snooze until a date after now and within a year.");
   const candidate = finding.availableVersion;
   if (

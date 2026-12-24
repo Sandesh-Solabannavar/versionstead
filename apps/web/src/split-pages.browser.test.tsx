@@ -350,6 +350,42 @@ test("Snooze until a date is offered for one finding, an incomplete check and a 
     .toMatch(/^gap:(?!broken)/);
 });
 
+test("a snooze that fails after its dialog closed is reported, and one that partly fails keeps its place", async () => {
+  const findings = [...snapshot().findings, finding("d", "shop", "ws", {})];
+  open("/", () => ({ ...snapshot(), findings }));
+  const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let refused = ["c", "d"];
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (init?.method !== "POST") return answer(input, init);
+    await held;
+    const { findingId } = JSON.parse(String(init.body)) as { findingId: string };
+    return refused.includes(findingId)
+      ? new Response(JSON.stringify({ error: "The finding no longer exists." }), { status: 400 })
+      : answer(input, init);
+  });
+  await page.getByRole("button", { name: "ws", exact: true }).click();
+  const pick = async () => {
+    await page.getByRole("button", { name: "Snooze ws" }).click();
+    await page.getByRole("menuitem", { name: "Until a date…" }).click();
+    await dateField.fill(dayValue(inDays(3)));
+    await page.getByRole("button", { name: "Snooze", exact: true }).click();
+  };
+  await pick();
+  await expect.element(page.getByRole("button", { name: "Snoozing…" })).toBeVisible();
+  // A second Escape closes a dialog whatever the page says, as this does.
+  document.querySelector<HTMLDialogElement>("dialog[open]")!.close();
+  await expect.element(dateField).not.toBeInTheDocument();
+  release();
+  await expect.element(page.getByText("The finding no longer exists.")).toBeVisible();
+
+  refused = ["d"];
+  await pick();
+  await expect.element(page.getByText(/1 finding snoozed; 1 finding failed/)).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Snooze ws" })).toHaveFocus();
+});
+
 test("a link to one kind opens it, and says so when there is nothing of that kind", async () => {
   open("/?filter=updates");
   await expect.element(heading("Routine updates")).toBeVisible();

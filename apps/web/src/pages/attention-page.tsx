@@ -124,7 +124,6 @@ export function Attention() {
   // Frozen snapshots of the findings a dialog opened for, so background pushes cannot mutate them mid-save.
   const [bulkIgnoring, setBulkIgnoring] = useState<readonly Finding[] | null>(null);
   const [snoozing, setSnoozing] = useState<readonly Finding[] | null>(null);
-  const [bulkError, setBulkError] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const findings = snapshot?.findings ?? [];
   const cooldownDays = snapshot?.settings.releaseCooldownDays ?? 3;
@@ -197,10 +196,6 @@ export function Attention() {
       return next.size === 0 ? EMPTY_SELECTION : next;
     });
   }, []);
-  const snoozeUntil = useCallback((targets: readonly Finding[]) => {
-    setBulkError(null);
-    setSnoozing(targets);
-  }, []);
   /** The rows on screen, in order; a package row stands for one finding per advisory. */
   const visibleRows = () =>
     [...(page.current?.querySelectorAll<HTMLElement>("[data-finding-row]") ?? [])].flatMap(
@@ -214,6 +209,8 @@ export function Attention() {
     const index = rows.findIndex(removed);
     if (index === -1 && only !== undefined) return;
     window.requestAnimationFrame(() => {
+      // Every row is still here, so only focus that was lost needs a place.
+      if (index === -1 && document.activeElement !== document.body) return;
       focusNeighborRow(
         page.current,
         rows.filter((row) => !removed(row)),
@@ -231,10 +228,11 @@ export function Attention() {
       | { mode: "snooze"; days: 7 | 30 | 90 }
       | { mode: "snooze"; until: string }
       | { mode: "ignore"; reason: string },
+    /** Shows a complete failure in the dialog that asked, while it is open. */
+    fail?: (message: string) => void,
   ) => {
     if (targets.length === 0 || bulkBusy) return;
     setBulkBusy(true);
-    setBulkError(null);
     const rows = visibleRows();
     const rowFindings = new Map([
       ...[...queue.fixable, ...queue.unresolved, ...queue.indirect].map(
@@ -300,16 +298,9 @@ export function Attention() {
           setSnoozing(null);
           return;
         }
-        // A dialog is open for these, and shows its own failure.
-        if (!("days" in payload)) {
-          setBulkError(firstError ?? "Selected findings could not be updated.");
-          return;
-        }
-        toast.add({
-          id: "action-feedback",
-          title: firstError ?? "Selected findings could not be updated.",
-          type: "error",
-        });
+        const message = firstError ?? "Selected findings could not be updated.";
+        if (fail) fail(message);
+        else toast.add({ id: "action-feedback", title: message, type: "error" });
         return;
       }
       setBulkIgnoring(null);
@@ -445,7 +436,7 @@ export function Attention() {
     onToggleSelect: toggleSelectFinding,
     onToggleGroup: toggleSelectGroup,
     select: setSelectedId,
-    snoozeUntil,
+    snoozeUntil: setSnoozing,
     ignore: setIgnoring,
   };
   const updateCount = queue.updates.reduce((total, { group }) => total + group.counts.updates, 0);
@@ -460,10 +451,6 @@ export function Attention() {
     showAll ||
     searching ||
     queue.indirect.findIndex((item) => item.key === current) >= indirectLimit;
-  const ignorePackage = (targets: readonly Finding[]) => {
-    setBulkError(null);
-    setBulkIgnoring(targets);
-  };
   const packageRow = (item: PackageItem) => {
     const ids = item.ruleTargets.map((finding) => finding.id);
     return (
@@ -492,8 +479,8 @@ export function Attention() {
             item={item}
             busy={bulkBusy}
             snooze={(targets, days) => void applyBulkRule(targets, { mode: "snooze", days })}
-            snoozeUntil={snoozeUntil}
-            ignore={ignorePackage}
+            snoozeUntil={setSnoozing}
+            ignore={setBulkIgnoring}
           />
         }
         rowProps={{ "data-finding-row": item.key }}
@@ -713,7 +700,7 @@ export function Attention() {
                   size="sm"
                   variant="outline"
                   disabled={bulkBusy || connection !== "connected"}
-                  onClick={() => snoozeUntil([...activeSelection])}
+                  onClick={() => setSnoozing(activeSelection)}
                 >
                   Snooze until…
                 </Button>
@@ -721,10 +708,7 @@ export function Attention() {
                   size="sm"
                   variant="outline"
                   disabled={bulkBusy || connection !== "connected"}
-                  onClick={() => {
-                    setBulkError(null);
-                    setBulkIgnoring([...activeSelection]);
-                  }}
+                  onClick={() => setBulkIgnoring(activeSelection)}
                 >
                   Ignore…
                 </Button>
@@ -915,14 +899,14 @@ export function Attention() {
                   openPackage={choose}
                   openFinding={setSelectedId}
                   snooze={(targets, days) => void applyBulkRule(targets, { mode: "snooze", days })}
-                  snoozeUntil={snoozeUntil}
-                  ignore={ignorePackage}
+                  snoozeUntil={setSnoozing}
+                  ignore={setBulkIgnoring}
                 />
               ) : currentGap ? (
                 <GapDetail
                   key={currentGap.id}
                   group={currentGap}
-                  snoozeUntil={snoozeUntil}
+                  snoozeUntil={setSnoozing}
                   ignore={setIgnoring}
                   openFinding={setSelectedId}
                   onRuleApplied={() =>
@@ -1019,24 +1003,22 @@ export function Attention() {
         <BulkIgnoreDialog
           findings={bulkIgnoring}
           saving={bulkBusy}
-          error={bulkError}
           close={() => {
             setBulkIgnoring(null);
-            setBulkError(null);
           }}
-          onSubmit={(reason) => void applyBulkRule(bulkIgnoring, { mode: "ignore", reason })}
+          onSubmit={(reason, fail) =>
+            void applyBulkRule(bulkIgnoring, { mode: "ignore", reason }, fail)
+          }
         />
       )}
       {snoozing && (
         <SnoozeUntilDialog
           findings={snoozing}
           saving={bulkBusy}
-          error={bulkError}
           close={() => {
             setSnoozing(null);
-            setBulkError(null);
           }}
-          onSubmit={(until) => void applyBulkRule(snoozing, { mode: "snooze", until })}
+          onSubmit={(until, fail) => void applyBulkRule(snoozing, { mode: "snooze", until }, fail)}
         />
       )}
       {adding && <AddProjectDialog close={() => setAdding(false)} added={() => {}} />}
