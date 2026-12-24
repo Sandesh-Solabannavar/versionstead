@@ -1,4 +1,4 @@
-import { readdir, stat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { FoundProjects } from "@versionstead/contracts/monitoring";
 import { InputError, selectDirectory } from "./projects.ts";
@@ -9,29 +9,36 @@ const lockfiles = [
   ["bun.lock", "bun"],
 ] as const;
 
-async function isFile(path: string): Promise<boolean> {
+/** Whether a file is here. A link is reported, never followed: it can lead to another folder or a share. */
+async function look(path: string): Promise<"file" | "link" | null> {
   try {
-    return (await stat(path)).isFile();
+    const info = await lstat(path);
+    return info.isFile() ? "file" : info.isSymbolicLink() ? "link" : null;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
 }
 
 /** What one folder is, by the names of the files in it; null when it is no project. */
 async function inspect(folder: string) {
-  if (!(await isFile(join(folder, "package.json")))) return null;
+  const manifest = await look(join(folder, "package.json"));
+  if (!manifest) return null;
+  let linked = manifest === "link";
   const managers: (typeof lockfiles)[number][1][] = [];
-  for (const [file, manager] of lockfiles)
-    if (await isFile(join(folder, file))) managers.push(manager);
+  for (const [file, manager] of lockfiles) {
+    const lockfile = await look(join(folder, file));
+    if (lockfile) managers.push(manager);
+    if (lockfile === "link") linked = true;
+  }
   // A scan reads one lockfile, so none or several cannot be checked.
-  return managers.length === 1 ? managers[0]! : ("unsupported" as const);
+  return managers.length === 1 && !linked ? managers[0]! : ("unsupported" as const);
 }
 
 /**
  * The projects directly inside a folder the owner chose, for them to pick from. It looks at file
- * names only: no file is read and nothing is selected. Links, hidden folders and node_modules are
- * left out; a folder with a package.json it cannot offer, or one it cannot read, is named instead.
+ * names only: no file is read and nothing is selected. Linked folders, those whose name
+ * starts with a dot, and node_modules are left out; a folder with a package.json it cannot offer, or one it cannot read, is named instead.
  */
 export async function findProjects(parent: string, limit = 1000): Promise<FoundProjects> {
   const path = await selectDirectory(parent);

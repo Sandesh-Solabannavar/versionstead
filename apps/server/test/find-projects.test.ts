@@ -58,6 +58,30 @@ test("a linked folder is not followed, so nothing outside the chosen folder is l
   assert.deepEqual((await findProjects(root)).projects, []);
 });
 
+test("a linked package.json or lockfile is never followed: its folder is named, not offered", async (t) => {
+  const root = await temporary(t);
+  const outside = await temporary(t);
+  await folder(outside, "real", "package.json", "bun.lock");
+  await folder(root, "manifest", "bun.lock");
+  await folder(root, "lockfile", "package.json");
+  try {
+    await symlink(join(outside, "real", "package.json"), join(root, "manifest", "package.json"));
+    await symlink(join(outside, "real", "bun.lock"), join(root, "lockfile", "bun.lock"));
+    // A target that is gone, or on a share that does not answer, is not even looked up.
+    await folder(root, "broken", "bun.lock");
+    await symlink(join(outside, "gone"), join(root, "broken", "package.json"));
+  } catch (error) {
+    if (error.code !== "EPERM") throw error;
+    t.skip("File symlink creation requires Windows privilege.");
+    return;
+  }
+  const found = await findProjects(root);
+  assert.deepEqual(
+    [found.projects, found.unsupported, found.unreadable],
+    [[], ["broken", "lockfile", "manifest"], []],
+  );
+});
+
 test("a folder that cannot be read is named, never left out", async (t) => {
   if (process.platform === "win32" || process.getuid?.() === 0) {
     t.skip("Needs POSIX permissions that apply to this user.");

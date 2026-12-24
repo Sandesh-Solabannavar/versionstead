@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import {
   decodeFoundProjects,
@@ -105,7 +105,8 @@ const nameList = (names: readonly string[]) =>
     ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more`
     : names.join(", ");
 
-/** Focus moves to what was found; it would be lost with the form, and Escape would close the dialog. */
+/** Focus moves to what a request found or why it failed: its button went inactive and lost it, and
+ * Escape outside this form closes the whole dialog. */
 const focusOnShow = (element: HTMLElement | null) => element?.focus();
 
 /** Adds the ticked projects among those directly inside one folder. Nothing is ticked beforehand. */
@@ -113,10 +114,12 @@ export function ParentFolderForm({
   close,
   added,
   back,
+  setAdding,
 }: {
   close: () => void;
   added: (id: string) => void;
   back: () => void;
+  setAdding: (adding: boolean) => void;
 }) {
   const { snapshot, connection, mutate } = useMonitoring();
   const [path, setPath] = useState("");
@@ -126,17 +129,24 @@ export function ParentFolderForm({
   const [working, setWorking] = useState(false);
   const [error, fail, clearError] = useFailure();
   const disabled = working || connection !== "connected";
-  const monitored = new Set(snapshot?.projects.map((project) => project.path));
-  const open = found?.projects.filter((project) => !monitored.has(project.path)) ?? [];
+  // The coordinator also ignores case on Windows when it looks for a project it already has.
+  const key = (folder: string) =>
+    snapshot?.runtime.platform === "win32" ? folder.toLowerCase() : folder;
+  const monitored = new Set(snapshot?.projects.map((project) => key(project.path)));
+  const open = found?.projects.filter((project) => !monitored.has(key(project.path))) ?? [];
   const chosen = open.filter((project) => selected.has(project.path));
-  const room = maxProjects - monitored.size;
+  const room = maxProjects - (snapshot?.projects.length ?? 0);
   const previous = () => {
     if (working) return;
     clearError();
     if (found) setFound(null);
     else back();
   };
+  const search = useRef<AbortController | null>(null);
+  useEffect(() => () => search.current?.abort(), []);
   const find = async () => {
+    const current = new AbortController();
+    search.current = current;
     setWorking(true);
     clearError();
     try {
@@ -145,11 +155,12 @@ export function ParentFolderForm({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ path: path.trim() }),
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.any([current.signal, AbortSignal.timeout(30_000)]),
         }),
       );
       setSelected(new Set());
     } catch (failure) {
+      if (current.signal.aborted) return;
       fail(failure instanceof Error ? failure.message : "The folder could not be searched.");
     } finally {
       setWorking(false);
@@ -157,6 +168,7 @@ export function ParentFolderForm({
   };
   const add = async () => {
     setWorking(true);
+    setAdding(true);
     clearError();
     try {
       let first: string | null = null;
@@ -171,7 +183,7 @@ export function ParentFolderForm({
             key: actionKeys.addProject,
             onError: (message) =>
               fail(
-                `${name}: ${message} Adding stopped there; the projects before it were added. Untick it or try again.`,
+                `${name}: ${message} ${index ? `${plural(index, "project")} before it ${index === 1 ? "was" : "were"} added. ` : ""}Untick it or try again.`,
               ),
           },
         );
@@ -181,6 +193,7 @@ export function ParentFolderForm({
       if (first) added(first);
       close();
     } finally {
+      setAdding(false);
       setWorking(false);
     }
   };
@@ -211,7 +224,7 @@ export function ParentFolderForm({
           {found.projects.length > 0 && (
             <div className="repository-list">
               {found.projects.map((project) => {
-                const already = monitored.has(project.path);
+                const already = monitored.has(key(project.path));
                 return (
                   <label className="repository-choice" key={project.path}>
                     <input
@@ -239,8 +252,8 @@ export function ParentFolderForm({
           )}
           {found.unsupported.length > 0 && (
             <p className="muted small">
-              Not listed, because they have a package.json but not exactly one supported lockfile:{" "}
-              {nameList(found.unsupported)}.
+              Not listed, because they have a package.json but not exactly one supported lockfile,
+              or use links for them: {nameList(found.unsupported)}.
             </p>
           )}
           {found.unreadable.length > 0 && (
@@ -284,7 +297,7 @@ export function ParentFolderForm({
         </form>
       )}
       {error && (
-        <p className="error-text" role="alert">
+        <p className="error-text" role="alert" tabIndex={-1} ref={focusOnShow}>
           {error}
         </p>
       )}

@@ -401,7 +401,7 @@ export const FoundProjects = Schema.Struct({
       packageManager: Schema.Literals(["npm", "pnpm", "bun"]),
     }),
   ),
-  /** Folders with a package.json but not exactly one supported lockfile. */
+  /** Folders with a package.json but not exactly one supported lockfile, or with links for either. */
   unsupported: Schema.Array(Schema.String),
   unreadable: Schema.Array(Schema.String),
   /** The folder holds more folders than were looked at. */
