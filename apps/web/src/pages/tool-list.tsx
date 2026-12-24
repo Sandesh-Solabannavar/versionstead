@@ -130,6 +130,13 @@ export function ToolList({
               </>
             )}
           </p>
+          {installations.length > 0 && (
+            // The headline is about updates alone, so "up to date" must not read as "safe".
+            <p className="muted small">
+              Installed versions are not checked for known vulnerabilities; only the version an
+              update would install is.
+            </p>
+          )}
           {unverified > 0 && (
             <p className="muted small">
               Unverified means no confirmed update result, as for private, linked and unsupported

@@ -157,6 +157,10 @@ test("This PC opens on every tool, grouped with updates first, and a click anywh
     [...document.querySelectorAll(".tool-icon-monogram")].map((item) => item.textContent),
   ).toEqual(["ZA", "AA"]);
   await expect.element(page.getByText("1 update available")).toBeVisible();
+  // The result line is about updates only, and the page says what it does not cover.
+  await expect
+    .element(page.getByText(/Installed versions are not checked for known vulnerabilities/))
+    .toBeVisible();
 
   // An unreadable manager stays in view under a filter that leaves it no rows.
   await userEvent.click(page.getByRole("button", { name: /^Updates available/ }));
