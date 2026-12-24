@@ -162,7 +162,8 @@ test("a snoozed or ignored update is listed with its rule and does not start tic
   const napping = tool("napping-cli");
   const lost = tool("lost-cli");
   const open = tool("open-cli");
-  const napUntil = "2026-10-20T12:00:00.000Z";
+  // Another year would be named in the label.
+  const napUntil = `${new Date().getFullYear()}-10-20T12:00:00.000Z`;
   const findingRules = [
     rule("rule-pinned", { mode: "ignore", reason: "Pinned on purpose" }),
     rule("rule-waiting", { mode: "snooze", untilVersion: "1.1.0" }),

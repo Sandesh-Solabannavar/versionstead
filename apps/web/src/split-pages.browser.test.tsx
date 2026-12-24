@@ -31,12 +31,14 @@ import { Service } from "./pages/service-page";
 let container: HTMLDivElement;
 let root: Root;
 const posted: string[] = [];
+const snoozed: Record<string, unknown>[] = [];
 const patched: Record<string, unknown>[] = [];
 const deleted: string[] = [];
 
 beforeEach(async () => {
   await page.viewport(1280, 900);
   posted.length = 0;
+  snoozed.length = 0;
   patched.length = 0;
   deleted.length = 0;
   container = document.body.appendChild(document.createElement("div"));
@@ -179,8 +181,9 @@ function open(path: string, data: () => MonitoringSnapshot = snapshot) {
       return json({ ...data().settings, ...patched.at(-1) });
     }
     if (url.endsWith("/api/findings/rules") && init?.method === "POST") {
-      const { findingId } = JSON.parse(String(init.body)) as { findingId: string };
+      const { findingId, ...rule } = JSON.parse(String(init.body)) as { findingId: string };
       posted.push(findingId);
+      snoozed.push(rule);
       return json(
         {
           id: `rule-${findingId}`,
@@ -254,6 +257,133 @@ test("Needs attention opens on the worst fixable package, and snoozing it covers
   await userEvent.click(page.getByRole("menuitem", { name: "7 days" }));
   await expect.element(page.getByText(/2 findings snoozed/)).toBeVisible();
   expect(posted).toEqual(["a", "b"]);
+});
+
+const inDays = (days: number) => {
+  const date = new Date();
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+};
+/** What a date field holds for a local day: "2026-11-07". */
+const dayValue = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+const dateField = page.getByLabelText("Snooze until");
+
+test("Snooze until a date covers every advisory of a package, up to the start of that day here", async () => {
+  open("/");
+  await page.getByRole("button", { name: "Snooze vite" }).click();
+  await page.getByRole("menuitem", { name: "Until a date…" }).click();
+  await expect.element(dateField).toHaveFocus();
+  const save = page.getByRole("button", { name: "Snooze", exact: true });
+  await expect.element(save).toBeDisabled();
+  await expect.element(dateField).toHaveAttribute("min", dayValue(inDays(1)));
+
+  // Today has already started, so it would hide nothing: the field refuses it.
+  await dateField.fill(dayValue(inDays(0)));
+  await save.click();
+  await expect.element(dateField).toBeVisible();
+  expect(posted).toEqual([]);
+
+  await dateField.fill(dayValue(inDays(12)));
+  await save.click();
+  await expect.element(page.getByText(/2 findings snoozed/)).toBeVisible();
+  await expect.element(dateField).not.toBeInTheDocument();
+  expect(posted).toEqual(["a", "b"]);
+  const rule = { mode: "snooze", until: inDays(12).toISOString() };
+  expect(snoozed).toEqual([rule, rule]);
+});
+
+test("Snooze until a date is offered for one finding, an incomplete check and a selection, and a failure stays in its dialog", async () => {
+  let refuse = true;
+  open("/?filter=updates", () => ({
+    ...snapshot(),
+    projects: [failedProject("broken", ["The lockfile is malformed."]), ...snapshot().projects],
+    findings: [
+      ...snapshot().findings,
+      finding("gap", "broken", "coverage", {
+        kind: "coverage",
+        severity: "unknown",
+        packageName: null,
+        installedVersion: null,
+        availableVersion: null,
+        advisoryUrl: null,
+      }),
+    ],
+  }));
+  const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+    refuse && init?.method === "POST"
+      ? new Response(JSON.stringify({ error: "The finding no longer exists." }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        })
+      : answer(input, init),
+  );
+  const pick = async () => {
+    await dateField.fill(dayValue(inDays(3)));
+    await page.getByRole("button", { name: "Snooze", exact: true }).click();
+  };
+  await page.getByRole("button", { name: /^Actions for zod/ }).click();
+  await page.getByRole("menuitem", { name: "Snooze until a date…" }).click();
+  await pick();
+  await expect.element(page.getByRole("alert")).toHaveTextContent("The finding no longer exists.");
+  refuse = false;
+  await pick();
+  await expect.element(dateField).not.toBeInTheDocument();
+  expect(posted).toEqual(["u"]);
+
+  await page.getByRole("checkbox", { name: /^Select zod/ }).click();
+  await page.getByRole("button", { name: "Snooze until…" }).click();
+  await pick();
+  await expect.element(dateField).not.toBeInTheDocument();
+  expect(posted).toEqual(["u", "u"]);
+
+  await page.getByRole("button", { name: "broken", exact: true }).click();
+  await page.getByRole("button", { name: /^Snooze options for broken/ }).click();
+  await page.getByRole("menuitem", { name: "Snooze until a date…" }).click();
+  await pick();
+  await expect.poll(() => posted).toEqual(["u", "u", "gap"]);
+  // Focus goes on to the next target that was not checked, not back to the top of the list.
+  await expect
+    .poll(
+      () => document.activeElement?.closest<HTMLElement>("[data-finding-row]")?.dataset.findingRow,
+    )
+    .toMatch(/^gap:(?!broken)/);
+});
+
+test("a snooze that fails after its dialog closed is reported, and one that partly fails keeps its place", async () => {
+  const findings = [...snapshot().findings, finding("d", "shop", "ws", {})];
+  open("/", () => ({ ...snapshot(), findings }));
+  const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let refused = ["c", "d"];
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (init?.method !== "POST") return answer(input, init);
+    await held;
+    const { findingId } = JSON.parse(String(init.body)) as { findingId: string };
+    return refused.includes(findingId)
+      ? new Response(JSON.stringify({ error: "The finding no longer exists." }), { status: 400 })
+      : answer(input, init);
+  });
+  await page.getByRole("button", { name: "ws", exact: true }).click();
+  const pick = async () => {
+    await page.getByRole("button", { name: "Snooze ws" }).click();
+    await page.getByRole("menuitem", { name: "Until a date…" }).click();
+    await dateField.fill(dayValue(inDays(3)));
+    await page.getByRole("button", { name: "Snooze", exact: true }).click();
+  };
+  await pick();
+  await expect.element(page.getByRole("button", { name: "Snoozing…" })).toBeVisible();
+  // A second Escape closes a dialog whatever the page says, as this does.
+  document.querySelector<HTMLDialogElement>("dialog[open]")!.close();
+  await expect.element(dateField).not.toBeInTheDocument();
+  release();
+  await expect.element(page.getByText("The finding no longer exists.")).toBeVisible();
+
+  refused = ["d"];
+  await pick();
+  await expect.element(page.getByText(/1 finding snoozed; 1 finding failed/)).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Snooze ws" })).toHaveFocus();
 });
 
 test("a link to one kind opens it, and says so when there is nothing of that kind", async () => {

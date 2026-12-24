@@ -145,7 +145,7 @@ test("RuleMenuItems snooze toast uses a dedicated id, never leaks Undo onto acti
     <MonitoringProvider>
       <Toaster>
         <RowActions label="Actions for typescript">
-          <RuleMenuItems finding={finding} ignore={() => {}} />
+          <RuleMenuItems finding={finding} snoozeUntil={() => {}} ignore={() => {}} />
         </RowActions>
       </Toaster>
     </MonitoringProvider>,

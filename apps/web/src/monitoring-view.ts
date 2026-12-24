@@ -914,17 +914,21 @@ export function attentionSearch(search: Record<string, unknown>): { filter?: Att
 }
 
 const ruleDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
+const ruleDateAndYear = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
 
 /** What a rule says about its finding: until when it is snoozed, or why it is ignored. */
 export function ruleLabel(
   rule: Pick<FindingRule, "mode" | "until" | "untilVersion" | "reason">,
+  now = Date.now(),
 ): string {
   if (rule.mode === "ignore") return rule.reason ? `Ignored: ${rule.reason}` : "Ignored";
   if (rule.untilVersion !== undefined)
     return `Snoozed until a version newer than ${rule.untilVersion}`;
   // A date that cannot be read says only that the finding is snoozed; it never fails the page.
   const until = Date.parse(rule.until ?? "");
-  return Number.isNaN(until) ? "Snoozed" : `Snoozed until ${ruleDate.format(until)}`;
+  if (Number.isNaN(until)) return "Snoozed";
+  const sameYear = new Date(until).getFullYear() === new Date(now).getFullYear();
+  return `Snoozed until ${(sameYear ? ruleDate : ruleDateAndYear).format(until)}`;
 }
 
 /** How many findings a snooze or ignore rule hides now. */

@@ -90,11 +90,12 @@ type PackageActions = {
   item: PackageItem;
   busy: boolean;
   snooze: (findings: readonly Finding[], days: 7 | 30 | 90) => void;
+  snoozeUntil: (findings: readonly Finding[]) => void;
   ignore: (findings: readonly Finding[]) => void;
 };
 
 /** A package row's own menu: everything its detail offers, without opening it. */
-export function PackageRowMenu({ item, busy, snooze, ignore }: PackageActions) {
+export function PackageRowMenu({ item, busy, snooze, snoozeUntil, ignore }: PackageActions) {
   const { connection } = useMonitoring();
   const held = busy || connection !== "connected";
   return (
@@ -109,6 +110,9 @@ export function PackageRowMenu({ item, busy, snooze, ignore }: PackageActions) {
           Snooze {days} days
         </MenuItem>
       ))}
+      <MenuItem disabled={held} onClick={() => snoozeUntil(item.ruleTargets)}>
+        Snooze until a date…
+      </MenuItem>
       <MenuItem disabled={held} onClick={() => ignore(item.ruleTargets)}>
         Ignore…
       </MenuItem>
@@ -124,6 +128,7 @@ export function PackageDetail({
   openPackage,
   openFinding,
   snooze,
+  snoozeUntil,
   ignore,
 }: PackageActions & {
   checkedAt: string | null;
@@ -168,6 +173,7 @@ export function PackageDetail({
                   {days} days
                 </MenuItem>
               ))}
+              <MenuItem onClick={() => snoozeUntil(item.ruleTargets)}>Until a date…</MenuItem>
             </MenuPopup>
           </Menu>
           <Button
@@ -333,6 +339,7 @@ type TableProps = Pick<
   | "onToggleSelect"
   | "onToggleGroup"
   | "select"
+  | "snoozeUntil"
   | "ignore"
 >;
 
@@ -380,11 +387,13 @@ export function FindingSections({
 /** A target whose checks have gaps: what is missing, and a rescan. */
 export function GapDetail({
   group,
+  snoozeUntil,
   ignore,
   openFinding,
   onRuleApplied,
 }: {
   group: AttentionGroup;
+  snoozeUntil: (findings: readonly Finding[]) => void;
   ignore: (finding: Finding) => void;
   openFinding: (findingId: string) => void;
   onRuleApplied: () => void;
@@ -435,7 +444,12 @@ export function GapDetail({
               View scan details
             </Button>
             <RowActions label={`Snooze options for ${label} incomplete checks`}>
-              <RuleMenuItems finding={finding} ignore={ignore} onRuleApplied={onRuleApplied} />
+              <RuleMenuItems
+                finding={finding}
+                snoozeUntil={snoozeUntil}
+                ignore={ignore}
+                onRuleApplied={onRuleApplied}
+              />
             </RowActions>
           </div>
         );
