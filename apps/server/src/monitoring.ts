@@ -1377,10 +1377,10 @@ export class MonitoringCoordinator {
             "info",
             installation.source,
             installation.updateStatus === "available"
-              ? installation.vendor
-                ? "A newer release is available from the vendor."
-                : installation.system
-                  ? `A newer version is in this PC's package lists. "${systemUpdaters[installation.system.updater]}" updates it with the rest of the system.`
+              ? installation.system
+                ? `A newer version is in this PC's package lists. "${systemUpdaters[installation.system.updater]}" updates it with the rest of the system.`
+                : installation.vendor
+                  ? "A newer release is available from the vendor."
                   : "A newer stable release is available from the public npm registry."
               : "A previously reported global tool update is retained; current coverage is unverified.",
             null,

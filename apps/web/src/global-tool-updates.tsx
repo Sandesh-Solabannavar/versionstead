@@ -520,7 +520,7 @@ export function GlobalToolUpdateDetails({
     updater.blocked,
     commandKey,
   ]);
-  if (item.vendor && item.origin !== undefined)
+  if (item.vendor && item.origin !== undefined && !item.system)
     return (
       <p className="muted small my-4">
         This copy was not installed by the vendor&apos;s installer. Update it the way you installed
@@ -537,8 +537,8 @@ export function GlobalToolUpdateDetails({
           </p>
         )}
         <p className="muted small">
-          Installed by your system as the Arch package {item.system.package}, so npm must not update
-          it.{" "}
+          Installed by your system as the Arch package {item.system.package}, so{" "}
+          {item.vendor ? "its own updater" : "npm"} must not update it.{" "}
           {item.updateStatus !== "unknown" && item.updateCheckedAt ? (
             <>
               Compared with the package lists this PC last synced {timestamp(item.updateCheckedAt)}.

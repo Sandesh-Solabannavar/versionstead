@@ -230,14 +230,15 @@ export function globalUpgradeCommand(
   },
   version: string | null,
 ): string | null {
+  // What the system installed is the system's to update, an AI CLI included.
+  if (installation.system)
+    return installation.updateStatus === "available"
+      ? systemUpdaters[installation.system.updater]
+      : null;
   // A proven vendor install updates itself; the command takes no version, so it is not validated.
   if (installation.vendor)
     return installation.origin === undefined && installation.updateStatus === "available"
       ? vendorTools[installation.vendor].command
-      : null;
-  if (installation.system)
-    return installation.updateStatus === "available"
-      ? systemUpdaters[installation.system.updater]
       : null;
   const name = installation.packageId ?? installation.name;
   if (

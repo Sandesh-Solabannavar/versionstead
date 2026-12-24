@@ -42,7 +42,13 @@ async function fixture(t, { home = undefined, env = {} } = {}) {
   const feeds = new Map();
   const runs = [];
   const requests = [];
+  /** Files the system package manager owns, by path; never this machine's own pacman. */
+  const owned = new Map();
   const host = vendorHost({
+    system: async (files) =>
+      new Map(
+        [...files.keys()].filter((path) => owned.has(path)).map((path) => [path, owned.get(path)]),
+      ),
     env: { LOCALAPPDATA: join(base, "AppData", "Local"), ...env },
     home: base,
     directories: [],
@@ -59,7 +65,7 @@ async function fixture(t, { home = undefined, env = {} } = {}) {
       return new Response(feeds.get(url));
     },
   });
-  return { base, host, outputs, feeds, runs, requests };
+  return { base, host, outputs, feeds, runs, requests, owned };
 }
 async function installClaude(base, version, data = join(base, ".local", "share")) {
   const launcher = join(base, ".local", "bin", exe("claude"));
@@ -526,6 +532,85 @@ test("another copy is listed once and not checked", async (t) => {
     errors: ["Claude Code: the installed version could not be read."],
   });
 });
+
+const checkedAt = "2026-12-20T00:00:00.000Z";
+const systemPackage = (name, availableVersion = null) => ({
+  package: name,
+  updater: "pacman",
+  availableVersion,
+  updateStatus: availableVersion ? "available" : "current",
+  checkedAt,
+});
+
+test("a copy the system package manager owns is a system package with that check", async (t) => {
+  const { base, host, outputs, owned, requests } = await fixture(t);
+  const path = await standIn(join(base, "usr", "bin", exe("agy")));
+  outputs.set(path, "1.6.4\n");
+  owned.set(path, systemPackage("antigravity-cli", "1.7.0"));
+  const result = await inspectVendorTools([], undefined, { ...host, directories: [dirname(path)] });
+  assert.equal(result.installations.length, 1);
+  const [item] = result.installations;
+  assert.deepEqual(
+    [item.source, item.scope, item.system, item.availableVersion, item.updateStatus],
+    [
+      "Arch package",
+      "machine",
+      { package: "antigravity-cli", updater: "pacman" },
+      "1.7.0",
+      "available",
+    ],
+  );
+  assert.equal(item.updateCheckedAt, checkedAt);
+  // Never the vendor's own install: its updater must not replace the system's files.
+  assert.equal(item.origin, "unknown");
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.coverage, [
+    "Antigravity: installed as the Arch package antigravity-cli; compared with this PC's synced package lists, which a scan does not refresh.",
+  ]);
+  assert.deepEqual(requests, [], "The vendor's feed says nothing about a system package");
+});
+
+test(
+  "a launcher script in front of a system package's copy is not the install",
+  { skip: windows },
+  async (t) => {
+    const { base, host, outputs, owned, runs } = await fixture(t);
+    const launcher = await standIn(join(base, "launchers", "claude"));
+    await writeFile(launcher, "#!/bin/bash\nexec somewhere claude\n");
+    const real = await standIn(join(base, "usr", "bin", "claude"));
+    outputs.set(launcher, "2.1.358 (Claude Code)\n");
+    outputs.set(real, "2.1.358 (Claude Code)\n");
+    owned.set(real, systemPackage("claude-code"));
+    const directories = [dirname(launcher), dirname(real)];
+    const result = await inspectVendorTools([], undefined, { ...host, directories });
+    assert.deepEqual(
+      result.installations.map((item) => [item.system?.package, item.updateStatus]),
+      [["claude-code", "current"]],
+    );
+    assert.deepEqual(
+      runs.map((run) => run.file),
+      [real],
+    );
+    assert.ok(result.coverage.some((line) => line.includes("a launcher script comes first")));
+
+    // With nothing owned behind it, the launcher is all there is to list.
+    owned.clear();
+    const alone = await inspectVendorTools([], undefined, { ...host, directories });
+    assert.deepEqual(
+      alone.installations.map((item) => [item.source, item.updateStatus]),
+      [["Other install", "unknown"]],
+    );
+
+    // A program in front is the copy in use, whatever comes later.
+    owned.set(real, systemPackage("claude-code"));
+    await writeFile(launcher, "\x7fELF");
+    const shadowed = await inspectVendorTools([], undefined, { ...host, directories });
+    assert.deepEqual(
+      shadowed.installations.map((item) => item.source),
+      ["Other install"],
+    );
+  },
+);
 
 test("winget's links folder is searched", { skip: !windows }, async (t) => {
   const { base, host, outputs } = await fixture(t);

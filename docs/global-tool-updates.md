@@ -22,6 +22,8 @@ Each scan runs the installed CLI with `--version` (15 seconds, 4 KiB of output, 
 
 A copy that is not the vendor's install is listed as **Other install** and is never checked against a feed or updated. It is found on PATH and in the usual tool directories (and winget's links folder on Windows), unless it is an npm or Bun copy already listed. On Windows only `.exe` copies are found, so the `.cmd` shims npm, pnpm, and Volta make are not listed as other copies. The scan still runs that copy with `--version`; its version is never compared with a feed. A mise shim is never run and is reported in the scan's coverage. If a tool is installed both by npm or Bun and by its vendor, each copy has its own row and updater. A file at the vendor's location without the vendor's layout is treated as another copy.
 
+On Arch Linux, a copy that pacman owns is listed as **Arch package** instead: its version is compared with this PC's synced package lists, as for npm tools that pacman owns (see System packages below), and the row offers the system's update command when the lists have a newer version. The vendor's feed is not asked about it and the vendor's updater is never offered for it. When the first copy on the search path is a script and a later copy is pacman's, the script is taken as a launcher and pacman's copy is the one listed; a program in front stays the copy listed, as Other install. If pacman cannot be asked, the copy stays Other install.
+
 **Update now** is available only for a vendor install that is behind, and only in the desktop app. A browser, and the details drawer, show the command with **Copy update command**. For another copy, the drawer says to update it the way it was installed.
 
 Steps:

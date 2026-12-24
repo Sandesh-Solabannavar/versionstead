@@ -358,6 +358,13 @@ test("global tool views combine update, manager, and search filters without trea
   assert.equal(canUpdateInstallation(proven, false), true);
   assert.equal(canUpdateInstallation(proven, true), false);
   assert.equal(canUpdateInstallation({ ...proven, origin: "unknown" }, false), false);
+  // An AI CLI the system installed offers the system's command, as any system package does.
+  const owned = {
+    ...proven,
+    origin: "unknown" as const,
+    system: { package: "claude-code", updater: "pacman" as const },
+  };
+  assert.equal(canUpdateInstallation(owned, false), true);
   assert.equal(canUpdateInstallation({ ...proven, updateStatus: "unknown" }, false), false);
   assert.equal(canUpdateInstallation({ ...proven, availableVersion: null }, false), false);
   assert.equal(canUpdateInstallation({ ...proven, rootId: undefined }, false), false);

@@ -1,10 +1,11 @@
-import { access, lstat, realpath, stat } from "node:fs/promises";
+import { access, lstat, open, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, posix, win32 } from "node:path";
 import semver from "semver";
 import { VendorTool, vendorTools, type Installation } from "@versionstead/contracts/monitoring";
 import { identity, InputError, inside, object, readSelectedFile } from "./projects.ts";
 import { readSource } from "./source-http.ts";
+import { readSystemPackages, type SystemPackage } from "./system-packages.ts";
 import {
   firstExecutable,
   localPath,
@@ -23,6 +24,11 @@ export type VendorHost = {
   directories: readonly string[];
   run: ToolRunner;
   fetcher: typeof fetch;
+  /** Which of these files (by real path, with its installed version) the system package manager owns. */
+  system: (
+    files: ReadonlyMap<string, string>,
+    signal?: AbortSignal,
+  ) => Promise<Map<string, SystemPackage>>;
   /** The folder of Claude's administrator settings, when not the platform's own. */
   managedSettings?: string;
 };
@@ -41,6 +47,7 @@ export function vendorHost(overrides: Partial<VendorHost> = {}): VendorHost {
     home: homedir(),
     run: runBounded,
     fetcher: fetch,
+    system: readSystemPackages,
     ...overrides,
   };
   return {
@@ -250,7 +257,22 @@ export async function latestVendorVersion(
   return version;
 }
 
-/** The first copy on the search path that is neither the vendor's install nor in the npm and Bun inventory. */
+/** Whether a file starts as a script does: a launcher, or a tool written as one. */
+const isScript = async (path: string) => {
+  try {
+    const file = await open(path);
+    try {
+      const { buffer, bytesRead } = await file.read(Buffer.alloc(2), 0, 2, 0);
+      return bytesRead === 2 && buffer.toString("latin1") === "#!";
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return false;
+  }
+};
+
+/** The copies on the search path, in its order, that are neither the vendor's install nor in the npm and Bun inventory. */
 async function otherCopy(
   tool: VendorTool,
   host: VendorHost,
@@ -266,18 +288,20 @@ async function otherCopy(
   // A file at the vendor's location that is not the vendor's is another copy too.
   const location = vendorLocation(tool, host);
   let shim = false;
-  const executable = await firstExecutable(
-    [
-      ...(location ? [location.executable] : []),
-      ...[...host.directories, ...winget].map((folder) => paths.join(folder, fileName(tool, host))),
-    ],
-    async (candidate) => {
+  // One entry per real file: /bin and /usr/bin are often the same folder.
+  const copies = new Map<string, string>();
+  for (const candidate of [
+    ...(location ? [location.executable] : []),
+    ...[...host.directories, ...winget].map((folder) => paths.join(folder, fileName(tool, host))),
+  ]) {
+    let real = "";
+    const executable = await firstExecutable([candidate], async () => {
       if (await miseShim(candidate, host.env, host.platform)) {
         shim = true;
         return false;
       }
       if (candidate === vendor?.executable) return false;
-      const real = await realpath(candidate);
+      real = await realpath(candidate);
       // An update can relink the vendor's launcher after it was proven, so its present target counts too.
       if (
         vendor &&
@@ -291,9 +315,10 @@ async function otherCopy(
         () => false,
         () => true,
       );
-    },
-  );
-  return { executable, shim };
+    });
+    if (executable && !copies.has(real)) copies.set(real, executable);
+  }
+  return { copies: [...copies].map(([real, executable]) => ({ real, executable })), shim };
 }
 
 async function inspectVendorTool(
@@ -342,16 +367,53 @@ async function inspectVendorTool(
       if (signal?.aborted) throw new InputError("The global tool scan was interrupted.");
       unread(install.executable);
     }
-  if (other.executable)
+  let [copy] = other.copies;
+  if (copy) {
+    // No answer leaves the copy as any other install: unverified, never "not a system package".
+    const owners = (files: ReadonlyMap<string, string>) =>
+      host.system(files, signal).catch(() => new Map<string, SystemPackage>());
+    // A script in front of a copy the system installed only launches it. A program in front is the
+    // copy in use. The versions here are placeholders: only ownership is asked.
+    if (other.copies.length > 1 && (await isScript(copy.real))) {
+      const later = other.copies.slice(1);
+      const owned = await owners(new Map(later.map((item) => [item.real, "0.0.0"])));
+      const behind = later.find((item) => owned.has(item.real));
+      if (behind) {
+        copy = behind;
+        result.coverage.push(
+          `${name}: a launcher script comes first on the search path; the system package behind it is listed.`,
+        );
+      }
+    }
     try {
-      result.installations.push(
-        await readInstallation(tool, other.executable, false, host, signal),
-      );
-      result.coverage.push(`${name}: another copy is listed but not checked or updated.`);
+      const row = await readInstallation(tool, copy.executable, false, host, signal);
+      const owner = (await owners(new Map([[copy.real, row.version]]))).get(copy.real);
+      if (signal?.aborted) throw new InputError("The global tool scan was interrupted.");
+      if (owner) {
+        // `origin` stays: the vendor's updater must never replace the system's files.
+        const { package: system, updater, checkedAt, ...update } = owner;
+        result.installations.push({
+          ...row,
+          ...update,
+          system: { package: system, updater },
+          source: "Arch package",
+          scope: "machine",
+          updateCheckedAt: checkedAt,
+        });
+        result.coverage.push(
+          update.updateStatus === "unknown"
+            ? `${name}: installed as the Arch package ${system}, which has no version check (AUR, local or held back).`
+            : `${name}: installed as the Arch package ${system}; compared with this PC's synced package lists, which a scan does not refresh.`,
+        );
+      } else {
+        result.installations.push(row);
+        result.coverage.push(`${name}: another copy is listed but not checked or updated.`);
+      }
     } catch {
       if (signal?.aborted) throw new InputError("The global tool scan was interrupted.");
-      unread(other.executable);
+      unread(copy.executable);
     }
+  }
   return result;
 }
 

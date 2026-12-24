@@ -65,8 +65,10 @@ export const Installation = Schema.Struct({
   /** Set instead of `manager` and `packageId`; `origin` is then absent only if the vendor's installer made it. */
   vendor: Schema.optional(VendorTool),
   /**
-   * The system package that owns a tool found in npm's global location. Its versions come from the system's
-   * repositories, and `origin` is then absent, so nothing offers to replace its files through npm.
+   * The system package that owns a tool found in npm's global location, or an AI CLI found on the
+   * search path. Its versions come from the system's repositories. For an npm tool `origin` is then
+   * absent, so nothing offers to replace its files through npm; a `vendor` row keeps its `origin`,
+   * so its vendor's updater is never offered either.
    */
   system: Schema.optional(Schema.Struct({ package: Schema.String, updater: SystemUpdater })),
   rootId: Schema.optional(Schema.String),

@@ -294,6 +294,15 @@ test("global commands install the exact version with the manager that owns the t
   assert.equal(globalUpgradeCommand(system("pacman", "available"), "5.9.2"), "sudo pacman -Syu");
   assert.equal(globalUpgradeCommand(system("omarchy", "available"), "5.9.2"), "omarchy update");
   assert.equal(globalUpgradeCommand(system("pacman", "current"), null), null);
+  // An AI CLI the system installed is the system's to update, not its vendor's.
+  const cli = {
+    name: "Claude Code",
+    vendor: "claude" as const,
+    origin: "unknown" as const,
+    system: { package: "claude-code", updater: "omarchy" as const },
+    updateStatus: "available" as const,
+  };
+  assert.equal(globalUpgradeCommand(cli, "2.2.0"), "omarchy update");
   assert.equal(globalUpgradeCommand(tool(), null), null);
   assert.equal(globalUpgradeCommand(tool(), "latest"), null);
   assert.equal(globalUpgradeCommand(tool({ name: "x; y", packageId: "x; y" }), "1.0.0"), null);

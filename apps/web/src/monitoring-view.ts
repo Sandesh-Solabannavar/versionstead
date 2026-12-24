@@ -744,10 +744,10 @@ export function findingUpgradeCommands(
       const command = globalUpgradeCommand(tool, tool.availableVersion);
       if (command && tool.availableVersion)
         options.set(command, {
-          where: tool.vendor
-            ? vendorTools[tool.vendor].source
-            : tool.system
-              ? tool.source
+          where: tool.system
+            ? tool.source
+            : tool.vendor
+              ? vendorTools[tool.vendor].source
               : tool.manager === "bun"
                 ? "Bun"
                 : "npm",
@@ -1077,8 +1077,8 @@ export function pcHeadline(
  * a system package only ever offers its command.
  */
 export function canUpdateInstallation(item: Installation, remote: boolean): boolean {
-  if (item.vendor) return !remote && vendorUpdatable(item);
   if (item.system) return item.updateStatus === "available";
+  if (item.vendor) return !remote && vendorUpdatable(item);
   return (
     item.availableVersion !== null &&
     item.updateStatus === "available" &&
