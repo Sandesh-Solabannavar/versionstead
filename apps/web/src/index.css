@@ -1538,6 +1538,25 @@ th {
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
+.sort-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.sort-heading:hover,
+th[aria-sort] .sort-heading {
+  color: var(--foreground);
+}
+.sort-heading svg {
+  width: 11px;
+  height: 11px;
+}
 td {
   padding: 13px 9px;
   vertical-align: middle;

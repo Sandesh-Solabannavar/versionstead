@@ -15,6 +15,7 @@ import {
   type FindingSection,
   type PackageItem,
 } from "../attention-queue";
+import { usePlaceState } from "../lib/place-state";
 import { RequestError, request, useMonitoring, useScanTargetsSnapshot } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import { useApplication } from "../application";
@@ -101,12 +102,12 @@ export function Attention() {
   const { snapshot: application, computerEvidence, unreadableEvidence } = useApplication();
   const { filter = "all" } = useSearch({ from: "/" });
   const navigate = useNavigate({ from: "/" });
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = usePlaceState("attention.query", "");
   const search = useDeferredValue(query);
   const searching = search.trim() !== "";
-  const [targetId, setTargetId] = useState("all");
-  const [selection, setSelection] = useState({ key: "", index: 0 });
-  const [showAll, setShowAll] = useState(false);
+  const [targetId, setTargetId] = usePlaceState("attention.target", "all");
+  const [selection, setSelection] = usePlaceState("attention.selection", { key: "", index: 0 });
+  const [showAll, setShowAll] = usePlaceState("attention.all", false);
   const page = useRef<HTMLDivElement>(null);
   // Updates, Advisories, Lifecycle, and Incomplete checks are links into the open queue.
   const kind = queueKind(filter);

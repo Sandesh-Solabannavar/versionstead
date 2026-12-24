@@ -24,7 +24,7 @@ import {
   useFailure,
   useNow,
 } from "../ui";
-import { FindingMenuItems, PagedTable } from "./shared";
+import { byText, FindingMenuItems, PagedTable, useTableSort } from "./shared";
 import { focusNeighborRow } from "../lib/workspace-focus";
 
 export function FindingDetails({ finding, close }: { finding: Finding; close: () => void }) {
@@ -453,18 +453,26 @@ export function ResolvedTable({
   findings: readonly Finding[];
   resolvedAt: ReadonlyMap<string, string>;
 }) {
+  const sorts = useMemo(
+    () => ({
+      "Affected package": byText((finding: Finding) => finding.name),
+      Resolved: byText((finding: Finding) => resolvedAt.get(finding.id) ?? ""),
+    }),
+    [resolvedAt],
+  );
+  const sort = useTableSort(`resolved.${label}`, findings, sorts);
   return (
     <PagedTable
       label={label}
       head={
         <tr>
-          <th scope="col">Affected package</th>
+          {sort.th("Affected package")}
           <th scope="col">Version evidence</th>
           <th scope="col">Reported as</th>
-          <th scope="col">Resolved</th>
+          {sort.th("Resolved")}
         </tr>
       }
-      rows={findings}
+      rows={sort.rows}
       renderRow={(finding) => (
         <tr key={finding.id} tabIndex={-1}>
           <td>

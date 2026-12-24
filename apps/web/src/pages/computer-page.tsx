@@ -13,6 +13,7 @@ import {
   useRemoteGlobalToolUpdates,
   type Updater,
 } from "../global-tool-updates";
+import { usePlaceState } from "../lib/place-state";
 import { useMonitoring } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import {
@@ -46,8 +47,8 @@ import { ToolCoverage, ToolList, ToolSheet } from "./tool-list";
 
 /** A paired PC's projects, as Projects shows this PC's own, to read only. */
 function ConnectedProjects({ snapshot }: { snapshot: MonitoringSnapshot }) {
-  const [selection, setSelection] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
+  const [selection, setSelection] = usePlaceState<string | null>("computer.selection", null);
+  const [query, setQuery] = usePlaceState("computer.query", "");
   const search = useDeferredValue(query).trim().toLowerCase();
   const [dependencyId, setDependencyId] = useState<string | null>(null);
   const split = useSplitView();

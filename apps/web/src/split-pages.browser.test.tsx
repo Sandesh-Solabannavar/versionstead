@@ -161,7 +161,11 @@ const snapshot = (): MonitoringSnapshot => ({
   scanProgress: { active: null, queued: [] },
 });
 
-function open(path: string, data: () => MonitoringSnapshot = snapshot) {
+function open(
+  path: string,
+  data: () => MonitoringSnapshot = snapshot,
+  history = createMemoryHistory({ initialEntries: [path] }),
+) {
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), {
       status,
@@ -234,9 +238,16 @@ function open(path: string, data: () => MonitoringSnapshot = snapshot) {
       }),
       createRoute({ getParentRoute: () => rootRoute, path: "/service", component: Service }),
     ]),
-    history: createMemoryHistory({ initialEntries: [path] }),
+    history,
   });
   root.render(<RouterProvider router={router} />);
+  return router;
+}
+/** The window loads again on the same history entry. */
+function reload(history: ReturnType<typeof createMemoryHistory>, data = snapshot) {
+  root.unmount();
+  root = createRoot(container);
+  return open("/", data, history);
 }
 const heading = (name: string) => page.getByRole("heading", { name, level: 2, exact: true });
 
@@ -709,4 +720,94 @@ test("the last snooze can be undone while its notice is on screen, once", async 
   expect(undoLast()).toBe(true);
   await expect.poll(() => deleted).toEqual(["rule-a", "rule-b"]);
   expect(undoLast()).toBe(false);
+});
+
+test("search and the selected row are kept through a reload and Back, and a link starts clean", async () => {
+  const history = createMemoryHistory({ initialEntries: ["/"] });
+  let router = open("/", snapshot, history);
+  const search = page.getByPlaceholder("Search packages or projects…");
+  const typed = () => (search.element() as HTMLInputElement).value;
+  await expect.element(heading("vite")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "ws", exact: true }));
+  await userEvent.fill(search, "shop");
+  await expect.element(heading("ws")).toBeVisible();
+
+  router = reload(history);
+  await expect.element(heading("ws")).toBeVisible();
+  expect(typed()).toBe("shop");
+
+  await router.navigate({ to: "/projects" });
+  await expect.element(heading("shop")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "api", exact: true }));
+  await expect.element(heading("api")).toBeVisible();
+  await router.navigate({ to: "/service" });
+  await expect.element(page.getByRole("heading", { name: "Scan history" })).toBeVisible();
+
+  // Back shows each page as it was left.
+  router.history.back();
+  await expect.element(heading("api")).toBeVisible();
+  router.history.back();
+  await expect.element(heading("ws")).toBeVisible();
+  expect(typed()).toBe("shop");
+
+  // A link is a new visit: the worst package again, and no search.
+  await router.navigate({ to: "/service" });
+  await router.navigate({ to: "/" });
+  await expect.element(heading("vite")).toBeVisible();
+  expect(typed()).toBe("");
+});
+
+test("a column heading sorts its table: ascending, descending, then the order it came in", async () => {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const scans = () => ({
+    ...snapshot(),
+    history: [
+      ...snapshot().history,
+      {
+        id: "scan-2",
+        kind: "project" as const,
+        targetId: "api",
+        targetLabel: "api",
+        startedAt: minutesAgo(90),
+        finishedAt: minutesAgo(80),
+        status: "complete" as const,
+        coverage: [],
+        errors: [],
+      },
+    ],
+  });
+  const history = createMemoryHistory({ initialEntries: ["/service"] });
+  open("/service", scans, history);
+  const table = page.getByRole("region", { name: "Scan history" }).getByRole("table");
+  const targets = () =>
+    [...table.element().querySelectorAll("tbody tr td:first-child")].map(
+      (cell) => cell.firstChild?.textContent,
+    );
+  const column = (name: string) => table.getByRole("columnheader", { name });
+  await expect.element(column("Target")).toBeVisible();
+  expect(targets()).toEqual(["shop", "api"]);
+
+  await userEvent.click(column("Target").getByRole("button"));
+  expect(targets()).toEqual(["api", "shop"]);
+  await expect.element(column("Target")).toHaveAttribute("aria-sort", "ascending");
+  await userEvent.click(column("Target").getByRole("button"));
+  expect(targets()).toEqual(["shop", "api"]);
+  await expect.element(column("Target")).toHaveAttribute("aria-sort", "descending");
+  await userEvent.click(column("Target").getByRole("button"));
+  expect(targets()).toEqual(["shop", "api"]);
+  expect(column("Target").element().hasAttribute("aria-sort")).toBe(false);
+
+  // The longest scan last, then first; only one column is sorted at a time.
+  await userEvent.click(column("Duration").getByRole("button"));
+  expect(targets()).toEqual(["shop", "api"]);
+  await userEvent.click(column("Duration").getByRole("button"));
+  expect(targets()).toEqual(["api", "shop"]);
+  expect(column("Target").element().hasAttribute("aria-sort")).toBe(false);
+
+  // The order is part of the place a reload keeps.
+  root.unmount();
+  root = createRoot(container);
+  open("/service", scans, history);
+  await expect.element(column("Duration")).toHaveAttribute("aria-sort", "descending");
+  expect(targets()).toEqual(["api", "shop"]);
 });

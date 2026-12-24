@@ -7,7 +7,7 @@ import { pcUpdateHold, plural, uniqueRowLabels } from "../monitoring-view";
 import { behindFirst, usageAction, type driftCoverage, type DriftRow } from "../version-drift";
 import { parseSemver } from "../versions";
 import { CommandBlock, Dialog, EmptyState, UpdateKindBadge } from "../ui";
-import { PagedTable } from "./shared";
+import { byText, PagedTable, useTableSort } from "./shared";
 
 /** One target's versions of a package: aligned, behind, or a newer prerelease the row leaves alone. */
 function DriftCell({ row, subjectId }: { row: DriftRow; subjectId: string }) {
@@ -67,6 +67,7 @@ export function VersionDriftTable({
       ),
     [rows, search],
   );
+  const sort = useTableSort("drift", visible, driftSorts);
   if (!visible.length)
     return rows.length > 0 ? (
       <EmptyState level={3} title="No drifting packages match this search">
@@ -118,7 +119,7 @@ export function VersionDriftTable({
       label="Version drift"
       head={
         <tr>
-          <th scope="col">Package</th>
+          {sort.th("Package")}
           {columns.map((column) => (
             <th scope="col" key={column.id}>
               {column.label}
@@ -129,7 +130,7 @@ export function VersionDriftTable({
           </th>
         </tr>
       }
-      rows={visible}
+      rows={sort.rows}
       renderRow={(row) => (
         <tr key={row.key}>
           <td>
@@ -242,3 +243,5 @@ export function VersionDriftDetails({ row, close }: { row: DriftRow; close: () =
     </Dialog>
   );
 }
+
+const driftSorts = { Package: byText((row: DriftRow) => row.packageName) };

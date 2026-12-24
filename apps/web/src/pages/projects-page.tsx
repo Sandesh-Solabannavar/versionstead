@@ -6,6 +6,7 @@ import {
   type Finding,
   type Project,
 } from "@versionstead/contracts/monitoring";
+import { usePlaceState } from "../lib/place-state";
 import { useLiveMonitoringSnapshot, useMonitoring } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import { AddProjectDialog } from "../add-project";
@@ -87,9 +88,9 @@ export function Projects() {
   const { connection, pending } = useMonitoring();
   const snapshot = useLiveMonitoringSnapshot();
   // A project's id, or the drift view; before a choice, the project with the worst findings.
-  const [selection, setSelection] = useState<string | null>(null);
+  const [selection, setSelection] = usePlaceState<string | null>("projects.selection", null);
   const split = useSplitView();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = usePlaceState("projects.query", "");
   const search = useDeferredValue(query).trim().toLowerCase();
   const [adding, setAdding] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);

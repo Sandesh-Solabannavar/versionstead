@@ -1,5 +1,6 @@
 import { LogIn } from "lucide-react";
 import { decodeMonitoringSettings } from "@versionstead/contracts/monitoring";
+import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { useLiveMonitoringSnapshot, useMonitoring } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import { Switch } from "../components/ui/switch";
@@ -24,10 +25,12 @@ import {
 } from "../ui";
 import {
   CancelScanButton,
+  byText,
   intervalOptions,
   PagedTable,
   ScanButton,
   SelectControl,
+  useTableSort,
   WorkspaceSkeleton,
 } from "./shared";
 import { ScanTimeline } from "./scan-timeline-view";
@@ -286,64 +289,73 @@ export function Service() {
         {snapshot.history.length === 0 ? (
           <p className="muted">No scans have been attempted yet.</p>
         ) : (
-          <PagedTable
-            label="Scan history"
-            head={
-              <tr>
-                <th scope="col">Target</th>
-                <th scope="col">Started</th>
-                <th scope="col">Duration</th>
-                <th scope="col">Outcome</th>
-                <th scope="col">Coverage and errors</th>
-              </tr>
-            }
-            rows={snapshot.history}
-            renderRow={(scan) => (
-              <tr key={scan.id}>
-                <td>
-                  {scan.targetLabel}
-                  <span className="table-subtext">
-                    {scan.kind === "pc" ? "This PC" : "Project"}
-                  </span>
-                </td>
-                <td>{timestamp(scan.startedAt)}</td>
-                <td>
-                  {scan.finishedAt
-                    ? scanDuration(scan.startedAt, scan.finishedAt).replace(" elapsed", "")
-                    : "Not finished"}
-                </td>
-                <td>
-                  {scan.cancelled ? (
-                    <Badge>Cancelled</Badge>
-                  ) : (
-                    <EvidenceBadge status={scan.status} />
-                  )}
-                </td>
-                <td className="wrap-cell">
-                  {scan.errors.map((error, index) => (
-                    <span
-                      className={
-                        scan.cancelled && index === 0 ? "table-subtext" : "table-subtext error-text"
-                      }
-                      key={error}
-                    >
-                      {error}
-                    </span>
-                  ))}
-                  {scan.coverage.length > 0 ? (
-                    <details className="scan-coverage">
-                      <summary>{plural(scan.coverage.length, "check")} covered</summary>
-                      {scan.coverage.join(" · ")}
-                    </details>
-                  ) : (
-                    <span className="muted">No coverage recorded</span>
-                  )}
-                </td>
-              </tr>
-            )}
-          />
+          <ScanHistory history={snapshot.history} />
         )}
       </section>
     </>
+  );
+}
+
+type Scan = MonitoringSnapshot["history"][number];
+const elapsed = (scan: Scan) =>
+  scan.finishedAt ? Date.parse(scan.finishedAt) - Date.parse(scan.startedAt) : Infinity;
+// One comparison per sortable heading; ISO times sort as text.
+const scanSorts = {
+  Target: byText((scan: Scan) => scan.targetLabel),
+  Started: byText((scan: Scan) => scan.startedAt),
+  Duration: (a: Scan, b: Scan) => (elapsed(a) === elapsed(b) ? 0 : elapsed(a) - elapsed(b)),
+  Outcome: byText((scan: Scan) => (scan.cancelled ? "cancelled" : scan.status)),
+};
+
+function ScanHistory({ history }: { history: readonly Scan[] }) {
+  const sort = useTableSort("history", history, scanSorts);
+  return (
+    <PagedTable
+      label="Scan history"
+      head={
+        <tr>
+          {Object.keys(scanSorts).map(sort.th)}
+          <th scope="col">Coverage and errors</th>
+        </tr>
+      }
+      rows={sort.rows}
+      renderRow={(scan) => (
+        <tr key={scan.id}>
+          <td>
+            {scan.targetLabel}
+            <span className="table-subtext">{scan.kind === "pc" ? "This PC" : "Project"}</span>
+          </td>
+          <td>{timestamp(scan.startedAt)}</td>
+          <td>
+            {scan.finishedAt
+              ? scanDuration(scan.startedAt, scan.finishedAt).replace(" elapsed", "")
+              : "Not finished"}
+          </td>
+          <td>
+            {scan.cancelled ? <Badge>Cancelled</Badge> : <EvidenceBadge status={scan.status} />}
+          </td>
+          <td className="wrap-cell">
+            {scan.errors.map((error, index) => (
+              <span
+                className={
+                  scan.cancelled && index === 0 ? "table-subtext" : "table-subtext error-text"
+                }
+                key={error}
+              >
+                {error}
+              </span>
+            ))}
+            {scan.coverage.length > 0 ? (
+              <details className="scan-coverage">
+                <summary>{plural(scan.coverage.length, "check")} covered</summary>
+                {scan.coverage.join(" · ")}
+              </details>
+            ) : (
+              <span className="muted">No coverage recorded</span>
+            )}
+          </td>
+        </tr>
+      )}
+    />
   );
 }

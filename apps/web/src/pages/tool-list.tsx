@@ -1,4 +1,4 @@
-import { useDeferredValue, useState, type ReactNode } from "react";
+import { useDeferredValue, type ReactNode } from "react";
 import {
   ArrowRight,
   ArrowUpCircle,
@@ -8,6 +8,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import type { Installation, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
+import { usePlaceState } from "../lib/place-state";
 import { ToolIcon } from "../components/tool-icons";
 import {
   GlobalToolUpdateButton,
@@ -82,10 +83,10 @@ export function ToolList({
   scan?: ReactNode;
   select: (id: string) => void;
 }) {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = usePlaceState("tools.query", "");
   const search = useDeferredValue(query);
-  const [source, setSource] = useState("all");
-  const [filter, setFilter] = useState<InventoryFilter>("all");
+  const [source, setSource] = usePlaceState("tools.source", "all");
+  const [filter, setFilter] = usePlaceState<InventoryFilter>("tools.filter", "all");
   const { findings, inventory } = snapshot;
   const { installations } = inventory;
   const managers = inventory.managers ?? [];

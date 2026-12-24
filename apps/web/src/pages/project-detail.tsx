@@ -61,7 +61,9 @@ import {
   matchesProject,
   PackageMenuItems,
   PackageSignals,
+  byText,
   PagedTable,
+  useTableSort,
   ScanButton,
   SelectControl,
   useOpenProject,
@@ -375,20 +377,20 @@ const DependencyTable = memo(function DependencyTable({
       ),
     [rows],
   );
+  const sort = useTableSort("dependencies", rows, dependencySorts);
   return (
     <PagedTable
       label={`${project.name} dependencies`}
       head={
         <tr>
-          <th scope="col">Package</th>
-          <th scope="col">Version</th>
+          {Object.keys(dependencySorts).map(sort.th)}
           <th scope="col">Checks and findings</th>
           <th scope="col">
             <span className="sr-only">Actions</span>
           </th>
         </tr>
       }
-      rows={rows}
+      rows={sort.rows}
       renderRow={(row) => {
         const lead = row.items[0]!;
         const candidate = lead.availableVersion ?? lead.latestVersion;
@@ -617,6 +619,10 @@ function NextSteps({
 
 const byName = (a: DependencyRow, b: DependencyRow) =>
   a.items[0]!.name.localeCompare(b.items[0]!.name, "en");
+const dependencySorts = {
+  Package: byName,
+  Version: byText((row: DependencyRow) => row.items[0]!.resolved ?? ""),
+};
 /** Worst advisory first, then by name. */
 function bySeverity(a: DependencyRow, b: DependencyRow): number {
   const worst = (row: DependencyRow) =>

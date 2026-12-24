@@ -1,6 +1,6 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { Copy, FileDown, RefreshCw } from "lucide-react";
+import { ArrowDown, ArrowUp, Copy, FileDown, RefreshCw } from "lucide-react";
 import {
   decodeAcceptedResponse,
   decodeFindingRule,
@@ -10,6 +10,7 @@ import {
 } from "@versionstead/contracts/monitoring";
 import type { DesktopBridge } from "@versionstead/contracts/desktop";
 import type { OpenProjectTarget } from "@versionstead/contracts/project-settings";
+import { usePlaceState } from "../lib/place-state";
 import { useLiveMonitoringSnapshot, useMonitoring, useMonitoringProgress } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import {
@@ -151,6 +152,64 @@ export function PagedTable<T>({
     </>
   );
 }
+
+/**
+ * Click-to-sort headings for a table. A heading sorts ascending, then descending, then gives the
+ * rows back in the order they came in. `by` maps a column's name to its comparison and must keep
+ * its identity between renders; `name` tells this table's order apart on its page.
+ */
+export function useTableSort<T>(
+  name: string,
+  rows: readonly T[],
+  by: Readonly<Record<string, (a: T, b: T) => number>>,
+) {
+  const [order, setOrder] = usePlaceState<{ column: string; descending: boolean } | null>(
+    `sort.${name}`,
+    null,
+  );
+  const compare = order ? by[order.column] : undefined;
+  const descending = order?.descending === true;
+  const sorted = useMemo(
+    () => (compare ? rows.toSorted((a, b) => (descending ? compare(b, a) : compare(a, b))) : rows),
+    [rows, compare, descending],
+  );
+  const th = (column: string) => {
+    const active = order?.column === column && compare !== undefined;
+    const Arrow = descending ? ArrowDown : ArrowUp;
+    return (
+      <th
+        scope="col"
+        key={column}
+        aria-sort={active ? (descending ? "descending" : "ascending") : undefined}
+      >
+        <button
+          type="button"
+          className="sort-heading"
+          onClick={() =>
+            setOrder(
+              !active
+                ? { column, descending: false }
+                : descending
+                  ? null
+                  : { column, descending: true },
+            )
+          }
+        >
+          {column}
+          {active && <Arrow aria-hidden="true" />}
+        </button>
+      </th>
+    );
+  };
+  return { rows: sorted, th };
+}
+
+const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+/** Compares by a text each row gives, with numbers inside it in numeric order (1.9 before 1.10). */
+export const byText =
+  <T,>(read: (row: T) => string) =>
+  (a: T, b: T) =>
+    collator.compare(read(a), read(b));
 
 // How a version or advisory lookup ended, in words rather than enum values.
 export const lookupLabels = {
