@@ -6,6 +6,7 @@ import {
   dependencyUpgradeCommand,
   dependencyWhyCommand,
   globalUpgradeCommand,
+  indirectFix,
   npmPackageUrl,
   projectUpgradeCommands,
   upgradeEmptyText,
@@ -670,4 +671,49 @@ test("the command that explains an indirect package exists per manager and never
   assert.equal(why("unknown"), null);
   assert.equal(why("npm", null), null);
   assert.equal(why("npm", "ws; rm -rf ."), null);
+});
+
+test("an indirect package gets a refresh command and an override to its highest listed fix", () => {
+  const fix = (
+    packageManager: Manager,
+    name = "@scope/ws",
+    copies: { version: string; fix: string | null }[] = [{ version: "7.4.0", fix: "7.4.6" }],
+    direct: string[] = [],
+    packageName: string | null = name,
+  ) =>
+    indirectFix(
+      {
+        packageManager,
+        dependencies: direct.map((item) => ({ role: "production" as const, packageName: item })),
+      },
+      name,
+      packageName,
+      copies,
+    );
+  assert.deepEqual(fix("npm"), {
+    to: "7.4.6",
+    major: false,
+    update: "npm update @scope/ws",
+    file: "the root package.json",
+    override: '"overrides": { "@scope/ws": "^7.4.6" }',
+  });
+  assert.equal(fix("bun")?.update, "bun update @scope/ws");
+  assert.equal(fix("bun")?.override, fix("npm")?.override);
+  assert.equal(fix("pnpm")?.update, "pnpm update -r @scope/ws");
+  assert.equal(fix("pnpm")?.file, "pnpm-workspace.yaml");
+  assert.equal(fix("pnpm")?.override, 'overrides: { "@scope/ws": "^7.4.6" }');
+  // One override moves every copy, so it names the highest fix and says when a copy changes major.
+  const two = fix("npm", "ws", [
+    { version: "6.2.0", fix: "6.2.3" },
+    { version: "7.4.0", fix: "7.4.6" },
+  ]);
+  assert.equal(two?.override, '"overrides": { "ws": "^7.4.6" }');
+  assert.equal(two?.major, true);
+  assert.equal(fix("npm", "ws", [{ version: "7.4.0", fix: null }]), null);
+  assert.equal(fix("unknown"), null);
+  assert.equal(fix("npm", "ws; rm -rf ."), null);
+  // An alias has another name in the lockfile than in the registry.
+  assert.equal(fix("npm", "ws-cjs", undefined, [], "ws"), null);
+  // npm refuses an override for a package the project also asks for itself.
+  assert.equal(fix("npm", "ws", undefined, ["ws"]), null);
 });

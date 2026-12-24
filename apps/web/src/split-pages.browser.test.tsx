@@ -248,9 +248,12 @@ test("Needs attention opens on the worst fixable package, and snoozing it covers
   // Evidence older than twice its interval says so beside the conclusion it supports.
   await expect.element(page.getByText(/^Stale/)).toBeVisible();
 
-  // An indirect package has no command to install; it says how to find what brings it in.
+  // An indirect package has no command to install: it gets a refresh, an override, and what brings it in.
   await userEvent.click(page.getByRole("button", { name: "ws", exact: true }));
   await expect.element(heading("ws")).toBeVisible();
+  await expect.element(page.getByText("pnpm update -r ws")).toBeVisible();
+  await expect.element(page.getByText('overrides: { "ws": "^1.0.5" }')).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Copy override for ws" })).toBeVisible();
   await expect.element(page.getByText("pnpm why -r ws")).toBeVisible();
 
   await userEvent.click(page.getByRole("button", { name: "vite", exact: true }));

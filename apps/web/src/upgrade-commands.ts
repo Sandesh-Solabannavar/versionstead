@@ -1,6 +1,7 @@
 import {
   addCommand,
   dependencyUpgradeCommand,
+  highestVersion,
   upgradeSpec,
   validName,
   type Role,
@@ -37,6 +38,61 @@ export function dependencyWhyCommand(
       return `pnpm why -r ${packageName}`;
     case "bun":
       return `bun why ${packageName}`;
+    default:
+      return null;
+  }
+}
+
+export type IndirectFix = {
+  /** The highest fixed version the advisories list for any installed copy. */
+  to: string;
+  /** The override moves some installed copy to another major version. */
+  major: boolean;
+  /** Re-resolves the package where it sits, within what the packages that depend on it accept. */
+  update: string;
+  /** The file the override goes in. */
+  file: string;
+  override: string;
+};
+
+/**
+ * How to move a package that only other packages bring in to a listed fix, or null when no safe
+ * text can be built: no listed fix, an alias, an invalid name, an unknown package manager, or a
+ * package the project also declares itself (npm refuses that override, and it would move that copy).
+ * Tried against npm 12, pnpm 10, and Bun 1.5; pnpm 9 and older read overrides from package.json.
+ */
+export function indirectFix(
+  project: Pick<Project, "packageManager"> & {
+    dependencies: readonly Pick<Project["dependencies"][number], "role" | "packageName">[];
+  },
+  name: string,
+  packageName: string | null,
+  copies: readonly { version: string | null; fix: string | null }[],
+): IndirectFix | null {
+  const to = highestVersion(copies.map((copy) => copy.fix));
+  if (
+    to === null ||
+    packageName !== name ||
+    !validName(name) ||
+    project.dependencies.some((item) => item.role !== "transitive" && item.packageName === name)
+  )
+    return null;
+  const entry = `{ "${name}": "^${to}" }`;
+  const major = copies.some((copy) => updateKind(copy.version, to) === "major");
+  const json = { to, major, file: "the root package.json", override: `"overrides": ${entry}` };
+  switch (project.packageManager) {
+    case "npm":
+      return { ...json, update: `npm update ${name}` };
+    case "bun":
+      return { ...json, update: `bun update ${name}` };
+    case "pnpm":
+      return {
+        to,
+        major,
+        update: `pnpm update -r ${name}`,
+        file: "pnpm-workspace.yaml",
+        override: `overrides: ${entry}`,
+      };
     default:
       return null;
   }

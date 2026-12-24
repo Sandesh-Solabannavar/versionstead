@@ -11,7 +11,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
 import { useMonitoring } from "../monitoring";
 import { advisoryName, plural, ruleLabel, type AttentionGroup } from "../monitoring-view";
 import { ProjectBadge } from "../project-icons";
-import { dependencyWhyCommand } from "../upgrade-commands";
+import { dependencyWhyCommand, indirectFix } from "../upgrade-commands";
 import {
   Badge,
   Button,
@@ -142,6 +142,10 @@ export function PackageDetail({
   const complete = fix?.covered === advisories.length;
   const copies = installedCopies(advisories);
   const why = item.project ? dependencyWhyCommand(item.project, item.packageName) : null;
+  const indirect =
+    item.project && !item.direct.length
+      ? indirectFix(item.project, item.name, item.packageName, copies)
+      : null;
   return (
     <>
       <div className="split-detail-head">
@@ -250,8 +254,31 @@ export function PackageDetail({
               ? copies.some((copy) => copy.fix)
                 ? "It is an alias, comes from another source, or sits in a workspace path that cannot be quoted safely. Update it in the project's own files."
                 : "The advisory lists no version that fixes it. Read the advisory for a workaround, or plan a replacement."
-              : "Update the package that depends on it, or add an override in this project."}
+              : indirect
+                ? `Refresh it first. That is enough when the packages that depend on it accept ${indirect.to}.`
+                : "Update the package that depends on it, or add an override in this project."}
           </p>
+          {indirect && (
+            <>
+              <CommandBlock
+                command={indirect.update}
+                label={`Copy update command for ${item.name}`}
+              />
+              <p className="muted">
+                If the installed version does not change, add this to {indirect.file}, merged into
+                any overrides already there, and install again.
+                {indirect.major && " It moves every copy, one of them to another major version."}
+                {item.project?.packageManager === "pnpm" &&
+                  " pnpm 9 and older read it from pnpm.overrides in package.json."}
+              </p>
+              <CommandBlock
+                command={indirect.override}
+                label={`Copy override for ${item.name}`}
+                copied="Override copied."
+              />
+              <p className="muted small">Versionstead does not run or add these.</p>
+            </>
+          )}
           <ul className="fix-copies">
             {copies.map((copy) => (
               <li key={copy.version}>

@@ -415,11 +415,14 @@ export function CommandBlock({
   command,
   label,
   className,
+  copied: copiedText = "Command copied.",
   say,
 }: {
   command: string;
   label: string;
   className?: string;
+  /** What the copy says when the text is not a command. */
+  copied?: string;
   /** The enclosing modal dialog's status line, which replaces the copy toast. */
   say?: (message: string) => void;
 }) {
@@ -437,7 +440,7 @@ export function CommandBlock({
         variant="ghost"
         aria-label={label}
         onClick={() => {
-          void copyText(command, "Command copied.", say).then(setCopied);
+          void copyText(command, copiedText, say).then(setCopied);
         }}
       >
         {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
