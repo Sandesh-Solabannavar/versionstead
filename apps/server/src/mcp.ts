@@ -24,8 +24,8 @@ import {
   type MonitoringSnapshot,
 } from "@versionstead/contracts/monitoring";
 import { call, NOT_RUNNING, UNREADABLE, type CliContext } from "./cli.ts";
+import { compare, select, THIS_PC } from "./targets.ts";
 
-const THIS_PC = "this-pc";
 // Under the 60 seconds after which some MCP clients give up on a tool call.
 const RESCAN_WAIT_MS = 45_000;
 // Each call reads the runtime descriptor again, which on Windows starts PowerShell to decrypt it.
@@ -205,53 +205,6 @@ const RescanTool = Tool.make("versionstead_rescan", {
 
 const toolkit = Toolkit.make(OverviewTool, FindingsTool, RescanTool);
 
-// Advisories lead at equal severity; an unknown severity ranks above low so it is never buried.
-const kinds: readonly Finding["kind"][] = ["advisory", "lifecycle", "update", "coverage", "other"];
-const severities: readonly Finding["severity"][] = [
-  "critical",
-  "high",
-  "moderate",
-  "unknown",
-  "low",
-  "info",
-];
-const compare = (a: Finding, b: Finding) =>
-  severities.indexOf(a.severity) - severities.indexOf(b.severity) ||
-  kinds.indexOf(a.kind) - kinds.indexOf(b.kind) ||
-  a.name.localeCompare(b.name);
-
-/** One finding per package version: a project records one for every workspace that uses it. */
-function distinct(findings: readonly Finding[], project: Project | null): Finding[] {
-  if (!project) return [...findings];
-  const key = (f: Finding) =>
-    JSON.stringify([
-      f.kind,
-      f.packageName ?? f.id,
-      f.installedVersion,
-      f.availableVersion,
-      f.kind === "advisory" ? (f.advisoryUrl ?? f.id) : null,
-    ]);
-  return [...new Map(findings.map((f) => [key(f), f])).values()];
-}
-
-function select(snapshot: MonitoringSnapshot, target: string) {
-  const project = snapshot.projects.find((item) => item.id === target) ?? null;
-  if (!project && target !== THIS_PC) return null;
-  const subjectId = project?.id ?? snapshot.device.id;
-  const all = snapshot.findings.filter((finding) => finding.subjectId === subjectId);
-  return {
-    project,
-    subjectId,
-    visible: distinct(
-      all.filter((finding) => finding.ruleId === undefined),
-      project,
-    ),
-    hidden: distinct(
-      all.filter((finding) => finding.ruleId !== undefined),
-      project,
-    ),
-  };
-}
 type Selection = NonNullable<ReturnType<typeof select>>;
 
 function summarize(

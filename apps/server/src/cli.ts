@@ -1,14 +1,27 @@
 import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { decodeApplicationSnapshot, decodeInvitation } from "@versionstead/contracts/application";
+import {
+  decodeMonitoringProgress,
+  decodeMonitoringSnapshot,
+  type Finding,
+  type MonitoringSnapshot,
+  type ScanEvidence,
+} from "@versionstead/contracts/monitoring";
 import {
   HostError,
   ServiceUnavailable,
   hostActions,
   type HostAction,
 } from "./adapters/background-host.ts";
+import { plainMessage } from "./adapters/lookups.ts";
 import { coordinatorLogPath, coordinatorLogSize } from "./logger.ts";
 import { acquireCoordinatorLock, readRuntime, StartupFailure } from "./runtime.ts";
 import { compactDatabase, inspectDatabase, type DatabaseHealth } from "./storage.ts";
+import { compare, select, THIS_PC } from "./targets.ts";
+
+const findingKinds = ["advisory", "update", "lifecycle", "coverage"] as const;
 
 export const USAGE = `Usage: versionstead <command>
 
@@ -17,6 +30,13 @@ export const USAGE = `Usage: versionstead <command>
   pair                            Print a pairing link for another PC (needs Network access on)
   status [--json]                 Show network access, paired clients and the background service
   doctor [--compact] [--json]     Check database integrity, lock ownership, and log files
+  findings [TARGET] [--kind ${findingKinds.join("|")}] [--json]
+                                  Print open findings. TARGET is ${THIS_PC}, a project folder or a
+                                  project id; all of them when left out. Exits 0 when nothing is
+                                  open and every check finished, 1 when a finding is open, 3 when
+                                  that could not be confirmed
+  scan [TARGET] [--wait [--kind ...] [--json]]
+                                  Scan again; with --wait, print the findings and exit like findings
   mcp                             Serve findings and rescans to a coding agent over MCP (stdio)
   access                          Print the browser access code (development)
   service <${hostActions.join("|")}> [--linger] [--data-dir ABSOLUTE]
@@ -27,6 +47,13 @@ export type Command =
   | { kind: "install" | "uninstall" | "pair" | "mcp" | "access" | "help" }
   | { kind: "status"; json: boolean }
   | { kind: "doctor"; compact: boolean; json: boolean }
+  | {
+      kind: "findings" | "scan";
+      target?: string;
+      only?: (typeof findingKinds)[number];
+      json: boolean;
+      wait: boolean;
+    }
   | { kind: "service"; action: HostAction; linger: boolean; dataDir?: string }
   | { kind: "installer"; action: "before" | "after" | "uninstall"; stateFile?: string }
   | { kind: "usage"; message: string };
@@ -52,6 +79,33 @@ export function parseCommand(argv: string[]): Command {
       else return usage(`Unknown option: ${arg}`);
     }
     return { kind: "doctor", compact, json };
+  }
+  if (name === "findings" || name === "scan") {
+    let target: string | undefined;
+    let only: (typeof findingKinds)[number] | undefined;
+    let json = false;
+    let wait = false;
+    for (let i = 0; i < rest.length; i++) {
+      const word = rest[i]!;
+      if (word === "--json") json = true;
+      else if (word === "--wait" && name === "scan") wait = true;
+      else if (word === "--kind") {
+        const value = rest[++i];
+        only = findingKinds.find((item) => item === value);
+        if (!only) return usage(`--kind needs one of: ${findingKinds.join(", ")}.`);
+      } else if (word.startsWith("-")) return usage(`Unknown option: ${word}`);
+      else if (target === undefined) target = word;
+      else return usage(`${name} takes one target.`);
+    }
+    if (name === "scan" && !wait && (json || only))
+      return usage("scan prints findings only with --wait.");
+    return {
+      kind: name,
+      ...(target === undefined ? {} : { target }),
+      ...(only && { only }),
+      json,
+      wait,
+    };
   }
   // Hidden: the Windows installer runs these with the installed exe; USAGE leaves them out.
   if (name === "__installer") {
@@ -237,6 +291,177 @@ export async function statusCommand(
     );
   }
   return code;
+}
+
+export type FindingsOptions = {
+  target?: string;
+  only?: (typeof findingKinds)[number];
+  json?: boolean;
+};
+/** Not 2, which the command already uses for a mistyped command line. */
+const UNCONFIRMED = 3;
+// Each poll reads the runtime descriptor again, which on Windows starts PowerShell to decrypt it.
+const POLL_MS = 1_500;
+// shortcut: a fixed ten-minute wait, add a --timeout option when a scheduled job needs another.
+const WAIT_MS = 600_000;
+
+/** The snapshot and the targets a command names, or the line that says why not. */
+async function monitored(context: CliContext, target: string | undefined) {
+  const reply = await call(context, "/api/monitoring", "GET");
+  if (!reply) return NOT_RUNNING;
+  let snapshot: MonitoringSnapshot;
+  try {
+    if (reply.status !== 200) throw new Error();
+    snapshot = decodeMonitoringSnapshot(reply.body);
+  } catch {
+    return UNREADABLE;
+  }
+  if (target === undefined)
+    return { snapshot, ids: [THIS_PC, ...snapshot.projects.map((project) => project.id)] };
+  if (target === THIS_PC) return { snapshot, ids: [THIS_PC] };
+  // A project is also named by its folder, so a Git hook needs no id.
+  const folder = resolve(target);
+  const project = snapshot.projects.find(
+    (item) => item.id === target || (!item.repository && item.path === folder),
+  );
+  return project
+    ? { snapshot, ids: [project.id] }
+    : `Unknown target. Use ${THIS_PC}, a selected project's folder, or an id that versionstead findings prints.`;
+}
+
+function unconfirmed(context: CliContext, json: boolean | undefined, error: string) {
+  if (json) context.out(JSON.stringify({ exit: UNCONFIRMED, error, targets: [] }, null, 2));
+  else context.err(error);
+  return UNCONFIRMED;
+}
+
+const checkState = ({ status, lastAttempt }: ScanEvidence) =>
+  `${status === "not-scanned" ? "not scanned yet" : status === "scanning" ? "scanning now" : status}${
+    lastAttempt ? `, last attempt ${lastAttempt}` : ""
+  }`;
+
+/**
+ * Prints open findings, most severe first. Exits 0 only when none is open and every check behind
+ * them finished: a partial, failed, running or missing check is never a clean result.
+ */
+export async function findingsCommand(
+  context: CliContext,
+  options: FindingsOptions = {},
+): Promise<number> {
+  const found = await monitored(context, options.target);
+  if (typeof found === "string") return unconfirmed(context, options.json, found);
+  const { snapshot } = found;
+  const ofKind = (finding: Finding) => options.only === undefined || finding.kind === options.only;
+  const targets = found.ids.map((id) => {
+    const { project, visible, hidden } = select(snapshot, id)!;
+    const evidence = project?.evidence ?? snapshot.inventory.evidence;
+    // This PC only: its update checks, separate from reading what is installed.
+    const updateEvidence = project ? undefined : snapshot.inventory.updateEvidence;
+    return {
+      target: id,
+      name: project?.name ?? snapshot.device.label,
+      // A provider repository's path is not a folder on this computer.
+      ...(project && !project.repository && { path: project.path }),
+      evidence,
+      ...(updateEvidence && { updateEvidence }),
+      hiddenByOwner: hidden.filter(ofKind).length,
+      findings: visible.filter(ofKind).sort(compare),
+    };
+  });
+  const finished = (target: (typeof targets)[number]) =>
+    target.evidence.status === "complete" &&
+    (target.updateEvidence?.status ?? "complete") === "complete";
+  // An incomplete check is itself recorded as a coverage finding: it is doubt, not a finding to fix.
+  const exit = targets.some((target) => target.findings.some((f) => f.kind !== "coverage"))
+    ? 1
+    : targets.every((target) => finished(target) && target.findings.length === 0)
+      ? 0
+      : UNCONFIRMED;
+  if (options.json) {
+    context.out(JSON.stringify({ exit, targets }, null, 2));
+    return exit;
+  }
+  // Names, versions and descriptions come from manifests and public registries: one plain line each.
+  const plain = (value: string) => plainMessage(value, 300);
+  for (const target of targets) {
+    context.out(
+      `${plain(target.name)}${target.path ? ` (${plain(target.path)})` : ""} [${target.target}]: ${
+        target.updateEvidence
+          ? `installed software ${checkState(target.evidence)}; update checks ${checkState(target.updateEvidence)}`
+          : checkState(target.evidence)
+      }`,
+    );
+    for (const f of target.findings)
+      context.out(
+        `  ${f.severity.padEnd(9)}${f.kind.padEnd(10)}${plain(f.name)}${
+          f.installedVersion ? ` ${plain(f.installedVersion)}` : ""
+        }${
+          f.availableVersion === null
+            ? ""
+            : f.kind === "advisory"
+              ? `, fixed in ${plain(f.availableVersion)}`
+              : ` → ${plain(f.availableVersion)}`
+        }: ${plain(f.description)}${f.advisoryUrl ? ` ${plain(f.advisoryUrl)}` : ""}`,
+      );
+    if (target.findings.length === 0)
+      context.out(
+        finished(target)
+          ? "  No open findings."
+          : "  No open findings recorded, which is not a clean result until the checks finish.",
+      );
+    if (target.hiddenByOwner) context.out(`  ${target.hiddenByOwner} hidden by you`);
+  }
+  return exit;
+}
+
+/** Asks for a scan of one target or all; with `wait`, prints the findings once it has run. */
+export async function scanCommand(
+  context: CliContext,
+  options: FindingsOptions & { wait?: boolean } = {},
+): Promise<number> {
+  const found = await monitored(context, options.target);
+  if (typeof found === "string") return unconfirmed(context, options.json, found);
+  const id = found.ids[0]!;
+  const asked = await call(
+    context,
+    "/api/scans",
+    "POST",
+    options.target === undefined
+      ? { target: "all" }
+      : id === THIS_PC
+        ? { target: "pc" }
+        : { target: "projects", projectId: id },
+  );
+  if (asked?.status !== 202)
+    return unconfirmed(context, options.json, asked ? UNREADABLE : NOT_RUNNING);
+  if (!options.wait) {
+    context.out("Scan requested. Run versionstead findings to read the result.");
+    return 0;
+  }
+  const subject = options.target === undefined ? null : select(found.snapshot, id)!.subjectId;
+  const deadline = Date.now() + WAIT_MS;
+  for (;;) {
+    await delay(POLL_MS);
+    const reply = await call(context, "/api/monitoring/progress", "GET");
+    if (!reply) return unconfirmed(context, options.json, NOT_RUNNING);
+    let scanning: boolean;
+    try {
+      if (reply.status !== 200) throw new Error();
+      const { active, queued } = decodeMonitoringProgress(reply.body).scanProgress;
+      scanning = [...(active ? [active] : []), ...queued].some(
+        (scan) => subject === null || scan.targetId === subject,
+      );
+    } catch {
+      return unconfirmed(context, options.json, UNREADABLE);
+    }
+    if (!scanning) return findingsCommand(context, options);
+    if (Date.now() > deadline)
+      return unconfirmed(
+        context,
+        options.json,
+        "The scan is still running. Run versionstead findings later.",
+      );
+  }
 }
 
 export type LockStatus = "absent" | "free" | "held" | "unusable";

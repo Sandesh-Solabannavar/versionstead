@@ -18,8 +18,27 @@ First time, from the repository root after `pnpm build`:
 | `versionstead pair`                                                                                      | Print a five-minute pairing link for another PC. Needs Network access on in Settings › Connections.                |
 | `versionstead status [--json]`                                                                           | Show network access, paired clients, the PCs this one reads, and the service state (as text or JSON).              |
 | `versionstead doctor [--compact] [--json]`                                                               | Check coordinator lock status, SQLite integrity/size, and log files; `--compact` runs offline `VACUUM`.            |
+| `versionstead findings [TARGET] [--kind advisory\|update\|lifecycle\|coverage] [--json]`                 | Print open findings, most severe first, with each target's check status; see the exit codes below.                 |
+| `versionstead scan [TARGET] [--wait [--kind …] [--json]]`                                                | Scan again. With `--wait`, wait up to ten minutes, then print the findings and exit like `findings`.               |
 | `versionstead mcp`                                                                                       | Serve findings and rescans to a [coding agent](coding-agents.md) over MCP (standard input and output).             |
 | `versionstead access`                                                                                    | Print the browser access code, the same as `pnpm run access`.                                                      |
+
+### Findings in a script, a Git hook or a status bar
+
+`TARGET` is `this-pc`, a selected project's folder, or the project id that `findings` prints in square brackets; without one the command covers this computer and every project. `findings` reads what the last scan recorded and starts nothing; `scan` only asks the running monitor for a scan it could also start itself, so neither installs or changes a package. Findings you snoozed or ignored are counted, not listed.
+
+| Exit code | Meaning                                                                                                                                               |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0         | Nothing is open and every check behind that finished.                                                                                                 |
+| 1         | At least one advisory, update or end-of-life finding is open (of the `--kind` asked for).                                                             |
+| 2         | The command line was not understood.                                                                                                                  |
+| 3         | Not confirmed either way: Versionstead is not running, the target is unknown, or a check is partial, failed, unsupported, still running or never ran. |
+
+A check that did not finish is never reported as clean. The command does not judge how old a finished check is: the status line prints when it last ran, and `scan --wait` gets a fresh one. For example, a pre-push hook that stops on a known advisory in the current repository:
+
+    versionstead scan "$(git rev-parse --show-toplevel)" --wait --kind advisory || exit 1
+
+Names, versions and descriptions are printed as plain single lines, with terminal escape sequences removed. `--json` prints one object: `exit`, and per target its `evidence` and `findings` as the monitor recorded them.
 
 While Versionstead runs, Settings › General › Diagnostics makes `doctor`'s database and log checks without a terminal. Compacting stays in the terminal, because it needs Versionstead stopped.
 

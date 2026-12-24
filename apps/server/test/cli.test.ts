@@ -8,12 +8,16 @@ import { HostError, ServiceUnavailable } from "../dist/adapters/background-host.
 import {
   USAGE,
   doctorCommand,
+  findingsCommand,
   pairCommand,
   parseCommand,
+  scanCommand,
   statusCommand,
   uninstallEverything,
 } from "../dist/cli.js";
 import { createCoordinatorLogger } from "../dist/logger.js";
+import { MonitoringCoordinator } from "../dist/monitoring.js";
+import { startServer } from "../dist/server.js";
 import { acquireCoordinatorLock, writeRuntime } from "../dist/runtime.js";
 import { MonitoringStorage } from "../dist/storage.js";
 
@@ -41,9 +45,31 @@ test("parseCommand knows every command and rejects bad input", () => {
     linger: true,
     dataDir: "/d",
   });
+  assert.deepEqual(parseCommand(["findings"]), { kind: "findings", json: false, wait: false });
+  assert.deepEqual(parseCommand(["findings", "this-pc", "--kind", "advisory", "--json"]), {
+    kind: "findings",
+    target: "this-pc",
+    only: "advisory",
+    json: true,
+    wait: false,
+  });
+  assert.deepEqual(parseCommand(["scan"]), { kind: "scan", json: false, wait: false });
+  assert.deepEqual(parseCommand(["scan", "/p", "--wait", "--kind", "update"]), {
+    kind: "scan",
+    target: "/p",
+    only: "update",
+    json: false,
+    wait: true,
+  });
   for (const bad of [
     [],
     ["bogus"],
+    ["findings", "--wait"],
+    ["findings", "a", "b"],
+    ["findings", "--kind"],
+    ["findings", "--kind", "nope"],
+    ["scan", "--json"],
+    ["scan", "--kind", "advisory"],
     ["pair", "x"],
     ["status", "--nope"],
     ["doctor", "--nope"],
@@ -391,4 +417,146 @@ test("status --json reports distinct stopped/unreadable/running states, errors, 
   assert.equal(unreadable.state, "unreadable");
   assert.equal(unreadable.running, false);
   assert.match(unreadable.error, /does not understand/);
+});
+
+test("findings and scan --wait print what is open and exit 0 only when nothing is and every check finished", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "vs-cli-findings-"));
+  const dataDir = join(root, "state");
+  const projectRoot = join(root, "project");
+  await mkdir(projectRoot, { recursive: true });
+  await writeFile(
+    join(projectRoot, "package.json"),
+    JSON.stringify({ dependencies: { example: "^1.0.0" } }),
+  );
+  await writeFile(
+    join(projectRoot, "pnpm-lock.yaml"),
+    `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      example: {specifier: ^1.0.0, version: 1.0.0}
+packages:
+  example@1.0.0: {resolution: {integrity: sha512-example}}
+snapshots:
+  example@1.0.0: {}
+`,
+  );
+  const found = { advisory: true, errors: [] as string[] };
+  const coordinator = new MonitoringCoordinator({
+    dataDir,
+    sourceFetch: () => Promise.reject(new Error("offline")),
+    dependencyLookup: async (dependencies) => ({
+      dependencies: dependencies.map((d) => ({
+        ...d,
+        versionStatus: "checked",
+        advisoryStatus: "checked",
+      })),
+      advisories: new Map(
+        found.advisory
+          ? dependencies.map((d) => [
+              d.id,
+              [
+                {
+                  id: "GHSA-fixture",
+                  // A registry's text must not reach the terminal with its escape sequences.
+                  summary: "Fixture \u001b[31madvisory",
+                  severity: "high",
+                  fixed: "1.0.1",
+                  url: "https://osv.dev/vulnerability/GHSA-fixture",
+                },
+              ],
+            ])
+          : [],
+      ),
+      coverage: [],
+      errors: found.errors,
+    }),
+  });
+  coordinator.changeSettings({ paused: true, useDepsDev: false });
+  const server = await startServer({ port: 0, monitoring: coordinator, authToken: token });
+  let stopped: Promise<void> | undefined;
+  t.after(async () => {
+    await (stopped ??= server.close());
+    await coordinator.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  await writeRuntime(dataDir, { ...runtime, origin: server.origin });
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  const run = async (
+    command: typeof findingsCommand | typeof scanCommand,
+    options: Parameters<typeof scanCommand>[1],
+  ) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await command(
+      { dataDir, out: (l) => void out.push(l), err: (l) => void err.push(l) },
+      options,
+    );
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  };
+
+  // Nothing was scanned yet: no finding is listed, and that is not a clean result.
+  const unscanned = await run(findingsCommand, {});
+  assert.equal(unscanned.code, 3);
+  assert.match(unscanned.out, /not scanned yet/);
+
+  // The project is named by its folder, as a Git hook would.
+  const first = await run(scanCommand, { target: projectRoot, wait: true });
+  assert.equal(first.code, 1);
+  assert.match(
+    first.out,
+    /high +advisory +example 1\.0\.0, fixed in 1\.0\.1: Fixture advisory https:\/\/osv\.dev\/vulnerability\/GHSA-fixture/,
+  );
+  assert.ok(!first.out.includes("\u001b"));
+  assert.doesNotMatch(first.out + first.err, new RegExp(token));
+
+  assert.equal((await run(findingsCommand, { target: project.id, only: "update" })).code, 0);
+  // Every target: the open advisory decides, though This PC was never scanned.
+  assert.equal((await run(findingsCommand, {})).code, 1);
+  const asJson = await run(findingsCommand, { target: project.id, json: true });
+  assert.equal(asJson.code, 1);
+  const parsed = JSON.parse(asJson.out);
+  assert.equal(parsed.exit, 1);
+  assert.deepEqual(
+    parsed.targets.map((item) => [
+      item.target,
+      item.path,
+      item.evidence.status,
+      item.findings.map((f) => f.packageName),
+    ]),
+    [[project.id, projectRoot, "complete", ["example"]]],
+  );
+
+  // What the owner hid is counted, not listed, and does not fail the command.
+  const advisory = coordinator.snapshot().findings.find((f) => f.kind === "advisory");
+  coordinator.addFindingRule({ findingId: advisory.id, mode: "ignore", reason: "Not reachable" });
+  const hidden = await run(findingsCommand, { target: project.id });
+  assert.equal(hidden.code, 0);
+  assert.match(hidden.out, /No open findings/);
+  assert.match(hidden.out, /1 hidden by you/);
+
+  // No advisory, but a lookup failed: not a clean result, and the reason is printed.
+  Object.assign(found, { advisory: false, errors: ["Some advisory lookups failed."] });
+  const partial = await run(scanCommand, { target: project.id, wait: true });
+  assert.equal(partial.code, 3);
+  assert.match(partial.out, /partial/);
+  assert.match(partial.out, /Some advisory lookups failed\./);
+
+  found.errors = [];
+  const clean = await run(scanCommand, { target: project.id, wait: true, only: "advisory" });
+  assert.equal(clean.code, 0);
+  assert.match(clean.out, /No open findings/);
+
+  const queued = await run(scanCommand, { target: project.id });
+  assert.equal(queued.code, 0);
+  assert.match(queued.out, /Scan requested/);
+
+  const unknown = await run(findingsCommand, { target: "nope" });
+  assert.equal(unknown.code, 3);
+  assert.match(unknown.err, /Unknown target/);
+
+  await (stopped = server.close());
+  const offline = await run(findingsCommand, { json: true });
+  assert.equal(offline.code, 3);
+  assert.match(JSON.parse(offline.out).error, /not running/);
 });
