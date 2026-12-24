@@ -940,10 +940,6 @@
   .setting-description {
     flex-basis: 65%;
   }
-  .sidebar-utilities {
-    padding-top: 0;
-    border: 0;
-  }
 }
 
 :root {
@@ -1126,7 +1122,8 @@
   height: 100dvh;
   min-height: 480px;
 }
-.app-shell[data-sidebar-collapsed="true"] {
+.app-shell[data-sidebar-collapsed="true"],
+.app-shell[data-sidebar-over="true"] {
   grid-template-columns: minmax(0, 1fr);
 }
 .app-shell[data-sidebar-collapsed="true"] > .sidebar {
@@ -1268,6 +1265,22 @@
 }
 .sidebar-resizer:focus-visible {
   outline: none;
+}
+/* In a narrow window an open sidebar covers the page, below drawers and dialogs. */
+.app-shell[data-sidebar-over="true"] > .sidebar {
+  position: fixed;
+  inset: var(--workspace-titlebar-height, 52px) auto 0 0;
+  z-index: 40;
+  width: min(var(--sidebar-width, 205px), 100vw - 48px);
+}
+.app-shell[data-sidebar-over="true"] .sidebar-resizer {
+  display: none;
+}
+.sidebar-scrim {
+  position: fixed;
+  inset: var(--workspace-titlebar-height, 52px) 0 0;
+  z-index: 40;
+  background: #0006;
 }
 .app-shell[data-sidebar-resizing] {
   cursor: col-resize;
@@ -3471,17 +3484,9 @@ dialog::backdrop {
   }
 }
 @media (max-width: 600px) {
-  .sidebar-resizer {
-    display: none;
-  }
   .app-shell {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: var(--workspace-titlebar-height, 52px) auto minmax(0, 1fr);
     height: auto;
     min-height: 100dvh;
-  }
-  .app-shell[data-sidebar-collapsed="true"] {
-    grid-template-rows: var(--workspace-titlebar-height, 52px) minmax(0, 1fr);
   }
   .connection-label,
   .restore-device-defaults span {
@@ -3495,41 +3500,6 @@ dialog::backdrop {
   }
   .app-titlebar .breadcrumb > .muted {
     display: inline;
-  }
-  .sidebar {
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
-  }
-  .brand {
-    border-bottom: 0;
-  }
-  .sidebar-inner {
-    padding: 0 12px 12px;
-    overflow: visible;
-  }
-  .device-summary,
-  .nav-heading,
-  .sidebar-note,
-  .service-link,
-  .sidebar-version {
-    display: none;
-  }
-  nav {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 4px;
-  }
-  .settings-nav > div {
-    display: contents;
-  }
-  nav a {
-    min-height: 34px;
-    padding: 6px 8px;
-  }
-  .sidebar-footer {
-    border-top: 0;
-    margin: 0;
-    padding: 0 20px 12px;
   }
   .workspace {
     min-height: 480px;

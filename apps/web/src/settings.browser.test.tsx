@@ -14,6 +14,7 @@ afterEach(() => {
   container?.remove();
   vi.restoreAllMocks();
   localStorage.removeItem("versionstead.sidebar-width");
+  localStorage.removeItem("versionstead.sidebar-collapsed");
 });
 
 const at = "2026-12-20T00:00:00Z";
@@ -174,6 +175,81 @@ test("the sidebar's edge resizes it within bounds, remembers the width, and rese
   await userEvent.dblClick(edge);
   await expect.element(edge).toHaveAttribute("aria-valuenow", "205");
   expect(width()).toBe(205);
+});
+
+const sidebar = () => document.getElementById("workspace-sidebar")!;
+const shown = () => expect.poll(() => sidebar().getClientRects().length > 0);
+const sidebarButton = (name: "Show sidebar" | "Hide sidebar") => page.getByRole("button", { name });
+
+test("in a narrow window the sidebar starts hidden and opens over the page", async () => {
+  await page.viewport(800, 900);
+  render("/settings/general");
+  await expect.element(sidebarButton("Show sidebar")).toHaveAttribute("aria-expanded", "false");
+  await shown().toBe(false);
+  const workspace = document.querySelector<HTMLElement>(".workspace")!;
+  const width = workspace.getBoundingClientRect().width;
+  expect(width).toBe(800);
+
+  await userEvent.click(sidebarButton("Show sidebar"));
+  await shown().toBe(true);
+  expect(workspace.getBoundingClientRect().width).toBe(width);
+  // What the sidebar covers cannot take focus or clicks.
+  expect(workspace.inert).toBe(true);
+
+  // Escape closes it, and only it: the settings page stays, and focus is not lost with the sidebar.
+  await userEvent.click(page.getByRole("combobox", { name: "Search settings" }));
+  await userEvent.keyboard("{Escape}");
+  await shown().toBe(false);
+  await expect.element(sidebarButton("Show sidebar")).toHaveFocus();
+  expect(router.state.location.pathname).toBe("/settings/general");
+  expect(workspace.inert).toBe(false);
+
+  // So does a click beside it.
+  await userEvent.click(sidebarButton("Show sidebar"));
+  await shown().toBe(true);
+  document.elementFromPoint(790, 500)!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  await shown().toBe(false);
+
+  // Following a link closes it and lands on the new page.
+  await userEvent.click(sidebarButton("Show sidebar"));
+  await userEvent.click(page.getByRole("link", { name: "Scanning", exact: true }));
+  await expect.element(page.getByText("Scheduled scans", { exact: true })).toBeVisible();
+  await shown().toBe(false);
+  await expect.poll(() => document.activeElement?.id).toBe("content");
+
+  // So does a link to the page that is already open.
+  await userEvent.click(sidebarButton("Show sidebar"));
+  await userEvent.click(page.getByRole("link", { name: "Scanning", exact: true }));
+  await shown().toBe(false);
+  await expect.element(sidebarButton("Show sidebar")).toHaveFocus();
+
+  // The search shortcut opens it at the search field.
+  await userEvent.keyboard("/");
+  await expect.poll(() => document.activeElement?.id).toBe("settings-search");
+  await shown().toBe(true);
+});
+
+test("a narrow window leaves the choice made in a wide one alone", async () => {
+  await page.viewport(1280, 900);
+  render("/settings/general");
+  await userEvent.click(page.getByRole("link", { name: "General", exact: true }));
+  await expect.element(sidebarButton("Hide sidebar")).toBeVisible();
+  await page.viewport(800, 900);
+  await shown().toBe(false);
+  // Hidden by the window is not a changed setting.
+  await expect
+    .element(page.getByRole("button", { name: "Restore device defaults" }))
+    .toBeDisabled();
+  await page.viewport(1280, 900);
+  await shown().toBe(true);
+
+  await userEvent.click(sidebarButton("Hide sidebar"));
+  await page.viewport(800, 900);
+  await userEvent.click(sidebarButton("Show sidebar"));
+  await shown().toBe(true);
+  await page.viewport(1280, 900);
+  await shown().toBe(false);
+  expect(localStorage.getItem("versionstead.sidebar-collapsed")).toBe("true");
 });
 
 test("a gh sign-in shows as signed in, and the switch connects with it without a dialog", async () => {

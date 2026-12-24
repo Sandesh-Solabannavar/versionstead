@@ -211,7 +211,8 @@ function ConnectionNotice() {
 }
 
 function ShellContent() {
-  const { collapsed, setCollapsed, sidebarWidth } = useWorkspaceChrome();
+  const { collapsed, setCollapsed, narrow, dismissSidebar, sidebarWidth } = useWorkspaceChrome();
+  const covered = narrow && !collapsed;
   const { snapshot, connection, refreshing, refresh } = useMonitoring();
   const path = useLocation({ select: (location) => location.pathname });
   const hash = useLocation({ select: (location) => location.hash });
@@ -275,9 +276,10 @@ function ShellContent() {
     <div
       className="app-shell"
       data-sidebar-collapsed={collapsed}
+      data-sidebar-over={narrow}
       style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}
     >
-      <a className="skip-link" href="#content">
+      <a className="skip-link" href="#content" inert={covered}>
         Skip to content
       </a>
       <header className="app-titlebar" {...workspaceAreaProps("titlebar", 0)}>
@@ -341,7 +343,16 @@ function ShellContent() {
           </div>
         </div>
       </header>
-      <aside className="sidebar" id="workspace-sidebar" {...workspaceAreaProps("sidebar", 1)}>
+      {covered && <div className="sidebar-scrim" aria-hidden onClick={dismissSidebar} />}
+      <aside
+        className="sidebar"
+        id="workspace-sidebar"
+        {...workspaceAreaProps("sidebar", 1)}
+        onClick={(event) => {
+          // Also for a link to the page that is already open, which changes no address.
+          if ((event.target as Element).closest("a")) dismissSidebar();
+        }}
+      >
         <SidebarResizer />
         <div className="sidebar-inner">
           {!settings && (
@@ -432,7 +443,7 @@ function ShellContent() {
           </p>
         </div>
       </aside>
-      <div className="workspace">
+      <div className="workspace" inert={covered}>
         <main id="content" className="content" {...workspaceAreaProps("content", 2)}>
           <ConnectionNotice />
           <div className="page">
@@ -622,7 +633,7 @@ const sections = settingsSections.map((section) => ({
 }));
 
 function SettingsNavigation() {
-  const { back } = useWorkspaceChrome();
+  const { back, dismissSidebar } = useWorkspaceChrome();
   const { bindings } = useAppearance();
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
@@ -631,6 +642,7 @@ function SettingsNavigation() {
   const selected = Math.min(active, Math.max(0, results.length - 1));
   const choose = (result: (typeof results)[number]) => {
     setQuery("");
+    dismissSidebar();
     void navigate({ to: result.path, hash: result.target ?? "" });
   };
   return (
@@ -734,9 +746,9 @@ function RestoreDeviceDefaults() {
     themes,
     restoreDeviceDefaults,
   } = useAppearance();
-  const { collapsed, setCollapsed, sidebarWidth, setSidebarWidth } = useWorkspaceChrome();
+  const { savedCollapsed, setSavedCollapsed, sidebarWidth, setSidebarWidth } = useWorkspaceChrome();
   const changed =
-    collapsed ||
+    savedCollapsed ||
     sidebarWidth !== sidebarWidths.default ||
     theme !== "system" ||
     compact ||
@@ -769,7 +781,7 @@ function RestoreDeviceDefaults() {
               variant="primary"
               onClick={() => {
                 restoreDeviceDefaults();
-                setCollapsed(false);
+                setSavedCollapsed(false);
                 setSidebarWidth(sidebarWidths.default);
                 setOpen(false);
                 toast.add({
