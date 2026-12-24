@@ -6,6 +6,7 @@ import {
   decodeMonitoringProgress,
   decodeMonitoringSnapshot,
   isHourMinute,
+  maxProjects,
   notificationScopes,
   type ActiveScan,
   type CreateFindingRule,
@@ -448,8 +449,8 @@ export class MonitoringCoordinator {
         p.repository.ref === repository.ref,
     );
     if (existing) return structuredClone(existing);
-    if (this.state.projects.length >= 50)
-      throw new InputError("A maximum of 50 selected projects is supported.");
+    if (this.state.projects.length >= maxProjects)
+      throw new InputError(`A maximum of ${maxProjects} selected projects is supported.`);
     const project: Mutable<Project> = {
       id: randomUUID(),
       name: repository.name,
@@ -482,8 +483,8 @@ export class MonitoringCoordinator {
       process.platform === "win32" ? p.path.toLowerCase() === path.toLowerCase() : p.path === path,
     );
     if (existing) return structuredClone(existing);
-    if (this.state.projects.length >= 50)
-      throw new InputError("A maximum of 50 selected projects is supported.");
+    if (this.state.projects.length >= maxProjects)
+      throw new InputError(`A maximum of ${maxProjects} selected projects is supported.`);
     const project: Mutable<Project> = {
       id: randomUUID(),
       name: projectLabel(path),

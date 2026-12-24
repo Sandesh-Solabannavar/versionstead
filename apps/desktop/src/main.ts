@@ -765,7 +765,7 @@ if (!app.requestSingleInstanceLock()) {
         )
           throw new Error("Unauthorized directory request");
         const selected = await dialog.showOpenDialog(window, {
-          title: "Select a project to monitor",
+          title: "Select a folder",
           properties: ["openDirectory"],
         });
         const path = selected.filePaths[0];

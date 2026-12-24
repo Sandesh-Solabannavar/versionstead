@@ -5,6 +5,8 @@ import * as Schema from "effect/Schema";
 import { decodeStatus } from "@versionstead/contracts/status";
 import {
   AddProject,
+  decodeFoundProjects,
+  FindProjects,
   AcknowledgeNotificationSummary,
   CancelScan,
   ChangeProject,
@@ -18,6 +20,7 @@ import {
   decodeProject,
 } from "@versionstead/contracts/monitoring";
 import { InputError, type MonitoringCoordinator } from "./monitoring.ts";
+import { findProjects } from "./adapters/find-projects.ts";
 import { getStatus } from "./status.ts";
 import { damagedWhileRunning, isDamaged } from "./storage.ts";
 import { ApplicationService } from "./application.ts";
@@ -530,6 +533,12 @@ export async function startServer(
           if (body.path.length > 4096 || body.path.includes("\0"))
             throw new HttpError(400, "Invalid project path");
           json(decodeProject(await coordinator.addProject(body)), 201);
+          return;
+        }
+        // Reads folder names for the owner to choose from; a POST keeps the path out of the address.
+        if (path === "/api/projects/find" && request.method === "POST") {
+          const body = decode(FindProjects, await readJson(request));
+          json(decodeFoundProjects(await findProjects(body.path)));
           return;
         }
         const projectId = /^\/api\/projects\/([a-zA-Z0-9-]{1,100})$/.exec(path)?.[1];

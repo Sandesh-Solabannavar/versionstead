@@ -388,6 +388,27 @@ export const AddProject = Schema.Struct({
   path: Schema.String,
   mode: Schema.Literals(["maintained", "watch"]),
 });
+/** How many projects one coordinator monitors. */
+export const maxProjects = 50;
+export const FindProjects = Schema.Struct({ path: Schema.String });
+/** The projects directly inside a folder; finding them selects none. */
+export const FoundProjects = Schema.Struct({
+  path: Schema.String,
+  projects: Schema.Array(
+    Schema.Struct({
+      path: Schema.String,
+      name: Schema.String,
+      packageManager: Schema.Literals(["npm", "pnpm", "bun"]),
+    }),
+  ),
+  /** Folders with a package.json but not exactly one supported lockfile. */
+  unsupported: Schema.Array(Schema.String),
+  unreadable: Schema.Array(Schema.String),
+  /** The folder holds more folders than were looked at. */
+  truncated: Schema.Boolean,
+});
+export type FoundProjects = typeof FoundProjects.Type;
+export const decodeFoundProjects = Schema.decodeUnknownSync(FoundProjects);
 export const ChangeProject = ProjectChanges;
 export const RequestScan = Schema.Struct({
   target: Schema.Literals(["pc", "projects", "all", "failed"]),

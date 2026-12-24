@@ -109,6 +109,8 @@ function render(
         : new Response("not found", { status: 404 });
   });
   router.update({ history: createMemoryHistory({ initialEntries: [path] }) });
+  // The tests share one router, which otherwise stays on the page the last one left.
+  void router.load();
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
   root.render(<RouterProvider router={router} />);
@@ -308,4 +310,78 @@ test("Back and Forward move between pages of the app and stop at its first page"
   await expect.element(title("General")).toBeVisible();
   await userEvent.keyboard("{Alt>}{ArrowRight}{/Alt}");
   await expect.element(title("Appearance")).toBeVisible();
+});
+
+test("a parent folder lists its projects to tick, and adds only those", async () => {
+  await page.viewport(1280, 900);
+  const added: string[] = [];
+  const found = {
+    path: "/work",
+    projects: ["admin", "docs", "shop"].map((name) => ({
+      path: `/work/${name}`,
+      name,
+      packageManager: "pnpm",
+    })),
+    unsupported: ["legacy"],
+    unreadable: [],
+    truncated: false,
+  };
+  let refuse = true;
+  render("/projects", application, (url, init) => {
+    if (url.endsWith("/api/projects/find")) return Response.json(found);
+    if (url.endsWith("/api/projects") && init?.method === "POST") {
+      const input = JSON.parse(String(init.body)) as { path: string; mode: string };
+      if (input.path === "/work/docs" && refuse)
+        return Response.json({ error: "The selected directory is missing." }, { status: 400 });
+      added.push(`${input.path} ${input.mode}`);
+      return Response.json(project(input.path), { status: 201 });
+    }
+    if (url.endsWith("/api/monitoring"))
+      return Response.json({
+        ...monitoring,
+        projects: [...monitoring.projects, ...added.map((entry) => project(entry.split(" ")[0]!))],
+      });
+    return undefined;
+  });
+  const project = (path: string) => ({
+    ...monitoring.projects[0]!,
+    id: path.slice(1).replace("/", "-"),
+    name: path.split("/").at(-1)!,
+    path,
+  });
+  await userEvent.click(page.getByRole("button", { name: "Add project", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: /^Several projects/ }));
+  await userEvent.fill(page.getByRole("textbox", { name: "Parent folder path" }), "/work");
+  await userEvent.click(page.getByRole("button", { name: "Find projects" }));
+
+  // Escape goes back one step with the path kept, instead of closing the dialog.
+  await expect.element(page.getByText("3 projects directly inside /work.")).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .element(page.getByRole("textbox", { name: "Parent folder path" }))
+    .toHaveValue("/work");
+  await userEvent.click(page.getByRole("button", { name: "Find projects" }));
+
+  // Nothing is ticked for the owner, and one already monitored cannot be added twice.
+  const box = (name: string) => page.getByRole("checkbox", { name: new RegExp(`^${name}`) });
+  await expect.element(box("admin")).not.toBeChecked();
+  await expect.element(box("shop")).toBeDisabled();
+  await expect.element(page.getByText(/legacy/)).toBeVisible();
+  const add = (name: string) => page.getByRole("button", { name, exact: true });
+  await expect.element(add("Add 0 projects")).toBeDisabled();
+
+  // One that fails stays ticked with its reason; the one before it is added and says so.
+  await userEvent.click(page.getByRole("button", { name: "Select all" }));
+  await userEvent.click(add("Add 2 projects"));
+  await expect
+    .element(page.getByRole("alert").getByText(/docs: The selected directory is missing/))
+    .toBeVisible();
+  await expect.element(box("admin")).toBeDisabled();
+  await expect.element(box("docs")).toBeChecked();
+  expect(added).toEqual(["/work/admin maintained"]);
+
+  refuse = false;
+  await userEvent.click(add("Add 1 project"));
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  expect(added).toEqual(["/work/admin maintained", "/work/docs maintained"]);
 });
