@@ -92,6 +92,8 @@ const AgentFinding = Schema.Struct({
   candidateDeprecated: Finding.fields.candidateDeprecated,
   /** Update findings: ids of known advisories that affect availableVersion itself; empty when checked and none; absent when not checked. */
   candidateAdvisories: Finding.fields.candidateAdvisories,
+  /** Project updates with a newer latest release than availableVersion: its version, publish time and known advisory ids; a missing fact is unknown. */
+  latest: Finding.fields.latest,
   publishedAt: Finding.fields.publishedAt,
   license: Finding.fields.license,
   provenance: Finding.fields.provenance,

@@ -617,6 +617,88 @@ test("update findings carry deps.dev facts once, and the Settings switch stops t
   assert.equal(coordinator.changeSettings({ releaseCooldownDays: 30 }).releaseCooldownDays, 30);
 });
 
+test("a latest release newer than the compatible update carries its own publish time and advisories", async (t) => {
+  const root = await temporary();
+  const projectRoot = join(root, "project");
+  await aliasFixture(projectRoot);
+  let latestVersion: string | null = "2.0.0";
+  let latestAdvisories: string[] | undefined = ["GHSA-dddd-eeee-ffff"];
+  const sent = [];
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    dependencyLookup: async (dependencies) => {
+      const looked = await withUpdate(dependencies);
+      return {
+        ...looked,
+        dependencies: looked.dependencies.map((d) => ({ ...d, latestVersion })),
+        signals: new Map(
+          dependencies.map((d) => [
+            d.id,
+            {
+              deprecated: null,
+              installScript: false,
+              candidateDeprecated: null,
+              candidateAdvisories: [],
+              ...(latestAdvisories ? { latestAdvisories } : {}),
+            },
+          ]),
+        ),
+      };
+    },
+    sourceFetch: async (url) => {
+      sent.push(url);
+      const version = String(url).split("/").at(-1);
+      return Response.json(
+        depsDev("public-example", version, {
+          publishedAt: version === "2.0.0" ? "2026-10-09T06:00:00Z" : "2026-10-08T06:00:00Z",
+        }),
+      );
+    },
+  });
+  t.after(() => coordinator.close());
+  coordinator.changeSettings({ paused: true });
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  const scan = () => finishScan(coordinator, { target: "projects", projectId: project.id });
+  await scan();
+  const update = wireUpdate(coordinator);
+  assert.deepEqual(
+    [update.availableVersion, update.publishedAt],
+    ["1.5.0", "2026-10-08T06:00:00.000Z"],
+  );
+  const { firstSeenAt, ...latest } = update.latest;
+  assert.deepEqual(latest, {
+    version: "2.0.0",
+    publishedAt: "2026-10-09T06:00:00.000Z",
+    advisories: ["GHSA-dddd-eeee-ffff"],
+  });
+  // When this PC first saw that release: what the cooldown counts from if no publish time is known.
+  assert.ok(Date.parse(firstSeenAt) >= Date.parse(update.detectedAt));
+  assert.deepEqual(sent.toSorted(), [
+    releaseUrl("public-example", "1.5.0"),
+    releaseUrl("public-example", "2.0.0"),
+  ]);
+  assert.ok(coordinator.snapshot().projects[0].evidence.coverage.includes(coverageNote(2, 2)));
+
+  // Not checked this time: the earlier answer about the same release stays.
+  latestAdvisories = undefined;
+  await scan();
+  assert.deepEqual(wireUpdate(coordinator).latest.advisories, ["GHSA-dddd-eeee-ffff"]);
+  assert.equal(wireUpdate(coordinator).latest.firstSeenAt, firstSeenAt, "Seen once, not again");
+  // Another latest release: the earlier answer was not about it.
+  latestVersion = "3.0.0";
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await scan();
+  const { firstSeenAt: seenLater, ...later } = wireUpdate(coordinator).latest;
+  assert.deepEqual(later, { version: "3.0.0", publishedAt: "2026-10-08T06:00:00.000Z" });
+  assert.ok(Date.parse(seenLater) > Date.parse(firstSeenAt), "A new release is first seen now");
+  // A latest release that is not newer than the candidate is never the one installed.
+  for (const version of ["1.5.0", "1.2.0", null]) {
+    latestVersion = version;
+    await scan();
+    assert.equal("latest" in wireUpdate(coordinator), false, String(version));
+  }
+});
+
 test("private registry dependencies never reach deps.dev, and the same one on the public registry does", async (t) => {
   const root = await temporary();
   const projectRoot = join(root, "project");

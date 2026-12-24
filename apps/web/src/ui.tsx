@@ -258,6 +258,7 @@ export function FindingBadge({
     | "availableVersion"
     | "packageName"
     | "lastSeenAt"
+    | "detectedAt"
     | "effectiveDate"
     | "installScript"
     | "candidateAdvisories"
@@ -285,7 +286,11 @@ export function FindingBadge({
           />
           <AffectedCandidateBadge advisories={finding.candidateAdvisories} />
           {finding.installScript === true && <Badge tone="warning">Adds an install script</Badge>}
-          <ReleaseAgeBadge publishedAt={finding.publishedAt} cooldownDays={cooldownDays} />
+          <ReleaseAgeBadge
+            publishedAt={finding.publishedAt}
+            firstSeenAt={finding.detectedAt}
+            cooldownDays={cooldownDays}
+          />
         </>
       )}
     </div>
@@ -303,16 +308,18 @@ export function AffectedCandidateBadge({
   ) : null;
 }
 
-/** "Released 6 hours ago — wait until Oct 11", or "Release age unknown", while the cooldown is on. */
+/** "Released 6 hours ago — wait until Oct 11", or the same counted from when a release of unknown date was first seen, while the cooldown is on. */
 export function ReleaseAgeBadge({
   publishedAt,
+  firstSeenAt,
   cooldownDays,
 }: {
   publishedAt: string | undefined;
+  firstSeenAt: string;
   cooldownDays: number;
 }) {
   const now = useNow();
-  const age = releaseAge(publishedAt, cooldownDays, now);
+  const age = releaseAge(publishedAt, cooldownDays, now, firstSeenAt);
   return age ? (
     <Badge tone={age.kind === "too-new" ? "warning" : "neutral"}>{age.label}</Badge>
   ) : null;
@@ -328,6 +335,8 @@ export function ReleaseFacts({
     | "installScript"
     | "candidateDeprecated"
     | "candidateAdvisories"
+    | "latest"
+    | "detectedAt"
     | "publishedAt"
     | "license"
     | "provenance"
@@ -335,7 +344,13 @@ export function ReleaseFacts({
   cooldownDays: number;
 }) {
   const now = useNow();
-  const age = releaseAge(finding.publishedAt, cooldownDays, now);
+  const age = releaseAge(finding.publishedAt, cooldownDays, now, finding.detectedAt);
+  const latestAge = releaseAge(
+    finding.latest?.publishedAt,
+    cooldownDays,
+    now,
+    finding.latest?.firstSeenAt,
+  );
   return (
     <>
       <dt>Advisories for the new version</dt>
@@ -346,15 +361,26 @@ export function ReleaseFacts({
       <dd>{candidateDeprecationText(finding.candidateDeprecated)}</dd>
       <dt>Released</dt>
       <dd>
-        {finding.publishedAt ? (
-          <>
-            {timestamp(finding.publishedAt)}
-            {age?.kind === "too-new" ? ` · wait until ${age.untilLabel}` : ""}
-          </>
-        ) : (
-          "Release age unknown"
-        )}
+        {/* With no known date the wait counts from when the release was first seen. */}
+        {finding.publishedAt ? timestamp(finding.publishedAt) : "Release age unknown"}
+        {age?.kind === "too-new" ? ` · wait until ${age.untilLabel}` : ""}
       </dd>
+      {finding.latest && (
+        <>
+          {/* What Include major updates installs instead of the candidate. */}
+          <dt>Latest release {finding.latest.version}</dt>
+          <dd>
+            {finding.latest.publishedAt ? (
+              <>Released {timestamp(finding.latest.publishedAt)}</>
+            ) : (
+              "Release age unknown"
+            )}
+            {latestAge?.kind === "too-new" ? ` · wait until ${latestAge.untilLabel}` : ""}
+            {" · Advisories: "}
+            {candidateAdvisoriesText(finding.latest.advisories)}
+          </dd>
+        </>
+      )}
       <dt>License</dt>
       <dd>{licenseText(finding.license)}</dd>
       <dt>Provenance</dt>

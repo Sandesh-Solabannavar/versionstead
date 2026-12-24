@@ -12,9 +12,9 @@ export type UpdateAllEntry = {
   warnings: UpdateWarning[];
   /** The target version has a known advisory of its own: left out unless the owner ticks it. */
   affected: boolean;
-  /** Younger than the release cooldown: left out unless the owner ticks it. */
+  /** Younger than the release cooldown, or of unknown date and first seen within it: left out unless the owner ticks it. */
   tooNew: boolean;
-  /** No known release time while the cooldown is on: listed on its own and still included (ruling 4). */
+  /** Neither a release time nor a first-seen time (no update finding) while the cooldown is on: listed on its own and still included. */
   ageUnknown: boolean;
   /** The owner snoozed or ignored this update: how that rule reads. Listed, but left out unless the owner ticks it. */
   held: string | null;
@@ -60,7 +60,9 @@ export function updateAllEntries(
         warnings,
         affected: warnings.some((warning) => warning.kind === "affected-candidate"),
         tooNew: warnings.some((warning) => warning.kind === "too-new"),
-        ageUnknown: releaseAge(update?.publishedAt, cooldownDays, now)?.kind === "unknown",
+        ageUnknown:
+          releaseAge(update?.publishedAt, cooldownDays, now, update?.detectedAt)?.kind ===
+          "unknown",
         held: update?.ruleId === undefined ? null : rule ? ruleLabel(rule) : "Snoozed or ignored",
       };
     })
@@ -77,7 +79,10 @@ const groupHeadings = [
     title: "Release age unknown",
     hint: "No release time is known for these versions. They are included; untick any you want to wait for.",
   },
-  { title: "Released within the cooldown", hint: "Left out unless you tick them." },
+  {
+    title: "Inside the release cooldown",
+    hint: "Released, or first seen with no known release date, less than the cooldown ago. Left out unless you tick them.",
+  },
   {
     title: "Target version has a known advisory",
     hint: "The version each of these would install is itself affected. They are left out unless you tick them.",
@@ -91,7 +96,7 @@ const groupHeadings = [
 /**
  * The confirmation's headings, each with the packages listed under it. A package appears once, under
  * the first reason that applies: held by the owner, then a target version with a known advisory, then
- * younger than the cooldown, then of unknown age. Headings with nothing under them are left out.
+ * inside the cooldown, then with no time to count from. Headings with nothing under them are left out.
  */
 export function updateAllGroups(entries: readonly UpdateAllEntry[]) {
   const heading = (entry: UpdateAllEntry) =>

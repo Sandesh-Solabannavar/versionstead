@@ -45,28 +45,39 @@ export type ReleaseAge =
   | { kind: "unknown"; label: "Release age unknown" };
 
 /**
- * Where a candidate stands against the cooldown: too new (and the day it is old enough), or unknown when
- * deps.dev gave no release time. Null when the cooldown is off or the release is old enough. An unknown
- * age is never treated as too new.
+ * Where a candidate stands against the cooldown: too new (and the day it is old enough), or unknown.
+ * Null when the cooldown is off or the release is old enough. When deps.dev gave no release time, the
+ * time Versionstead first saw the release counts instead: the release is at least that old, so it
+ * waits until it has been known of for the cooldown (the owner's ruling of 2026-12-25, replacing
+ * "an unknown age is never held back"). Unknown is left for a release with neither time.
  */
 export function releaseAge(
   publishedAt: string | undefined,
   cooldownDays: number,
   now: number,
+  firstSeenAt?: string,
 ): ReleaseAge | null {
   if (cooldownDays <= 0) return null;
-  const published = publishedAt === undefined ? Number.NaN : Date.parse(publishedAt);
-  if (!Number.isFinite(published)) return { kind: "unknown", label: "Release age unknown" };
-  // A publisher clock ahead of ours is not a release in the future: it was released just now.
-  const released = Math.min(published, now);
-  const until = released + cooldownDays * day;
+  const instant = (value: string | undefined) =>
+    value === undefined ? Number.NaN : Date.parse(value);
+  const published = instant(publishedAt);
+  const known = Number.isFinite(published);
+  const from = known ? published : instant(firstSeenAt);
+  if (!Number.isFinite(from)) return { kind: "unknown", label: "Release age unknown" };
+  // A clock ahead of ours is not a release in the future: it was released, or seen, just now.
+  const since = Math.min(from, now);
+  const until = since + cooldownDays * day;
   if (until <= now) return null;
   // Built for each label, not once: a window left open follows the viewer's time zone as it is now.
   const untilLabel = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).format(
     until,
   );
-  const age = relativeTime(new Date(released).toISOString(), now);
-  return { kind: "too-new", label: `Released ${age} — wait until ${untilLabel}`, untilLabel };
+  const age = relativeTime(new Date(since).toISOString(), now);
+  return {
+    kind: "too-new",
+    label: `${known ? "Released" : "Release date unknown, first seen"} ${age} — wait until ${untilLabel}`,
+    untilLabel,
+  };
 }
 
 export type UpdateWarning = {
@@ -74,23 +85,24 @@ export type UpdateWarning = {
   text: string;
 };
 
-/** Why an update deserves a question before it runs; empty when none applies. An unknown release age is not a warning. */
+/** Why an update deserves a question before it runs; empty when none applies. */
 export function updateWarnings(
   finding:
-    | Pick<
+    | (Pick<
         Finding,
         | "installScript"
         | "candidateDeprecated"
         | "candidateAdvisories"
         | "availableVersion"
         | "publishedAt"
-      >
+      > &
+        Partial<Pick<Finding, "detectedAt">>)
     | undefined,
   cooldownDays: number,
   now: number,
 ): UpdateWarning[] {
   if (!finding) return [];
-  const age = releaseAge(finding.publishedAt, cooldownDays, now);
+  const age = releaseAge(finding.publishedAt, cooldownDays, now, finding.detectedAt);
   const advisories = finding.candidateAdvisories ?? [];
   return [
     ...(advisories.length > 0
@@ -121,55 +133,74 @@ export function updateWarnings(
   ];
 }
 
-/** Each direct dependency whose current update finding passes the test, by dependency id with that candidate. */
-function candidatesWhere(
+type Release = {
+  publishedAt?: string | undefined;
+  firstSeenAt?: string | undefined;
+  advisories?: readonly string[] | undefined;
+};
+/** A dependency id to the versions a bulk command must not install. */
+export type HeldReleases = ReadonlyMap<string, ReadonlySet<string>>;
+
+/**
+ * The releases of each direct dependency's current update finding that pass the test, by dependency
+ * id: the candidate, the newer latest release that Include major updates installs instead, or both.
+ */
+function releasesWhere(
   project: Pick<Project, "dependencies">,
   findings: readonly Finding[],
-  test: (finding: Finding) => boolean,
-): Map<string, string> {
+  test: (release: Release) => boolean,
+): Map<string, Set<string>> {
+  const candidate = (finding: Finding): Release => ({
+    publishedAt: finding.publishedAt,
+    firstSeenAt: finding.detectedAt,
+    advisories: finding.candidateAdvisories,
+  });
   // Few findings pass, so only those are matched against each dependency.
-  const matching = findings.filter((finding) => finding.kind === "update" && test(finding));
-  const candidates = new Map<string, string>();
+  const matching = findings.filter(
+    (finding) =>
+      finding.kind === "update" &&
+      (test(candidate(finding)) || (finding.latest !== undefined && test(finding.latest))),
+  );
+  const held = new Map<string, Set<string>>();
   for (const dependency of project.dependencies) {
-    const candidate = dependencyFindings(dependency, matching)[0]?.availableVersion;
-    if (candidate) candidates.set(dependency.id, candidate);
+    const finding = dependencyFindings(dependency, matching)[0];
+    if (!finding?.availableVersion) continue;
+    const versions = [
+      ...(test(candidate(finding)) ? [finding.availableVersion] : []),
+      ...(finding.latest && test(finding.latest) ? [finding.latest.version] : []),
+    ];
+    if (versions.length) held.set(dependency.id, new Set(versions));
   }
-  return candidates;
+  return held;
 }
 
-// ponytail: only the release an update finding describes has a known age and an advisory check, so a
-// newer latest release under "Include major updates" is not held back; carry each candidate's publish
-// time and advisories if that matters.
 /**
- * Direct dependencies whose update candidate was released inside the cooldown, by dependency id with
- * that candidate, so a bulk command leaves out exactly that release. An unknown age is never held
- * back (ruling 4).
+ * Direct dependencies with a release inside the cooldown, by dependency id with those releases, so
+ * a bulk command leaves out exactly them. A release with no known date counts from when Versionstead
+ * first saw it.
  */
 export function youngDependencies(
   project: Pick<Project, "dependencies">,
   findings: readonly Finding[],
   cooldownDays: number,
   now: number,
-): Map<string, string> {
-  return candidatesWhere(
+): HeldReleases {
+  return releasesWhere(
     project,
     findings,
-    (finding) => releaseAge(finding.publishedAt, cooldownDays, now)?.kind === "too-new",
+    (release) =>
+      releaseAge(release.publishedAt, cooldownDays, now, release.firstSeenAt)?.kind === "too-new",
   );
 }
 
 /**
- * Direct dependencies whose update candidate has a known advisory of its own, by dependency id with
- * that candidate, so a bulk command leaves out exactly that release. A candidate that was not checked
- * is not left out: the dialog says so.
+ * Direct dependencies with a release that has a known advisory of its own, by dependency id with
+ * those releases, so a bulk command leaves out exactly them. A release that was not checked is not
+ * left out: the dialog says so.
  */
 export function affectedDependencies(
   project: Pick<Project, "dependencies">,
   findings: readonly Finding[],
-): Map<string, string> {
-  return candidatesWhere(
-    project,
-    findings,
-    (finding) => (finding.candidateAdvisories?.length ?? 0) > 0,
-  );
+): HeldReleases {
+  return releasesWhere(project, findings, (release) => (release.advisories?.length ?? 0) > 0);
 }

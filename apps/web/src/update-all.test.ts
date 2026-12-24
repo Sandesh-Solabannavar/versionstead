@@ -127,9 +127,18 @@ test("Update all lists every verified update, flags majors and warnings, and lea
     ["too-new"],
   );
   assert.equal(entry("fresh-cli").tooNew, true);
-  assert.equal(entry("quiet-cli").ageUnknown, true);
-  assert.deepEqual(entry("quiet-cli").warnings, [], "An unknown age is listed, never a warning");
-  assert.equal(entry("no-finding").ageUnknown, true, "No finding means no known release time");
+  assert.deepEqual(
+    [entry("quiet-cli").tooNew, entry("quiet-cli").ageUnknown],
+    [true, false],
+    "No release date, and first seen an hour ago: inside the cooldown",
+  );
+  assert.deepEqual(
+    entry("quiet-cli").warnings.map((warning) => warning.text),
+    [
+      `Release date unknown, first seen 1 hour ago — wait until ${shortDate.format(Date.parse("2026-10-11T17:00:00.000Z"))}.`,
+    ],
+  );
+  assert.equal(entry("no-finding").ageUnknown, true, "No finding means no time to count from");
   assert.deepEqual(
     entry("scripted").warnings.map((warning) => warning.kind),
     ["install-script", "deprecated-candidate"],
@@ -142,8 +151,8 @@ test("Update all lists every verified update, flags majors and warnings, and lea
   );
   assert.deepEqual(
     [...initialSelection(entries)].sort(),
-    ["no-finding-npm", "quiet-cli-npm", "scripted-bun", "typescript-npm"],
-    "Every entry but the too-new release starts ticked",
+    ["no-finding-npm", "scripted-bun", "typescript-npm"],
+    "Every entry but the releases inside the cooldown starts ticked",
   );
 });
 
@@ -223,9 +232,10 @@ test("a paired PC's snoozed or ignored update opens unticked under its group, wi
   assert.equal(initialSelection(entries).has(held.id), false);
 });
 
-test("the confirmation lists each package under one heading: held by the owner, then too new, then of unknown age", () => {
+test("the confirmation lists each package under one heading: held by the owner, then too new, then with no time to count from", () => {
   const ready = tool("ready-cli");
   const unknown = tool("unknown-cli");
+  const bare = tool("bare-cli");
   const fresh = tool("fresh-cli");
   const held = tool("held-cli");
   const heldAndFresh = tool("held-fresh-cli");
@@ -238,7 +248,7 @@ test("the confirmation lists each package under one heading: held by the owner, 
   ];
   const entries = updateAllEntries(
     {
-      ...snapshot([ready, unknown, fresh, held, heldAndFresh], findings),
+      ...snapshot([ready, unknown, bare, fresh, held, heldAndFresh], findings),
       findingRules: [rule("rule-held", { mode: "ignore", reason: "Pinned on purpose" })],
     },
     now,
@@ -248,8 +258,10 @@ test("the confirmation lists each package under one heading: held by the owner, 
     groups.map((group) => [group.title, group.items.map((entry) => entry.item.name)]),
     [
       ["Updates", ["ready-cli"]],
-      ["Release age unknown", ["unknown-cli"]],
-      ["Released within the cooldown", ["fresh-cli"]],
+      // No update finding: neither a release date nor a first-seen time.
+      ["Release age unknown", ["bare-cli"]],
+      // A release with no date was first seen an hour ago, so it waits beside the dated one.
+      ["Inside the release cooldown", ["fresh-cli", "unknown-cli"]],
       ["Snoozed or ignored", ["held-cli", "held-fresh-cli"]],
     ],
     "A held update that is also too new is listed once, as held; its warnings stay on the entry",
@@ -451,10 +463,11 @@ test("a held update of unknown age sits under the held heading, and each heading
   const heldUnknown = tool("held-unknown-cli");
   const unknown = tool("unknown-cli");
   const fresh = tool("fresh-cli");
+  const bare = tool("bare-cli");
   const entries = updateAllEntries(
     {
       ...snapshot(
-        [heldUnknown, unknown, fresh],
+        [heldUnknown, unknown, fresh, bare],
         [
           update(heldUnknown, { publishedAt: undefined, ruleId: "rule-held" }),
           update(unknown, { publishedAt: undefined }),
@@ -469,8 +482,8 @@ test("a held update of unknown age sits under the held heading, and each heading
   assert.deepEqual(
     groups.map((group) => [group.title, group.items.map((entry) => entry.item.name)]),
     [
-      ["Release age unknown", ["unknown-cli"]],
-      ["Released within the cooldown", ["fresh-cli"]],
+      ["Release age unknown", ["bare-cli"]],
+      ["Inside the release cooldown", ["fresh-cli", "unknown-cli"]],
       ["Snoozed or ignored", ["held-unknown-cli"]],
     ],
   );
@@ -478,11 +491,11 @@ test("a held update of unknown age sits under the held heading, and each heading
     groups.map((group) => group.hint),
     [
       "No release time is known for these versions. They are included; untick any you want to wait for.",
-      "Left out unless you tick them.",
+      "Released, or first seen with no known release date, less than the cooldown ago. Left out unless you tick them.",
       "You snoozed or ignored these updates. They are left out unless you tick them.",
     ],
   );
-  assert.deepEqual([...initialSelection(entries)], ["unknown-cli-npm"]);
+  assert.deepEqual([...initialSelection(entries)], ["bare-cli-npm"]);
 });
 
 test("a refusal from the desktop reads as its own message, without Electron's channel wrapper", () => {

@@ -101,26 +101,38 @@ test("a held PC is skipped with its reason and no tools", () => {
   assert.equal(held.app.to, null);
 });
 
-test("tools with a warning or a rule are left out and counted; an unknown age is kept", () => {
-  const [plain, recent, snoozed, unknown] = ["plain", "recent", "snoozed", "unknown"].map((name) =>
-    tool(name),
-  ) as [Installation, Installation, Installation, Installation];
+test("tools with a warning or a rule are left out and counted; a release with no date waits from when it was first seen", () => {
+  const [plain, recent, snoozed, unknown, known] = [
+    "plain",
+    "recent",
+    "snoozed",
+    "unknown",
+    "long-known",
+  ].map((name) => tool(name)) as [
+    Installation,
+    Installation,
+    Installation,
+    Installation,
+    Installation,
+  ];
   const result = plan({
     snapshot: snapshot(
-      [plain, recent, snoozed, unknown],
+      [plain, recent, snoozed, unknown, known],
       [
         update(plain),
         update(recent, { publishedAt: "2026-12-22T00:00:00.000Z" }),
         update(snoozed, { ruleId: "rule" }),
+        // First seen an hour ago, and first seen three weeks ago.
         update(unknown, { publishedAt: undefined }),
+        update(known, { publishedAt: undefined, detectedAt: "2026-12-01T00:00:00.000Z" }),
       ],
     ),
   });
   assert.deepEqual(
     result.tools.map((item) => item.name),
-    ["plain", "unknown"],
+    ["long-known", "plain"],
   );
-  assert.equal(result.leftOut, 2);
+  assert.equal(result.leftOut, 3);
   assert.deepEqual(result.app, { from: "0.4.14", to: "0.4.15", note: null });
   assert.equal(result.skipped, null);
 });

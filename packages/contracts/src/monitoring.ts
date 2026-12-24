@@ -180,6 +180,21 @@ export const Finding = Schema.Struct({
   candidateAdvisories: Schema.optional(
     Schema.Array(Schema.String.check(Schema.isMaxLength(150))).check(Schema.isMaxLength(200)),
   ),
+  /**
+   * Project update findings whose latest release is newer than the candidate, which Include major
+   * updates would install instead: that release, when this PC first saw it, when it was published
+   * (deps.dev) and the OSV ids of its known advisories. A missing fact is unknown, never "none".
+   */
+  latest: Schema.optional(
+    Schema.Struct({
+      version: Schema.String.check(Schema.isMaxLength(256)),
+      firstSeenAt: Schema.String,
+      publishedAt: Schema.optional(Schema.String),
+      advisories: Schema.optional(
+        Schema.Array(Schema.String.check(Schema.isMaxLength(150))).check(Schema.isMaxLength(200)),
+      ),
+    }),
+  ),
   /** Update findings: when the candidate was published, from deps.dev; absent when unknown. */
   publishedAt: Schema.optional(Schema.String),
   /** Update findings: the candidate's declared licenses (SPDX), from deps.dev; absent when unknown. */

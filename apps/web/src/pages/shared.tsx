@@ -545,7 +545,13 @@ export function PackageSignals({
       {deprecations.length > 0 && <Badge tone={advisoryTone(deprecations)}>Deprecated</Badge>}
       <AffectedCandidateBadge advisories={update?.candidateAdvisories} />
       {update?.installScript === true && <Badge tone="warning">Adds an install script</Badge>}
-      {update && <ReleaseAgeBadge publishedAt={update.publishedAt} cooldownDays={cooldownDays} />}
+      {update && (
+        <ReleaseAgeBadge
+          publishedAt={update.publishedAt}
+          firstSeenAt={update.detectedAt}
+          cooldownDays={cooldownDays}
+        />
+      )}
     </>
   );
 }

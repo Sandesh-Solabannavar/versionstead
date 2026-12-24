@@ -55,6 +55,7 @@ import { checkNativeVersions } from "./adapters/outdated.ts";
 import {
   createSourceCache,
   lookupDependencies,
+  newerLatest,
   type DependencyLookup,
   type LookupResult,
   type PackageSignals,
@@ -121,11 +122,20 @@ function withSignals(
       : signals.candidateDeprecated;
   // The finding's id names its candidate version, so a previous answer is about the same release.
   const candidateAdvisories = signals?.candidateAdvisories ?? previous?.candidateAdvisories;
+  // The latest release is not part of the id: a previous answer counts only for the same version.
+  const latestAdvisories =
+    signals?.latestAdvisories ??
+    (previous?.latest?.version === update.latest?.version
+      ? previous?.latest?.advisories
+      : undefined);
   return {
     ...update,
     ...(typeof installScript === "boolean" ? { installScript } : {}),
     ...(candidateDeprecated !== undefined ? { candidateDeprecated } : {}),
     ...(candidateAdvisories ? { candidateAdvisories: [...candidateAdvisories] } : {}),
+    ...(update.latest && latestAdvisories
+      ? { latest: { ...update.latest, advisories: [...latestAdvisories] } }
+      : {}),
   };
 }
 
@@ -1212,7 +1222,17 @@ export class MonitoringCoordinator {
                 : "A newer latest release requires reviewing the requested range.",
               null,
             );
-            findings.push(withSignals(update, signals, priorUpdates.get(update.id)));
+            const prior = priorUpdates.get(update.id);
+            // ponytail: first seen restarts when the candidate changes, since the finding does;
+            // key it by package and version if the longer wait is noticed.
+            const latest = newerLatest(dep) && {
+              version: dep.latestVersion!,
+              firstSeenAt:
+                prior?.latest?.version === dep.latestVersion
+                  ? prior.latest.firstSeenAt
+                  : timestamp(),
+            };
+            findings.push(withSignals(latest ? { ...update, latest } : update, signals, prior));
             if (dep.origin === "registry") publicUpdates.add(update.id);
           }
           if (signals?.deprecated)
@@ -1689,8 +1709,13 @@ export class MonitoringCoordinator {
       finding.availableVersion !== null
         ? `${finding.packageName}@${finding.availableVersion}`
         : null;
+    // A newer latest release is asked about too: Include major updates installs it instead.
     const candidates = findings.flatMap((finding) =>
-      key(finding) ? [{ name: finding.packageName!, version: finding.availableVersion! }] : [],
+      key(finding)
+        ? [finding.availableVersion!, ...(finding.latest ? [finding.latest.version] : [])].map(
+            (version) => ({ name: finding.packageName!, version }),
+          )
+        : [],
     );
     if (!candidates.length) return findings;
     // The notes go on a new list: on This PC `attempt.coverage` is the inventory result's own array.
@@ -1718,14 +1743,19 @@ export class MonitoringCoordinator {
     return findings.map((finding) => {
       const name = key(finding);
       const fact = name === null ? undefined : facts.get(name);
-      return fact
-        ? {
-            ...finding,
-            ...(fact.publishedAt ? { publishedAt: fact.publishedAt } : {}),
-            ...(fact.license ? { license: fact.license } : {}),
-            ...(fact.provenance ? { provenance: true as const } : {}),
-          }
-        : finding;
+      const latestAt =
+        name !== null && finding.latest
+          ? facts.get(`${finding.packageName}@${finding.latest.version}`)?.publishedAt
+          : undefined;
+      return {
+        ...finding,
+        ...(fact?.publishedAt ? { publishedAt: fact.publishedAt } : {}),
+        ...(fact?.license ? { license: fact.license } : {}),
+        ...(fact?.provenance ? { provenance: true as const } : {}),
+        ...(finding.latest && latestAt
+          ? { latest: { ...finding.latest, publishedAt: latestAt } }
+          : {}),
+      };
     });
   }
 

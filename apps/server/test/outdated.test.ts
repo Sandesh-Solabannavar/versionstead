@@ -523,10 +523,11 @@ test("native versions replace only verified direct lookups while OSV still check
     ]),
     coverage: ["native evidence"],
   }));
-  // The installed versions, then the versions the two direct dependencies would update to.
+  // The installed versions, then the versions the two direct dependencies would update to, with
+  // the newer latest release of the one that has both.
   assert.deepEqual(
     queries.map((q) => q.version),
-    ["1.0.0", "1.0.0", "3.0.0", "1.9.0", "1.3.0"],
+    ["1.0.0", "1.0.0", "3.0.0", "1.9.0", "2.0.0", "1.3.0"],
   );
   // Every direct name is read for its deprecation and install-script flags; only the name the
   // package manager did not answer supplies versions.

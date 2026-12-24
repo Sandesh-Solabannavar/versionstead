@@ -342,6 +342,7 @@ const findingFields = [
   "installScript",
   "candidateDeprecated",
   "candidateAdvisories",
+  "latest",
   "publishedAt",
   "license",
   "provenance",

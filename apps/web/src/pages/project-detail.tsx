@@ -300,23 +300,22 @@ export function UpgradeCommandsDialog({
         <p className="muted small">
           {plural(plan.affected, "package")} {plan.affected === 1 ? "is" : "are"} left out because
           the version {plan.affected === 1 ? "it" : "each"} would move to has a known advisory of
-          its own; the Projects table marks {plan.affected === 1 ? "it" : "them"}.
+          its own; {plan.affected === 1 ? "its" : "their"} details name it.
         </p>
       )}
       {plan.tooNew > 0 && (
         <p className="muted small">
-          {plural(plan.tooNew, "package")} released within the release cooldown{" "}
+          {plural(plan.tooNew, "package")} inside the release cooldown{" "}
           {plan.tooNew === 1 ? "is" : "are"} left out until{" "}
-          {plan.tooNew === 1 ? "it is" : "they are"} old enough (Settings › Scanning); the Projects
-          table says when.
+          {plan.tooNew === 1 ? "it is" : "they are"} old enough (Settings › Scanning);{" "}
+          {plan.tooNew === 1 ? "its" : "their"} details say when.
         </p>
       )}
       {plan.commands.length > 0 && (
         <p className="muted small">
-          The release cooldown holds back only releases with a known date, and a version is left out
-          for its own advisories only when that check ran. A release with no known date
-          {major ? ", or a latest release newer than the compatible update," : ""} is included. Each
-          package's details say whether its new version was checked.
+          A release with no known date waits until Versionstead has known of it for the release
+          cooldown. A version is left out for its own advisories only when that check ran. Each
+          package's details say what was checked.
         </p>
       )}
       {status}

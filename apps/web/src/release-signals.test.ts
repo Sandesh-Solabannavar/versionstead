@@ -36,7 +36,7 @@ test("a missing license or provenance reads Unknown, never as a negative signal"
   assert.equal(provenanceText(false), "Unknown", "Not attested is not the same as unattested");
 });
 
-test("a release younger than the cooldown says when it is old enough, and an unknown age is never too new", () => {
+test("a release younger than the cooldown says when it is old enough, and one with neither a date nor a first-seen time is unknown", () => {
   const until = dayOf("2026-10-11T12:00:00.000Z");
   assert.deepEqual(releaseAge("2026-10-08T12:00:00.000Z", 3, now), {
     kind: "too-new",
@@ -67,6 +67,52 @@ test("a release younger than the cooldown says when it is old enough, and an unk
     releaseAge("2026-10-08T12:30:00.000Z", 1, Date.parse("2026-10-08T12:00:00.000Z"))?.label,
     `Released just now — wait until ${dayOf("2026-10-09T12:00:00.000Z")}`,
     "A publisher clock ahead of ours reads as just released",
+  );
+});
+
+test("a release with no known date waits until Versionstead has known of it for the cooldown", () => {
+  const seen = "2026-10-08T12:00:00.000Z";
+  const until = dayOf("2026-10-11T12:00:00.000Z");
+  assert.deepEqual(releaseAge(undefined, 3, now, seen), {
+    kind: "too-new",
+    label: `Release date unknown, first seen 6 hours ago — wait until ${until}`,
+    untilLabel: until,
+  });
+  assert.equal(releaseAge("not a time", 3, now, seen)?.kind, "too-new");
+  assert.equal(
+    releaseAge(undefined, 3, now, "2026-10-05T18:00:00.000Z"),
+    null,
+    "Known of for the whole cooldown, so at least that old",
+  );
+  assert.equal(
+    releaseAge("2026-09-01T00:00:00.000Z", 3, now, seen),
+    null,
+    "A known date decides alone",
+  );
+  assert.equal(
+    releaseAge(undefined, 3, now, "not a time")?.kind,
+    "unknown",
+    "Without a first-seen time there is nothing to count from",
+  );
+  assert.equal(releaseAge(undefined, 0, now, seen), null, "0 turns the cooldown off");
+  assert.equal(
+    releaseAge(undefined, 1, Date.parse(seen), "2026-10-08T12:30:00.000Z")?.label,
+    `Release date unknown, first seen just now — wait until ${dayOf("2026-10-09T12:00:00.000Z")}`,
+    "A first-seen time ahead of our clock counts from now",
+  );
+  assert.deepEqual(
+    updateWarnings({ availableVersion: "2.0.0", detectedAt: seen }, 3, now),
+    [
+      {
+        kind: "too-new",
+        text: `Release date unknown, first seen 6 hours ago — wait until ${until}.`,
+      },
+    ],
+    "Update now asks first",
+  );
+  assert.deepEqual(
+    updateWarnings({ availableVersion: "2.0.0", detectedAt: "2026-10-01T00:00:00.000Z" }, 3, now),
+    [],
   );
 });
 
@@ -141,7 +187,7 @@ test("Update now warns about an added install script, a release younger than the
   assert.deepEqual(
     updateWarnings({ availableVersion: "2.0.0" }, 3, now),
     [],
-    "An unknown release age asks nothing",
+    "With neither a release date nor a first-seen time there is nothing to count from",
   );
   assert.deepEqual(
     updateWarnings({ publishedAt: "not a time", availableVersion: "2.0.0" }, 3, now),
@@ -231,6 +277,18 @@ test("a bulk command holds back the release an update finding describes, only wh
   const stale = dep("stale");
   const advisory = dep("advisory");
   const onlyLatest = dep("only-latest", { availableVersion: null, latestVersion: "2.0.0" });
+  // A settled compatible update beside a latest release that is young and affected.
+  const both = dep("both", { latestVersion: "2.0.0" });
+  const bothLatest = {
+    version: "2.0.0",
+    firstSeenAt: "2026-10-01T00:00:00.000Z",
+    publishedAt: young,
+    advisories: ["GHSA-dddd-eeee-ffff"],
+  };
+  // No release date, but known of for longer than the cooldown.
+  const longKnown = dep("long-known");
+  const listed = (held: ReadonlyMap<string, ReadonlySet<string>>) =>
+    [...held].map(([id, versions]) => [id, ...versions]);
   const findings = [
     update(fresh, { publishedAt: young }),
     update(settled),
@@ -239,15 +297,48 @@ test("a bulk command holds back the release an update finding describes, only wh
     update(stale, { publishedAt: young, availableVersion: "1.0.5" }),
     update(advisory, { publishedAt: young, kind: "advisory" }),
     update(onlyLatest, { publishedAt: young }),
+    update(both, { latest: bothLatest }),
+    update(longKnown, { publishedAt: undefined, detectedAt: "2026-10-01T00:00:00.000Z" }),
   ];
-  const project = { dependencies: [fresh, settled, unknown, stale, advisory, onlyLatest] };
+  const project = {
+    dependencies: [fresh, settled, unknown, stale, advisory, onlyLatest, both, longKnown],
+  };
   assert.deepEqual(
-    [...youngDependencies(project, findings, 3, now)],
+    listed(youngDependencies(project, findings, 3, now)),
     [
       ["hash-fresh", "1.1.0"],
+      ["hash-unknown", "1.1.0"],
       ["hash-only-latest", "2.0.0"],
+      ["hash-both", "2.0.0"],
     ],
-    "Each is held by dependency id, with the release whose age is known",
+    "Each is held by dependency id, with its releases inside the cooldown: the candidate, the newer latest release, or both. A release with no date counts from when it was first seen",
+  );
+  assert.deepEqual(
+    listed(
+      youngDependencies(
+        project,
+        [
+          update(both, {
+            latest: { version: "2.0.0", firstSeenAt: "2026-10-08T12:00:00.000Z" },
+          }),
+        ],
+        3,
+        now,
+      ),
+    ),
+    [["hash-both", "2.0.0"]],
+    "A latest release with no date counts from its own first-seen time",
+  );
+  assert.deepEqual(
+    listed(
+      youngDependencies(
+        project,
+        [update(both, { publishedAt: young, latest: bothLatest })],
+        3,
+        now,
+      ),
+    ),
+    [["hash-both", "1.1.0", "2.0.0"]],
   );
   assert.deepEqual([...youngDependencies(project, findings, 0, now)], [], "Off holds nothing back");
   assert.deepEqual([...youngDependencies(project, [], 3, now)], [], "No finding, no known age");
@@ -257,11 +348,15 @@ test("a bulk command holds back the release an update finding describes, only wh
     update(settled, { candidateAdvisories: [] }),
     update(unknown),
     update(stale, { candidateAdvisories: ["GHSA-aaaa-bbbb-cccc"], availableVersion: "1.0.5" }),
+    update(both, { candidateAdvisories: [], latest: bothLatest }),
   ];
   assert.deepEqual(
-    [...affectedDependencies(project, affected)],
-    [["hash-fresh", "1.1.0"]],
-    "Only a candidate with a known advisory is left out: none known and not checked are not",
+    listed(affectedDependencies(project, affected)),
+    [
+      ["hash-fresh", "1.1.0"],
+      ["hash-both", "2.0.0"],
+    ],
+    "Only a release with a known advisory is left out: none known and not checked are not",
   );
 });
 

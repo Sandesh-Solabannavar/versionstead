@@ -156,8 +156,9 @@ test("publisher messages become bounded plain text in the cached details, and in
 
 test("direct dependencies the package manager checked still read npm metadata, once per name", async () => {
   const requests = [];
-  const fetcher = async (url) => {
-    if (url.endsWith("/querybatch")) return Response.json({ results: [{}, {}] });
+  const fetcher = async (url, init) => {
+    if (url.endsWith("/querybatch"))
+      return Response.json({ results: JSON.parse(init.body).queries.map(() => ({})) });
     const name = registryName(url);
     requests.push(name);
     return Response.json({
@@ -205,6 +206,7 @@ test("direct dependencies the package manager checked still read npm metadata, o
     installScript: false,
     candidateDeprecated: null,
     candidateAdvisories: [],
+    latestAdvisories: [],
   });
   assert.deepEqual(result.signals.get("registry"), {
     deprecated: "Moved to @scope/new.",
@@ -229,21 +231,22 @@ test("direct dependencies the package manager checked still read npm metadata, o
 test("unavailable metadata on the native path is an incomplete check, never a clean result", async () => {
   const result = await lookupDependencies(
     [dependency("native")],
-    async (url) =>
+    async (url, init) =>
       String(url).endsWith("/querybatch")
-        ? Response.json({ results: [{}] })
+        ? Response.json({ results: JSON.parse(String(init.body)).queries.map(() => ({})) })
         : new Response("unavailable", { status: 503 }),
     undefined,
     undefined,
     nativeResult("native"),
     quick(),
   );
-  // Only OSV answered, about the candidate: the metadata's own answers stay unchecked.
+  // Only OSV answered, about the candidate and the newer latest release: the metadata's own answers stay unchecked.
   assert.deepEqual(result.signals.get("native"), {
     deprecated: undefined,
     installScript: null,
     candidateDeprecated: undefined,
     candidateAdvisories: [],
+    latestAdvisories: [],
   });
   assert.equal(
     result.dependencies[0].versionStatus,
@@ -299,9 +302,9 @@ test("a failed registry read leaves no signals for a name and keeps the other na
 });
 
 test("a candidate newer than the metadata is recorded as unchecked, never as clean", async () => {
-  const fetcher = async (url) =>
+  const fetcher = async (url, init) =>
     url.endsWith("/querybatch")
-      ? Response.json({ results: [{}, {}] })
+      ? Response.json({ results: JSON.parse(init.body).queries.map(() => ({})) })
       : Response.json({
           name: "example",
           "dist-tags": { latest: "1.5.0" },
@@ -321,10 +324,13 @@ test("a candidate newer than the metadata is recorded as unchecked, never as cle
       current: { compatible: "1.5.0", latest: "1.5.0" },
     }),
   );
+  // OSV answers by version, so its answers do not depend on the metadata read.
   assert.deepEqual(result.signals.get("ahead"), {
     deprecated: "Use something else.",
     installScript: null,
     candidateDeprecated: undefined,
+    candidateAdvisories: [],
+    latestAdvisories: [],
   });
   assert.deepEqual(result.signals.get("current"), {
     deprecated: "1.5.0 is broken.",
@@ -446,6 +452,47 @@ test("the version an update points to is asked about at OSV too, and an answer t
     assert.ok(unknown.coverage.includes(note(0)));
     assert.deepEqual(unknown.errors, [], "A note, like the other release facts");
   }
+});
+
+test("a latest release newer than the compatible update is asked about at OSV as well", async () => {
+  const asked: string[][] = [];
+  const fetcher = async (url, init) => {
+    if (url.endsWith("/querybatch")) {
+      const queries = JSON.parse(init.body).queries.map((q) => `${q.package.name}@${q.version}`);
+      asked.push(queries);
+      return Response.json({
+        results: queries.map((query) =>
+          query.endsWith("@2.0.0") ? { vulns: [{ id: "GHSA-dddd-eeee-ffff" }] } : {},
+        ),
+      });
+    }
+    const major = registryName(url) === "example";
+    return Response.json({
+      name: registryName(url),
+      // "behind" has its latest tag below the newest release its range allows.
+      "dist-tags": { latest: major ? "2.0.0" : "1.2.0" },
+      versions: major
+        ? { "1.0.0": {}, "1.5.0": {}, "2.0.0": {} }
+        : { "1.0.0": {}, "1.2.0": {}, "1.5.0": {} },
+    });
+  };
+  const found = await lookupDependencies(
+    [dependency("one"), dependency("behind", { name: "behind", packageName: "behind" })],
+    fetcher,
+    undefined,
+    undefined,
+    undefined,
+    quick(),
+  );
+  assert.deepEqual(asked[1], ["example@1.5.0", "example@2.0.0", "behind@1.5.0"]);
+  assert.deepEqual(found.signals.get("one").candidateAdvisories, []);
+  assert.deepEqual(found.signals.get("one").latestAdvisories, ["GHSA-dddd-eeee-ffff"]);
+  assert.equal(
+    "latestAdvisories" in found.signals.get("behind"),
+    false,
+    "A latest release that is not newer than the candidate is never the one installed",
+  );
+  assert.ok(found.coverage.includes("Known advisories for update candidates (OSV): 3/3 versions"));
 });
 
 test("an install script is added only when the installed version lacks it", async () => {

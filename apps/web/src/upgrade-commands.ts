@@ -13,6 +13,7 @@ import {
   type Project,
 } from "@versionstead/contracts/monitoring";
 import { parseSemver, updateKind, versionAtLeast } from "./versions.ts";
+import type { HeldReleases } from "./release-signals.ts";
 
 // Commands for the owner to copy and run themselves; nothing in Versionstead runs them.
 // Every value that reaches one is validated here, because it came from a lockfile.
@@ -135,16 +136,17 @@ const roleLabels: Record<Role, string> = {
  * candidate: compatible updates only (never a major version), or the latest release when majors are
  * included. The save flag applies to a whole command, so each dependency type gets its own. Packages
  * a command cannot name safely, packages the owner snoozed or ignored, releases younger than the
- * release cooldown (`young`: dependency id to the release whose age is known), releases with a known
- * advisory of their own (`affected`: dependency id to the release that was checked), and packages
- * whose lookup did not finish are counted instead.
+ * release cooldown (`young`: dependency id to those releases), releases with a known advisory of
+ * their own (`affected`, likewise), and packages whose lookup did not finish are counted instead.
+ * ponytail: a package whose latest release is left out is left out of the major commands whole, even
+ * when its compatible update is fine; fall back to that update if owners miss it.
  */
 export function projectUpgradeCommands(
   project: Pick<Project, "packageManager" | "pnpmWorkspace" | "dependencies">,
   scope: UpgradeScope,
   held: ReadonlySet<string> = new Set(),
-  young: ReadonlyMap<string, string> = new Map(),
-  affected: ReadonlyMap<string, string> = new Map(),
+  young: HeldReleases = new Map(),
+  affected: HeldReleases = new Map(),
 ): ProjectUpgradePlan {
   const groups = new Map<string, { importer: string; role: Role; specs: Set<string> }>();
   let unsupported = 0;
@@ -170,11 +172,11 @@ export function projectUpgradeCommands(
       heldCount += 1;
       continue;
     }
-    if (affected.get(dependency.id) === version) {
+    if (affected.get(dependency.id)?.has(version)) {
       affectedCount += 1;
       continue;
     }
-    if (young.get(dependency.id) === version) {
+    if (young.get(dependency.id)?.has(version)) {
       tooNew += 1;
       continue;
     }

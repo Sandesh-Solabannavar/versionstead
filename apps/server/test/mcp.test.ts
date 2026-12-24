@@ -93,6 +93,7 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
         versionStatus: "checked",
         advisoryStatus: d.importer === "." ? "checked" : "failed",
         availableVersion: d.resolved === "1.0.0" ? "1.0.1" : null,
+        latestVersion: d.resolved === "1.0.0" ? "2.0.0" : null,
       })),
       // The version the update points to has an advisory of its own.
       signals: new Map(
@@ -199,6 +200,7 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
   // An agent about to run the update is told its target version is itself affected.
   const [update] = (await read({ kind: "update" })).structuredContent.findings;
   assert.deepEqual([update.availableVersion, update.candidateAdvisories], ["1.0.1", ["GHSA-next"]]);
+  assert.equal(update.latest.version, "2.0.0", "The newer major is named with what is known of it");
 
   // What the owner hid is counted, and shown with the reason only when asked for.
   const advisory = coordinator.snapshot().findings.find((f) => f.kind === "advisory");

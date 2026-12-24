@@ -47,6 +47,8 @@ export type PackageSignals = {
   // OSV ids of known advisories that affect the candidate version itself; empty when there are
   // none. Absent: no candidate, or the lookup did not answer, so it was not checked.
   candidateAdvisories?: string[];
+  // The same for a latest release newer than the candidate, which a major update installs instead.
+  latestAdvisories?: string[];
 };
 type CheckedDependency = {
   -readonly [K in keyof Dependency]: K extends "advisoryIds" ? string[] : Dependency[K];
@@ -376,13 +378,28 @@ async function advisoryBatch(
   });
 }
 
+/** A latest release above the compatible update: what "Include major updates" installs instead of it. */
+export function newerLatest(
+  dependency: Pick<Dependency, "availableVersion" | "latestVersion">,
+): boolean {
+  const { availableVersion, latestVersion } = dependency;
+  return (
+    !!availableVersion &&
+    !!latestVersion &&
+    semver.valid(availableVersion) !== null &&
+    semver.valid(latestVersion) !== null &&
+    semver.gt(latestVersion, availableVersion)
+  );
+}
+
 /**
  * Asks OSV whether the version each update points to is itself affected by a known advisory, and
  * records the ids in that item's signals. Only public packages are passed in. A batch that fails
- * leaves its candidates without an answer: unchecked, never "none". Returns the coverage note.
+ * leaves its candidates without an answer: unchecked, never "none". An item marked `latest` is the
+ * newer latest release of an item that has a candidate too. Returns the coverage note.
  */
 export async function checkCandidateAdvisories(
-  candidates: readonly { id: string; name: string; version: string }[],
+  candidates: readonly { id: string; name: string; version: string; latest?: true }[],
   signals: Map<string, PackageSignals>,
   fetcher: typeof fetch,
   signal: AbortSignal | undefined,
@@ -409,7 +426,7 @@ export async function checkCandidateAdvisories(
               installScript: null,
               candidateDeprecated: undefined,
             }),
-            candidateAdvisories: ids.slice(0, 200),
+            [item.latest ? "latestAdvisories" : "candidateAdvisories"]: ids.slice(0, 200),
           });
       }
       checked += batch.length;
@@ -646,7 +663,15 @@ export async function lookupDependencies(
   const candidateNote = await checkCandidateAdvisories(
     direct.flatMap((dep) => {
       const version = dep.availableVersion ?? dep.latestVersion;
-      return version ? [{ id: dep.id, name: dep.packageName, version }] : [];
+      const about = { id: dep.id, name: dep.packageName };
+      return version
+        ? [
+            { ...about, version },
+            ...(newerLatest(dep)
+              ? [{ ...about, version: dep.latestVersion!, latest: true as const }]
+              : []),
+          ]
+        : [];
     }),
     result.signals!,
     fetcher,

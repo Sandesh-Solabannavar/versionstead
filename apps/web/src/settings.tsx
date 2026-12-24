@@ -304,7 +304,7 @@ function ScanningSettings() {
       <SettingGroup title="Update safety">
         <SettingRow
           label="Release cooldown"
-          description="An update candidate released more recently than this is marked, and Update now asks before installing it. A release with no known date reads Release age unknown and is not held back. Off removes the age check."
+          description="An update candidate released more recently than this is marked, and Update now asks before installing it. A release with no known date waits until Versionstead has known of it for this long. Off removes the age check."
         >
           <Choice
             label="Release cooldown"

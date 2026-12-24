@@ -325,6 +325,9 @@ test("npm package links come only from valid package names", () => {
     assert.equal(npmPackageUrl(name), null, name);
 });
 
+// Releases to leave out, as the dialog passes them: dependency id, then its versions.
+const releases = (...entries: [string, ...string[]][]) =>
+  new Map(entries.map(([id, ...versions]) => [id, new Set(versions)]));
 const dep = (name: string, changes: Partial<Dependency> = {}): Dependency => ({
   id: `${changes.importer ?? "."}:${name}`,
   name,
@@ -606,11 +609,7 @@ test("a release younger than the cooldown is left out and counted, in compatible
     ],
   };
   // The age is known for the release an update finding describes, which is not always the one a command installs.
-  const young = new Map([
-    [".:fresh", "1.2.0"],
-    [".:fresh-latest", "3.0.0"],
-    [".:held", "1.1.0"],
-  ]);
+  const young = releases([".:fresh", "1.2.0"], [".:fresh-latest", "3.0.0"], [".:held", "1.1.0"]);
   const held = new Set([".:held"]);
   const compatible = projectUpgradeCommands(project, "compatible", held, young);
   assert.deepEqual(
@@ -626,9 +625,17 @@ test("a release younger than the cooldown is left out and counted, in compatible
   assert.deepEqual(
     major.commands.map((item) => item.command),
     ["npm install fresh@2.0.0 old@1.1.0"],
-    "The latest release of fresh has no known age, so it is not held back",
+    "Nothing here says the latest release of fresh is inside the cooldown, so it is not held back",
   );
   assert.deepEqual([major.held, major.tooNew], [1, 1]);
+  // Once the latest release's own age is known, it is held back as well.
+  const bothYoung = releases([".:fresh", "1.2.0", "2.0.0"], [".:fresh-latest", "3.0.0"]);
+  const held2 = projectUpgradeCommands(project, "major", held, bothYoung);
+  assert.deepEqual(
+    held2.commands.map((item) => item.command),
+    ["npm install old@1.1.0"],
+  );
+  assert.deepEqual([held2.held, held2.tooNew], [1, 2]);
   assert.equal(
     projectUpgradeCommands(project, "compatible").tooNew,
     0,
@@ -646,12 +653,12 @@ test("a release with a known advisory is left out and counted, whatever else is 
       dep("bad-and-held", { availableVersion: "1.1.0" }),
     ],
   };
-  const affected = new Map([
+  const affected = releases(
     [".:bad", "1.2.0"],
     [".:bad-and-fresh", "1.3.0"],
     [".:bad-and-held", "1.1.0"],
-  ]);
-  const young = new Map([[".:bad-and-fresh", "1.3.0"]]);
+  );
+  const young = releases([".:bad-and-fresh", "1.3.0"]);
   const held = new Set([".:bad-and-held"]);
   const compatible = projectUpgradeCommands(project, "compatible", held, young, affected);
   assert.deepEqual(
@@ -667,7 +674,18 @@ test("a release with a known advisory is left out and counted, whatever else is 
   assert.deepEqual(
     major.commands.map((item) => item.command),
     ["npm install bad@2.0.0 fine@1.1.0"],
-    "Only the release that was checked is left out: the latest release of bad was not",
+    "Only a release known to be affected is left out: nothing is known of the latest release of bad",
+  );
+  assert.deepEqual(
+    projectUpgradeCommands(
+      project,
+      "major",
+      held,
+      young,
+      releases([".:bad", "2.0.0"]),
+    ).commands.map((item) => item.command),
+    ["npm install fine@1.1.0"],
+    "An affected latest release is left out of the major commands",
   );
   assert.equal(projectUpgradeCommands(project, "compatible").affected, 0);
 });
