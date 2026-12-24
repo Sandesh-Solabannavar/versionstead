@@ -304,19 +304,14 @@
   font-weight: 600;
 }
 .saved-environment-description p,
-.saved-environment-received,
-.saved-environment-error {
+.saved-environment-received {
   margin: 4px 0 0;
   color: var(--muted);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
-.saved-environment-received,
-.saved-environment-error {
+.saved-environment-received {
   margin-left: 40px;
-}
-.saved-environment-error {
-  color: var(--warning);
 }
 .authorized-clients {
   margin: -10px 0 24px;
@@ -2761,6 +2756,29 @@ input {
   justify-content: space-between;
   gap: 8px 20px;
   margin: 0 0 18px;
+}
+.connection-failure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 20px;
+  margin: 0 0 18px;
+  overflow-wrap: anywhere;
+}
+.connection-failure > div {
+  flex: 1 1 300px;
+}
+.connection-failure p {
+  margin: 0;
+}
+.connection-failure ul {
+  margin-bottom: 6px;
+  list-style: disc;
+  color: var(--foreground);
+}
+.saved-environment > .connection-failure {
+  margin: 10px 0 0 40px;
 }
 .connected-projects {
   margin-top: 28px;

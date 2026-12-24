@@ -187,7 +187,17 @@ const app = {
   sharing: { enabled: false, address: "", port: 4389, fingerprint: null, error: null, clients: [] },
   computers: [
     pc("work", "Work-laptop", {}),
-    pc("studio", "Studio-PC", { error: "The PC could not be reached." }),
+    pc("studio", "Studio-PC", {
+      error: "Studio-PC did not answer.",
+      failure: {
+        steps: ["Check that Studio-PC is on and awake.", "Check its firewall."],
+        retryAt: new Date(Date.now() + 150_000).toISOString(),
+      },
+    }),
+    pc("den", "Den-PC", {
+      error: "Den-PC revoked this PC's access.",
+      failure: { steps: ["Create a new pairing link there."], retryAt: null },
+    }),
     pc("new", "New-PC", { snapshotDigest: null, checkedAt: null }),
   ],
   update: {
@@ -200,8 +210,9 @@ const app = {
     error: null,
   },
 };
+const refreshed: string[] = [];
 const mock = () =>
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     if (url.endsWith("/snapshot"))
       return Response.json({
@@ -212,6 +223,10 @@ const mock = () =>
       });
     if (url.endsWith("/api/monitoring")) return Response.json(snap("pc", "My PC"));
     if (url.endsWith("/api/application")) return Response.json(app);
+    if (url.endsWith("/computers/refresh")) {
+      refreshed.push(JSON.parse(String(init?.body)).id);
+      return Response.json(app);
+    }
     if (url.endsWith("/updates"))
       return Response.json({ allowed: false, appRunning: true, batch: null });
     return new Response("not found", { status: 404 });
@@ -265,6 +280,24 @@ test("an unreachable PC's results read as earlier ones, and a search does not fo
   expect(row("typescript")).toContain("Previous result");
   expect(row("typescript")).not.toContain("Up to date");
   const sidebar = page.getByRole("navigation", { name: "Connected computers" });
-  await expect.element(sidebar.getByText("Disconnected")).toBeVisible();
+  await expect.element(sidebar.getByText("Disconnected").first()).toBeVisible();
   await expect.element(sidebar.getByText("Connecting…")).toBeVisible();
+});
+
+test("a PC that failed says what to try and when it is tried again, on its page and in Connections", async () => {
+  await page.viewport(1280, 1000);
+  const history = render("/computers/studio");
+  await expect.element(page.getByText("Studio-PC did not answer.", { exact: false })).toBeVisible();
+  await expect.element(page.getByText("Check that Studio-PC is on and awake.")).toBeVisible();
+  await expect.element(page.getByText(/Tries again in 2 minutes/)).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Retry now: Studio-PC" }));
+  await expect.poll(() => refreshed).toEqual(["studio"]);
+
+  history.push("/settings/connections");
+  await expect.element(page.getByText("Check that Studio-PC is on and awake.")).toBeVisible();
+  // A pairing that ended is not tried again, so no time is promised.
+  await expect
+    .element(page.getByText("It is not tried again until you pair again or choose Retry now."))
+    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Retry now: Den-PC" })).toBeVisible();
 });
