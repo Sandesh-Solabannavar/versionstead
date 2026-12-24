@@ -816,21 +816,31 @@ async function bunInputs(
       `Bun text lockfile v${lock.lockfileVersion}: workspace, catalog, and resolved package evidence`,
       `${workspaceEntries.length} selected workspace importer(s)`,
       "Lockfile evidence only; node_modules is not inspected",
-      "Bun registry classification uses lockfile resolutions and selected-root bunfig.toml; user/global/environment configuration is not inspected",
+      "Bun registry classification uses lockfile resolutions and selected-root bunfig.toml; a default registry set outside the project is not inspected",
     ],
   };
 }
 
-export async function inspectProject(root: string, signal?: AbortSignal): Promise<ProjectInputs> {
+/** `ownerScopes`: scopes the owner's own npm and Bun settings route away from the public registry. */
+export async function inspectProject(
+  root: string,
+  signal?: AbortSignal,
+  ownerScopes: readonly string[] = [],
+): Promise<ProjectInputs> {
   const canonical = await selectDirectory(root);
   if (canonical !== root)
     throw new InputError("The selected directory identity changed; select it again.");
-  return inspectProjectFiles((name, limit) => readSelectedFile(root, name, limit), signal);
+  return inspectProjectFiles(
+    (name, limit) => readSelectedFile(root, name, limit),
+    signal,
+    ownerScopes,
+  );
 }
 
 export async function inspectProjectFiles(
   read: ProjectReader,
   signal?: AbortSignal,
+  ownerScopes: readonly string[] = [],
 ): Promise<ProjectInputs> {
   const manifestText = await read("package.json", 1024 * 1024);
   if (manifestText === null)
@@ -859,21 +869,27 @@ export async function inspectProjectFiles(
         ? await pnpmInputs(read, pnpm, signal)
         : await bunInputs(read, manifest, bun!);
   const npmrc = await read(".npmrc", 100 * 1024);
-  const blockedScopes = new Set<string>();
+  // A lockfile need not record a registry address (pnpm omits it for the standard layout), so a scope
+  // the owner routes elsewhere is private here too, unless the project's own .npmrc names it, which
+  // npm reads first.
+  const owner = new Set(ownerScopes.map((scope) => scope.toLowerCase()));
+  const blockedScopes = new Set(owner);
   let privateRegistry = false;
   if (npmrc) {
     for (const line of npmrc.split(/\r?\n/)) {
       const match = line.match(/^\s*(@[^:]+:)?registry\s*=\s*(\S+)/);
-      if (match && match[2]?.replace(/\/$/, "") !== "https://registry.npmjs.org") {
-        if (match[1]) blockedScopes.add(match[1].slice(0, -1));
-        else privateRegistry = true;
-      }
+      if (!match) continue;
+      const scope = match[1]?.slice(0, -1).toLowerCase();
+      const isPublic = match[2]?.replace(/\/$/, "") === "https://registry.npmjs.org";
+      if (!scope) privateRegistry ||= !isPublic;
+      else if (isPublic) blockedScopes.delete(scope);
+      else blockedScopes.add(scope);
     }
   }
   inputs.dependencies = inputs.dependencies.map((dep) => {
     if (
       dep.origin === "registry" &&
-      (privateRegistry || blockedScopes.has(dep.packageName.split("/")[0] ?? ""))
+      (privateRegistry || blockedScopes.has(dep.packageName.split("/")[0]?.toLowerCase() ?? ""))
     ) {
       return {
         ...dep,
@@ -920,7 +936,7 @@ export async function inspectProjectFiles(
     );
   inputs.errors = [...new Set(inputs.errors)];
   inputs.coverage.push(
-    "Registry-origin classification uses the selected root .npmrc and lockfile URLs; user/global/ancestor/environment npm configuration is not inspected",
+    `Registry-origin classification uses the selected root .npmrc, lockfile URLs, and the private scopes a This PC scan captured from the owner's npm and Bun settings (${[...owner].filter((scope) => blockedScopes.has(scope)).length} applied); a default registry set outside the project and ancestor-folder configuration are not inspected`,
   );
   inputs.inputFingerprint = createHash("sha256")
     .update(

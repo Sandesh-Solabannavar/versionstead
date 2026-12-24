@@ -301,7 +301,7 @@ export class ApplicationService {
         "Connection has not been checked since monitoring started. Last received evidence is retained.",
     }));
     coordinator.configureProjectInspection(
-      (p, signal) => this.inspect(p, signal),
+      (p, signal, ownerScopes) => this.inspect(p, signal, ownerScopes),
       (p) =>
         !p.repository ||
         (this.state.preferences.automaticRepositoryScans &&
@@ -843,7 +843,7 @@ export class ApplicationService {
       this.state.preferences.automaticRepositoryScans,
     );
   }
-  private async inspect(project: Project, signal?: AbortSignal) {
+  private async inspect(project: Project, signal?: AbortSignal, ownerScopes?: readonly string[]) {
     if (project.repository) {
       const provider = this.provider(project.repository.provider);
       if (!provider.enabled || !provider.account)
@@ -851,10 +851,10 @@ export class ApplicationService {
           "This repository provider is disconnected or paused; previous evidence is retained.",
         );
       return this.withProviderToken(provider.kind, (token) =>
-        inspectRepository(project, token, this.fetcher, signal),
+        inspectRepository(project, token, this.fetcher, signal, ownerScopes),
       );
     }
-    const result = await inspectProject(project.path, signal);
+    const result = await inspectProject(project.path, signal, ownerScopes);
     // A failed inspection keeps the last recorded context, and says so; only turning Git context off
     // clears it.
     if (this.state.preferences.gitEnabled) {

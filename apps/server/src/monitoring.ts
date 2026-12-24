@@ -128,8 +128,11 @@ export type MonitoringOptions = {
 };
 
 export class MonitoringCoordinator {
-  private projectInspection = (project: Project, signal?: AbortSignal) =>
-    inspectProject(project.path, signal);
+  private projectInspection = (
+    project: Project,
+    signal?: AbortSignal,
+    ownerScopes?: readonly string[],
+  ) => inspectProject(project.path, signal, ownerScopes);
   private automaticProjectAllowed = (_project: Project) => true;
   private readonly dataDir: string;
   private readonly storage: MonitoringStorage;
@@ -413,7 +416,11 @@ export class MonitoringCoordinator {
   }
 
   configureProjectInspection(
-    inspect: (project: Project, signal?: AbortSignal) => Promise<ProjectInputs>,
+    inspect: (
+      project: Project,
+      signal?: AbortSignal,
+      ownerScopes?: readonly string[],
+    ) => Promise<ProjectInputs>,
     automatic: (project: Project) => boolean,
   ) {
     this.projectInspection = inspect;
@@ -997,7 +1004,10 @@ export class MonitoringCoordinator {
     try {
       if (unsaved) throw new InputError(unsaved);
       if (project) {
-        const inputs = await this.projectInspection(project, signal);
+        // Scopes the last This PC scan found routed away from the public registry stay private here.
+        const inputs = await this.projectInspection(project, signal, [
+          ...new Set((this.state.inventory.managers ?? []).flatMap((m) => m.blockedScopes)),
+        ]);
         attempt.inputFingerprint = inputs.inputFingerprint;
         let lookedUp: LookupResult = {
           dependencies: inputs.dependencies,

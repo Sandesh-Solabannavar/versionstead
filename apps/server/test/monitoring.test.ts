@@ -183,6 +183,106 @@ snapshots:
   assert.ok(inputs.coverage.some((e) => e.includes("internal workspace/local")));
 });
 
+// A pnpm lockfile records no registry address for a registry with the standard layout, so nothing in
+// it tells a private scoped package from a public one.
+async function scopedPnpmFixture(root: string) {
+  await mkdir(root, { recursive: true });
+  await writeFile(
+    join(root, "package.json"),
+    JSON.stringify({ dependencies: { "@corp/secret": "^1.0.0", "public-example": "^1.0.0" } }),
+  );
+  await writeFile(
+    join(root, "pnpm-lock.yaml"),
+    `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      '@corp/secret': {specifier: ^1.0.0, version: 1.0.0}
+      public-example: {specifier: ^1.0.0, version: 1.0.0}
+packages:
+  '@corp/secret@1.0.0': {resolution: {integrity: sha512-example}}
+  public-example@1.0.0: {resolution: {integrity: sha512-example}}
+snapshots:
+  '@corp/secret@1.0.0': {}
+  public-example@1.0.0: {}
+`,
+  );
+}
+
+test("a scope the owner routes to another registry is private in a project that does not say so", async (t) => {
+  const root = await temporary(t);
+  await scopedPnpmFixture(root);
+  const secret = (inputs) => inputs.dependencies.find((d) => d.name === "@corp/secret");
+
+  const inputs = await inspectProject(root, undefined, ["@Corp"]);
+  assert.equal(secret(inputs).origin, "unknown");
+  assert.equal(secret(inputs).versionStatus, "unsupported");
+  assert.equal(secret(inputs).advisoryStatus, "unsupported");
+  assert.equal(inputs.dependencies.find((d) => d.name === "public-example").origin, "registry");
+  assert.ok(inputs.errors.some((e) => /^1 Git, private/.test(e)));
+  assert.ok(inputs.coverage.some((e) => e.includes("1 applied")));
+
+  await writeFile(join(root, ".npmrc"), "@corp:registry=https://registry.npmjs.org/\n");
+  assert.equal(
+    secret(await inspectProject(root, undefined, ["@corp"])).origin,
+    "registry",
+    "The project's own .npmrc decides, as it does for npm",
+  );
+});
+
+test("a project scan applies the private scopes the last This PC scan captured", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  const projectRoot = join(root, "project");
+  await scopedPnpmFixture(projectRoot);
+  const globalRoot = join(root, "npm", "node_modules");
+  await mkdir(globalRoot, { recursive: true });
+  const asked = [];
+  coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    nativeVersionLookup: false,
+    dependencyLookup: async (dependencies) => {
+      asked.push(...dependencies.filter((d) => d.origin === "registry").map((d) => d.name));
+      return {
+        dependencies: dependencies as import("@versionstead/contracts/monitoring").Dependency[],
+        advisories: new Map(),
+        coverage: [],
+        errors: [],
+      };
+    },
+  });
+  coordinator.changeSettings({ paused: true });
+  const checkedAt = new Date().toISOString();
+  await coordinator.changeGlobalToolSources([
+    {
+      manager: "npm",
+      status: "detected",
+      version: "11.6.0",
+      root: globalRoot,
+      registry: "public",
+      blockedScopes: ["@corp"],
+      checkedAt,
+      error: null,
+    },
+    {
+      manager: "bun",
+      status: "not-installed",
+      version: null,
+      root: null,
+      registry: "unknown",
+      blockedScopes: [],
+      checkedAt,
+      error: null,
+    },
+  ]);
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  await scan(coordinator, project.id);
+  assert.deepEqual(asked, ["public-example"], "Only the public name reaches the public lookups");
+  const saved = coordinator.snapshot().projects[0].dependencies;
+  assert.equal(saved.find((d) => d.name === "@corp/secret").versionStatus, "unsupported");
+});
+
 test("a pnpm workspace is marked even when its packages declare no dependencies", async (t) => {
   const root = await temporary(t);
   await mkdir(join(root, "packages", "empty"), { recursive: true });

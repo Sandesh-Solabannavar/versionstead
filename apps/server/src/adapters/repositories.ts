@@ -203,6 +203,7 @@ export async function inspectRepository(
   token: string,
   fetcher: typeof fetch = fetch,
   signal?: AbortSignal,
+  ownerScopes: readonly string[] = [],
 ) {
   const source = project.repository;
   if (
@@ -256,7 +257,8 @@ export async function inspectRepository(
   // Commits are immutable: when the project already holds this exact commit and the token is unchanged,
   // reuse its parsed inputs without re-downloading manifests/lockfiles.
   const inputsCache = getCache(commitInputsCaches, fetcher);
-  const inputsKey = `${source.provider}:${tokenScope(token)}:${source.repositoryId}:${commit}`;
+  // The owner's private scopes change what the same commit may ask public sources about.
+  const inputsKey = `${source.provider}:${tokenScope(token)}:${source.repositoryId}:${commit}:${[...ownerScopes].sort().join(",")}`;
   if (source.commit === commit) {
     const cachedInputs = inputsCache.get(inputsKey);
     if (cachedInputs) {
@@ -264,67 +266,71 @@ export async function inspectRepository(
     }
   }
 
-  const inputs = await inspectProjectFiles(async (name, limit = 10 * 1024 * 1024) => {
-    if (
-      name.startsWith("/") ||
-      name.includes("\\") ||
-      name.includes("\0") ||
-      name.split("/").some((p) => p === ".." || p === "" || p === ".") ||
-      !(
-        /(^|\/)package\.json$/.test(name) ||
-        [
-          "package-lock.json",
-          "pnpm-lock.yaml",
-          "bun.lock",
-          "bunfig.toml",
-          ".npmrc",
-          ".nvmrc",
-          ".node-version",
-        ].includes(name)
+  const inputs = await inspectProjectFiles(
+    async (name, limit = 10 * 1024 * 1024) => {
+      if (
+        name.startsWith("/") ||
+        name.includes("\\") ||
+        name.includes("\0") ||
+        name.split("/").some((p) => p === ".." || p === "" || p === ".") ||
+        !(
+          /(^|\/)package\.json$/.test(name) ||
+          [
+            "package-lock.json",
+            "pnpm-lock.yaml",
+            "bun.lock",
+            "bunfig.toml",
+            ".npmrc",
+            ".nvmrc",
+            ".node-version",
+          ].includes(name)
+        )
       )
-    )
-      throw new InputError("A repository input path is unsupported.");
-    if (source.provider === "github") {
-      return readSource(
-        hosts.github +
-          `${base}/contents/${name.split("/").map(encodeURIComponent).join("/")}?ref=${commit}`,
-        {
-          headers: {
-            ...providerHeaders("github", token),
-            Accept: "application/vnd.github.raw+json",
+        throw new InputError("A repository input path is unsupported.");
+      if (source.provider === "github") {
+        return readSource(
+          hosts.github +
+            `${base}/contents/${name.split("/").map(encodeURIComponent).join("/")}?ref=${commit}`,
+          {
+            headers: {
+              ...providerHeaders("github", token),
+              Accept: "application/vnd.github.raw+json",
+            },
+            fetcher,
+            ...(signal ? { signal } : {}),
+            limit,
+            missing: true,
           },
-          fetcher,
-          ...(signal ? { signal } : {}),
-          limit,
-          missing: true,
-        },
+        );
+      }
+      const raw = await json(
+        "gitlab",
+        token,
+        `${base}/repository/files/${encodeURIComponent(name)}?ref=${commit}`,
+        fetcher,
+        signal,
+        true,
       );
-    }
-    const raw = await json(
-      "gitlab",
-      token,
-      `${base}/repository/files/${encodeURIComponent(name)}?ref=${commit}`,
-      fetcher,
-      signal,
-      true,
-    );
-    if (raw === null) return null;
-    const data = object(raw);
-    if (
-      data.encoding !== "base64" ||
-      typeof data.content !== "string" ||
-      data.content.length > Math.ceil(limit / 3) * 4 + 100
-    )
-      throw new InputError("A repository file exceeds its supported size or encoding.");
-    const bytes = Buffer.from(data.content, "base64");
-    if (
-      bytes.length > limit ||
-      data.file_path !== name ||
-      (data.commit_id !== undefined && data.commit_id !== commit)
-    )
-      throw new InputError("A repository file has incomplete or mismatched commit evidence.");
-    return bytes.toString("utf8");
-  }, signal);
+      if (raw === null) return null;
+      const data = object(raw);
+      if (
+        data.encoding !== "base64" ||
+        typeof data.content !== "string" ||
+        data.content.length > Math.ceil(limit / 3) * 4 + 100
+      )
+        throw new InputError("A repository file exceeds its supported size or encoding.");
+      const bytes = Buffer.from(data.content, "base64");
+      if (
+        bytes.length > limit ||
+        data.file_path !== name ||
+        (data.commit_id !== undefined && data.commit_id !== commit)
+      )
+        throw new InputError("A repository file has incomplete or mismatched commit evidence.");
+      return bytes.toString("utf8");
+    },
+    signal,
+    ownerScopes,
+  );
   inputs.repositoryCommit = commit;
   inputs.coverage.unshift(
     `${source.provider === "github" ? "GitHub" : "GitLab"} read-only repository files at commit ${commit}`,
