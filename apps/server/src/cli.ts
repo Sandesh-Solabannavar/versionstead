@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
+import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { decodeApplicationSnapshot, decodeInvitation } from "@versionstead/contracts/application";
@@ -18,7 +19,14 @@ import {
 import { plainMessage } from "./adapters/lookups.ts";
 import { coordinatorLogPath, coordinatorLogSize } from "./logger.ts";
 import { acquireCoordinatorLock, readRuntime, StartupFailure } from "./runtime.ts";
-import { compactDatabase, inspectDatabase, type DatabaseHealth } from "./storage.ts";
+import {
+  backupDatabase,
+  compactDatabase,
+  inspectDatabase,
+  isDamaged,
+  restoreDatabase,
+  type DatabaseHealth,
+} from "./storage.ts";
 import { compare, select, THIS_PC } from "./targets.ts";
 
 const findingKinds = ["advisory", "update", "lifecycle", "coverage"] as const;
@@ -30,6 +38,10 @@ export const USAGE = `Usage: versionstead <command>
   pair                            Print a pairing link for another PC (needs Network access on)
   status [--json]                 Show network access, paired clients and the background service
   doctor [--compact] [--json]     Check database integrity, lock ownership, and log files
+  backup FILE                     Copy projects, rules, settings and findings to a new FILE; works
+                                  while Versionstead runs
+  restore FILE                    Replace this PC's data with a backup, keeping what was here beside
+                                  it; stop Versionstead first
   findings [TARGET] [--kind ${findingKinds.join("|")}] [--json]
                                   Print open findings. TARGET is ${THIS_PC}, a project folder or a
                                   project id; all of them when left out. Exits 0 when nothing is
@@ -47,6 +59,7 @@ export type Command =
   | { kind: "install" | "uninstall" | "pair" | "mcp" | "access" | "help" }
   | { kind: "status"; json: boolean }
   | { kind: "doctor"; compact: boolean; json: boolean }
+  | { kind: "backup" | "restore"; file: string }
   | {
       kind: "findings" | "scan";
       target?: string;
@@ -80,6 +93,10 @@ export function parseCommand(argv: string[]): Command {
     }
     return { kind: "doctor", compact, json };
   }
+  if (name === "backup" || name === "restore")
+    return rest.length === 1 && !rest[0]!.startsWith("-")
+      ? { kind: name, file: rest[0]! }
+      : usage(`${name} takes one file.`);
   if (name === "findings" || name === "scan") {
     let target: string | undefined;
     let only: (typeof findingKinds)[number] | undefined;
@@ -477,6 +494,102 @@ export interface DoctorReport {
   compacted: boolean;
   error: string | null;
   logFile: { exists: boolean; sizeBytes: number };
+}
+
+const fileProblem = "Check disk space and file permissions.";
+
+/** Copies the database to a new file. Sign-ins stay in the keychain, so they are not in it. */
+export async function backupCommand(
+  context: CliContext,
+  options: { file: string },
+): Promise<number> {
+  const file = resolve(options.file);
+  if (existsSync(file)) {
+    context.err("A file with that name already exists. Choose a new name.");
+    return 1;
+  }
+  if (!inspectDatabase(context.dataDir).exists) {
+    context.err("There is no monitoring data to back up yet.");
+    return 1;
+  }
+  try {
+    backupDatabase(context.dataDir, file);
+  } catch (error) {
+    context.err(
+      isDamaged(error)
+        ? "The monitoring database is damaged and could not be copied. Run versionstead doctor."
+        : `The backup could not be written. ${fileProblem}`,
+    );
+    return 1;
+  }
+  context.out(`Backup written to ${file}`);
+  context.out(
+    "It holds your projects with their folder paths, findings, rules and settings. Keep it private.",
+  );
+  context.out(
+    "A restore does not take sign-ins or paired clients from it; put it back with versionstead restore FILE.",
+  );
+  return 0;
+}
+
+/** Puts a backup in place of the database, which is kept beside it. Needs Versionstead stopped. */
+export async function restoreCommand(
+  context: CliContext,
+  options: { file: string },
+): Promise<number> {
+  const file = resolve(options.file);
+  if (!statSync(file, { throwIfNoEntry: false })?.isFile()) {
+    context.err("No backup file at that path.");
+    return 1;
+  }
+  let release: () => void;
+  try {
+    release = acquireCoordinatorLock(context.dataDir);
+  } catch (error) {
+    context.err(
+      error instanceof StartupFailure && error.message.startsWith("A coordinator already")
+        ? "Stop Versionstead before restoring: quit the app and run versionstead service stop."
+        : error instanceof StartupFailure
+          ? error.message
+          : "The coordinator lock file could not be locked.",
+    );
+    return 1;
+  }
+  const here = hostname();
+  try {
+    const stamp = new Date().toISOString().replace(/[-:]|\.\d+/g, "");
+    // Loaded here so the other commands start without the application service.
+    const { restoredApplication } = await import("./application.ts");
+    const { from, previous } = restoreDatabase(
+      context.dataDir,
+      file,
+      here,
+      stamp,
+      restoredApplication,
+    );
+    context.out(
+      `Restored.${previous ? ` What was here before is kept as ${previous} in the data folder.` : ""} Start Versionstead to use it.`,
+    );
+    context.out(
+      "Sign-ins, paired clients and Network access are never taken from a backup: they stay as this PC had them, and are off where it had none. Reconnect any account or paired PC that no longer works, under Settings.",
+    );
+    if (from !== here)
+      context.out(
+        `This backup came from ${plainMessage(from, 100)}. This PC now carries that PC's identity under its own name, so stop using Versionstead there. Projects are looked for at the same folder paths as before.`,
+      );
+    return 0;
+  } catch (error) {
+    context.err(
+      error instanceof StartupFailure && error.message.includes("newer Versionstead")
+        ? "This backup was made by a newer Versionstead. Update Versionstead, then restore it. Nothing was changed."
+        : typeof (error as NodeJS.ErrnoException).code === "string" && !isDamaged(error)
+          ? `The backup could not be put in place. ${fileProblem}`
+          : "This file is not a readable Versionstead backup. Nothing was changed.",
+    );
+    return 1;
+  } finally {
+    release();
+  }
 }
 
 export async function doctorCommand(

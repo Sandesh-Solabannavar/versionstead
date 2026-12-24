@@ -83,6 +83,28 @@ const StoredApplication = Schema.Struct({
   clientHashes: Schema.Array(Schema.Struct({ id: Schema.String, hash: Schema.String })),
   cliProviders: Schema.optional(Schema.Array(Schema.Literals(["github", "gitlab"]))),
 });
+/**
+ * What a restore keeps of a backup's application state. Whatever grants access is taken from this
+ * PC's current state, never from the backup: the saved credentials, the paired clients with their
+ * token hashes and permissions, and whether the paired listener is on. So a restore cannot bring
+ * back a sign-in or a client removed since. With no readable current state there are none and the
+ * listener is off.
+ */
+export function restoredApplication(backup: unknown, current: unknown): unknown {
+  const saved = decodeStoredApplication(backup);
+  let now: typeof saved | null = null;
+  try {
+    if (current !== null) now = decodeStoredApplication(current);
+  } catch {
+    // An unreadable current state grants nothing.
+  }
+  return {
+    ...saved,
+    secrets: now?.secrets ?? [],
+    clientHashes: now?.clientHashes ?? [],
+    sharing: now?.sharing ?? { ...saved.sharing, enabled: false, clients: [] },
+  };
+}
 const decodeStoredApplication = (saved: unknown) => {
   try {
     return Schema.decodeUnknownSync(StoredApplication)(saved);

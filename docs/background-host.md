@@ -18,6 +18,8 @@ First time, from the repository root after `pnpm build`:
 | `versionstead pair`                                                                                      | Print a five-minute pairing link for another PC. Needs Network access on in Settings › Connections.                |
 | `versionstead status [--json]`                                                                           | Show network access, paired clients, the PCs this one reads, and the service state (as text or JSON).              |
 | `versionstead doctor [--compact] [--json]`                                                               | Check coordinator lock status, SQLite integrity/size, and log files; `--compact` runs offline `VACUUM`.            |
+| `versionstead backup FILE`                                                                               | Copy the database to a new file, also while Versionstead runs; see below.                                          |
+| `versionstead restore FILE`                                                                              | Replace this PC's database with a backup, with Versionstead stopped; see below.                                    |
 | `versionstead findings [TARGET] [--kind advisory\|update\|lifecycle\|coverage] [--json]`                 | Print open findings, most severe first, with each target's check status; see the exit codes below.                 |
 | `versionstead scan [TARGET] [--wait [--kind …] [--json]]`                                                | Scan again. With `--wait`, wait up to ten minutes, then print the findings and exit like `findings`.               |
 | `versionstead mcp`                                                                                       | Serve findings and rescans to a [coding agent](coding-agents.md) over MCP (standard input and output).             |
@@ -45,6 +47,20 @@ While Versionstead runs, Settings › General › Diagnostics makes `doctor`'s d
 To update the installed Windows app, use the app's update drawer (Download update, then Restart to install), or run a newer Windows installer. The Linux AppImage updates from the same drawer, and the updated app restarts the service on its first start. After replacing the AppImage by hand or installing a new `.deb`, run `versionstead service restart`. From a source checkout, rebuild and run `service restart`.
 
 `versionstead uninstall` keeps the data directory. Without the launcher, use `node scripts/versionstead.mjs` in place of `versionstead` everywhere below.
+
+### Backup, restore and moving to another PC
+
+`versionstead backup FILE` writes one SQLite file with everything Versionstead keeps: the projects and their folder paths, findings and scan evidence, snooze and ignore rules, settings, and the list of connected accounts and paired PCs. It works while Versionstead runs, refuses a file name that already exists, and makes the file readable by the owner only. The file is not encrypted and holds folder paths and package names, so keep it private. There is no scheduled backup; run the command from your own backup routine.
+
+`versionstead restore FILE` needs Versionstead stopped (quit the app and run `versionstead service stop`). It first opens the backup the way a start would, upgrading a backup from an older build, and changes nothing when the file is not a readable backup or comes from a newer build. Then it moves the current database aside as `monitoring.before-restore-<time>.sqlite` in the data directory and puts the backup in its place. Restoring that file undoes the restore. The `monitoring.v1-backup.sqlite` file written before a database upgrade is accepted too.
+
+A restore never takes access from the backup. The saved credentials, the paired clients with their permissions, and whether Network access is on stay as this PC has them at the moment of the restore; when this PC has no readable database, there are none and Network access is off. So restoring an older backup cannot bring back a client you revoked, a permission you turned off, or an account you disconnected. The backup's list of accounts and connected PCs does come back, so:
+
+- **On the same PC**, accounts and PCs that are connected now keep working. One that the backup lists but this PC has since disconnected or removed shows as needing reconnecting.
+- **On the same PC with a damaged database**, and **on another PC**, reconnect each GitHub or GitLab account, pair each PC again in both directions, set the notification address again, and turn Network access on. Projects are looked for at the same folder paths as before.
+- **On another PC**, the restore also says which PC the backup came from and renames this PC's entry to its own name, but it keeps that PC's identity: this is a move, so stop using Versionstead on the old PC. Two PCs with one identity take each other's place on any PC paired with both, and cannot pair with each other.
+
+Appearance, keyboard shortcuts, and window layout belong to the desktop app on each device and are not in the backup.
 
 ## Install the service
 

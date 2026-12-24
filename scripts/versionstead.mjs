@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The versionstead command. From the repository root, with Node.js 24, after `pnpm build`:
-//   node scripts/versionstead.mjs <install|uninstall|pair|status|doctor|findings|scan|mcp|access|help>
+//   node scripts/versionstead.mjs <install|uninstall|pair|status|doctor|backup|restore|findings|scan|mcp|access|help>
 //   node scripts/versionstead.mjs service <install|start|stop|restart|status|uninstall> [--linger] [--data-dir ABSOLUTE]
 // `install` puts a `versionstead` launcher on your PATH that runs this script.
 import { existsSync } from "node:fs";
@@ -201,6 +201,10 @@ try {
       else if (command.kind === "findings")
         process.exitCode = await cli.findingsCommand(context, command);
       else if (command.kind === "scan") process.exitCode = await cli.scanCommand(context, command);
+      else if (command.kind === "backup")
+        process.exitCode = await cli.backupCommand(context, command);
+      else if (command.kind === "restore")
+        process.exitCode = await cli.restoreCommand(context, command);
       else if (command.kind === "doctor")
         process.exitCode = await cli.doctorCommand(context, {
           compact: command.compact,

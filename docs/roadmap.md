@@ -87,7 +87,7 @@ Acceptance:
 - Linux findings account for distribution/vendor backports rather than comparing upstream versions alone.
 - Theme selection, keyboard navigation, screen-reader labels, and contrast work throughout core workflows.
 - Daily digests, quiet hours, expiring snoozes, and reconnect behavior have deterministic tests.
-- Backup/restore and database migrations are verified on an existing data file. (Wave 3 verified the monitoring database's version 1 to 2 migration on a database built with the version 1 schema; backup/restore is not yet verified.)
+- Backup/restore and database migrations are verified on an existing data file. (Wave 3 verified the monitoring database's version 1 to 2 migration on a database built with the version 1 schema; `versionstead backup` and `versionstead restore` exist and are covered by automated tests, including a restore of the version 1 pre-migration copy; they have not been run on the installed app's data.)
 - Runtime support timelines identify their authoritative source and last verification date.
 
 ## 5 — Releases and updates

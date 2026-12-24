@@ -1,25 +1,31 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:net";
 import test from "node:test";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { HostError, ServiceUnavailable } from "../dist/adapters/background-host.js";
 import {
   USAGE,
+  backupCommand,
   doctorCommand,
   findingsCommand,
   pairCommand,
   parseCommand,
+  restoreCommand,
   scanCommand,
   statusCommand,
   uninstallEverything,
 } from "../dist/cli.js";
+import { parsePairingInvitation } from "@versionstead/contracts/application";
+import { ApplicationService } from "../dist/application.js";
 import { createCoordinatorLogger } from "../dist/logger.js";
 import { MonitoringCoordinator } from "../dist/monitoring.js";
 import { startServer } from "../dist/server.js";
 import { acquireCoordinatorLock, writeRuntime } from "../dist/runtime.js";
 import { MonitoringStorage } from "../dist/storage.js";
+import { fakeKeyring } from "./credentials.ts";
 
 const token = "T".repeat(43);
 
@@ -53,6 +59,10 @@ test("parseCommand knows every command and rejects bad input", () => {
     json: true,
     wait: false,
   });
+  assert.deepEqual(parseCommand(["backup", "b.sqlite"]), { kind: "backup", file: "b.sqlite" });
+  assert.deepEqual(parseCommand(["restore", "/b.sqlite"]), { kind: "restore", file: "/b.sqlite" });
+  for (const bad of [["backup"], ["restore"], ["backup", "a", "b"], ["restore", "--force"]])
+    assert.equal(parseCommand(bad).kind, "usage");
   assert.deepEqual(parseCommand(["scan"]), { kind: "scan", json: false, wait: false });
   assert.deepEqual(parseCommand(["scan", "/p", "--wait", "--kind", "update"]), {
     kind: "scan",
@@ -559,4 +569,190 @@ snapshots:
   const offline = await run(findingsCommand, { json: true });
   assert.equal(offline.code, 3);
   assert.match(JSON.parse(offline.out).error, /not running/);
+});
+
+test("backup copies the data while monitoring runs, and restore replaces it only when stopped and readable", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "versionstead-backup-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const lines: string[] = [];
+  const context = (dataDir: string) => ({
+    dataDir,
+    out: (line: string) => void lines.push(line),
+    err: (line: string) => void lines.push(line),
+  });
+  const said = () => lines.splice(0).join("\n");
+  const file = join(root, "copy.sqlite");
+
+  // Nothing to copy yet.
+  const old = join(root, "old-pc");
+  assert.equal(await backupCommand(context(old), { file }), 1);
+  assert.match(said(), /no monitoring data/i);
+  assert.equal(existsSync(file), false);
+
+  // The other PC: a name this PC does not have, and a setting to recognize.
+  const seed = new MonitoringCoordinator({ dataDir: old, lookup: false });
+  seed.changeSettings({ paused: true, pcIntervalMinutes: 720 });
+  const identity = seed.device.id;
+  await seed.close();
+  const storage = new MonitoringStorage(old);
+  const stored = storage.read()!;
+  storage.write({
+    ...stored,
+    snapshot: {
+      ...stored.snapshot,
+      device: { ...stored.snapshot.device, label: "OLD-PC\u001b[31m" },
+    },
+  });
+  storage.close();
+
+  // A backup is taken while the coordinator has the database open and holds the lock.
+  const running = new MonitoringCoordinator({ dataDir: old, lookup: false });
+  const held = acquireCoordinatorLock(old);
+  assert.equal(await backupCommand(context(old), { file }), 0);
+  assert.match(said(), /Backup written/);
+  if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
+  // An existing file is never overwritten.
+  assert.equal(await backupCommand(context(old), { file }), 1);
+  assert.match(said(), /already exists/);
+  // Restoring needs Versionstead stopped.
+  assert.equal(await restoreCommand(context(old), { file }), 1);
+  assert.match(said(), /Stop Versionstead/);
+  held();
+  await running.close();
+
+  // This PC already has data of its own.
+  const here = join(root, "new-pc");
+  const own = new MonitoringCoordinator({ dataDir: here, lookup: false });
+  const ownIdentity = own.device.id;
+  await own.close();
+
+  // A file that is not a backup changes nothing.
+  const junk = join(root, "junk.sqlite");
+  await writeFile(junk, "not a database");
+  assert.equal(await restoreCommand(context(here), { file: junk }), 1);
+  assert.match(said(), /not a readable Versionstead backup/);
+  assert.equal(await restoreCommand(context(here), { file: join(root, "absent.sqlite") }), 1);
+  assert.match(said(), /No backup file/);
+  const untouched = new MonitoringCoordinator({ dataDir: here, lookup: false });
+  assert.equal(untouched.device.id, ownIdentity);
+  await untouched.close();
+  assert.deepEqual(
+    readdirSync(here).filter((name) => name.includes("restore")),
+    [],
+  );
+
+  assert.equal(await restoreCommand(context(here), { file }), 0);
+  const report = said();
+  // The other PC's name is printed without its control characters, and reconnecting is said plainly.
+  assert.match(report, /OLD-PC/);
+  assert.ok(!report.includes("\u001b"));
+  assert.match(report, /reconnect/i);
+  const restored = new MonitoringCoordinator({ dataDir: here, lookup: false });
+  assert.equal(restored.device.id, identity);
+  assert.equal(restored.device.label, hostname());
+  assert.equal(restored.snapshot().settings.paused, true);
+  assert.equal(restored.snapshot().settings.pcIntervalMinutes, 720);
+  await restored.close();
+  // What was here before is kept beside it, and is still a database of this PC's old identity.
+  const kept = readdirSync(here).filter((name) =>
+    /^monitoring\.before-restore-.*\.sqlite$/.test(name),
+  );
+  assert.equal(kept.length, 1);
+  assert.match(report, new RegExp(kept[0]!.replaceAll(".", "\\.")));
+  const aside = join(root, "aside");
+  await mkdir(aside);
+  assert.equal(await restoreCommand(context(aside), { file: join(here, kept[0]!) }), 0);
+  said();
+  const before = new MonitoringCoordinator({ dataDir: aside, lookup: false });
+  assert.equal(before.device.id, ownIdentity);
+  await before.close();
+  assert.deepEqual(
+    readdirSync(here).filter((name) => name.endsWith(".tmp")),
+    [],
+  );
+});
+
+test("a restore never brings back a paired client or Network access that this PC no longer has", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "versionstead-restore-access-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const quiet = (dataDir: string) => ({ dataDir, out: () => {}, err: () => {} });
+  const keyring = fakeKeyring().options;
+  const open = async (dataDir: string, credentials = keyring) => {
+    const core = new MonitoringCoordinator({ dataDir, lookup: false });
+    core.changeSettings({ paused: true });
+    const service = await ApplicationService.create(
+      core,
+      undefined,
+      undefined,
+      undefined,
+      credentials,
+    );
+    return {
+      core,
+      service,
+      close: async () => {
+        await service.close();
+        await core.close();
+      },
+    };
+  };
+  const hostDir = join(root, "host");
+  let host = await open(hostDir);
+  const reader = await open(join(root, "reader"), fakeKeyring().options);
+  t.after(async () => {
+    await reader.close();
+    await host.close();
+  });
+  const listener = createServer();
+  await new Promise((resolve) => listener.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const { port } = listener.address() as import("node:net").AddressInfo;
+  await new Promise((resolve) => listener.close(resolve));
+  await host.service.changeSharing(true, "127.0.0.1", port);
+  const link = parsePairingInvitation(host.service.createInvitation().invitation).url;
+  const computer = (await reader.service.pairComputer(link)).computers[0]!;
+  const reads = async () => {
+    await reader.service.refreshComputer(computer.id).catch(() => {});
+    return reader.service.snapshot().computers[0]!.error;
+  };
+  assert.equal(await reads(), null);
+
+  // The backup still lists the client; then the owner ends its access.
+  const file = join(root, "with-client.sqlite");
+  assert.equal(await backupCommand(quiet(hostDir), { file }), 0);
+  const paired = host.service.snapshot().sharing.clients[0]!;
+  host.service.changeClientUpdates(paired.id, true);
+  const allowed = join(root, "allowed.sqlite");
+  assert.equal(await backupCommand(quiet(hostDir), { file: allowed }), 0);
+  host.service.changeClientUpdates(paired.id, false);
+
+  // A client still paired stays paired through a restore, with the permissions it has now.
+  await host.close();
+  assert.equal(await restoreCommand(quiet(hostDir), { file: allowed }), 0);
+  host = await open(hostDir);
+  assert.equal(host.service.snapshot().sharing.clients[0]?.id, paired.id);
+  assert.notEqual(host.service.snapshot().sharing.clients[0]?.canUpdate, true);
+  assert.equal(await reads(), null);
+
+  host.service.revokeClient(paired.id);
+  assert.notEqual(await reads(), null);
+  await host.close();
+  assert.equal(await restoreCommand(quiet(hostDir), { file }), 0);
+  host = await open(hostDir);
+  assert.deepEqual(host.service.snapshot().sharing.clients, []);
+  assert.notEqual(await reads(), null, "The revoked client is still refused");
+
+  // Network access the owner turned off stays off.
+  await host.service.changeSharing(false, "127.0.0.1", port);
+  await host.close();
+  assert.equal(await restoreCommand(quiet(hostDir), { file }), 0);
+  host = await open(hostDir);
+  assert.equal(host.service.snapshot().sharing.enabled, false);
+
+  // On a PC with no data of its own there is nobody paired and nothing listening.
+  const fresh = await mkdtemp(join(root, "fresh-"));
+  assert.equal(await restoreCommand(quiet(fresh), { file }), 0);
+  const moved = await open(fresh, fakeKeyring().options);
+  t.after(() => moved.close());
+  assert.equal(moved.service.snapshot().sharing.enabled, false);
+  assert.deepEqual(moved.service.snapshot().sharing.clients, []);
 });

@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
@@ -355,6 +363,11 @@ export class MonitoringStorage implements SourceStore {
     ).run(prefix, keep);
   }
 
+  /** Moves everything in the write-ahead log into the database file, so the file alone is complete. */
+  checkpoint() {
+    this.database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  }
+
   close() {
     this.statements.clear();
     this.database.close();
@@ -462,6 +475,91 @@ export function inspectDatabase(dataDir: string): DatabaseHealth {
     };
   } finally {
     database?.close();
+  }
+}
+
+/** Writes a consistent copy of the database to `file`, also while a coordinator is writing to it. */
+export function backupDatabase(dataDir: string, file: string) {
+  const database = new DatabaseSync(join(dataDir, DATABASE_FILE), {
+    readOnly: true,
+    timeout: 5000,
+  });
+  try {
+    // Written aside and renamed, so a crash part-way never leaves a partial backup under the name.
+    rmSync(`${file}.tmp`, { force: true });
+    database.prepare("VACUUM INTO ?").run(`${file}.tmp`);
+    // It holds folder paths and findings, and on Windows the protected credentials.
+    chmodSync(`${file}.tmp`, 0o600);
+    renameSync(`${file}.tmp`, file);
+  } finally {
+    database.close();
+    rmSync(`${file}.tmp`, { force: true });
+  }
+}
+
+// This PC's application state, read without changing or creating the database.
+function currentApplication(dataDir: string): unknown {
+  let database: DatabaseSync | null = null;
+  try {
+    database = new DatabaseSync(join(dataDir, DATABASE_FILE), { readOnly: true, timeout: 5000 });
+    const row = database.prepare("SELECT value FROM application_state WHERE id=1").get();
+    return row ? JSON.parse(String(row.value)) : null;
+  } catch {
+    return null;
+  } finally {
+    database?.close();
+  }
+}
+
+/**
+ * Replaces the database with a checked copy of `file`; the caller holds the coordinator lock.
+ * The copy is opened, migrated and read like the real one first, so a file that would not start
+ * changes nothing. Returns the device name the backup carried and the name the previous database
+ * was kept under (`stamp` makes it unique), or null when there was none. `application` decides
+ * what the backup's application state keeps, given this PC's current one (null when unreadable).
+ */
+export function restoreDatabase(
+  dataDir: string,
+  file: string,
+  label: string,
+  stamp: string,
+  application: (backup: unknown, current: unknown) => unknown,
+) {
+  const work = join(dataDir, "restore.tmp");
+  rmSync(work, { recursive: true, force: true });
+  mkdirSync(work, { mode: 0o700 });
+  try {
+    copyFileSync(file, join(work, DATABASE_FILE));
+    const storage = new MonitoringStorage(work);
+    let from: string;
+    try {
+      const stored = storage.read();
+      if (!stored) throw new Error("The file holds no monitoring data.");
+      from = stored.snapshot.device.label;
+      // ponytail: a restore on another PC keeps the backup's device identity under this PC's
+      // name (a move, not a copy); give the copy a new identity if two PCs must share one backup.
+      if (from !== label)
+        storage.write({
+          ...stored,
+          snapshot: { ...stored.snapshot, device: { ...stored.snapshot.device, label } },
+        });
+      const saved = storage.readApplication();
+      if (saved !== null) storage.writeApplication(application(saved, currentApplication(dataDir)));
+      storage.checkpoint();
+    } finally {
+      storage.close();
+    }
+    const current = join(dataDir, DATABASE_FILE);
+    const previous = existsSync(current) ? `monitoring.before-restore-${stamp}.sqlite` : null;
+    // The write-ahead files belong to the database they sit beside, so they move or go with it.
+    for (const suffix of ["", "-wal", "-shm"])
+      if (previous && existsSync(current + suffix))
+        renameSync(current + suffix, join(dataDir, previous + suffix));
+      else rmSync(current + suffix, { force: true });
+    renameSync(join(work, DATABASE_FILE), current);
+    return { from, previous };
+  } finally {
+    rmSync(work, { recursive: true, force: true });
   }
 }
 
