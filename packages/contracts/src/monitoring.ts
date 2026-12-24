@@ -176,6 +176,10 @@ export const Finding = Schema.Struct({
   installScript: Schema.optional(Schema.Boolean),
   /** Update findings: the publisher's message when the candidate version is deprecated; null when it is not; absent when never checked. */
   candidateDeprecated: Schema.optional(NullableString),
+  /** Update findings: OSV ids of known advisories that affect the candidate version itself; empty when checked and none; absent when never checked. */
+  candidateAdvisories: Schema.optional(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(150))).check(Schema.isMaxLength(200)),
+  ),
   /** Update findings: when the candidate was published, from deps.dev; absent when unknown. */
   publishedAt: Schema.optional(Schema.String),
   /** Update findings: the candidate's declared licenses (SPDX), from deps.dev; absent when unknown. */

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Dependency, Finding } from "@versionstead/contracts/monitoring";
 import {
+  affectedDependencies,
+  candidateAdvisoriesText,
   candidateDeprecationText,
   installScriptText,
   licenseText,
@@ -249,4 +251,49 @@ test("a bulk command holds back the release an update finding describes, only wh
   );
   assert.deepEqual([...youngDependencies(project, findings, 0, now)], [], "Off holds nothing back");
   assert.deepEqual([...youngDependencies(project, [], 3, now)], [], "No finding, no known age");
+
+  const affected = [
+    update(fresh, { candidateAdvisories: ["GHSA-aaaa-bbbb-cccc"] }),
+    update(settled, { candidateAdvisories: [] }),
+    update(unknown),
+    update(stale, { candidateAdvisories: ["GHSA-aaaa-bbbb-cccc"], availableVersion: "1.0.5" }),
+  ];
+  assert.deepEqual(
+    [...affectedDependencies(project, affected)],
+    [["hash-fresh", "1.1.0"]],
+    "Only a candidate with a known advisory is left out: none known and not checked are not",
+  );
+});
+
+test("an update whose target version is itself affected says so first, with the advisory ids", () => {
+  assert.equal(candidateAdvisoriesText(undefined), "Not checked");
+  assert.equal(candidateAdvisoriesText([]), "None known");
+  assert.equal(candidateAdvisoriesText(["GHSA-a"]), "1 known: GHSA-a");
+  assert.equal(candidateAdvisoriesText(["GHSA-a", "CVE-b"]), "2 known: GHSA-a, CVE-b");
+  assert.deepEqual(
+    updateWarnings(
+      { installScript: true, availableVersion: "2.0.0", candidateAdvisories: ["GHSA-a", "CVE-b"] },
+      3,
+      now,
+    ),
+    [
+      {
+        kind: "affected-candidate",
+        text: "Version 2.0.0 is itself affected by 2 known advisories: GHSA-a, CVE-b.",
+      },
+      {
+        kind: "install-script",
+        text: "This update adds an install script, which runs during installation.",
+      },
+    ],
+  );
+  assert.equal(
+    updateWarnings({ availableVersion: "2.0.0", candidateAdvisories: ["GHSA-a"] }, 0, now)[0]!.text,
+    "Version 2.0.0 is itself affected by 1 known advisory: GHSA-a.",
+  );
+  assert.deepEqual(
+    updateWarnings({ availableVersion: "2.0.0", candidateAdvisories: [] }, 3, now),
+    [],
+    "Checked with none known asks nothing",
+  );
 });

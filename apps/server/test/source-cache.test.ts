@@ -269,7 +269,10 @@ test("a failed revalidation fails the check instead of serving old data as curre
   const renewed = await get("pkg", fetcher, cache);
   assert.equal(renewed.checkedAt, Date.now(), "The old entry still revalidates later");
   assert.ok(renewed.checkedAt > start + minutes(31));
-  assert.equal(calls.at(-1).headers["If-None-Match"], 'W/"v1"');
+  assert.equal(
+    calls.findLast((call) => call.kind === "registry").headers["If-None-Match"],
+    'W/"v1"',
+  );
 });
 
 test("invalid responses are validated like fresh ones and are never cached", async (t) => {
@@ -587,7 +590,8 @@ test("a failed OSV batch is retried instead of leaving every record unchecked", 
     undefined,
     time.cache(),
   );
-  assert.equal(count("querybatch"), 2);
+  // The failed call, its retry, and the question about the update candidate.
+  assert.equal(count("querybatch"), 3);
   assert.equal(result.dependencies[0].advisoryStatus, "checked");
   assert.deepEqual(result.errors, []);
   assert.equal(time.waits.length, 1);
@@ -624,7 +628,11 @@ test("advisory details are cached by id and modified time and shared by projects
     assert.equal(found[0].fixed, "1.5.0");
     assert.equal(found[0].detailsUnavailable, false);
   }
-  assert.equal(count("querybatch"), 2, "Queries depend on each project's own packages");
+  assert.equal(
+    count("querybatch"),
+    4,
+    "Each project asks about its own installed versions, then about its update candidates",
+  );
 
   modified = "2026-09-20T00:00:00Z";
   await run(["shared-a"]);
@@ -780,8 +788,9 @@ test("two projects sharing dependencies send fewer requests with the shared cach
   const before = await scanBoth(() => createSourceCache()); // a private cache per scan: the old behavior
   const shared = time.cache();
   const after = await scanBoth(() => shared);
-  assert.deepEqual(before, { registry: 8, querybatch: 2, detail: 2 });
-  assert.deepEqual(after, { registry: 5, querybatch: 2, detail: 1 });
+  // Each project asks OSV twice: about its installed versions, then about its update candidates.
+  assert.deepEqual(before, { registry: 8, querybatch: 4, detail: 2 });
+  assert.deepEqual(after, { registry: 5, querybatch: 4, detail: 1 });
   t.diagnostic(
     `requests for two projects sharing dependencies: before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`,
   );
@@ -854,7 +863,10 @@ test("This PC reuses project metadata and reports when it was actually checked",
 
   time.tick(minutes(25));
   const revalidated = await inspectGlobalSources(managers(), undefined, undefined, fetcher, cache);
-  assert.equal(calls.at(-1).headers["If-None-Match"], 'W/"v1"');
+  assert.equal(
+    calls.findLast((call) => call.kind === "registry").headers["If-None-Match"],
+    'W/"v1"',
+  );
   assert.equal(
     revalidated.installations[0].updateCheckedAt,
     new Date(start + minutes(35)).toISOString(),

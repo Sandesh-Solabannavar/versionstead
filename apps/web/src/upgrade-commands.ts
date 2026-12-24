@@ -111,6 +111,8 @@ export type ProjectUpgradePlan = {
   unsupported: number;
   /** Packages a snooze or ignore rule hides. */
   held: number;
+  /** Packages whose release has a known advisory of its own: left out. */
+  affected: number;
   /** Packages whose release is younger than the release cooldown: left out until it is old enough. */
   tooNew: number;
   /** Direct registry packages whose version lookup did not finish: no candidate is known, which is not "up to date". */
@@ -133,18 +135,21 @@ const roleLabels: Record<Role, string> = {
  * candidate: compatible updates only (never a major version), or the latest release when majors are
  * included. The save flag applies to a whole command, so each dependency type gets its own. Packages
  * a command cannot name safely, packages the owner snoozed or ignored, releases younger than the
- * release cooldown (`young`: dependency id to the release whose age is known), and packages whose
- * lookup did not finish are counted instead.
+ * release cooldown (`young`: dependency id to the release whose age is known), releases with a known
+ * advisory of their own (`affected`: dependency id to the release that was checked), and packages
+ * whose lookup did not finish are counted instead.
  */
 export function projectUpgradeCommands(
   project: Pick<Project, "packageManager" | "pnpmWorkspace" | "dependencies">,
   scope: UpgradeScope,
   held: ReadonlySet<string> = new Set(),
   young: ReadonlyMap<string, string> = new Map(),
+  affected: ReadonlyMap<string, string> = new Map(),
 ): ProjectUpgradePlan {
   const groups = new Map<string, { importer: string; role: Role; specs: Set<string> }>();
   let unsupported = 0;
   let heldCount = 0;
+  let affectedCount = 0;
   let tooNew = 0;
   let unchecked = 0;
   for (const dependency of project.dependencies) {
@@ -163,6 +168,10 @@ export function projectUpgradeCommands(
     if (version === null) continue;
     if (held.has(dependency.id)) {
       heldCount += 1;
+      continue;
+    }
+    if (affected.get(dependency.id) === version) {
+      affectedCount += 1;
       continue;
     }
     if (young.get(dependency.id) === version) {
@@ -202,7 +211,7 @@ export function projectUpgradeCommands(
         packages: specs.length,
       });
   }
-  return { commands, unsupported, held: heldCount, tooNew, unchecked };
+  return { commands, unsupported, held: heldCount, affected: affectedCount, tooNew, unchecked };
 }
 
 /**

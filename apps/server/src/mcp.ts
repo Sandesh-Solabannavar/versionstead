@@ -90,6 +90,8 @@ const AgentFinding = Schema.Struct({
   effectiveDate: Finding.fields.effectiveDate,
   installScript: Finding.fields.installScript,
   candidateDeprecated: Finding.fields.candidateDeprecated,
+  /** Update findings: ids of known advisories that affect availableVersion itself; empty when checked and none; absent when not checked. */
+  candidateAdvisories: Finding.fields.candidateAdvisories,
   publishedAt: Finding.fields.publishedAt,
   license: Finding.fields.license,
   provenance: Finding.fields.provenance,

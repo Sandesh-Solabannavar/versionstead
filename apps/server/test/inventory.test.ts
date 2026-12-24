@@ -490,12 +490,22 @@ test("global tool checks report deprecation, added install scripts, and deprecat
   await packageAt(npm, "old-tool");
   await packageAt(npm, "fresh-tool");
   const calls = [];
+  const candidates = [];
   const result = await inspectGlobalSources(
     [source("npm", npm), absent("bun")],
     undefined,
     undefined,
     async (url, options) => {
       assert.equal(options.redirect, "error");
+      if (String(url) === "https://api.osv.dev/v1/querybatch") {
+        // The version each tool would update to is asked about, and only that.
+        candidates.push(
+          ...JSON.parse(String(options.body)).queries.map((q) => `${q.package.name}@${q.version}`),
+        );
+        return Response.json({
+          results: [{ vulns: [{ id: "GHSA-tool-0001" }] }, {}],
+        });
+      }
       const name = decodeURIComponent(new URL(url).pathname.slice(1));
       calls.push(name);
       return Response.json({
@@ -517,11 +527,20 @@ test("global tool checks report deprecation, added install scripts, and deprecat
   assert.equal(old.installScript, false);
   assert.equal(old.candidateDeprecated.length, 300, "Candidate messages are bounded plain text");
   assert.ok(old.candidateDeprecated.startsWith("<b>Use</b> new-tool. <b>Use</b>"));
-  assert.deepEqual(result.signals.get(id("fresh-tool")), {
-    deprecated: null,
-    installScript: true,
-    candidateDeprecated: null,
-  });
+  const [affected, clean] = candidates.map((asked) => asked.split("@")[0]);
+  assert.deepEqual(candidates.toSorted(), ["fresh-tool@2.0.0", "old-tool@2.0.0"]);
+  assert.deepEqual(result.signals.get(id(affected)).candidateAdvisories, ["GHSA-tool-0001"]);
+  assert.deepEqual(result.signals.get(id(clean)).candidateAdvisories, []);
+  assert.deepEqual(
+    { ...result.signals.get(id("fresh-tool")), candidateAdvisories: undefined },
+    {
+      deprecated: null,
+      installScript: true,
+      candidateDeprecated: null,
+      candidateAdvisories: undefined,
+    },
+  );
+  assert.ok(result.coverage.includes("Known advisories for update candidates (OSV): 2/2 versions"));
   assert.deepEqual(calls.sort(), ["fresh-tool", "old-tool"]);
   assert.equal(result.updateChecks, "complete");
 });

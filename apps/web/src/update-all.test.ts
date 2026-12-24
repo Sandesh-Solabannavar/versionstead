@@ -274,6 +274,49 @@ test("the confirmation lists each package under one heading: held by the owner, 
   assert.deepEqual(updateAllGroups([]), []);
 });
 
+test("an update to a version with a known advisory opens unticked under its own heading, after held ones", () => {
+  const ready = tool("ready-cli");
+  const affected = tool("affected-cli");
+  const affectedAndFresh = tool("affected-fresh-cli");
+  const heldAndAffected = tool("held-affected-cli");
+  const findings = [
+    update(ready, { candidateAdvisories: [] }),
+    update(affected, { candidateAdvisories: ["GHSA-aaaa-bbbb-cccc"] }),
+    update(affectedAndFresh, {
+      candidateAdvisories: ["GHSA-aaaa-bbbb-cccc"],
+      publishedAt: "2026-10-08T12:00:00.000Z",
+    }),
+    update(heldAndAffected, { candidateAdvisories: ["GHSA-aaaa-bbbb-cccc"], ruleId: "rule-held" }),
+  ];
+  const entries = updateAllEntries(
+    {
+      ...snapshot([ready, affected, affectedAndFresh, heldAndAffected], findings),
+      findingRules: [rule("rule-held", { mode: "ignore" })],
+    },
+    now,
+  );
+  assert.deepEqual(
+    entries.map((entry) => [entry.item.name, entry.affected]),
+    [
+      ["affected-cli", true],
+      ["affected-fresh-cli", true],
+      ["held-affected-cli", true],
+      ["ready-cli", false],
+    ],
+  );
+  const groups = updateAllGroups(entries);
+  assert.deepEqual(
+    groups.map((group) => [group.title, group.items.map((entry) => entry.item.name)]),
+    [
+      ["Updates", ["ready-cli"]],
+      ["Target version has a known advisory", ["affected-cli", "affected-fresh-cli"]],
+      ["Snoozed or ignored", ["held-affected-cli"]],
+    ],
+  );
+  assert.ok(groups[1]!.hint, "The heading says they are left out unless ticked");
+  assert.deepEqual([...initialSelection(entries)], ["ready-cli-npm"]);
+});
+
 test("only a verified public-registry update in a rooted, packaged, managed location can run", () => {
   const ready = tool("ready");
   const installations = [

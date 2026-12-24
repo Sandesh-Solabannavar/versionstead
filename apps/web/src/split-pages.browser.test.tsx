@@ -414,6 +414,17 @@ test("a link to one kind opens it, and says so when there is nothing of that kin
   await expect.element(heading("No lifecycle notices in recorded evidence")).toBeVisible();
 });
 
+test("an update whose target version has a known advisory is marked in the list", async () => {
+  open("/?filter=updates", () => ({
+    ...snapshot(),
+    findings: snapshot().findings.map((item) =>
+      item.kind === "update" ? { ...item, candidateAdvisories: ["GHSA-next"] } : item,
+    ),
+  }));
+  await expect.element(heading("Routine updates")).toBeVisible();
+  await expect.element(page.getByText("Target version has a known advisory").first()).toBeVisible();
+});
+
 test("a narrow window shows the queue or the detail, and keeps keyboard focus between them", async () => {
   await page.viewport(420, 800);
   open("/");

@@ -1156,7 +1156,8 @@ test("a failed OSV batch remains unverified while later batches collect advisory
     undefined,
     createSourceCache(async () => {}),
   );
-  assert.deepEqual(batches, [100, 100, 21]);
+  // The last is the question about the one direct dependency's update candidate.
+  assert.deepEqual(batches, [100, 100, 21, 1]);
   for (let index = 0; index < result.dependencies.length; index++)
     assert.equal(result.dependencies[index].advisoryStatus, index < 100 ? "failed" : "checked");
   assert.deepEqual(result.dependencies[120].advisoryIds, ["GHSA-late-batch"]);

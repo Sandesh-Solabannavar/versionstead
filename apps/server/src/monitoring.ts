@@ -77,6 +77,8 @@ type Mutable<T> = T extends readonly (infer U)[]
   : T extends object
     ? { -readonly [K in keyof T]: Mutable<T[K]> }
     : T;
+// Findings carry a list (a candidate's advisory ids), which the contract types as read-only.
+type StoredResolved = NonNullable<Mutable<MonitoringSnapshot>["resolvedFindings"]>;
 const timestamp = () => new Date().toISOString();
 export const features = "settings-repositories-connections-v10" as const;
 const evidenceNotSaved = "Evidence could not be saved; the previous saved evidence is retained.";
@@ -117,10 +119,13 @@ function withSignals(
     signals?.candidateDeprecated === undefined
       ? previous?.candidateDeprecated
       : signals.candidateDeprecated;
+  // The finding's id names its candidate version, so a previous answer is about the same release.
+  const candidateAdvisories = signals?.candidateAdvisories ?? previous?.candidateAdvisories;
   return {
     ...update,
     ...(typeof installScript === "boolean" ? { installScript } : {}),
     ...(candidateDeprecated !== undefined ? { candidateDeprecated } : {}),
+    ...(candidateAdvisories ? { candidateAdvisories: [...candidateAdvisories] } : {}),
   };
 }
 
@@ -314,7 +319,7 @@ export class MonitoringCoordinator {
       this.state.resolvedFindings ?? [],
       this.state.findings,
       this.now(),
-    );
+    ) as StoredResolved;
     this.state.findingRules ??= [];
     this.state.settings.notificationScope ??= "all";
     this.state.settings.notifyWatchOnly ??= false;
@@ -870,7 +875,7 @@ export class MonitoringCoordinator {
       this.state.resolvedFindings!,
       this.state.findings,
       this.now(),
-    );
+    ) as StoredResolved;
     try {
       this.persist();
     } catch {
@@ -1736,12 +1741,12 @@ export class MonitoringCoordinator {
     this.state.findings = [
       ...this.state.findings.filter((f) => f.subjectId !== subjectId),
       ...deduped.map((f) => ({ ...f, detectedAt: previous.get(f.id)?.detectedAt ?? f.detectedAt })),
-    ];
+    ] as Mutable<Finding>[];
     this.state.resolvedFindings = keepResolved(
       [...resolved, ...(this.state.resolvedFindings ?? [])],
       this.state.findings,
       this.now(),
-    );
+    ) as StoredResolved;
     const eligible = this.notificationFilter();
     for (const finding of deduped) {
       // Coverage gaps are visible in the app; `eligible` lets only new updates and advisories notify.

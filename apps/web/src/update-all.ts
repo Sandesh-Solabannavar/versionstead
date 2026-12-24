@@ -8,8 +8,10 @@ export type UpdateAllEntry = {
   item: Installation;
   /** How far the update moves; Major is called out in the confirmation. */
   kind: UpdateKind | null;
-  /** Update now's reasons to ask first: an added install script, a release younger than the cooldown, a deprecated candidate. */
+  /** Update now's reasons to ask first: a target version with a known advisory, an added install script, a release younger than the cooldown, a deprecated candidate. */
   warnings: UpdateWarning[];
+  /** The target version has a known advisory of its own: left out unless the owner ticks it. */
+  affected: boolean;
   /** Younger than the release cooldown: left out unless the owner ticks it. */
   tooNew: boolean;
   /** No known release time while the cooldown is on: listed on its own and still included (ruling 4). */
@@ -56,6 +58,7 @@ export function updateAllEntries(
         item,
         kind: updateKind(item.version, item.availableVersion),
         warnings,
+        affected: warnings.some((warning) => warning.kind === "affected-candidate"),
         tooNew: warnings.some((warning) => warning.kind === "too-new"),
         ageUnknown: releaseAge(update?.publishedAt, cooldownDays, now)?.kind === "unknown",
         held: update?.ruleId === undefined ? null : rule ? ruleLabel(rule) : "Snoozed or ignored",
@@ -76,6 +79,10 @@ const groupHeadings = [
   },
   { title: "Released within the cooldown", hint: "Left out unless you tick them." },
   {
+    title: "Target version has a known advisory",
+    hint: "The version each of these would install is itself affected. They are left out unless you tick them.",
+  },
+  {
     title: "Snoozed or ignored",
     hint: "You snoozed or ignored these updates. They are left out unless you tick them.",
   },
@@ -83,12 +90,12 @@ const groupHeadings = [
 
 /**
  * The confirmation's headings, each with the packages listed under it. A package appears once, under
- * the first reason that applies: held by the owner, then younger than the cooldown, then of unknown
- * age. Headings with nothing under them are left out.
+ * the first reason that applies: held by the owner, then a target version with a known advisory, then
+ * younger than the cooldown, then of unknown age. Headings with nothing under them are left out.
  */
 export function updateAllGroups(entries: readonly UpdateAllEntry[]) {
   const heading = (entry: UpdateAllEntry) =>
-    entry.held !== null ? 3 : entry.tooNew ? 2 : entry.ageUnknown ? 1 : 0;
+    entry.held !== null ? 4 : entry.affected ? 3 : entry.tooNew ? 2 : entry.ageUnknown ? 1 : 0;
   return groupHeadings
     .map((group, index) => ({
       ...group,
@@ -97,10 +104,12 @@ export function updateAllGroups(entries: readonly UpdateAllEntry[]) {
     .filter((group) => group.items.length > 0);
 }
 
-/** The packages ticked when the confirmation opens: everything but releases younger than the cooldown and updates the owner holds. */
+/** The packages ticked when the confirmation opens: everything but target versions with a known advisory, releases younger than the cooldown and updates the owner holds. */
 export function initialSelection(entries: readonly UpdateAllEntry[]): Set<string> {
   return new Set(
-    entries.filter((entry) => !entry.tooNew && entry.held === null).map((entry) => entry.item.id),
+    entries
+      .filter((entry) => !entry.affected && !entry.tooNew && entry.held === null)
+      .map((entry) => entry.item.id),
   );
 }
 

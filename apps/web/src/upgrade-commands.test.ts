@@ -382,6 +382,7 @@ test("project commands combine each workspace's packages by dependency type, com
     ],
     unsupported: 0,
     held: 0,
+    affected: 0,
     tooNew: 0,
     // left-pad's lookup failed: it is counted, never read as having no update.
     unchecked: 1,
@@ -547,7 +548,14 @@ test("a project whose only candidates have no safe command yields no command at 
     },
     "compatible",
   );
-  assert.deepEqual(plan, { commands: [], unsupported: 2, held: 0, tooNew: 0, unchecked: 0 });
+  assert.deepEqual(plan, {
+    commands: [],
+    unsupported: 2,
+    held: 0,
+    affected: 0,
+    tooNew: 0,
+    unchecked: 0,
+  });
 });
 
 test("optional dependencies get their own command, flag, and label", () => {
@@ -626,6 +634,42 @@ test("a release younger than the cooldown is left out and counted, in compatible
     0,
     "Nothing is young by default",
   );
+});
+
+test("a release with a known advisory is left out and counted, whatever else is true of it", () => {
+  const project = {
+    packageManager: "npm" as const,
+    dependencies: [
+      dep("fine", { availableVersion: "1.1.0" }),
+      dep("bad", { availableVersion: "1.2.0", latestVersion: "2.0.0" }),
+      dep("bad-and-fresh", { availableVersion: "1.3.0" }),
+      dep("bad-and-held", { availableVersion: "1.1.0" }),
+    ],
+  };
+  const affected = new Map([
+    [".:bad", "1.2.0"],
+    [".:bad-and-fresh", "1.3.0"],
+    [".:bad-and-held", "1.1.0"],
+  ]);
+  const young = new Map([[".:bad-and-fresh", "1.3.0"]]);
+  const held = new Set([".:bad-and-held"]);
+  const compatible = projectUpgradeCommands(project, "compatible", held, young, affected);
+  assert.deepEqual(
+    compatible.commands.map((item) => item.command),
+    ["npm install fine@1.1.0"],
+  );
+  assert.deepEqual(
+    [compatible.held, compatible.affected, compatible.tooNew],
+    [1, 2, 0],
+    "Each package is counted once: held first, then affected, then too new",
+  );
+  const major = projectUpgradeCommands(project, "major", held, young, affected);
+  assert.deepEqual(
+    major.commands.map((item) => item.command),
+    ["npm install bad@2.0.0 fine@1.1.0"],
+    "Only the release that was checked is left out: the latest release of bad was not",
+  );
+  assert.equal(projectUpgradeCommands(project, "compatible").affected, 0);
 });
 
 test("the held set of heldDependencies carries dependency ids, which are not names", () => {

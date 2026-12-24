@@ -37,6 +37,7 @@ import {
   type UpgradeOption,
 } from "../monitoring-view";
 import {
+  AffectedCandidateBadge,
   Badge,
   Button,
   CopyMenuItem,
@@ -526,7 +527,7 @@ export function IgnoreFindingDialog({
   );
 }
 
-/** A package's deprecation, install-script, and release-age markers, from its own findings. */
+/** A package's deprecation, affected-update, install-script, and release-age markers, from its own findings. */
 export function PackageSignals({
   findings,
   cooldownDays,
@@ -542,6 +543,7 @@ export function PackageSignals({
     <>
       {/* Toned by severity, as its finding is in Needs attention. */}
       {deprecations.length > 0 && <Badge tone={advisoryTone(deprecations)}>Deprecated</Badge>}
+      <AffectedCandidateBadge advisories={update?.candidateAdvisories} />
       {update?.installScript === true && <Badge tone="warning">Adds an install script</Badge>}
       {update && <ReleaseAgeBadge publishedAt={update.publishedAt} cooldownDays={cooldownDays} />}
     </>

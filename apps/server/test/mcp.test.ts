@@ -92,7 +92,20 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
         ...d,
         versionStatus: "checked",
         advisoryStatus: d.importer === "." ? "checked" : "failed",
+        availableVersion: d.resolved === "1.0.0" ? "1.0.1" : null,
       })),
+      // The version the update points to has an advisory of its own.
+      signals: new Map(
+        dependencies.map((d) => [
+          d.id,
+          {
+            deprecated: undefined,
+            installScript: null,
+            candidateDeprecated: undefined,
+            candidateAdvisories: ["GHSA-next"],
+          },
+        ]),
+      ),
       advisories: new Map(
         dependencies
           .filter((d) => d.resolved === "1.0.0")
@@ -182,6 +195,10 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
     { importer: ".", role: "production", requested: "^1.0.0" },
     { importer: "apps/web", role: "development", requested: "^1.0.0" },
   ]);
+
+  // An agent about to run the update is told its target version is itself affected.
+  const [update] = (await read({ kind: "update" })).structuredContent.findings;
+  assert.deepEqual([update.availableVersion, update.candidateAdvisories], ["1.0.1", ["GHSA-next"]]);
 
   // What the owner hid is counted, and shown with the reason only when asked for.
   const advisory = coordinator.snapshot().findings.find((f) => f.kind === "advisory");

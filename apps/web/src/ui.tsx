@@ -24,6 +24,7 @@ import {
 } from "./monitoring-view";
 import { failureRouter } from "./monitoring-actions";
 import {
+  candidateAdvisoriesText,
   candidateDeprecationText,
   installScriptText,
   licenseText,
@@ -244,7 +245,7 @@ export function UpdateKindBadge({
   ) : null;
 }
 
-/** An update is one state with one name, marked when it adds an install script or is younger than the release cooldown; an advisory is toned by its severity; a lifecycle finding is named by its support state and toned by its severity; a kind from a newer Versionstead is named generically and toned by its severity. */
+/** An update is one state with one name, marked when its target version has a known advisory, when it adds an install script or is younger than the release cooldown; an advisory is toned by its severity; a lifecycle finding is named by its support state and toned by its severity; a kind from a newer Versionstead is named generically and toned by its severity. */
 export function FindingBadge({
   finding,
   cooldownDays,
@@ -259,6 +260,7 @@ export function FindingBadge({
     | "lastSeenAt"
     | "effectiveDate"
     | "installScript"
+    | "candidateAdvisories"
     | "publishedAt"
   >;
   cooldownDays: number;
@@ -281,12 +283,24 @@ export function FindingBadge({
             installed={finding.installedVersion}
             candidate={finding.availableVersion}
           />
+          <AffectedCandidateBadge advisories={finding.candidateAdvisories} />
           {finding.installScript === true && <Badge tone="warning">Adds an install script</Badge>}
           <ReleaseAgeBadge publishedAt={finding.publishedAt} cooldownDays={cooldownDays} />
         </>
       )}
     </div>
   );
+}
+
+/** Marks an update whose target version has a known advisory of its own; nothing when none is known or it was not checked. */
+export function AffectedCandidateBadge({
+  advisories,
+}: {
+  advisories: readonly string[] | undefined;
+}) {
+  return advisories?.length ? (
+    <Badge tone="warning">Target version has a known advisory</Badge>
+  ) : null;
 }
 
 /** "Released 6 hours ago — wait until Oct 11", or "Release age unknown", while the cooldown is on. */
@@ -311,7 +325,12 @@ export function ReleaseFacts({
 }: {
   finding: Pick<
     Finding,
-    "installScript" | "candidateDeprecated" | "publishedAt" | "license" | "provenance"
+    | "installScript"
+    | "candidateDeprecated"
+    | "candidateAdvisories"
+    | "publishedAt"
+    | "license"
+    | "provenance"
   >;
   cooldownDays: number;
 }) {
@@ -319,6 +338,8 @@ export function ReleaseFacts({
   const age = releaseAge(finding.publishedAt, cooldownDays, now);
   return (
     <>
+      <dt>Advisories for the new version</dt>
+      <dd>{candidateAdvisoriesText(finding.candidateAdvisories)}</dd>
       <dt>Install script</dt>
       <dd>{installScriptText(finding.installScript)}</dd>
       <dt>Candidate deprecation</dt>

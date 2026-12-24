@@ -204,11 +204,13 @@ test("direct dependencies the package manager checked still read npm metadata, o
     deprecated: "Moved to @scope/new.",
     installScript: false,
     candidateDeprecated: null,
+    candidateAdvisories: [],
   });
   assert.deepEqual(result.signals.get("registry"), {
     deprecated: "Moved to @scope/new.",
     installScript: true,
     candidateDeprecated: "2.0.0 was published by mistake; use 1.5.0.",
+    candidateAdvisories: [],
   });
   assert.ok(
     result.coverage.includes(
@@ -236,7 +238,13 @@ test("unavailable metadata on the native path is an incomplete check, never a cl
     nativeResult("native"),
     quick(),
   );
-  assert.equal(result.signals.has("native"), false);
+  // Only OSV answered, about the candidate: the metadata's own answers stay unchecked.
+  assert.deepEqual(result.signals.get("native"), {
+    deprecated: undefined,
+    installScript: null,
+    candidateDeprecated: undefined,
+    candidateAdvisories: [],
+  });
   assert.equal(
     result.dependencies[0].versionStatus,
     "checked",
@@ -373,6 +381,71 @@ test("an installed version the metadata does not list is recorded as unchecked, 
       "Deprecation and install-script checks: 1/1 unique direct package names (npm registry metadata)",
     ),
   );
+});
+
+test("the version an update points to is asked about at OSV too, and an answer that fails leaves it unchecked", async () => {
+  const asked: string[][] = [];
+  let candidates = (): Response =>
+    Response.json({
+      results: [{ vulns: [{ id: "GHSA-aaaa-bbbb-cccc", modified: "2026-01-01T00:00:00Z" }] }],
+    });
+  const fetcher = async (url, init) => {
+    if (url.endsWith("/querybatch")) {
+      const queries = JSON.parse(init.body).queries.map((q) => `${q.package.name}@${q.version}`);
+      asked.push(queries);
+      // The installed versions are clean; what the candidates get is the test's to choose.
+      return queries.some((query) => query.endsWith("@1.0.0"))
+        ? Response.json({ results: queries.map(() => ({})) })
+        : candidates();
+    }
+    const newer = registryName(url) === "example";
+    return Response.json({
+      name: registryName(url),
+      "dist-tags": { latest: newer ? "1.5.0" : "1.0.0" },
+      versions: newer ? { "1.0.0": {}, "1.5.0": {} } : { "1.0.0": {} },
+    });
+  };
+  const look = () =>
+    lookupDependencies(
+      [
+        dependency("one"),
+        // Two rows of one package share a question, and a package with no newer release has none.
+        dependency("two", { importer: "packages/a" }),
+        dependency("current", { name: "settled", packageName: "settled" }),
+      ],
+      fetcher,
+      undefined,
+      undefined,
+      undefined,
+      quick(),
+    );
+  const note = (checked: number) =>
+    `Known advisories for update candidates (OSV): ${checked}/1 versions`;
+
+  const found = await look();
+  assert.deepEqual(asked, [["example@1.0.0", "settled@1.0.0"], ["example@1.5.0"]]);
+  for (const id of ["one", "two"])
+    assert.deepEqual(found.signals.get(id).candidateAdvisories, ["GHSA-aaaa-bbbb-cccc"]);
+  assert.equal("candidateAdvisories" in found.signals.get("current"), false);
+  assert.ok(found.coverage.includes(note(1)));
+  assert.deepEqual(found.advisories.get("one"), [], "The installed version stays clean");
+
+  candidates = () => Response.json({ results: [{}] });
+  assert.deepEqual((await look()).signals.get("one").candidateAdvisories, []);
+
+  // Down, cut short, or not an answer for each question: unknown, never "none".
+  for (const answer of [
+    () => new Response("down", { status: 503 }),
+    () => Response.json({ results: [{ next_page_token: "more" }] }),
+    () => Response.json({ results: [] }),
+    () => Response.json({ results: [{ vulns: [{ id: "not an id" }] }] }),
+  ]) {
+    candidates = answer;
+    const unknown = await look();
+    assert.equal("candidateAdvisories" in unknown.signals.get("one"), false);
+    assert.ok(unknown.coverage.includes(note(0)));
+    assert.deepEqual(unknown.errors, [], "A note, like the other release facts");
+  }
 });
 
 test("an install script is added only when the installed version lacks it", async () => {
@@ -903,6 +976,54 @@ test("a candidate newer than the metadata read carries no install-script or depr
     assert.equal("candidateDeprecated" in update, false, `${update.name}: nor 'not deprecated'`);
   }
   assert.deepEqual(lifecycleOf(coordinator), [], "Neither installed version is deprecated");
+});
+
+test("an update whose target version has known advisories says so, and keeps that answer while it cannot be checked", async (t) => {
+  const root = await temporary();
+  const projectRoot = join(root, "project");
+  await aliasFixture(projectRoot);
+  const base = { deprecated: null, installScript: false, candidateDeprecated: null };
+  let known: string[] | undefined = ["GHSA-aaaa-bbbb-cccc"];
+  const signals = () => (known ? { ...base, candidateAdvisories: known } : base);
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    dependencyLookup: async (dependencies) => {
+      const alias = dependencies.find((d) => d.name === "alias");
+      return {
+        dependencies: dependencies.map((d) => ({
+          ...d,
+          availableVersion: d.id === alias.id ? "1.5.0" : null,
+          versionStatus: "checked",
+          advisoryStatus: "checked",
+        })),
+        versionChecked: new Set([alias.id]),
+        signals: new Map([[alias.id, signals()]]),
+        advisories: new Map(),
+        coverage: [],
+        errors: [],
+      };
+    },
+    inventoryLookup: async () =>
+      inventoryOf([globalTool()], { signals: new Map([["tool-npm", signals()]]) }),
+  });
+  t.after(() => coordinator.close());
+  coordinator.changeSettings({ paused: true });
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  const answers = async () => {
+    await finishScan(coordinator, { target: "projects", projectId: project.id });
+    await finishScan(coordinator, { target: "pc" });
+    const updates = JSON.parse(coordinator.snapshotJson()).findings.filter(
+      (f) => f.kind === "update",
+    );
+    assert.equal(updates.length, 2, "One update for the project and one for the tool");
+    return updates.map((update) => update.candidateAdvisories);
+  };
+  assert.deepEqual(await answers(), [known, known]);
+  // Not checked this time: the earlier answer about the same version stays.
+  known = undefined;
+  assert.deepEqual(await answers(), [["GHSA-aaaa-bbbb-cccc"], ["GHSA-aaaa-bbbb-cccc"]]);
+  known = [];
+  assert.deepEqual(await answers(), [[], []]);
 });
 
 test("metadata that cannot be read for a name the package manager checked keeps the deprecation and the flags, and says so", async (t) => {

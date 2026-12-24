@@ -44,6 +44,9 @@ export type PackageSignals = {
   // The candidate's own message, or null when it is not deprecated or there is no candidate.
   // undefined: the candidate is newer than the metadata read, so it was not checked.
   candidateDeprecated: string | null | undefined;
+  // OSV ids of known advisories that affect the candidate version itself; empty when there are
+  // none. Absent: no candidate, or the lookup did not answer, so it was not checked.
+  candidateAdvisories?: string[];
 };
 type CheckedDependency = {
   -readonly [K in keyof Dependency]: K extends "advisoryIds" ? string[] : Dependency[K];
@@ -332,6 +335,91 @@ export async function publicPackageVersions(
   };
 }
 
+/**
+ * One OSV querybatch call: for each exact version asked about, the advisories OSV lists for it with
+ * their `modified` times. Throws when the answer is missing, cut short by a page marker, or
+ * malformed, so an incomplete answer is never read as clean.
+ */
+async function advisoryBatch(
+  batch: readonly { name: string; version: string }[],
+  stage: Stage,
+): Promise<{ id: string; modified: string | null }[][]> {
+  const response = object(
+    await json(
+      "https://api.osv.dev/v1/querybatch",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          queries: batch.map(({ name, version }) => ({
+            package: { name, ecosystem: "npm" },
+            version,
+          })),
+        }),
+      },
+      stage,
+    ),
+  );
+  if (!Array.isArray(response.results) || response.results.length !== batch.length)
+    throw new Error();
+  return response.results.map((raw: unknown) => {
+    const row = object(raw);
+    if (row.next_page_token !== undefined)
+      throw new InputError("OSV returned paginated results; coverage is incomplete.");
+    if (row.vulns !== undefined && !Array.isArray(row.vulns)) throw new Error();
+    return ((row.vulns ?? []) as unknown[]).map((v) => {
+      const vuln = object(v);
+      const id = string(vuln.id);
+      if (!id || !/^[A-Za-z0-9_-]{1,150}$/.test(id)) throw new Error();
+      return { id, modified: string(vuln.modified) };
+    });
+  });
+}
+
+/**
+ * Asks OSV whether the version each update points to is itself affected by a known advisory, and
+ * records the ids in that item's signals. Only public packages are passed in. A batch that fails
+ * leaves its candidates without an answer: unchecked, never "none". Returns the coverage note.
+ */
+export async function checkCandidateAdvisories(
+  candidates: readonly { id: string; name: string; version: string }[],
+  signals: Map<string, PackageSignals>,
+  fetcher: typeof fetch,
+  signal: AbortSignal | undefined,
+  sleep: Sleep,
+): Promise<string | null> {
+  const key = (item: { name: string; version: string }) => `${item.name}@${item.version}`;
+  const unique = [...new Map(candidates.map((item) => [key(item), item])).values()];
+  if (!unique.length) return null;
+  const deadline = Date.now() + Math.max(90000, Math.ceil(unique.length / 100) * 12000 + 12000);
+  let checked = 0;
+  for (let offset = 0; offset < unique.length; offset += 100) {
+    if (signal?.aborted) break;
+    const batch = unique.slice(offset, offset + 100);
+    try {
+      const answers = await advisoryBatch(batch, { fetcher, deadline, signal, sleep });
+      const known = new Map(batch.map((item, i) => [key(item), answers[i]!.map(({ id }) => id)]));
+      for (const item of candidates) {
+        const ids = known.get(key(item));
+        if (ids)
+          signals.set(item.id, {
+            // No metadata was read for this item: its other answers stay unchecked.
+            ...(signals.get(item.id) ?? {
+              deprecated: undefined,
+              installScript: null,
+              candidateDeprecated: undefined,
+            }),
+            candidateAdvisories: ids.slice(0, 200),
+          });
+      }
+      checked += batch.length;
+    } catch {
+      // Unknown for this scan; the count below says how many were checked.
+    }
+  }
+  return `Known advisories for update candidates (OSV): ${checked}/${unique.length} versions`;
+}
+
 export async function lookupDependencies(
   dependencies: readonly Dependency[],
   fetcher: typeof fetch = fetch,
@@ -366,34 +454,13 @@ export async function lookupDependencies(
     if (signal?.aborted) break;
     const batch = unique.slice(offset, offset + 100);
     try {
-      const response = object(
-        await json(
-          "https://api.osv.dev/v1/querybatch",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              queries: batch.map((d) => ({
-                package: { name: d.packageName, ecosystem: "npm" },
-                version: d.resolved,
-              })),
-            }),
-          },
-          stage(advisoryDeadline),
-        ),
+      const answers = await advisoryBatch(
+        batch.map((d) => ({ name: d.packageName, version: d.resolved! })),
+        stage(advisoryDeadline),
       );
-      if (!Array.isArray(response.results) || response.results.length !== batch.length)
-        throw new Error();
       for (let i = 0; i < batch.length; i++) {
-        const row = object(response.results[i]);
-        if (row.next_page_token !== undefined)
-          throw new InputError("OSV returned paginated results; coverage is incomplete.");
-        if (row.vulns !== undefined && !Array.isArray(row.vulns)) throw new Error();
-        const ids = ((row.vulns ?? []) as unknown[]).map((v) => {
-          const vuln = object(v);
-          const id = string(vuln.id);
-          if (!id || !/^[A-Za-z0-9_-]{1,150}$/.test(id)) throw new Error();
-          if (!advisoryIds.has(id)) advisoryIds.set(id, string(vuln.modified));
+        const ids = answers[i]!.map(({ id, modified }) => {
+          if (!advisoryIds.has(id)) advisoryIds.set(id, modified);
           return id;
         });
         const candidate = batch[i]!;
@@ -576,6 +643,17 @@ export async function lookupDependencies(
     },
     signal,
   );
+  const candidateNote = await checkCandidateAdvisories(
+    direct.flatMap((dep) => {
+      const version = dep.availableVersion ?? dep.latestVersion;
+      return version ? [{ id: dep.id, name: dep.packageName, version }] : [];
+    }),
+    result.signals!,
+    fetcher,
+    signal,
+    cache.sleep,
+  );
+  if (candidateNote) result.coverage.push(candidateNote);
   if (versionNames.size)
     result.coverage.push(
       `Public npm registry version checks: ${checkedVersions}/${versionNames.size} unique direct package names, SemVer requested ranges and latest dist-tag`,

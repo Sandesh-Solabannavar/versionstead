@@ -21,6 +21,15 @@ export function candidateDeprecationText(value: string | null | undefined): stri
       : `Deprecated: ${value}`;
 }
 
+/** How the candidate version's own advisories read: how many are known and which, none known, or not checked. */
+export function candidateAdvisoriesText(value: readonly string[] | undefined): string {
+  return value === undefined
+    ? "Not checked"
+    : value.length === 0
+      ? "None known"
+      : `${value.length} known: ${value.join(", ")}`;
+}
+
 /** How the candidate's declared license reads. A missing one is unknown, not a negative signal. */
 export function licenseText(value: string | undefined): string {
   return value || "Unknown";
@@ -61,21 +70,37 @@ export function releaseAge(
 }
 
 export type UpdateWarning = {
-  kind: "install-script" | "too-new" | "deprecated-candidate";
+  kind: "affected-candidate" | "install-script" | "too-new" | "deprecated-candidate";
   text: string;
 };
 
 /** Why an update deserves a question before it runs; empty when none applies. An unknown release age is not a warning. */
 export function updateWarnings(
   finding:
-    | Pick<Finding, "installScript" | "candidateDeprecated" | "availableVersion" | "publishedAt">
+    | Pick<
+        Finding,
+        | "installScript"
+        | "candidateDeprecated"
+        | "candidateAdvisories"
+        | "availableVersion"
+        | "publishedAt"
+      >
     | undefined,
   cooldownDays: number,
   now: number,
 ): UpdateWarning[] {
   if (!finding) return [];
   const age = releaseAge(finding.publishedAt, cooldownDays, now);
+  const advisories = finding.candidateAdvisories ?? [];
   return [
+    ...(advisories.length > 0
+      ? [
+          {
+            kind: "affected-candidate" as const,
+            text: `Version ${finding.availableVersion} is itself affected by ${advisories.length} known ${advisories.length === 1 ? "advisory" : "advisories"}: ${advisories.join(", ")}.`,
+          },
+        ]
+      : []),
     ...(finding.installScript === true
       ? [
           {
@@ -96,8 +121,25 @@ export function updateWarnings(
   ];
 }
 
-// ponytail: only the release an update finding describes has a known age, so a newer latest release
-// under "Include major updates" is not held back; carry each candidate's publish time if that matters.
+/** Each direct dependency whose current update finding passes the test, by dependency id with that candidate. */
+function candidatesWhere(
+  project: Pick<Project, "dependencies">,
+  findings: readonly Finding[],
+  test: (finding: Finding) => boolean,
+): Map<string, string> {
+  // Few findings pass, so only those are matched against each dependency.
+  const matching = findings.filter((finding) => finding.kind === "update" && test(finding));
+  const candidates = new Map<string, string>();
+  for (const dependency of project.dependencies) {
+    const candidate = dependencyFindings(dependency, matching)[0]?.availableVersion;
+    if (candidate) candidates.set(dependency.id, candidate);
+  }
+  return candidates;
+}
+
+// ponytail: only the release an update finding describes has a known age and an advisory check, so a
+// newer latest release under "Include major updates" is not held back; carry each candidate's publish
+// time and advisories if that matters.
 /**
  * Direct dependencies whose update candidate was released inside the cooldown, by dependency id with
  * that candidate, so a bulk command leaves out exactly that release. An unknown age is never held
@@ -109,16 +151,25 @@ export function youngDependencies(
   cooldownDays: number,
   now: number,
 ): Map<string, string> {
-  // Few releases are this young, so only those findings are matched against each dependency.
-  const fresh = findings.filter(
-    (finding) =>
-      finding.kind === "update" &&
-      releaseAge(finding.publishedAt, cooldownDays, now)?.kind === "too-new",
+  return candidatesWhere(
+    project,
+    findings,
+    (finding) => releaseAge(finding.publishedAt, cooldownDays, now)?.kind === "too-new",
   );
-  const young = new Map<string, string>();
-  for (const dependency of project.dependencies) {
-    const candidate = dependencyFindings(dependency, fresh)[0]?.availableVersion;
-    if (candidate) young.set(dependency.id, candidate);
-  }
-  return young;
+}
+
+/**
+ * Direct dependencies whose update candidate has a known advisory of its own, by dependency id with
+ * that candidate, so a bulk command leaves out exactly that release. A candidate that was not checked
+ * is not left out: the dialog says so.
+ */
+export function affectedDependencies(
+  project: Pick<Project, "dependencies">,
+  findings: readonly Finding[],
+): Map<string, string> {
+  return candidatesWhere(
+    project,
+    findings,
+    (finding) => (finding.candidateAdvisories?.length ?? 0) > 0,
+  );
 }

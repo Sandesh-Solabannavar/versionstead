@@ -14,6 +14,8 @@ import {
 import { identity, InputError, object, packageName, readSelectedFile, string } from "./projects.ts";
 import {
   publicPackageVersions,
+  checkCandidateAdvisories,
+  pause,
   readSignals,
   type PackageSignals,
   type SourceCache,
@@ -690,6 +692,18 @@ export async function inspectGlobalSources(
       }
     }),
   );
+  const candidateNote = await checkCandidateAdvisories(
+    eligible.flatMap((item) =>
+      item.availableVersion
+        ? [{ id: item.id, name: item.packageId!, version: item.availableVersion }]
+        : [],
+    ),
+    result.signals!,
+    fetcher,
+    signal,
+    cache?.sleep ?? pause,
+  );
+  if (candidateNote) result.coverage.push(candidateNote);
   // No public source lists a stable upgrade for these: a limit of the check, not a failed one.
   const uncheckable = result.installations.filter(
     (item) => !item.system && (item.origin !== "registry" || semver.prerelease(item.version)),
