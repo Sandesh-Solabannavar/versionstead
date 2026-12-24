@@ -1,4 +1,35 @@
 import type { Finding, MonitoringSettings } from "@versionstead/contracts/monitoring";
+import { plainMessage } from "./adapters/lookups.ts";
+
+// Worst first. An unrated advisory outranks a low one, as in Needs attention.
+const worstFirst: readonly Finding["severity"][] = [
+  "critical",
+  "high",
+  "moderate",
+  "unknown",
+  "low",
+  "info",
+];
+
+/**
+ * "Critical advisory: lodash in shop-api, and 2 more": the worst of these advisories by name, so a
+ * critical one does not arrive as a count. Names come from lockfiles and folders, so each is one
+ * plain line of at most 60 characters.
+ */
+export function advisoryTitle(
+  advisories: readonly Pick<Finding, "severity" | "name" | "subjectLabel">[],
+): string {
+  const [worst] = [...advisories].sort(
+    (a, b) => worstFirst.indexOf(a.severity) - worstFirst.indexOf(b.severity),
+  );
+  if (!worst) return "";
+  const rating =
+    worst.severity === "unknown"
+      ? "Unrated"
+      : worst.severity[0]!.toUpperCase() + worst.severity.slice(1);
+  const more = advisories.length - 1;
+  return `${rating} advisory: ${plainMessage(worst.name, 60)} in ${plainMessage(worst.subjectLabel, 60)}${more ? `, and ${more} more` : ""}`;
+}
 
 /**
  * Whether a finding may produce a notification: only updates and advisories, never one a snooze or

@@ -105,6 +105,11 @@ const now = () => new Date().toISOString();
 const restartFailure =
   "The paired-PC host could not restart. Check its address, certificate, and network access.";
 const unreadableCredential = "The saved credential could not be unlocked on this monitoring host.";
+const outboundKey = "outbound:address";
+// Fixed texts: the address is a credential, and what its server answers is not ours to repeat.
+const outboundInvalid = "Enter an https address without a user name or password.";
+const outboundRefused =
+  "The notification address did not accept the message. Check it and try again.";
 // What the owner reads when the saved HTTPS certificate cannot be served and sharing stays off, and
 // what they are told once turning Network access on has created a new one.
 const certificateProblems = {
@@ -174,6 +179,13 @@ export class ApplicationService {
   // would otherwise run the keychain tool, a Linux probe or DPAPI for it every 30 seconds.
   private readonly unreadable = new Map<string, number>();
   private readonly listeners = new Set<() => void>();
+  /** The last summary sent to the notification address, and how sending stands. */
+  private outbound: {
+    sent: { id: string; at: number } | null;
+    lastSentAt: string | null;
+    error: string | null;
+  } = { sent: null, lastSentAt: null, error: null };
+  private outboundSending: string | null = null;
 
   /** Subscribes to application settings, provider, peer, and release-check state changes. */
   subscribe(listener: () => void): () => void {
@@ -680,6 +692,11 @@ export class ApplicationService {
         };
       }),
       update: this.update,
+      outbound: {
+        configured: this.state.secrets.some((secret) => secret.key === outboundKey),
+        lastSentAt: this.outbound.lastSentAt,
+        error: this.outbound.error,
+      },
     });
   }
   /** One paired PC's received evidence, or null when that PC is not connected. */
@@ -751,6 +768,81 @@ export class ApplicationService {
     else void this.checkCredentialStorage();
     await this.startup;
     return this.snapshot();
+  }
+  /** One plain POST, as ntfy takes it. The address is never followed elsewhere, logged, or echoed. */
+  private async postOutbound(address: string, title: string, body: string, urgent: boolean) {
+    const response = await this.fetcher(address, {
+      method: "POST",
+      headers: { Title: "Versionstead", Priority: urgent ? "high" : "default" },
+      body: `${title}\n${body}`,
+      redirect: "error",
+      signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(10_000)]),
+    }).catch(() => null);
+    if (!response?.ok) throw new InputError(outboundRefused);
+  }
+  /** Sets the address after one test message arrives there, or removes it with null. */
+  async changeOutbound(address: string | null) {
+    if (address === null) await this.forgetSecret(outboundKey);
+    else {
+      let url: URL | null = null;
+      try {
+        url = new URL(address);
+      } catch {
+        // Refused below.
+      }
+      if (address.length > 2048 || url?.protocol !== "https:" || url.username || url.password)
+        throw new InputError(outboundInvalid);
+      // Before the test message, so nothing is sent to an address that could not be kept.
+      await this.requireCredentialStorage();
+      await this.postOutbound(
+        address,
+        "Versionstead will send notifications here.",
+        "New advisories and updates arrive as one summary, outside quiet hours.",
+        false,
+      );
+      await this.storeSecret(outboundKey, address);
+    }
+    this.outbound = { sent: null, lastSentAt: null, error: null };
+    this.save();
+    this.emitChange();
+    return this.snapshot();
+  }
+  /**
+   * Sends the summary now on offer to the notification address, once. When nothing else showed it
+   * within a minute (no desktop app is running), this message was its delivery, so later findings
+   * can notify. Reads the summary before its first wait: a caller may acknowledge it right after.
+   */
+  async deliverOutbound(at = Date.now()) {
+    if (!this.state.secrets.some((secret) => secret.key === outboundKey)) return;
+    const summary = this.coordinator.progressSnapshot().notificationSummary;
+    // Quiet hours and the daily digest hold this channel as they hold the native notification.
+    if (!summary || summary.quiet) return;
+    if (this.outbound.sent?.id === summary.id) {
+      if (at - this.outbound.sent.at >= 60_000)
+        this.coordinator.acknowledgeNotificationSummary(summary.id);
+      return;
+    }
+    // The poll and a desktop receipt can both arrive while one message is on its way.
+    if (this.outboundSending === summary.id) return;
+    this.outboundSending = summary.id;
+    try {
+      await this.postOutbound(
+        await this.secret(outboundKey),
+        summary.title,
+        summary.body.replace(/ Click to review\.$/, ""),
+        summary.newAdvisoryCount > 0,
+      );
+      this.outbound = {
+        sent: { id: summary.id, at },
+        lastSentAt: new Date(at).toISOString(),
+        error: null,
+      };
+    } catch (error) {
+      this.outbound.error = error instanceof InputError ? error.message : outboundRefused;
+    } finally {
+      this.outboundSending = null;
+    }
+    this.emitChange();
   }
   async changePreferences(patch: typeof ChangeApplicationPreferences.Type) {
     const { gitEnabled } = this.state.preferences;
@@ -1418,6 +1510,7 @@ export class ApplicationService {
   // Never rejects: the timer chain has no handler, and one offline PC never delays the others.
   private async poll() {
     if (this.shutdown.signal.aborted) return;
+    await this.deliverOutbound().catch(() => {});
     const pollTime = Date.now();
     const dueIds = this.state.computers
       .filter((c) => c.enabled !== false && this.peerSupervisor.isDue(c.id, pollTime))

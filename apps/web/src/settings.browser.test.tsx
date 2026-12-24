@@ -568,3 +568,43 @@ test("the desktop app opens the logs folder from Settings, and says when it cann
     delete window.versionstead;
   }
 });
+
+test("the notification address is saved only once a test message arrives, and can be removed", async () => {
+  await page.viewport(1280, 900);
+  const outbound = { configured: false, lastSentAt: null, error: null };
+  const none: ApplicationSnapshot = { ...application, outbound };
+  const set: ApplicationSnapshot = { ...application, outbound: { ...outbound, configured: true } };
+  const posted: unknown[] = [];
+  let refuse = true;
+  render("/settings/notifications", none, (url, init) => {
+    if (!url.endsWith("/api/application/outbound")) return undefined;
+    const body = JSON.parse(String(init?.body)) as { address: string | null };
+    posted.push(body);
+    if (refuse)
+      return Response.json(
+        { error: "The notification address did not accept the message. Check it and try again." },
+        { status: 400 },
+      );
+    return Response.json(body.address === null ? none : set);
+  });
+  await userEvent.click(page.getByRole("link", { name: "Notifications", exact: true }));
+  const field = page.getByLabelText("Notification address", { exact: true });
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  await expect.element(save).toBeDisabled();
+  await userEvent.fill(field, "https://ntfy.example/topic");
+  await userEvent.click(save);
+  await expect.element(page.getByText(/did not accept the message/)).toBeVisible();
+
+  refuse = false;
+  await userEvent.click(save);
+  const remove = page.getByRole("button", { name: "Remove", exact: true });
+  await expect.element(remove).toBeVisible();
+  await expect.element(field).not.toBeInTheDocument();
+  await userEvent.click(remove);
+  await expect.element(field).toBeVisible();
+  expect(posted).toEqual([
+    { address: "https://ntfy.example/topic" },
+    { address: "https://ntfy.example/topic" },
+    { address: null },
+  ]);
+});

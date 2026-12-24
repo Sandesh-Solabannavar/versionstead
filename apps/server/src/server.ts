@@ -28,6 +28,7 @@ import { ApplicationService } from "./application.ts";
 import type { CoordinatorLogger } from "./logger.ts";
 import { readWebFile, responseHeaders } from "./web-files.ts";
 import {
+  ChangeOutbound,
   ConnectProvider,
   ChangeProvider,
   SelectRepository,
@@ -360,6 +361,11 @@ export async function startServer(
             );
             return;
           }
+          if (path === "/api/application/outbound" && request.method === "POST") {
+            const input = decode(ChangeOutbound, await readJson(request));
+            json(decodeApplicationSnapshot(await application.changeOutbound(input.address)));
+            return;
+          }
           if (path === "/api/application/discover" && request.method === "POST") {
             decode(Schema.Struct({}), await readJson(request));
             json(decodeApplicationSnapshot(await application.discover(true)));
@@ -654,6 +660,9 @@ export async function startServer(
           const body = decode(AcknowledgeNotificationSummary, await readJson(request));
           if (!/^[a-zA-Z0-9-]{1,100}$/.test(body.summaryId))
             throw new HttpError(400, "Invalid notification summary identity");
+          // The desktop showed this summary: the notification address gets it too, read before the
+          // receipt below takes it off offer.
+          void application?.deliverOutbound().catch(() => {});
           coordinator.acknowledgeNotificationSummary(body.summaryId);
           json({ accepted: true });
           return;

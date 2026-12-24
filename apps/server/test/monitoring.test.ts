@@ -2542,7 +2542,7 @@ test("live progress and one settled summary preserve frozen receipts, new arriva
   assert.equal(frozen.projectCount, 2);
   assert.equal(frozen.pcCount, 0);
   assert.equal(frozen.filter, "all");
-  assert.equal(frozen.title, "1 security advisory", "New advisories lead the title");
+  assert.equal(frozen.title, "High advisory: alias in first", "The worst new advisory is named");
   assert.equal(
     initial.notifications.length,
     5,

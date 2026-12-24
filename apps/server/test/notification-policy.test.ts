@@ -16,6 +16,7 @@ import type { Advisory, DependencyLookup } from "../dist/adapters/lookups.js";
 import { sharedEvidence } from "../dist/adapters/paired-computers.js";
 import { MonitoringCoordinator } from "../dist/monitoring.js";
 import {
+  advisoryTitle,
   inQuietHours,
   latestDailyTime,
   notificationEligible,
@@ -1440,4 +1441,29 @@ test("what the owner has marked as seen is kept across a restart, and never set 
   // A later time would hide findings nobody has seen yet.
   second.changeSettings({ reviewedAt: "2030-01-01T00:00:00.000Z" });
   assert.equal(second.snapshot().settings.reviewedAt, "2026-10-08T12:00:00.000Z");
+});
+
+test("the summary's title names the worst new advisory and counts the rest", () => {
+  const advisory = (severity: string, name: string, subjectLabel = "shop-api") =>
+    ({ severity, name, subjectLabel }) as Parameters<typeof advisoryTitle>[0][number];
+  assert.equal(
+    advisoryTitle([advisory("critical", "lodash")]),
+    "Critical advisory: lodash in shop-api",
+  );
+  assert.equal(
+    advisoryTitle([
+      advisory("low", "ws"),
+      advisory("high", "vite", "web"),
+      advisory("moderate", "zod"),
+    ]),
+    "High advisory: vite in web, and 2 more",
+  );
+  // An unrated advisory outranks a low one: a missing rating is not evidence of safety.
+  assert.equal(
+    advisoryTitle([advisory("low", "ws"), advisory("unknown", "tar")]),
+    "Unrated advisory: tar in shop-api, and 1 more",
+  );
+  // Names come from lockfiles and folders: one line, bounded.
+  const long = advisoryTitle([advisory("high", "a".repeat(214), `b\n${"c".repeat(300)}`)]);
+  assert.ok(long.length <= 160 && !long.includes("\n"), long);
 });

@@ -35,7 +35,12 @@ import {
 } from "./storage.ts";
 import { readDiagnostics } from "./diagnostics.ts";
 import { createRule, expiredRuleIds, matchingRule, ruleIndex, scopeKey } from "./finding-rules.ts";
-import { inQuietHours, latestDailyTime, notificationEligible } from "./notification-policy.ts";
+import {
+  advisoryTitle,
+  inQuietHours,
+  latestDailyTime,
+  notificationEligible,
+} from "./notification-policy.ts";
 import { keepResolved, newlyResolved, resolvedDays } from "./resolved-findings.ts";
 import {
   identity,
@@ -1838,7 +1843,6 @@ export class MonitoringCoordinator {
     const pcCount = subjects.has(this.state.device.id) ? 1 : 0;
     const projectCount = this.state.projects.filter((p) => subjects.has(p.id)).length;
     const updateTitle = `${updates.length} update${updates.length === 1 ? "" : "s"} available`;
-    const advisoryTitle = `${advisories.length} security advisor${advisories.length === 1 ? "y" : "ies"}`;
     const summary: NotificationSummary = {
       id,
       updateCount: updates.length,
@@ -1847,7 +1851,7 @@ export class MonitoringCoordinator {
       pcCount,
       advisoryCount: advisories.length,
       newAdvisoryCount: newAdvisories.length,
-      title: newAdvisories.length ? advisoryTitle : updateTitle,
+      title: newAdvisories.length ? advisoryTitle(newAdvisories) : updateTitle,
       body: [
         newUpdates.length
           ? `${newUpdates.length} newly detected update${newUpdates.length === 1 ? "" : "s"}.`

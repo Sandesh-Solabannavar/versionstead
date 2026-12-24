@@ -2529,3 +2529,123 @@ test("failed repository rescan retains previous evidence and commit even with im
   assert.equal(core.snapshot().projects[0]?.evidence.lastSuccess, evidence.evidence.lastSuccess);
   assert.equal(core.snapshot().projects[0]?.repository?.commit, sha);
 });
+
+async function outboundFixture(t) {
+  const keyring = fakeKeyring();
+  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  core.changeSettings({ paused: true });
+  const requests = [];
+  const answer = { status: 200 };
+  const app = await ApplicationService.create(
+    core,
+    (async (url, init = {}) => {
+      requests.push({ url: String(url), ...init });
+      return new Response("", { status: answer.status });
+    }) as typeof fetch,
+    undefined,
+    undefined,
+    keyring.options,
+  );
+  t.after(async () => {
+    await app.close();
+    await core.close();
+    await cleanupTemporary(t);
+  });
+  return { app, core, keyring, requests, answer };
+}
+
+test("the notification address is tried once, kept in the keychain, and never saved in plain text", async (t) => {
+  const { app, core, keyring, requests, answer } = await outboundFixture(t);
+  assert.equal(app.snapshot().outbound.configured, false);
+  for (const bad of [
+    "http://ntfy.example/topic",
+    "ntfy.example/topic",
+    "https://user:pass@ntfy.example/topic",
+    `https://ntfy.example/${"a".repeat(2100)}`,
+  ])
+    await assert.rejects(app.changeOutbound(bad), { message: /https address/ });
+  assert.deepEqual(requests, [], "A refused address is never contacted");
+
+  answer.status = 403;
+  await assert.rejects(app.changeOutbound("https://ntfy.example/topic-secret"), {
+    message: "The notification address did not accept the message. Check it and try again.",
+  });
+  assert.equal(app.snapshot().outbound.configured, false);
+  assert.equal(keyring.items.size, 0);
+
+  answer.status = 200;
+  requests.length = 0;
+  const saved = await app.changeOutbound("https://ntfy.example/topic-secret");
+  assert.equal(saved.outbound.configured, true);
+  assert.deepEqual(
+    requests.map((request) => [request.url, request.method, request.redirect]),
+    [["https://ntfy.example/topic-secret", "POST", "error"]],
+  );
+  assert.match(String(requests[0].body), /Versionstead will send notifications here/);
+  assert(!JSON.stringify(core.readApplication()).includes("topic-secret"));
+  assert(!JSON.stringify(app.snapshot()).includes("topic-secret"));
+  assert.equal(keyring.items.size, 1);
+
+  assert.equal((await app.changeOutbound(null)).outbound.configured, false);
+  assert.equal(keyring.items.size, 0, "Removing the address deletes the keychain item");
+});
+
+test("a summary goes to the notification address once, and counts as shown when nothing else shows it", async (t) => {
+  const { app, core, requests, answer } = await outboundFixture(t);
+  let summary = null;
+  const acknowledged = [];
+  // Only the summary on offer matters here; the scans that produce one are covered elsewhere.
+  core.progressSnapshot = (() => ({
+    scanProgress: { active: null, queued: [] },
+    notificationSummary: summary,
+  })) as unknown as typeof core.progressSnapshot;
+  core.acknowledgeNotificationSummary = (id) => acknowledged.push(id);
+  const critical = {
+    id: "first",
+    title: "Critical advisory: lodash in shop-api",
+    body: "1 newly detected security advisory. Across 1 project. Click to review.",
+    newAdvisoryCount: 1,
+    quiet: false,
+  };
+
+  summary = critical;
+  await app.deliverOutbound();
+  assert.deepEqual(requests, [], "Nothing is sent before an address is set");
+
+  await app.changeOutbound("https://ntfy.example/topic-secret");
+  requests.length = 0;
+  const start = Date.now();
+  await app.deliverOutbound(start);
+  assert.equal(requests.length, 1);
+  assert.equal(
+    requests[0].body,
+    "Critical advisory: lodash in shop-api\n1 newly detected security advisory. Across 1 project.",
+  );
+  assert.equal(requests[0].headers.Priority, "high");
+  assert.equal(app.snapshot().outbound.error, null);
+  assert.ok(app.snapshot().outbound.lastSentAt);
+
+  await app.deliverOutbound(start + 30_000);
+  assert.equal(requests.length, 1, "One message per summary");
+  assert.deepEqual(acknowledged, [], "The desktop gets a minute to show it first");
+  await app.deliverOutbound(start + 61_000);
+  assert.deepEqual(acknowledged, ["first"]);
+  assert.equal(requests.length, 1);
+
+  // Quiet hours hold this channel as they hold the native notification.
+  summary = { ...critical, id: "quiet", quiet: true };
+  await app.deliverOutbound(start + 62_000);
+  assert.equal(requests.length, 1);
+
+  // A message that did not arrive is tried again, and says so meanwhile.
+  summary = { ...critical, id: "second", newAdvisoryCount: 0, title: "2 updates available" };
+  answer.status = 500;
+  await app.deliverOutbound(start + 63_000);
+  assert.equal(requests.length, 2);
+  assert.match(app.snapshot().outbound.error, /did not accept/);
+  answer.status = 200;
+  await app.deliverOutbound(start + 64_000);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].headers.Priority, "default");
+  assert.equal(app.snapshot().outbound.error, null);
+});

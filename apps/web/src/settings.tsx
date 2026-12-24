@@ -463,7 +463,88 @@ function NotificationSettings() {
           </div>
         </SettingRow>
       </SettingGroup>
+      <OutboundAddress />
     </>
+  );
+}
+
+/** The owner's ntfy (or plain-POST webhook) address, which gets each summary besides the desktop. */
+function OutboundAddress() {
+  const { snapshot, change } = useApplication();
+  const { pending } = useMonitoring();
+  const [address, setAddress] = useState("");
+  const [error, fail, clearError] = useFailure();
+  // An older coordinator has no such channel.
+  const outbound = snapshot?.outbound;
+  if (!snapshot || !outbound) return null;
+  const saving = pending.has(actionKeys.outbound);
+  const storageNote = credentialStorageMessage(snapshot);
+  const send = (value: string | null, done: string) => {
+    clearError();
+    return change("outbound", { address: value }, done, "POST", {
+      key: actionKeys.outbound,
+      onError: fail,
+    });
+  };
+  return (
+    <SettingGroup title="Elsewhere">
+      <SettingRow
+        label="Notification address"
+        description="An https address that takes a plain POST, such as an ntfy topic. It receives each summary too, for example on your phone, under the same quiet hours and delivery choice. The message names packages and projects and goes to the server you choose. The address is kept in protected credential storage, so nothing is sent while that is locked."
+      >
+        <div className="grid justify-items-end gap-1">
+          {outbound.configured ? (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <span className="muted small">
+                {outbound.lastSentAt ? <>Last sent {timestamp(outbound.lastSentAt)}</> : "Set"}
+              </span>
+              <Button
+                disabled={saving}
+                onClick={() => void send(null, "Notification address removed.")}
+              >
+                Remove
+              </Button>
+            </div>
+          ) : (
+            <form
+              className="flex flex-wrap items-center justify-end gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void send(
+                  address.trim(),
+                  "A test message was sent, and the address is saved.",
+                ).then((result) => {
+                  if (result) setAddress("");
+                });
+              }}
+            >
+              <Input
+                type="password"
+                className="w-64"
+                aria-label="Notification address"
+                placeholder="https://ntfy.sh/your-topic"
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={2048}
+                value={address}
+                onChange={(event) => setAddress(event.target.value)}
+              />
+              <Button
+                type="submit"
+                disabled={saving || !snapshot.credentialStorageAvailable || !address.trim()}
+              >
+                Save
+              </Button>
+            </form>
+          )}
+          {(error ?? outbound.error ?? (outbound.configured ? null : storageNote)) && (
+            <p className="error-text small" role="alert">
+              {error ?? outbound.error ?? storageNote}
+            </p>
+          )}
+        </div>
+      </SettingRow>
+    </SettingGroup>
   );
 }
 

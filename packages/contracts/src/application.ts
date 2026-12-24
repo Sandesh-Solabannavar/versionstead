@@ -131,6 +131,18 @@ export const ApplicationSnapshot = Schema.Struct({
   sharing: Sharing,
   computers: Schema.Array(ConnectedComputer),
   update: AppUpdate,
+  /**
+   * The owner's notification address (ntfy or a webhook that takes a plain POST). The address is a
+   * credential and is never sent here: only whether one is set, when a message last went out, and
+   * why the last one did not. Absent from older coordinators.
+   */
+  outbound: Schema.optional(
+    Schema.Struct({
+      configured: Schema.Boolean,
+      lastSentAt: NullableString,
+      error: NullableString,
+    }),
+  ),
 });
 export type ApplicationSnapshot = typeof ApplicationSnapshot.Type;
 export const decodeApplicationSnapshot = Schema.decodeUnknownSync(ApplicationSnapshot);
@@ -151,6 +163,8 @@ export const SelectRepository = Schema.Struct({
   ref: Schema.optional(Schema.String),
   mode: Schema.Literals(["maintained", "watch"]),
 });
+/** Sets the notification address, or removes it with null. */
+export const ChangeOutbound = Schema.Struct({ address: Schema.NullOr(Schema.String) });
 export const ChangeApplicationPreferences = Schema.Struct({
   gitEnabled: Schema.optional(Schema.Boolean),
   automaticRepositoryScans: Schema.optional(Schema.Boolean),

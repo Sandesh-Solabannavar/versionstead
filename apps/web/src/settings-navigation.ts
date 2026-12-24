@@ -122,7 +122,7 @@ export const searchableSettings = [
 const desktopSettings = rows(desktopEntries);
 const pageKeywords: Partial<Record<SettingsPath, string>> = {
   "/settings/scanning": "monitoring schedules pause",
-  "/settings/notifications": "alerts quiet snooze",
+  "/settings/notifications": "alerts quiet snooze ntfy phone webhook push",
   "/settings/general": "restore device defaults release update",
   "/settings/appearance": "themes palettes system light dark",
   "/settings/project": "remove custom commands checkout",
