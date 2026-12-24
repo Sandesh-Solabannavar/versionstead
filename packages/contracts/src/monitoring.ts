@@ -439,6 +439,21 @@ export const CreateFindingRule = Schema.Struct({
   reason: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
 });
 export type CreateFindingRule = typeof CreateFindingRule.Type;
+/** What Settings › Diagnostics reads on request. It holds no path, name or evidence, so it can be shared. */
+export const Diagnostics = Schema.Struct({
+  checkedAt: Schema.String,
+  database: Schema.Struct({
+    /** Unreadable is a file that could not be opened, so nothing is known about its content. */
+    status: Schema.Literals(["ok", "damaged", "unreadable", "missing"]),
+    schemaVersion: Schema.Number,
+    sizeBytes: Schema.Number,
+    reclaimableBytes: Schema.Number,
+  }),
+  /** The current log file, without its rotated copies; null when there is none. */
+  logBytes: Schema.NullOr(Schema.Number),
+});
+export type Diagnostics = typeof Diagnostics.Type;
+export const decodeDiagnostics = Schema.decodeUnknownSync(Diagnostics);
 export const ChangeGlobalToolSources = Schema.Struct({ sources: Schema.Array(GlobalToolSource) });
 export const AcknowledgeNotificationSummary = Schema.Struct({
   summaryId: Schema.String,

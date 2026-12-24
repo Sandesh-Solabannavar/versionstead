@@ -39,7 +39,7 @@ import { MonitoringProvider, useMonitoring } from "./monitoring";
 import { AppearanceProvider, useAppearance } from "./theme";
 import { ApplicationProvider, useApplication } from "./application";
 import { computerStatus, latestEvidence } from "./computer-evidence";
-import { hasDesktopSettings, searchSettings, settingsSections } from "./settings-navigation";
+import { desktopSettingRows, searchSettings, settingsSections } from "./settings-navigation";
 import { WorkspaceChromeProvider, sidebarWidths, useWorkspaceChrome } from "./workspace-chrome";
 import { commands, defaultBindings, hasCommandModifier, isMac, keyChord } from "./keybindings";
 import { defaultAppearance, readThemeHalves } from "./appearance";
@@ -638,7 +638,7 @@ function SettingsNavigation() {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  const results = searchSettings(query, hasDesktopSettings());
+  const results = searchSettings(query, desktopSettingRows());
   const selected = Math.min(active, Math.max(0, results.length - 1));
   const choose = (result: (typeof results)[number]) => {
     setQuery("");
