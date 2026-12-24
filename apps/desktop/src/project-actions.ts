@@ -60,6 +60,26 @@ export function actionEnvironment(
   return result;
 }
 
+/** A selected project's own folder on this PC; refuses one that moved, or that is not on this PC. */
+export async function projectDirectory({ path: selected, repository }: Project): Promise<string> {
+  if (
+    repository ||
+    !isAbsolute(selected) ||
+    selected.startsWith("\\\\") ||
+    selected.startsWith("//")
+  )
+    throw new Error("This needs a local project folder.");
+  const path = await realpath(selected);
+  if (
+    path.startsWith("\\\\") ||
+    path.startsWith("//") ||
+    normalize(path).toLowerCase() !== normalize(selected).toLowerCase() ||
+    !(await stat(path)).isDirectory()
+  )
+    throw new Error("The selected project directory changed. Select it again.");
+  return path;
+}
+
 /** Owner-triggered desktop commands. Never imported by the monitoring coordinator. */
 export class ProjectActionRunner {
   private runs = new Map<string, Running>();
@@ -101,22 +121,7 @@ export class ProjectActionRunner {
       throw new Error("At most four project commands can run at once.");
     this.starting.add(project.id);
     try {
-      if (
-        !isAbsolute(project.path) ||
-        project.path.startsWith("\\\\") ||
-        project.path.startsWith("//")
-      )
-        throw new Error("Actions require a local directory.");
-      const path = await realpath(project.path);
-      if (
-        path.startsWith("\\\\") ||
-        path.startsWith("//") ||
-        normalize(path).toLowerCase() !== normalize(project.path).toLowerCase() ||
-        !(await stat(path)).isDirectory()
-      )
-        throw new Error(
-          "The selected project directory changed. Select it again before running commands.",
-        );
+      const path = await projectDirectory(project);
       const windows = process.platform === "win32";
       const systemRoot = process.env.SystemRoot;
       if (windows && (!systemRoot || !isAbsolute(systemRoot)))

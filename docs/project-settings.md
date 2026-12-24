@@ -20,6 +20,10 @@ The panel shows output, terminal status, and exit code; Stop command terminates 
 
 Commands are owner-authored instructions with the owner's privileges. They may modify files when explicitly launched. On Windows enter PowerShell syntax, such as `pnpm.cmd test` when a PowerShell execution policy prevents `.ps1` wrappers; elsewhere use your login shell's syntax. The runner never derives a command from package scripts or remote repository content. Saved commands are local SQLite settings, excluded from paired evidence; output is neither persisted nor sent to peers. Avoid embedding credentials in commands or output.
 
+## Open folder and terminal
+
+In the desktop app, the row menus of this PC's local projects offer Open folder (the system's file manager; macOS shows a folder that has an extension, such as `.app`, inside its parent, because opening it could run it) and Open terminal here; the Upgrade commands dialog offers the terminal too. Versionstead types and runs nothing in that terminal. Windows opens Windows PowerShell, macOS opens Terminal, and Linux opens the terminal chosen for the desktop (`xdg-terminal-exec`, then `x-terminal-emulator`), or else the first common terminal it finds. The window stays open when Versionstead quits. A browser, a provider-only repository and a paired PC's project offer neither. A folder that moved or no longer exists is reported and not opened.
+
 ## Removal
 
 Remove project opens a confirmation describing the selected entries. Confirm removes those monitoring entries, current evidence/findings, icons, actions, and related pending notifications. Historical scan records remain. Files on disk and provider repositories are untouched. Cancel leaves the entry intact.

@@ -47,10 +47,12 @@ import { externalApplicationUrl } from "./navigation.js";
 import { decodeAcceptedResponse } from "@versionstead/contracts/monitoring";
 import {
   decodeActionRequest,
+  decodeOpenProjectRequest,
   decodeRunActionRequest,
   decodeActionRun,
   decodeActionShell,
 } from "@versionstead/contracts/project-settings";
+import { openProject } from "./open-project.js";
 import { ProjectActionRunner, projectActionShell } from "./project-actions.js";
 import {
   decodeGlobalToolUpdateBatch,
@@ -914,6 +916,14 @@ if (!app.requestSingleInstanceLock()) {
         if (project.actions?.find((a) => a.id === actionId)?.command !== expectedCommand)
           throw new Error("This command changed. Refresh and review it before running.");
         return decodeActionRun(await projectActionRunner.start(project, actionId));
+      });
+      ipcMain.handle(desktopChannels.openProject, async (event, input: unknown) => {
+        assertActionSender(event);
+        const { projectId, target } = decodeOpenProjectRequest(input);
+        const connected = await readyCoordinator();
+        const project = connected?.snapshot.projects.find((p) => p.id === projectId);
+        if (!project) throw new Error("This selected project is unavailable. Refresh and retry.");
+        await openProject(project, target, shell);
       });
       ipcMain.handle(desktopChannels.projectActionShell, async (event) => {
         assertActionSender(event);

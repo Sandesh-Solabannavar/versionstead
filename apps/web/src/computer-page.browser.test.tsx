@@ -1,3 +1,4 @@
+import type { DesktopBridge } from "@versionstead/contracts/desktop";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vite-plus/test";
@@ -221,7 +222,12 @@ const mock = () =>
         error: null,
         snapshot: snap("work", "Work-laptop"),
       });
-    if (url.endsWith("/api/monitoring")) return Response.json(snap("pc", "My PC"));
+    if (url.endsWith("/api/monitoring")) {
+      const own = snap("pc", "My PC");
+      // The same IDs on both PCs: a folder is offered only where the one shown is this PC's.
+      const projects = own.projects.map((item) => ({ ...item, path: `/pc${item.path}` }));
+      return Response.json({ ...own, projects });
+    }
     if (url.endsWith("/api/application")) return Response.json(app);
     if (url.endsWith("/computers/refresh")) {
       refreshed.push(JSON.parse(String(init?.body)).id);
@@ -267,6 +273,25 @@ test("a connected PC lists its tools as This PC does, and its projects without t
   await expect.element(projects).toHaveFocus();
   await userEvent.click(projects.getByRole("button", { name: "hono", exact: true }));
   await expect.element(page.getByText("Dependency evidence")).toBeVisible();
+});
+
+test("a connected PC's project keeps its folder to itself", async () => {
+  await page.viewport(1280, 1000);
+  window.versionstead = {
+    openProject: vi.fn(),
+    setWindowTheme: async () => {},
+  } as unknown as DesktopBridge;
+  try {
+    render("/computers/work");
+    const project = page.getByRole("region", { name: "Projects on this PC" });
+    await userEvent.click(
+      project.getByRole("button", { name: "More actions for api-server" }).first(),
+    );
+    await expect.element(page.getByRole("menuitem", { name: "Copy path" })).toBeVisible();
+    expect(page.getByRole("menuitem", { name: /^Open (folder|terminal)/ }).elements()).toEqual([]);
+  } finally {
+    delete window.versionstead;
+  }
 });
 
 test("an unreachable PC's results read as earlier ones, and a search does not follow to another PC", async () => {

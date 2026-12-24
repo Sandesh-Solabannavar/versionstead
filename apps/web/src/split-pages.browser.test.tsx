@@ -1,3 +1,4 @@
+import type { DesktopBridge } from "@versionstead/contracts/desktop";
 import type {
   Dependency,
   Finding,
@@ -653,6 +654,46 @@ test("a table row and a project row open their menus on right-click", async () =
   await expect
     .element(page.getByRole("menuitem", { name: "Remove from monitoring…" }))
     .toBeVisible();
+});
+
+test("the desktop app opens a local project's folder or a terminal in it, and a browser offers neither", async () => {
+  open("/projects?project=shop");
+  await expect.element(heading("shop")).toBeVisible();
+  await userEvent.click(row("vite"), { button: "right" });
+  await expect.element(page.getByRole("menuitem", { name: "Copy path" })).toBeVisible();
+  await expect.element(page.getByRole("menuitem", { name: "Open folder" })).not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+
+  const openProject = vi
+    .fn()
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValue(new Error("/work"));
+  window.versionstead = {
+    openProject,
+    setWindowTheme: async () => {},
+  } as unknown as DesktopBridge;
+  try {
+    await userEvent.click(row("vite"), { button: "right" });
+    await page.getByRole("menuitem", { name: "Open folder" }).click();
+    expect(openProject.mock.lastCall).toEqual(["shop", "folder"]);
+    await userEvent.click(row("vite"), { button: "right" });
+    await page.getByRole("menuitem", { name: "Open terminal here" }).click();
+    expect(openProject.mock.lastCall).toEqual(["shop", "terminal"]);
+    await expect.element(page.getByText(/^A terminal could not be opened\./)).toBeVisible();
+
+    // The commands are run in that folder, so their dialog opens it too, and says so itself.
+    await page.getByRole("button", { name: "Details: upgrade commands for shop" }).click();
+    const dialog = page.getByRole("dialog", { name: "Upgrade commands for shop" });
+    await dialog.getByRole("switch", { name: "Include major updates" }).click();
+    await dialog.getByRole("button", { name: "Open terminal here" }).click();
+    expect(openProject).toHaveBeenCalledTimes(3);
+    await expect
+      .element(dialog.getByRole("status").getByText(/^A terminal could not be opened\./))
+      .toBeVisible();
+  } finally {
+    delete window.versionstead;
+  }
 });
 
 test("the last snooze can be undone while its notice is on screen, once", async () => {
