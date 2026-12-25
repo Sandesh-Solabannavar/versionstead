@@ -420,16 +420,50 @@ function parseJson(text: string) {
 
 export type ProjectReader = (name: string, limit?: number) => Promise<string | null>;
 
+/** A version 1 lockfile's nested tree (npm 5 and 6), as the flat `packages` map of versions 2 and 3. */
+function npmV1Packages(lock: Record<string, unknown>) {
+  const packages: Record<string, unknown> = {};
+  const malformed = () => new InputError("The npm lockfile is malformed.");
+  // A list of trees still to read, not recursion, and a depth limit: each level lengthens every
+  // location below it, so a lockfile nested thousands deep would cost memory by the square.
+  const trees: [string, unknown, number][] = [["", lock.dependencies ?? {}, 0]];
+  for (let count = 0; trees.length;) {
+    const [base, tree, depth] = trees.pop()!;
+    if (depth > 100)
+      throw new InputError("The npm lockfile nests packages more than 100 deep.", "unsupported");
+    if (!tree || typeof tree !== "object" || Array.isArray(tree)) throw malformed();
+    for (const [name, value] of Object.entries(tree)) {
+      if (!packageName(name) || !value || typeof value !== "object" || Array.isArray(value))
+        throw malformed();
+      if (++count > 10000)
+        throw new InputError("The lockfile exceeds 10,000 packages.", "unsupported");
+      const { dependencies, requires, version, ...facts } = value as Record<string, unknown>;
+      // An alias is recorded as "npm:real@1.2.3".
+      const target = alias(string(version), name);
+      const location = `${base}node_modules/${name}`;
+      packages[location] = {
+        ...facts,
+        ...(target.packageName === name ? {} : { name: target.packageName }),
+        version: target.range,
+        dependencies: requires,
+      };
+      if (dependencies !== undefined) trees.push([`${location}/`, dependencies, depth + 1]);
+    }
+  }
+  return packages;
+}
+
 async function npmInputs(
   read: ProjectReader,
   manifest: Record<string, unknown>,
   text: string,
 ): Promise<ProjectInputs> {
   const lock = parseJson(text);
-  if (lock.lockfileVersion !== 2 && lock.lockfileVersion !== 3) {
-    throw new InputError("Only npm package-lock versions 2 and 3 are supported.", "unsupported");
+  const format = lock.lockfileVersion;
+  if (format !== 1 && format !== 2 && format !== 3) {
+    throw new InputError("Only npm package-lock versions 1, 2 and 3 are supported.", "unsupported");
   }
-  const packages = object(lock.packages);
+  const packages = format === 1 ? npmV1Packages(lock) : object(lock.packages);
   const entries = Object.entries(packages);
   if (entries.length > 10000)
     throw new InputError("The lockfile exceeds 10,000 packages.", "unsupported");
@@ -469,9 +503,11 @@ async function npmInputs(
       const version = string(entry?.version);
       const expected = alias(declaration.requested, declaration.name);
       const actualName = string(entry?.name) ?? declaration.name;
+      // Version 1 records what was resolved, not what package.json asked for.
       if (
+        format !== 1 &&
         lockedDeclarations.find((d) => d.name === declaration.name)?.requested !==
-        declaration.requested
+          declaration.requested
       )
         errors.push("A manifest dependency differs from the npm importer declaration.");
       if (
@@ -552,10 +588,22 @@ async function npmInputs(
     errors,
     inputFingerprint: "",
     coverage: [
-      `npm lockfile v${lock.lockfileVersion}: requested and resolved dependencies`,
+      `npm lockfile v${format}: requested and resolved dependencies`,
       `${importers.size} selected workspace importer(s)`,
       "Lockfile evidence only; node_modules is not inspected",
-      `Lockfile facts for every package: deprecation, install scripts and license (${deprecatedCount(dependencies)} deprecated, ${distinct(dependencies.filter((record) => record.installScript))} with an install script).`,
+      format === 1
+        ? "An npm version 1 lockfile records no deprecations, install scripts or licenses."
+        : `Lockfile facts for every package: deprecation, install scripts and license (${deprecatedCount(dependencies)} deprecated, ${distinct(dependencies.filter((record) => record.installScript))} with an install script).`,
+      ...(format === 1
+        ? [
+            "npm 6 and older, which write this lockfile format, do not read overrides: the override advice for indirect packages applies from npm 8.3.",
+          ]
+        : []),
+      ...(format === 1 && manifest.workspaces !== undefined
+        ? [
+            "An npm version 1 lockfile lists no workspaces: only the root package.json's dependencies are checked for updates, and the workspaces' own are read as indirect packages.",
+          ]
+        : []),
       ...outsideRegistry(
         entries.map(([location, value]) =>
           location.includes("node_modules/") ? string(object(value).resolved) : null,
@@ -691,6 +739,90 @@ function pnpmOwnDocument(document: Record<string, unknown>): boolean {
   );
 }
 
+/**
+ * A lockfile of pnpm 6 to 8 (formats 5.3, 5.4 and 6.0) in the shape of format 9: importers that give
+ * each dependency's specifier and version, and one entry per package under "name@version(peers)".
+ */
+function pnpmLegacy(lock: Record<string, unknown>, format: string) {
+  const five = format.startsWith("5");
+  const held = object(lock.packages ?? {});
+  // 5.x writes a version's peers as "1.0.0_peers", later formats as "1.0.0(peers)".
+  const peers = (version: string) =>
+    five && /^\d/.test(version) ? version.replace(/^([^_]*)_(.*)$/, "$1($2)") : version;
+  // What an importer or a package points to, or a key of `packages` itself.
+  const reference = (ref: string) => {
+    // "/name/1.0.0_peers" in 5.x, "/name@1.0.0(peers)" in 6.0.
+    if (ref.startsWith("/")) {
+      const cut = five ? ref.lastIndexOf("/") : 0;
+      return cut > 0 ? `${ref.slice(1, cut)}@${peers(ref.slice(cut + 1))}` : ref.slice(1);
+    }
+    // A Git, file or other-registry package has a key of its own and says its name in its entry.
+    const entry = held[ref];
+    const name =
+      entry && typeof entry === "object" ? string((entry as { name?: unknown }).name) : null;
+    return name ? `${name}@${ref}` : peers(ref);
+  };
+  const references = (listed: unknown) =>
+    listed === undefined
+      ? undefined
+      : Object.fromEntries(
+          Object.entries(object(listed)).map(([name, ref]) => [
+            name,
+            typeof ref === "string" ? reference(ref) : ref,
+          ]),
+        );
+  const packages: [string, unknown][] = [];
+  const snapshots: [string, unknown][] = [];
+  for (const [key, value] of Object.entries(held)) {
+    const entry = object(value);
+    const id = reference(key);
+    packages.push([id.replace(/\(.*/, ""), entry]);
+    snapshots.push([
+      id,
+      {
+        dependencies: references(entry.dependencies),
+        optionalDependencies: references(entry.optionalDependencies),
+      },
+    ]);
+  }
+  // Without workspaces the root's dependencies sit at the top level.
+  const importers = lock.importers === undefined ? { ".": lock } : object(lock.importers);
+  return {
+    importers: Object.fromEntries(
+      Object.entries(importers).map(([path, value]) => {
+        const importer = object(value);
+        const specifiers = five ? object(importer.specifiers ?? {}) : {};
+        return [
+          path,
+          Object.fromEntries(
+            sections.flatMap(([section]) =>
+              importer[section] === undefined
+                ? []
+                : [
+                    [
+                      section,
+                      Object.fromEntries(
+                        Object.entries(object(importer[section])).map(([name, raw]) => {
+                          // 5.x keeps the ranges in a list of their own, beside the versions.
+                          const entry = five
+                            ? { specifier: specifiers[name], version: raw }
+                            : object(raw);
+                          const version = string(entry.version);
+                          return [name, { ...entry, version: version && reference(version) }];
+                        }),
+                      ),
+                    ],
+                  ],
+            ),
+          ),
+        ];
+      }),
+    ),
+    packages: Object.fromEntries(packages),
+    snapshots: Object.fromEntries(snapshots),
+  };
+}
+
 async function pnpmInputs(
   read: ProjectReader,
   text: string,
@@ -699,16 +831,22 @@ async function pnpmInputs(
   // pnpm 11 and later write two documents when they record their own version or config dependencies:
   // those first, the project last (https://pnpm.io/lockfile). Alone, they say nothing of the project.
   const documents = await parseYaml(text, signal);
-  const lock = documents.at(-1)!;
-  if (documents.length === 2 && !pnpmOwnDocument(documents[0]!))
+  const format = String(documents.at(-1)!.lockfileVersion);
+  const legacy = ["5.3", "5.4", "6.0"].includes(format);
+  if (!legacy && format !== "9.0" && format !== "9")
+    throw new InputError(
+      "Only pnpm lockfile versions 5.3, 5.4, 6.0 and 9.0 are supported.",
+      "unsupported",
+    );
+  if (documents.length === 2 && (legacy || !pnpmOwnDocument(documents[0]!)))
     throw new InputError(malformedLockfile);
-  if (pnpmOwnDocument(lock))
+  if (!legacy && pnpmOwnDocument(documents.at(-1)!))
     throw new InputError(
       "The pnpm lockfile does not record this project's dependencies yet. Run pnpm install, then scan again.",
     );
-  if (String(lock.lockfileVersion) !== "9.0" && lock.lockfileVersion !== 9) {
-    throw new InputError("Only pnpm lockfile version 9 is supported.", "unsupported");
-  }
+  const lock: Record<string, unknown> = legacy
+    ? pnpmLegacy(documents.at(-1)!, format)
+    : documents.at(-1)!;
   const importers = object(lock.importers);
   const packages = object(lock.packages ?? {});
   const snapshots = object(lock.snapshots ?? {});
@@ -864,10 +1002,12 @@ async function pnpmInputs(
     errors,
     inputFingerprint: "",
     coverage: [
-      "pnpm lockfile v9: workspace importers and resolved snapshots",
+      legacy
+        ? `pnpm lockfile v${format}: workspace importers and resolved packages`
+        : "pnpm lockfile v9: workspace importers and resolved snapshots",
       `${Object.keys(importers).length} selected workspace importer(s)`,
       "Lockfile evidence only; node_modules is not inspected",
-      `Lockfile facts for every package: deprecation (${deprecatedCount(dependencies)} deprecated). pnpm's lockfile records no install scripts or licenses.`,
+      `Lockfile facts for every package: deprecation (${deprecatedCount(dependencies)} deprecated). ${legacy ? "Install scripts and licenses are not read from this format." : "pnpm's lockfile records no install scripts or licenses."}`,
       ...outsideRegistry(
         Object.values(packages).map((value) => {
           const entry = object(value);
@@ -876,6 +1016,11 @@ async function pnpmInputs(
       ),
       ...(documents.length === 2
         ? ["pnpm's own version and config dependencies in this lockfile are not inspected."]
+        : []),
+      ...(legacy
+        ? [
+            "pnpm 9 and older, which write this lockfile format, read overrides from pnpm.overrides in package.json, not from pnpm-workspace.yaml as the override advice for indirect packages says.",
+          ]
         : []),
     ],
   };

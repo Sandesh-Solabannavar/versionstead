@@ -827,7 +827,7 @@ test("missing, malformed and unsupported inputs never produce complete coverage"
   await assert.rejects(inspectProject(root), /No supported lockfile/);
   await writeFile(join(root, "package-lock.json"), "{broken}");
   await assert.rejects(inspectProject(root), /malformed/);
-  await writeFile(join(root, "package-lock.json"), JSON.stringify({ lockfileVersion: 1 }));
+  await writeFile(join(root, "package-lock.json"), JSON.stringify({ lockfileVersion: 4 }));
   await assert.rejects(
     inspectProject(root),
     (e) => e instanceof InputError && e.status === "unsupported",
