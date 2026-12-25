@@ -207,6 +207,20 @@ export const Finding = Schema.Struct({
   license: Schema.optional(Schema.String),
   /** Update findings: present when deps.dev reports verified provenance for the candidate; absent is unknown, not unattested. */
   provenance: Schema.optional(Schema.Literal(true)),
+  /** Advisory findings: the record's other IDs, such as its CVE number. Absent when it lists none or was not read. */
+  aliases: Schema.optional(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(100))).check(Schema.isMaxLength(20)),
+  ),
+  /** Advisory findings: when the advisory was published and last changed, from its record. */
+  advisoryPublishedAt: Schema.optional(Schema.String),
+  advisoryModifiedAt: Schema.optional(Schema.String),
+  /** Advisory findings: the record's CVSS vector, with the base score where it is version 3. */
+  cvss: Schema.optional(
+    Schema.Struct({
+      vector: Schema.String.check(Schema.isMaxLength(200)),
+      score: Schema.optional(Schema.Number),
+    }),
+  ),
   /**
    * Project advisory findings: true when every declaration that leads to this copy, its own
    * included, is a development dependency; false when one is shipped. Absent when not traced.

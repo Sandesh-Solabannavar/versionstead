@@ -837,3 +837,27 @@ test("an indirect package whose dependents refuse the fix offers the override, n
   await expect.element(page.getByText('overrides: { "ws": "^1.0.5" }')).toBeVisible();
   await expect.element(page.getByText("pnpm update -r ws")).not.toBeInTheDocument();
 });
+
+test("an advisory's evidence shows its CVE number, CVSS and dates when the record gave them", async () => {
+  const data = snapshot();
+  open("/", () => ({
+    ...data,
+    findings: data.findings.map((item) =>
+      item.name === "ws"
+        ? {
+            ...item,
+            aliases: ["CVE-2026-12345"],
+            cvss: { vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", score: 9.8 },
+            advisoryPublishedAt: "2026-03-01T10:00:00.000Z",
+          }
+        : item,
+    ),
+  }));
+  await userEvent.click(page.getByRole("button", { name: "ws", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: "problem c" }));
+  await expect.element(page.getByText("Also known as")).toBeVisible();
+  await expect.element(page.getByText("CVE-2026-12345")).toBeVisible();
+  await expect.element(page.getByText(/^9\.8 · /)).toBeVisible();
+  await expect.element(page.getByText("Advisory published")).toBeVisible();
+  await expect.element(page.getByText("Advisory last changed")).not.toBeInTheDocument();
+});

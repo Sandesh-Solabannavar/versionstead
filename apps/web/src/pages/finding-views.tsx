@@ -74,6 +74,33 @@ export function FindingDetails({ finding, close }: { finding: Finding; close: ()
             </>
           )
         )}
+        {finding.aliases?.length ? (
+          <>
+            <dt>Also known as</dt>
+            <dd className="mono">{finding.aliases.join(", ")}</dd>
+          </>
+        ) : null}
+        {finding.cvss && (
+          <>
+            <dt>CVSS</dt>
+            <dd>
+              {finding.cvss.score !== undefined && `${finding.cvss.score.toFixed(1)} · `}
+              <span className="mono">{finding.cvss.vector}</span>
+            </dd>
+          </>
+        )}
+        {finding.advisoryPublishedAt && (
+          <>
+            <dt>Advisory published</dt>
+            <dd>{timestamp(finding.advisoryPublishedAt)}</dd>
+          </>
+        )}
+        {finding.advisoryModifiedAt && (
+          <>
+            <dt>Advisory last changed</dt>
+            <dd>{timestamp(finding.advisoryModifiedAt)}</dd>
+          </>
+        )}
         <dt>Source</dt>
         <dd>{finding.source}</dd>
         <dt>First detected</dt>

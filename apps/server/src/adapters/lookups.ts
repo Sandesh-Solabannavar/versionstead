@@ -12,7 +12,97 @@ export type Advisory = {
   url: string;
   fixed: string | null;
   detailsUnavailable?: boolean;
+  /** The record's other IDs, such as its CVE number. */
+  aliases?: string[];
+  published?: string;
+  modified?: string;
+  /** The CVSS vector, with the base score where it is version 3. */
+  cvss?: { vector: string; score?: number };
 };
+
+// CVSS 3.1 base metrics (https://www.first.org/cvss/v3.1/specification-document, section 7.4).
+const cvssWeights: Record<string, Record<string, number>> = {
+  AV: { N: 0.85, A: 0.62, L: 0.55, P: 0.2 },
+  AC: { L: 0.77, H: 0.44 },
+  UI: { N: 0.85, R: 0.62 },
+  C: { H: 0.56, L: 0.22, N: 0 },
+  I: { H: 0.56, L: 0.22, N: 0 },
+  A: { H: 0.56, L: 0.22, N: 0 },
+};
+const privileges = {
+  U: { N: 0.85, L: 0.62, H: 0.27 },
+  C: { N: 0.85, L: 0.68, H: 0.5 },
+} as const;
+
+/** The base score of a CVSS 3.0 or 3.1 vector, or undefined when a base metric is missing or unknown. */
+function cvssBaseScore(vector: string): number | undefined {
+  const metrics = new Map(vector.split("/").map((part) => part.split(":") as [string, string]));
+  const weight = (name: string) => cvssWeights[name]?.[metrics.get(name) ?? ""];
+  const [av, ac, ui, c, i, a] = ["AV", "AC", "UI", "C", "I", "A"].map(weight);
+  const changed = metrics.get("S") === "C";
+  const pr = (privileges[changed ? "C" : "U"] as Record<string, number>)[metrics.get("PR") ?? ""];
+  if (!changed && metrics.get("S") !== "U") return undefined;
+  if ([av, ac, ui, c, i, a, pr].some((value) => value === undefined)) return undefined;
+  const loss = 1 - (1 - c!) * (1 - i!) * (1 - a!);
+  const impact = changed ? 7.52 * (loss - 0.029) - 3.25 * (loss - 0.02) ** 15 : 6.42 * loss;
+  if (impact <= 0) return 0;
+  const raw = Math.min((changed ? 1.08 : 1) * (impact + 8.22 * av! * ac! * pr! * ui!), 10);
+  // The specification's Roundup: up to one decimal, without floating-point overshoot.
+  const scaled = Math.round(raw * 100000);
+  return scaled % 10000 === 0 ? scaled / 100000 : (Math.floor(scaled / 10000) + 1) / 10;
+}
+
+/**
+ * What an OSV record says besides its summary and fix: its other IDs, when it was published and
+ * last changed, and its CVSS rating for the npm package `affectedName`. The record is outside input, so a value in
+ * another shape is left out.
+ */
+export function advisoryFacts(
+  data: Record<string, unknown>,
+  affectedName: string,
+): Pick<Advisory, "aliases" | "published" | "modified" | "cvss"> {
+  const aliases = Array.isArray(data.aliases)
+    ? [
+        ...new Set(
+          data.aliases.filter(
+            (alias): alias is string =>
+              typeof alias === "string" && /^[A-Za-z0-9][A-Za-z0-9:_.-]{0,99}$/.test(alias),
+          ),
+        ),
+      ].slice(0, 20)
+    : [];
+  const time = (value: unknown) => {
+    const parsed = typeof value === "string" && value.length <= 40 ? Date.parse(value) : NaN;
+    return Number.isNaN(parsed) ? undefined : new Date(parsed).toISOString();
+  };
+  // A rating for the package replaces the record's own, which OSV then leaves unset.
+  const own = (Array.isArray(data.affected) ? data.affected : [])
+    .filter((raw) => typeof raw === "object" && raw !== null)
+    .find(({ package: pkg, severity }) => {
+      const named = typeof pkg === "object" && pkg !== null ? pkg : {};
+      return named.ecosystem === "npm" && named.name === affectedName && Array.isArray(severity);
+    })?.severity;
+  const ratings = (Array.isArray(own) ? own : Array.isArray(data.severity) ? data.severity : [])
+    .filter((raw) => typeof raw === "object" && raw !== null)
+    .map(({ type, score }) => ({ type, vector: typeof score === "string" ? score : "" }))
+    .filter(({ vector }) => /^CVSS:(3\.[01]|4\.0)\/[A-Za-z0-9:/]{1,180}$/.test(vector));
+  // Version 3 first: its base score can be computed, version 4's cannot here.
+  const rating =
+    ratings.find(({ type }) => type === "CVSS_V3") ??
+    ratings.find(({ type }) => type === "CVSS_V4");
+  const score = rating?.type === "CVSS_V3" ? cvssBaseScore(rating.vector) : undefined;
+  const published = time(data.published);
+  const modified = time(data.modified);
+  return {
+    ...(aliases.length ? { aliases } : {}),
+    ...(published ? { published } : {}),
+    ...(modified ? { modified } : {}),
+    ...(rating
+      ? { cvss: { vector: rating.vector, ...(score === undefined ? {} : { score }) } }
+      : {}),
+  };
+}
+
 export type LookupResult = {
   dependencies: Dependency[];
   advisories: Map<string, Advisory[]>;
@@ -605,6 +695,7 @@ export async function lookupDependencies(
         url: `https://osv.dev/vulnerability/${encodeURIComponent(id)}`,
         fixed,
         detailsUnavailable: !data,
+        ...(data ? advisoryFacts(data, dep.packageName) : {}),
       };
     });
     result.advisories.set(dep.id, advisories);

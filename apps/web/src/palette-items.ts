@@ -336,18 +336,22 @@ export function paletteItems(
     // By ID only: a package's name lists the package, not each of its advisories. Nearly every ID
     // holds any one letter, so a word needs three.
     const parts = words.filter((word) => word.length > 2);
-    const found = snapshot.findings.filter(
-      ({ kind, advisoryUrl }) =>
-        kind === "advisory" &&
-        advisoryUrl &&
-        parts.some((word) => advisoryName(advisoryUrl).toLowerCase().includes(word)),
-    );
-    for (const finding of found.slice(0, paletteLimit)) {
+    // The ID the advisory is filed under, then its other IDs, such as a CVE number.
+    const found = snapshot.findings.flatMap((finding) => {
+      if (finding.kind !== "advisory" || !finding.advisoryUrl) return [];
+      const filed = advisoryName(finding.advisoryUrl);
+      const hit = [filed, ...(finding.aliases ?? [])].find((id) =>
+        parts.some((word) => id.toLowerCase().includes(word)),
+      );
+      return hit ? [{ finding, filed, hit }] : [];
+    });
+    for (const { finding, filed, hit } of found.slice(0, paletteLimit)) {
       const item: PaletteItem = {
         id: `advisory:${finding.id}`,
         group: "Advisories",
-        label: advisoryName(finding.advisoryUrl!),
+        label: hit,
         detail:
+          (hit === filed ? "" : `${filed} · `) +
           `${finding.name} ${finding.installedVersion ?? ""}`.trim() +
           ` · ${index.names.get(finding.subjectId) ?? "This PC"}`,
         action: advisoryAction(snapshot, finding),

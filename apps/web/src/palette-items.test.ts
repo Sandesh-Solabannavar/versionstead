@@ -405,6 +405,15 @@ test("an advisory is found by its ID and opens the package it affects", () => {
     installationId: "npm-typescript",
   });
   assert.deepEqual(found("3333")[0]?.action, { kind: "project", projectId: "app" });
+  // A CVE number from the news finds the advisory that OSV files under another ID.
+  const named = {
+    ...affected,
+    findings: [{ ...affected.findings[0]!, aliases: ["CVE-2026-12345"] }, affected.findings[1]!],
+  };
+  assert.deepEqual(
+    paletteItems(named, "cve-2026-12345", true).map(({ label, detail }) => ({ label, detail })),
+    [{ label: "CVE-2026-12345", detail: "GHSA-aaaa-1111-bbbb · lodash 4.17.21 · App" }],
+  );
   assert.ok(
     !found("lodash").some((item) => item.group === "Advisories"),
     "a package's name lists the package, not each of its advisories",

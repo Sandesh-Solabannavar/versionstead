@@ -1298,6 +1298,15 @@ export class MonitoringCoordinator {
                 advisory.url,
               ),
               ...fixPath(dep, fixed),
+              // What the record says besides the fix; kept from before while it cannot be read.
+              ...Object.fromEntries(
+                Object.entries({
+                  aliases: (previousDetails ?? advisory).aliases,
+                  advisoryPublishedAt: previousDetails?.advisoryPublishedAt ?? advisory.published,
+                  advisoryModifiedAt: previousDetails?.advisoryModifiedAt ?? advisory.modified,
+                  cvss: (previousDetails ?? advisory).cvss,
+                }).filter(([, value]) => value !== undefined),
+              ),
             });
           }
         }

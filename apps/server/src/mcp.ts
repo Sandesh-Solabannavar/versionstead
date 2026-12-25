@@ -99,6 +99,11 @@ const AgentFinding = Schema.Struct({
   publishedAt: Finding.fields.publishedAt,
   license: Finding.fields.license,
   provenance: Finding.fields.provenance,
+  /** Advisories: the record's other IDs (such as CVE numbers), its publish and last-change times, and its CVSS vector with the version 3 base score. */
+  aliases: Finding.fields.aliases,
+  advisoryPublishedAt: Finding.fields.advisoryPublishedAt,
+  advisoryModifiedAt: Finding.fields.advisoryModifiedAt,
+  cvss: Finding.fields.cvss,
   /** Project advisories: true when only development dependencies lead to this copy, false when shipped code does; absent when unknown. */
   developmentOnly: Finding.fields.developmentOnly,
   /** Advisories in a package only other packages bring in: the declared packages that lead to it (five named, all counted). */
