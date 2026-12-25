@@ -575,6 +575,32 @@ test("the desktop app opens the logs folder from Settings, and says when it cann
   }
 });
 
+test("Open at login says when a background host scans and nothing would announce what it finds", async () => {
+  await page.viewport(1280, 900);
+  let openAtLogin = false;
+  window.versionstead = {
+    loginItem: async () => ({ openAtLogin }),
+    setLoginItem: async (value: boolean) => ({ openAtLogin: (openAtLogin = value) }),
+    setWindowTheme: async () => {},
+  } as unknown as DesktopBridge;
+  try {
+    render("/settings/general", application, (url) =>
+      url.endsWith("/api/monitoring")
+        ? Response.json({
+            ...monitoring,
+            runtime: { ...monitoring.runtime, mode: "background", host: "boot-task" },
+          })
+        : undefined,
+    );
+    const note = page.getByText(/nothing announces what it finds until you open Versionstead/);
+    await expect.element(note).toBeVisible();
+    await page.getByRole("switch", { name: "Open Versionstead at login" }).click();
+    await expect.element(note).not.toBeInTheDocument();
+  } finally {
+    delete window.versionstead;
+  }
+});
+
 test("the desktop app sends a test notification from Settings, and says when the system did not show it", async () => {
   await page.viewport(1280, 900);
   const sendTestNotification = vi

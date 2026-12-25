@@ -461,6 +461,21 @@ export function hostLabel(host: Runtime["host"], platform: string) {
   return "Background host";
 }
 
+/**
+ * What to say when a background host scans and nobody would hear of what it finds: the tray app is
+ * not opened at login and no notification address is set. Null otherwise, and while the login
+ * setting is unknown (a browser, or not read yet).
+ */
+export function silentHostNote(
+  host: Runtime["host"],
+  openAtLogin: boolean | null,
+  outbound: boolean,
+): string | null {
+  return host === "boot-task" && openAtLogin === false && !outbound
+    ? "Monitoring starts in the background when you sign in, but nothing announces what it finds until you open Versionstead. Turn on Open Versionstead at login, or set a notification address."
+    : null;
+}
+
 /** The singular or plural of a noun for a count, without the count. */
 export const noun = (count: number, one: string, many = `${one}s`) => (count === 1 ? one : many);
 

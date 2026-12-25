@@ -10,6 +10,7 @@ import { Switch } from "../components/ui/switch";
 import {
   deliveryStatus,
   notificationHistory,
+  silentHostNote,
   lifecycleNote,
   lifecycleRows,
   plural,
@@ -39,12 +40,16 @@ import {
 } from "./shared";
 import { filterScans, scanFindings, scanTargets } from "../scan-timeline";
 import { ScanTimeline } from "./scan-timeline-view";
+import { useLoginItem } from "../login-item";
+import { useApplication } from "../application";
 
 export function Service() {
   const { connection, pending, refreshing, refresh, mutate } = useMonitoring();
   const snapshot = useLiveMonitoringSnapshot();
   const now = useNow();
   const [shown, setShown] = useState<ScansShown>({ target: "all", result: "any" });
+  const [openAtLogin] = useLoginItem();
+  const { snapshot: application } = useApplication();
   if (!snapshot)
     return (
       <>
@@ -78,6 +83,11 @@ export function Service() {
   const connected = connection === "connected";
   const delivery = deliveryStatus(snapshot);
   const announced = notificationHistory(snapshot);
+  const silent = silentHostNote(
+    snapshot.runtime.host,
+    openAtLogin,
+    application?.outbound?.configured === true,
+  );
   // Each setting waits only for its own save, so changing one never holds back another.
   const changeSetting = (field: string, value: boolean | number, message: string) => {
     void mutate("/api/settings", { [field]: value }, decodeMonitoringSettings, message, "PATCH", {
@@ -252,6 +262,11 @@ export function Service() {
               Findings collected while the desktop is closed stay saved. Reopening delivers one
               summary of the backlog; it does not replay an alert for each package.
             </p>
+            {silent && (
+              <p className="settings-note" role="status">
+                {silent} <Link to="/settings/general">Open General settings</Link>
+              </p>
+            )}
           </section>
         </div>
         <div>

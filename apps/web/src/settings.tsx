@@ -59,7 +59,8 @@ import {
   timestamp,
 } from "./ui";
 import { toast } from "./components/ui/toast";
-import { hostLabel } from "./monitoring-view";
+import { hostLabel, silentHostNote } from "./monitoring-view";
+import { useLoginItem } from "./login-item";
 import { scanIntervalMinutes } from "./project-rows";
 import { settingsSections } from "./settings-navigation";
 import { SettingsSearchTargets } from "./components/settings-controls";
@@ -97,29 +98,29 @@ const notificationScopes: readonly {
 /** Desktop only: the OS entry that opens the tray app hidden at login, read back from the OS. */
 function LoginItemRow() {
   const api = window.versionstead;
-  const [openAtLogin, setOpenAtLogin] = useState<boolean | null>(null);
+  const [openAtLogin, setOpenAtLogin] = useLoginItem();
   const [pending, setPending] = useState(false);
-  useEffect(() => {
-    if (!api?.loginItem) return;
-    let active = true;
-    void api
-      .loginItem()
-      .then((value) => {
-        if (active) setOpenAtLogin(decodeLoginItemState(value).openAtLogin);
-      })
-      .catch(() => {
-        if (active) reportError("The login setting could not be read from the operating system.");
-      });
-    return () => {
-      active = false;
-    };
-  }, [api]);
+  const { snapshot } = useMonitoring();
+  const { snapshot: app } = useApplication();
   const setLoginItem = api?.setLoginItem;
   if (!api?.loginItem || !setLoginItem) return null;
+  const silent =
+    snapshot &&
+    silentHostNote(snapshot.runtime.host, openAtLogin, app?.outbound?.configured === true);
   return (
     <SettingRow
       label="Open Versionstead at login"
-      description="Start the tray app hidden when you sign in. The switch shows what the operating system has registered for this app and checkout."
+      description={
+        <>
+          Start the tray app hidden when you sign in. The switch shows what the operating system has
+          registered for this app and checkout.
+          {silent && (
+            <span role="status" className="block">
+              {silent}
+            </span>
+          )}
+        </>
+      }
     >
       <Switch
         aria-label="Open Versionstead at login"

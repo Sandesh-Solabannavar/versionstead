@@ -17,6 +17,7 @@ import {
   appUpdateReadyNote,
   offersAppUpdate,
   showsAppUpdater,
+  silentHostNote,
   updateHeadline,
   updateInstructions,
   advisoryTone,
@@ -2625,6 +2626,19 @@ test("New since last scan compares detection with each target's previous success
     attentionGroups(gaps, filter).map((group) => group.id);
   assert.deepEqual(gapGroups("new"), ["pc", "compared"]);
   assert.deepEqual(gapGroups("resolved"), ["compared"]);
+});
+
+test("a background host that nobody hears from is said, and only then", () => {
+  // The host scans from sign-in, the tray app is not opened at login, and no address is set.
+  assert.match(silentHostNote("boot-task", false, false) ?? "", /nothing announces what it finds/);
+  // The tray app opens at login, or a notification address gets the summaries.
+  assert.equal(silentHostNote("boot-task", true, false), null);
+  assert.equal(silentHostNote("boot-task", false, true), null);
+  // The login setting is not known (a browser, or not read yet): nothing is claimed.
+  assert.equal(silentHostNote("boot-task", null, false), null);
+  // Without a background host the app itself scans, so it is open whenever something is found.
+  assert.equal(silentHostNote("session", false, false), null);
+  assert.equal(silentHostNote("unconfigured", false, false), null);
 });
 
 test("notification history is what was announced, newest first, and says which findings are still open", () => {

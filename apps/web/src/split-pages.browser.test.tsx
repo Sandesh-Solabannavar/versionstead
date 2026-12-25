@@ -583,6 +583,44 @@ test("Background service keeps what was announced, with a way back to a finding 
   await expect.element(page.getByRole("dialog", { name: "Finding evidence" })).toBeVisible();
 });
 
+test("Background service says when its host scans and nothing would announce what it finds", async () => {
+  const background = () => ({
+    ...snapshot(),
+    runtime: { ...snapshot().runtime, mode: "background" as const, host: "boot-task" as const },
+  });
+  const note = () => page.getByText(/nothing announces what it finds until you open Versionstead/);
+  window.versionstead = {
+    loginItem: async () => ({ openAtLogin: false }),
+    setWindowTheme: async () => {},
+  } as unknown as DesktopBridge;
+  try {
+    open("/service", background);
+    await expect.element(note()).toBeVisible();
+    await expect
+      .element(page.getByRole("link", { name: "Open General settings" }))
+      .toHaveAttribute("href", "/settings/general");
+  } finally {
+    delete window.versionstead;
+  }
+});
+
+test("Background service says nothing of the kind when the tray app opens at login", async () => {
+  window.versionstead = {
+    loginItem: async () => ({ openAtLogin: true }),
+    setWindowTheme: async () => {},
+  } as unknown as DesktopBridge;
+  try {
+    open("/service", () => ({
+      ...snapshot(),
+      runtime: { ...snapshot().runtime, mode: "background", host: "boot-task" },
+    }));
+    await expect.element(heading("Scan timeline")).toBeVisible();
+    await expect.poll(() => document.body.textContent).not.toContain("nothing announces");
+  } finally {
+    delete window.versionstead;
+  }
+});
+
 test("Background service offers twelve hours for projects as it does for This PC", async () => {
   open("/service");
   for (const label of ["PC scan interval", "Project scan interval"]) {
