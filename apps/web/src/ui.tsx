@@ -523,6 +523,12 @@ export function CommandBlock({
   say?: (message: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  // The check mark confirms the copy for a moment, then the button offers it again.
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
   return (
     <div
       className={cn(

@@ -32,7 +32,7 @@ import {
 import { pcUpdateHold } from "./monitoring-view";
 import { Attention } from "./pages/attention-page";
 import { RuleMenuItems } from "./pages/shared";
-import { Dialog, RowActions } from "./ui";
+import { CommandBlock, Dialog, RowActions } from "./ui";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -1099,4 +1099,21 @@ test("when an action removes its own row, focus moves to the row after it, the o
   await expect.element(menu("beta")).toHaveFocus();
   show([]);
   await expect.poll(() => document.activeElement?.id).toBe("content");
+});
+
+test("the check mark after a copy goes back to the copy icon", async () => {
+  vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  root.render(
+    <Toaster>
+      <CommandBlock command="pnpm add zod@4.0.0" label="Copy the command" />
+    </Toaster>,
+  );
+  const button = page.getByRole("button", { name: "Copy the command" });
+  const icon = () => button.element().querySelector("svg")?.getAttribute("class") ?? "";
+  await expect.element(button).toBeVisible();
+  expect(icon()).toContain("lucide-copy");
+  await button.click();
+  await expect.poll(icon).toContain("lucide-check");
+  // It says the copy happened, then offers the copy again.
+  await expect.poll(icon, { timeout: 4000 }).toContain("lucide-copy");
 });
