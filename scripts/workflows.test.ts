@@ -129,11 +129,6 @@ test("the Linux job updates an older build to a newer one, after the release's o
   // The draft waits for this job, so a failed update stops the release.
   const release = lines.findIndex((line) => /^ {2}release:\s*$/.test(line));
   assert.ok(block(lines, release).some((line) => /^ {4}needs:.*\blinux\b/.test(line)));
-  for (const script of ["update-smoke", "set-version", "mock-update-server"])
-    assert.ok(
-      lines.includes(`      - scripts/${script}.mjs`),
-      `a change to ${script}.mjs runs the job`,
-    );
 });
 
 test("the desktop smoke runs on Windows as well as Linux, and the package smokes read the window", () => {
@@ -146,14 +141,48 @@ test("the desktop smoke runs on Windows as well as Linux, and the package smokes
     return [/if: runner\.os == '(\w+)'/.exec(step)?.[1]];
   });
   assert.deepEqual(systems.sort(), ["Linux", "Windows"]);
-  const release = workflows.find(({ name }) => name === "release.yml")!.lines;
-  assert.ok(release.includes("      - scripts/window-page.mjs"));
   for (const script of ["installer-smoke", "linux-smoke"])
     assert.match(
       readFileSync(new URL(`${script}.mjs`, import.meta.url), "utf8"),
       /await step\("window page"[\s\S]{0,200}windowShowsApp\(debugPort\)/,
       `${script} checks the packaged window's page`,
     );
+});
+
+test("a pull request that changes what a package holds builds and smokes the packages", () => {
+  const { lines } = workflows.find(({ name }) => name === "release.yml")!;
+  const paths = block(
+    lines,
+    lines.findIndex((line) => /^ {4}paths:\s*$/.test(line)),
+  ).map((line) =>
+    line
+      .trim()
+      .replace(/^- /, "")
+      .replace(/^"(.*)"$/, "$1"),
+  );
+  // The app, the coordinator, the web pages and the shared schemas all ship in the installer.
+  for (const path of [
+    "apps/desktop/**",
+    "apps/server/**",
+    "apps/web/**",
+    "packages/contracts/**",
+    "scripts/**",
+    "pnpm-lock.yaml",
+  ])
+    assert.ok(paths.includes(path), `${path} runs the package checks`);
+  // Tests ship in no package.
+  assert.ok(paths.includes("!**/*.test.ts") && paths.includes("!**/*.test.tsx"));
+});
+
+test("the Linux packages are built from a commit whose tests passed on Linux", () => {
+  const { lines } = workflows.find(({ name }) => name === "release.yml")!;
+  const job = block(
+    lines,
+    lines.findIndex((line) => /^ {2}linux:\s*$/.test(line)),
+  );
+  const tested = job.findIndex((line) => /run: pnpm build && pnpm run test:run\s*$/.test(line));
+  const packaged = job.findIndex((line) => /pnpm dist:linux/.test(line));
+  assert.ok(tested >= 0 && packaged > tested, "test, then package");
 });
 
 for (const { name, lines } of workflows) {

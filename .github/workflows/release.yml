@@ -1,34 +1,26 @@
 name: Release
 
-# A v*.*.* tag builds, smoke-tests and drafts a release. Pull requests that touch packaging run the
-# build and smoke only: workflow_dispatch cannot run a workflow that is not yet on main.
+# A v*.*.* tag builds, smoke-tests and drafts a release. Pull requests that change anything a package
+# holds (the app, the coordinator, the web pages, the shared schemas, the scripts) run the build and
+# smoke only: workflow_dispatch cannot run a workflow that is not yet on main.
 on:
   push:
     tags: ["v*.*.*"]
   workflow_dispatch:
   pull_request:
     paths:
-      - apps/desktop/build/**
-      - apps/desktop/src/**
-      - apps/desktop/package.json
-      - scripts/dist.mjs
-      - scripts/installer-smoke.mjs
-      - scripts/linux-smoke.mjs
-      - scripts/mock-update-server.mjs
-      - scripts/run-as-node.cmd
-      - scripts/set-version.mjs
-      - scripts/update-smoke.mjs
-      - scripts/window-page.mjs
-      - scripts/versionstead.mjs
-      - apps/server/src/installer-hooks.ts
-      - apps/server/src/adapters/background-host.ts
-      - apps/server/src/adapters/command-launcher.ts
-      - apps/server/src/appimage.ts
-      - apps/server/src/cli.ts
+      - apps/desktop/**
+      - apps/server/**
+      - apps/web/**
+      - packages/contracts/**
+      - scripts/**
       - package.json
       - pnpm-workspace.yaml
       - pnpm-lock.yaml
       - .github/workflows/release.yml
+      # Tests ship in no package. Exclusions come last: a later match wins.
+      - "!**/*.test.ts"
+      - "!**/*.test.tsx"
 
 permissions:
   contents: read
@@ -101,9 +93,10 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
         timeout-minutes: 5
-      # The Windows job runs the full check; this one needs only the build.
-      - run: pnpm build
-        timeout-minutes: 5
+      # The Windows job runs the full check. Formatting, lint and types are the same on both systems, so
+      # this one adds the tests, as the Checks workflow runs them on Linux.
+      - run: pnpm build && pnpm run test:run
+        timeout-minutes: 12
       - name: Build the AppImage and .deb
         timeout-minutes: 10
         run: |
