@@ -47,6 +47,7 @@ import { readWebFile, responseHeaders } from "@versionstead/server/web-files";
 import { readRuntime } from "@versionstead/server/runtime";
 import { ownAppImage } from "@versionstead/server/appimage";
 import { externalApplicationUrl } from "./navigation.js";
+import { keepDesktopLog } from "./log.js";
 import { decodeAcceptedResponse } from "@versionstead/contracts/monitoring";
 import {
   decodeActionRequest,
@@ -130,6 +131,8 @@ import {
   watchLinuxColorScheme,
 } from "./startup.js";
 
+// Before anything can fail: an installed app has no console, so its errors go to a file too.
+keepDesktopLog(dataDir);
 const smoke = !app.isPackaged && process.argv.includes("--smoke-test");
 // A login entry starts the tray app without a window; launching it by hand still shows one.
 const startHidden = process.argv.includes("--hidden");

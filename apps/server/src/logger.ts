@@ -193,15 +193,16 @@ function rotateIfNeeded(logPath: string, nextBytes: number, maxBytes: number, ma
 }
 
 /**
- * Creates a bounded, owner-only (0o600) rotating JSONL logger at `<dataDir>/logs/coordinator.log`.
+ * Creates a bounded, owner-only (0o600) rotating JSONL logger at `<dataDir>/logs/coordinator.log`,
+ * or at `<name>.log` beside it for another process: two processes never share a file.
  * Never throws on disk failures so logging cannot disrupt monitoring or shutdown.
  */
 export function createCoordinatorLogger(
   dataDir: string,
-  options: { maxBytes?: number; maxBackups?: number; now?: () => Date } = {},
+  options: { maxBytes?: number; maxBackups?: number; now?: () => Date; name?: "desktop" } = {},
 ): CoordinatorLogger {
   const logDir = join(dataDir, "logs");
-  const logPath = coordinatorLogPath(dataDir);
+  const logPath = options.name ? join(logDir, `${options.name}.log`) : coordinatorLogPath(dataDir);
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const maxBackups = options.maxBackups ?? DEFAULT_MAX_BACKUPS;
   const now = options.now ?? (() => new Date());
