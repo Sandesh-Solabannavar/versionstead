@@ -16,6 +16,7 @@ import { Switch } from "../components/ui/switch";
 import { useLiveMonitoringSnapshot, useMonitoring } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import {
+  advisoryPage,
   advisoryTone,
   compareFindings,
   dependencyFindings,
@@ -177,7 +178,14 @@ export function DependencyDetails({
         <dt>Advisory identifiers</dt>
         <dd>
           {dependency.advisoryIds.length
-            ? dependency.advisoryIds.join(", ")
+            ? dependency.advisoryIds.map((id, index) => (
+                <span key={id}>
+                  {index > 0 && ", "}
+                  <a className="text-link" href={advisoryPage(id)} target="_blank" rel="noreferrer">
+                    {id}
+                  </a>
+                </span>
+              ))
             : dependency.advisoryStatus === "checked"
               ? "No known matches at scan time"
               : "Not established"}

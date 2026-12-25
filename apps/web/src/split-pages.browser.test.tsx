@@ -832,6 +832,27 @@ test("a dialog opened from a row's menu returns focus to that row", async () => 
   await expect.element(row("vite")).toHaveFocus();
 });
 
+test("a dependency's advisory identifiers are links to their advisories", async () => {
+  open("/projects");
+  await userEvent.click(page.getByRole("button", { name: "vite", exact: true }));
+  await expect.element(page.getByText("Dependency evidence")).toBeVisible();
+  await expect
+    .element(page.getByRole("link", { name: "a", exact: true }))
+    .toHaveAttribute("href", "https://osv.dev/vulnerability/a");
+  await expect.element(page.getByRole("link", { name: "b", exact: true })).toBeVisible();
+});
+
+test("a resolved advisory keeps a link to the advisory", async () => {
+  open("/", () => ({
+    ...snapshot(),
+    resolvedFindings: [{ ...finding("r", "shop", "ws", {}), resolvedAt: scanned }],
+  }));
+  await page.getByRole("button", { name: /^Resolved/ }).click();
+  await expect
+    .element(page.getByRole("link", { name: "r", exact: true }))
+    .toHaveAttribute("href", "https://example.test/r");
+});
+
 test("Resolved gives what opened and resolved lately, and the usual time to fix, as plain numbers", async () => {
   const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
   open("/", () => ({

@@ -635,6 +635,9 @@ export function newestDetection(findings: readonly Pick<Finding, "detectedAt">[]
 }
 
 /** An advisory's ID, which its link ends with. */
+/** Where an advisory identifier is described: OSV holds every identifier a scan records, GitHub's included. */
+export const advisoryPage = (id: string) =>
+  `https://osv.dev/vulnerability/${encodeURIComponent(id)}`;
 export const advisoryName = (url: string) => url.split("/").filter(Boolean).at(-1) ?? "Advisory";
 
 /** The advisory's title without the package name it repeats and its Markdown code marks. */

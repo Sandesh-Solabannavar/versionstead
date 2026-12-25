@@ -534,24 +534,37 @@ export function ResolvedTable({
         </tr>
       }
       rows={sort.rows}
-      renderRow={(finding) => (
-        <tr key={finding.id} tabIndex={-1}>
-          <td>
-            {finding.name}
-            {finding.packageName && finding.packageName !== finding.name && (
-              <span className="table-subtext mono">{finding.packageName}</span>
-            )}
-          </td>
-          <td className="mono">
-            {finding.installedVersion ?? "Unknown"}
-            {finding.kind === "update" && finding.availableVersion && (
-              <> → {finding.availableVersion}</>
-            )}
-          </td>
-          <td>{findingSummary(finding)}</td>
-          <td className="muted">{timestamp(resolvedAt.get(finding.id) ?? null)}</td>
-        </tr>
-      )}
+      renderRow={(finding) => {
+        const advisory = finding.kind === "advisory" && safeExternalUrl(finding.advisoryUrl);
+        return (
+          <tr key={finding.id} tabIndex={-1}>
+            <td>
+              {finding.name}
+              {finding.packageName && finding.packageName !== finding.name && (
+                <span className="table-subtext mono">{finding.packageName}</span>
+              )}
+            </td>
+            <td className="mono">
+              {finding.installedVersion ?? "Unknown"}
+              {finding.kind === "update" && finding.availableVersion && (
+                <> → {finding.availableVersion}</>
+              )}
+            </td>
+            <td>
+              {findingSummary(finding)}
+              {advisory && (
+                <>
+                  {" · "}
+                  <a className="text-link" href={advisory} target="_blank" rel="noreferrer">
+                    {advisoryName(advisory)}
+                  </a>
+                </>
+              )}
+            </td>
+            <td className="muted">{timestamp(resolvedAt.get(finding.id) ?? null)}</td>
+          </tr>
+        );
+      }}
     />
   );
 }

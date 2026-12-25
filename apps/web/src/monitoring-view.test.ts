@@ -33,6 +33,7 @@ import {
   deliveryStatus,
   dependencyFindings,
   dependencyUpgradeOption,
+  advisoryPage,
   evidenceStale,
   evidenceStatusNote,
   failedTargetCount,
@@ -2641,6 +2642,11 @@ test("each status that is not a clean result says what it means and whether a re
   // A clean result and a running scan need no explanation.
   assert.equal(evidenceStatusNote("complete"), null);
   assert.equal(evidenceStatusNote("scanning"), null);
+});
+
+test("an advisory identifier links to its OSV page, whatever characters it holds", () => {
+  assert.equal(advisoryPage("GHSA-abcd-1234"), "https://osv.dev/vulnerability/GHSA-abcd-1234");
+  assert.equal(advisoryPage("a/b c"), "https://osv.dev/vulnerability/a%2Fb%20c");
 });
 
 test("a background host that nobody hears from is said, and only then", () => {
