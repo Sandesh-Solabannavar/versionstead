@@ -94,6 +94,19 @@ export function CommandPalette({
     // After the palette has closed and returned focus, so a dialog an action opens returns it there.
     window.setTimeout(() => {
       if (action.kind === "go") void navigate({ to: action.to, hash: action.hash ?? "" });
+      else if (action.kind === "attention")
+        void navigate({ to: "/", search: { filter: action.filter } });
+      // The address is what the update drawer listens to; it then checks for a release itself.
+      else if (action.kind === "updates") window.location.hash = "updates";
+      else if (action.kind === "seen")
+        void mutate(
+          "/api/settings",
+          { reviewedAt: action.at },
+          decodeMonitoringSettings,
+          "Marked all findings as seen.",
+          "PATCH",
+          { key: actionKeys.setting("reviewedAt") },
+        );
       else if (action.kind === "project")
         void navigate({
           to: "/projects",

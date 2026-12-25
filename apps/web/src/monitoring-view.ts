@@ -1041,6 +1041,8 @@ export function attentionGroups(
 export const localOnlyFilter = (filter: AttentionFilter) =>
   filter === "suppressed" || filter === "resolved";
 
+/** The Projects selection that stands for Version drift instead of one project. */
+export const driftView = "drift";
 const attentionFilters: readonly AttentionFilter[] = [
   "all",
   "new",

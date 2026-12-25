@@ -813,13 +813,17 @@ function UtilityControls() {
   const { pending, connection, snapshot: monitoring } = useMonitoring();
   const packaged = monitoring?.runtime.packaged === true;
   const [open, setOpen] = useState(false);
-  useUpdatesRequested(() => setOpen(true));
   const checkForUpdate = () => {
     void change("update", {}, "Versionstead release check finished.", "POST", {
       key: actionKeys.update,
     });
   };
   const update = snapshot?.update;
+  // As the button below does: a release not yet looked for is looked for on opening.
+  useUpdatesRequested(() => {
+    setOpen(true);
+    if (update?.status === "idle") checkForUpdate();
+  });
   const available = offersAppUpdate(update);
   const bridge = useAppUpdateState();
   // The coordinator's own release check still drives idle; a supported updater replaces the manual steps.

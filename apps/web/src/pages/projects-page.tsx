@@ -12,7 +12,7 @@ import { actionKeys } from "../monitoring-actions";
 import { AddProjectDialog } from "../add-project";
 import { compareProjects } from "../project-rows";
 import { driftCoverage, versionDrift } from "../version-drift";
-import { plural } from "../monitoring-view";
+import { driftView, plural } from "../monitoring-view";
 import { Button, Dialog, EmptyState, Input, PageHeading, ScanProgress, useFailure } from "../ui";
 import { VersionDriftDetails, VersionDriftTable } from "./drift-view";
 import { DependencyDetails, ProjectDetail, ProjectMenuItems } from "./project-detail";
@@ -81,8 +81,6 @@ function RemoveProjectDialog({
     </Dialog>
   );
 }
-
-const driftView = "drift";
 
 export function Projects() {
   const { connection, pending } = useMonitoring();

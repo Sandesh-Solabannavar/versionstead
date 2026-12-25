@@ -450,3 +450,123 @@ test("an advisory is found by its ID and opens the package it affects", () => {
     "one letter is in nearly every ID",
   );
 });
+
+test("a query reaches the Needs attention tabs, Version drift, the update check, and Update all", () => {
+  const actionOf = (query: string, from: MonitoringSnapshot = snapshot) =>
+    Object.fromEntries(matched(from, query, true).map((item) => [item.label, item.action]));
+  assert.deepEqual(actionOf("incomplete"), {
+    "Needs attention: Incomplete checks": { kind: "attention", filter: "coverage" },
+  });
+  assert.deepEqual(labels("needs attention"), [
+    "Needs attention",
+    "Needs attention: New",
+    "Needs attention: Updates",
+    "Needs attention: Advisories",
+    "Needs attention: Lifecycle",
+    "Needs attention: Incomplete checks",
+    "Needs attention: Snoozed & ignored",
+    "Needs attention: Resolved",
+  ]);
+  // The empty palette stays as short as it was.
+  assert.ok(!labels("").some((label) => label.startsWith("Needs attention:")));
+
+  // Version drift compares projects, so one project has none.
+  assert.deepEqual(actionOf("drift"), { "Version drift": { kind: "project", projectId: "drift" } });
+  assert.deepEqual(actionOf("drift", { ...snapshot, projects: [project("app", "App")] }), {});
+
+  assert.deepEqual(actionOf("check for updates"), { "Check for updates": { kind: "updates" } });
+  // Without the coordinator there is nothing to ask for a release check.
+  assert.deepEqual(labels("check for updates", false), []);
+
+  // Update all is on This PC; it is listed only while a tool there has an update to install.
+  assert.deepEqual(actionOf("update all"), {});
+  const outdated = {
+    ...snapshot,
+    inventory: {
+      ...snapshot.inventory,
+      installations: snapshot.inventory.installations.map((item) => ({
+        ...item,
+        manager: "npm" as const,
+        packageId: item.name,
+        rootId: "root",
+        origin: "registry" as const,
+        availableVersion: "6.0.0",
+        updateStatus: "available" as const,
+      })),
+    },
+  };
+  assert.deepEqual(actionOf("update all", outdated), {
+    "Update all global tools (1)": { kind: "go", to: "/pc" },
+  });
+});
+
+test("Mark all as seen is offered while the New tab has findings, with the moment it marks", () => {
+  const seen = (from: MonitoringSnapshot) =>
+    matched(from, "mark seen", true).map((item) => item.action);
+  assert.deepEqual(seen(snapshot), []);
+  const fresh: MonitoringSnapshot = {
+    ...snapshot,
+    projects: [
+      {
+        ...project("app", "App"),
+        evidence: {
+          ...evidence("complete"),
+          lastSuccess: "2026-10-08T00:00:00Z",
+          previousSuccess: "2026-10-07T00:00:00Z",
+          firstSuccess: "2026-10-01T00:00:00Z",
+        },
+      },
+    ],
+    findings: [
+      {
+        id: "new",
+        kind: "update",
+        severity: "info",
+        subjectId: "app",
+        subjectLabel: "App",
+        name: "lodash",
+        packageName: "lodash",
+        installedVersion: "4.17.21",
+        availableVersion: "4.18.0",
+        source: "npm registry",
+        description: "lodash 4.18.0 is available",
+        detectedAt: "2026-10-08T00:00:00Z",
+        lastSeenAt: "2026-10-08T00:00:00Z",
+        advisoryUrl: null,
+      },
+    ],
+  };
+  assert.deepEqual(seen(fresh), [{ kind: "seen", at: "2026-10-08T00:00:00Z" }]);
+  // Once seen, there is nothing left to mark.
+  const marked = { ...fresh, settings: { ...fresh.settings, reviewedAt: "2026-10-08T00:00:00Z" } };
+  assert.deepEqual(seen(marked), []);
+});
+
+test("an indirect package is listed only when it has a known advisory", () => {
+  assert.deepEqual(labels("inner-helper"), []);
+  const flawed = {
+    ...snapshot,
+    projects: [
+      {
+        ...project("app", "App"),
+        dependencies: [
+          { ...dependency("app", "inner-helper", "transitive"), advisoryIds: ["GHSA-1"] },
+        ],
+      },
+    ],
+  };
+  assert.deepEqual(
+    matched(flawed, "inner-helper", true).map(({ label, detail, action }) => ({
+      label,
+      detail,
+      action,
+    })),
+    [
+      {
+        label: "inner-helper",
+        detail: "4.17.21 · App (indirect, with a known advisory)",
+        action: { kind: "project", projectId: "app", dependencyId: "app-inner-helper" },
+      },
+    ],
+  );
+});

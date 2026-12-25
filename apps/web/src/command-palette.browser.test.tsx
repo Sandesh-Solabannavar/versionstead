@@ -161,3 +161,17 @@ test("options are one line each under group headings, and a click runs the one s
   await page.getByRole("option", { name: /^Projects/ }).click();
   await expect.poll(() => spies.navigate).toHaveBeenCalledWith({ to: "/projects", hash: "" });
 });
+
+test("a Needs attention tab opens with its filter, and Check for updates asks through the address", async () => {
+  await userEvent.fill(page.getByRole("combobox"), "snoozed");
+  await page.getByRole("option", { name: /^Needs attention: Snoozed & ignored/ }).click();
+  await expect
+    .poll(() => spies.navigate)
+    .toHaveBeenCalledWith({ to: "/", search: { filter: "suppressed" } });
+
+  render();
+  await userEvent.fill(page.getByRole("combobox"), "check for updates");
+  await page.getByRole("option", { name: /^Check for updates/ }).click();
+  await expect.poll(() => window.location.hash).toBe("#updates");
+  history.replaceState(history.state, "", window.location.pathname + window.location.search);
+});
