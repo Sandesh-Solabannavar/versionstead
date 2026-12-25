@@ -1026,6 +1026,43 @@ test("offline and paginated OSV responses stay failed instead of reassuring clea
   assert.ok(paginated.dependencies.every((d) => d.advisoryStatus === "failed"));
 });
 
+test("an OSV answer cut short by a page marker is completed by asking for the rest of that query", async (t) => {
+  const root = await temporary(t);
+  await npmFixture(root);
+  const inputs = await inspectProject(root);
+  const asked: { package: { name: string }; version: string; page_token?: string }[][] = [];
+  const result = await lookupDependencies(inputs.dependencies, async (url, init) => {
+    if (!String(url).endsWith("/querybatch")) return Response.json({});
+    const { queries } = JSON.parse(String(init.body));
+    asked.push(queries);
+    return Response.json({
+      results: queries.map((query: { page_token?: string }, i: number) =>
+        query.page_token
+          ? { vulns: [{ id: "GHSA-rest-rest-rest" }] }
+          : i === 0
+            ? { vulns: [{ id: "GHSA-page-page-page" }], next_page_token: "next" }
+            : {},
+      ),
+    });
+  });
+  const [first, ...rest] = asked[0]!;
+  assert.deepEqual(
+    asked.slice(1),
+    [[{ ...first, page_token: "next" }]],
+    "Only the cut-short query",
+  );
+  assert.ok(rest.length, "The batch holds other packages");
+  assert.ok(
+    result.dependencies
+      .filter((d) => d.advisoryStatus)
+      .every((d) => d.advisoryStatus === "checked"),
+  );
+  const cut = result.dependencies.find(
+    (d) => d.packageName === first!.package.name && d.resolved === first!.version,
+  );
+  assert.deepEqual(cut.advisoryIds, ["GHSA-page-page-page", "GHSA-rest-rest-rest"]);
+});
+
 test("successfully current direct dependencies differ from failed checks and every eligible name is attempted", async (t) => {
   const root = await temporary(t);
   await npmFixture(root);

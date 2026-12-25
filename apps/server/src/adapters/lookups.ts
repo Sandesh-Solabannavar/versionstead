@@ -338,44 +338,61 @@ export async function publicPackageVersions(
 }
 
 /**
- * One OSV querybatch call: for each exact version asked about, the advisories OSV lists for it with
- * their `modified` times. Throws when the answer is missing, cut short by a page marker, or
- * malformed, so an incomplete answer is never read as clean.
+ * One batch of OSV querybatch questions: for each exact version asked about, the advisories OSV
+ * lists for it with their `modified` times. A row cut short by a page marker is asked again with
+ * that marker, alone with the other cut-short rows, until OSV sends none. Throws when an answer is
+ * missing, malformed, or longer than the pages followed, so an incomplete answer is never read as
+ * clean.
  */
 async function advisoryBatch(
   batch: readonly { name: string; version: string }[],
   stage: Stage,
 ): Promise<{ id: string; modified: string | null }[][]> {
-  const response = object(
-    await json(
-      "https://api.osv.dev/v1/querybatch",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          queries: batch.map(({ name, version }) => ({
-            package: { name, ecosystem: "npm" },
-            version,
-          })),
-        }),
-      },
-      stage,
-    ),
-  );
-  if (!Array.isArray(response.results) || response.results.length !== batch.length)
-    throw new Error();
-  return response.results.map((raw: unknown) => {
-    const row = object(raw);
-    if (row.next_page_token !== undefined)
-      throw new InputError("OSV returned paginated results; coverage is incomplete.");
-    if (row.vulns !== undefined && !Array.isArray(row.vulns)) throw new Error();
-    return ((row.vulns ?? []) as unknown[]).map((v) => {
-      const vuln = object(v);
-      const id = string(vuln.id);
-      if (!id || !/^[A-Za-z0-9_-]{1,150}$/.test(id)) throw new Error();
-      return { id, modified: string(vuln.modified) };
+  const found = batch.map((): { id: string; modified: string | null }[] => []);
+  let pending = batch.map((_, index): { index: number; token?: string } => ({ index }));
+  // ponytail: ten pages a batch (OSV cuts at about 1,000 advisories a version or 3,000 a batch);
+  // follow more if one batch ever needs them.
+  for (let page = 0; pending.length; page++) {
+    if (page === 10)
+      throw new InputError("OSV returned more pages than are followed; coverage is incomplete.");
+    const response = object(
+      await json(
+        "https://api.osv.dev/v1/querybatch",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            queries: pending.map(({ index, token }) => ({
+              package: { name: batch[index]!.name, ecosystem: "npm" },
+              version: batch[index]!.version,
+              ...(token ? { page_token: token } : {}),
+            })),
+          }),
+        },
+        stage,
+      ),
+    );
+    if (!Array.isArray(response.results) || response.results.length !== pending.length)
+      throw new Error();
+    const cut: typeof pending = [];
+    response.results.forEach((raw: unknown, i: number) => {
+      const row = object(raw);
+      const { index } = pending[i]!;
+      if (row.vulns !== undefined && !Array.isArray(row.vulns)) throw new Error();
+      for (const v of (row.vulns ?? []) as unknown[]) {
+        const vuln = object(v);
+        const id = string(vuln.id);
+        if (!id || !/^[A-Za-z0-9_-]{1,150}$/.test(id)) throw new Error();
+        found[index]!.push({ id, modified: string(vuln.modified) });
+      }
+      if (row.next_page_token === undefined) return;
+      const token = string(row.next_page_token);
+      if (!token || token.length > 4096) throw new Error();
+      cut.push({ index, token });
     });
-  });
+    pending = cut;
+  }
+  return found;
 }
 
 /** A latest release above the compatible update: what "Include major updates" installs instead of it. */
