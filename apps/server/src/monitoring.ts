@@ -1086,6 +1086,12 @@ export class MonitoringCoordinator {
     let freshUpdates = false;
     let freshAdvisories = false;
     let freshLifecycle = false;
+    // A local project follows what is checked out. A finding that differs after a branch change was
+    // not fixed or introduced there, so that scan records no resolution and announces nothing.
+    // ponytail: a finding that returns with the earlier branch is first detected anew, and a real
+    // fix that arrives with a branch change is not listed as resolved; keep findings per branch
+    // if that misleads.
+    let switched = false;
     let retainedFindingIds: Set<string> | null = null;
     let inventoryStatus: "complete" | "partial" | "failed" | null = null;
     try {
@@ -1122,6 +1128,8 @@ export class MonitoringCoordinator {
         project.manifestPath = inputs.manifestPath;
         project.lockfilePath = inputs.lockfilePath;
         project.inputFingerprint = inputs.inputFingerprint;
+        const checkout = (git: Project["git"]) => git && (git.branch ?? git.commit);
+        switched = !!project.git && !!inputs.git && checkout(project.git) !== checkout(inputs.git);
         if (inputs.git) project.git = inputs.git;
         else delete project.git;
         if (project.repository && inputs.repositoryCommit)
@@ -1187,7 +1195,15 @@ export class MonitoringCoordinator {
             ...(versionSource ? { versionSource } : {}),
           };
         });
-        attempt.coverage = [...inputs.coverage, ...lookedUp.coverage];
+        attempt.coverage = [
+          ...inputs.coverage,
+          ...lookedUp.coverage,
+          ...(switched
+            ? [
+                "The checked-out branch changed since the last scan: what differs is not recorded as resolved or announced.",
+              ]
+            : []),
+        ];
         attempt.errors = [...new Set([...inputs.errors, ...lookedUp.errors])];
         freshAdvisories =
           this.lookup !== null &&
@@ -1560,7 +1576,7 @@ export class MonitoringCoordinator {
                 )
                 .map((i) => i.packageId ?? i.name),
         );
-        this.mergeFindings(subjectId, [...retained, ...findings], unresolved);
+        this.mergeFindings(subjectId, [...retained, ...findings], unresolved, switched);
         const checkable = project?.dependencies.filter((d) => d.origin === "registry") ?? [];
         const offline = project
           ? checkable.length > 0 && checkable.every((d) => d.advisoryStatus === "failed")
@@ -1759,15 +1775,22 @@ export class MonitoringCoordinator {
     });
   }
 
-  private mergeFindings(subjectId: string, findings: Finding[], unresolved?: ReadonlySet<string>) {
+  private mergeFindings(
+    subjectId: string,
+    findings: Finding[],
+    unresolved?: ReadonlySet<string>,
+    switched = false,
+  ) {
     const previous = new Map(this.state.findings.map((f) => [f.id, f]));
     const deduped = [...new Map(findings.map((f) => [f.id, f])).values()];
-    const resolved = newlyResolved(
-      this.state.findings.filter((f) => f.subjectId === subjectId),
-      deduped,
-      new Date(this.now()).toISOString(),
-      unresolved,
-    );
+    const resolved = switched
+      ? []
+      : newlyResolved(
+          this.state.findings.filter((f) => f.subjectId === subjectId),
+          deduped,
+          new Date(this.now()).toISOString(),
+          unresolved,
+        );
     // A newer release for the same installed version continues the update it replaces: outdated
     // since that one was first seen, and announced once.
     const earlier = new Map<string, Finding[]>();
@@ -1815,7 +1838,7 @@ export class MonitoringCoordinator {
       // Recorded even when it does not notify (notifications off, a hidden, watch-only or
       // out-of-scope finding, any lifecycle finding), so a later change announces only newer findings.
       this.notified.add(finding.id);
-      if (announced.has(finding.id)) continue;
+      if (switched || announced.has(finding.id)) continue;
       if (!this.state.settings.notifyNewFindings || !eligible(finding)) continue;
       this.state.notifications.push({
         id: randomUUID(),

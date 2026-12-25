@@ -2441,6 +2441,86 @@ test("a newer release of an update already found keeps its first-detected time a
   assert.deepEqual(coordinator.snapshot().resolvedFindings ?? [], [], "Nothing was resolved");
 });
 
+test("a scan after the checked-out branch changed records nothing as resolved and announces nothing", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  const projectRoot = join(root, "project");
+  await npmFixture(projectRoot);
+  let available: string | null = "1.5.0";
+  let git = { branch: "main" as string | null, commit: "a".repeat(40), dirty: false };
+  coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    dependencyLookup: async (dependencies) => ({
+      dependencies: dependencies.map((d) => ({
+        ...d,
+        availableVersion: d.name === "alias" ? available : null,
+        versionStatus: d.role === "transitive" ? "unsupported" : "checked",
+        advisoryStatus: "checked",
+      })),
+      advisories: new Map(),
+      coverage: [],
+      errors: [],
+    }),
+  });
+  coordinator.configureProjectInspection(
+    async (project, signal, scopes) => ({
+      ...(await inspectProject(project.path, signal, scopes)),
+      git,
+    }),
+    () => true,
+  );
+  coordinator.changeSettings({ paused: true });
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  const note =
+    "The checked-out branch changed since the last scan: what differs is not recorded as resolved or announced.";
+  const state = async (next: Partial<typeof git>, version: string | null) => {
+    git = { ...git, ...next };
+    available = version;
+    await scan(coordinator, project.id);
+    const snapshot = coordinator.snapshot();
+    return {
+      updates: snapshot.findings.filter((f) => f.kind === "update").length,
+      resolved: (snapshot.resolvedFindings ?? []).length,
+      notifications: snapshot.notifications.length,
+      noted: snapshot.projects[0].evidence.coverage.includes(note),
+    };
+  };
+  assert.deepEqual(await state({}, "1.5.0"), {
+    updates: 1,
+    resolved: 0,
+    notifications: 1,
+    noted: false,
+  });
+  coordinator.acknowledgeNotification(coordinator.snapshot().notifications[0].id);
+
+  // A feature branch that already carries the update: nothing was fixed where the finding was made.
+  assert.deepEqual(await state({ branch: "feature" }, null), {
+    updates: 0,
+    resolved: 0,
+    notifications: 1,
+    noted: true,
+  });
+  // Back again: the finding returns without a second notification.
+  assert.deepEqual(await state({ branch: "main" }, "1.5.0"), {
+    updates: 1,
+    resolved: 0,
+    notifications: 1,
+    noted: true,
+  });
+  // New commits on the same branch are ordinary scans: the update really is resolved.
+  assert.deepEqual(await state({ commit: "b".repeat(40) }, null), {
+    updates: 0,
+    resolved: 1,
+    notifications: 1,
+    noted: false,
+  });
+  // Without a branch, another commit is another checkout.
+  assert.equal((await state({ branch: null }, "1.5.0")).noted, true);
+  assert.equal((await state({ commit: "c".repeat(40) }, null)).noted, true);
+  assert.equal((await state({}, null)).noted, false, "The same commit again is not a change");
+});
+
 test("mixed project refreshes clear checked identities while retaining failed identities and quiet notifications", async (t) => {
   let coordinator;
   t.after(() => coordinator?.close());
