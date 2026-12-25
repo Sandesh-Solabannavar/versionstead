@@ -139,6 +139,18 @@ test("private monitoring validates capabilities, origins, bodies, and durable mu
         .status,
       403,
     );
+    // A page on another local port is the same site, so the browser sends it the session cookie.
+    for (const [site, status] of [
+      ["same-site", 403],
+      ["something-new", 403],
+      ["same-origin", 200],
+      ["none", 200],
+    ] as const)
+      assert.equal(
+        (await call("/api/monitoring", "GET", undefined, { "Sec-Fetch-Site": site })).status,
+        status,
+        site,
+      );
     assert.equal((await call("/api/settings", "PATCH", { pcIntervalMinutes: 0 })).status, 400);
     for (const body of [
       { notificationScope: "everything" },

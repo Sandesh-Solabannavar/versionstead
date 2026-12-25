@@ -259,9 +259,13 @@ export async function startServer(
         return;
       }
       const requestOrigin = request.headers.origin;
+      // A browser says where a request came from. Only this page itself (same-origin) or the owner
+      // opening the address (none) may ask: a page on another local port is "same-site", and the
+      // browser sends it the session cookie. Clients that send no such header are not browsers.
+      const fetchSite = request.headers["sec-fetch-site"];
       if (
         request.headers.host !== localHost ||
-        request.headers["sec-fetch-site"] === "cross-site" ||
+        (fetchSite !== undefined && fetchSite !== "same-origin" && fetchSite !== "none") ||
         (requestOrigin && requestOrigin !== origin && requestOrigin !== options.devOrigin)
       ) {
         response.writeHead(403).end("Forbidden");
