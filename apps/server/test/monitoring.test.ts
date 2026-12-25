@@ -2729,6 +2729,89 @@ test("mixed project refreshes clear checked identities while retaining failed id
   );
 });
 
+/** Two projects scanned in turn: the first answers at once, the second waits for `release()`. */
+async function busyQueue(t, severity: "critical" | "moderate" | null, now?: () => number) {
+  const root = await temporary(t);
+  const releases = [];
+  let calls = 0;
+  const lookup: DependencyLookup = async (dependencies) => {
+    const call = ++calls;
+    if (call === 2) await new Promise((resolve) => releases.push(resolve));
+    const alias = dependencies.find((d) => d.name === "alias");
+    const found = call === 1 && severity !== null;
+    return {
+      dependencies: dependencies.map((d) => ({
+        ...d,
+        availableVersion: d.id === alias.id ? "1.5.0" : null,
+        versionStatus: "checked",
+        advisoryStatus: "checked",
+        advisoryIds: found && d.id === alias.id ? ["GHSA-busy"] : [],
+      })),
+      advisories: new Map(
+        found
+          ? [
+              [
+                alias.id,
+                [
+                  {
+                    id: "GHSA-busy",
+                    summary: "Busy queue advisory",
+                    severity,
+                    fixed: "1.5.0",
+                    url: "https://osv.dev/vulnerability/GHSA-busy",
+                  },
+                ],
+              ],
+            ]
+          : [],
+      ),
+      coverage: [],
+      errors: [],
+    };
+  };
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    dependencyLookup: lookup,
+    ...(now ? { now } : {}),
+  });
+  // A failed assertion must not leave the second scan waiting, which would keep close() waiting too.
+  t.after(() => (releases[0]?.(), coordinator.close()));
+  coordinator.changeSettings({ paused: true });
+  const projects = [];
+  for (const name of ["first", "second"]) {
+    await npmFixture(join(root, name));
+    projects.push(await coordinator.addProject({ path: join(root, name), mode: "maintained" }));
+  }
+  coordinator.requestScan({ target: "projects" });
+  await waitFor(() => releases.length === 1);
+  assert.equal(coordinator.snapshot().scanProgress.active.targetId, projects[1].id);
+  return coordinator;
+}
+
+test("a critical advisory is announced while other targets still scan", async (t) => {
+  let clock = Date.parse("2026-10-08T12:00:00.000Z");
+  const coordinator = await busyQueue(t, "critical", () => clock);
+  assert.equal(coordinator.snapshot().notificationSummary, null, "not while it is starting");
+  clock += 2_000;
+  const summary = coordinator.snapshot().notificationSummary;
+  assert.equal(summary?.title, "Critical advisory: alias in fixture");
+  assert.equal(summary.worst.severity, "critical");
+});
+
+test("a lesser finding waits for the queue, but never longer than five minutes", async (t) => {
+  let clock = Date.parse("2026-10-08T12:00:00.000Z");
+  const coordinator = await busyQueue(t, "moderate", () => clock);
+  assert.equal(coordinator.snapshot().notificationSummary, null, "one cycle, one summary");
+  clock += 4 * 60_000;
+  assert.equal(coordinator.snapshot().notificationSummary, null);
+  clock += 60_000;
+  // A queue that never empties must not keep a finding from being announced.
+  assert.equal(
+    coordinator.snapshot().notificationSummary?.title,
+    "Moderate advisory: alias in fixture",
+  );
+});
+
 test("live progress and one settled summary preserve frozen receipts, new arrivals, and restart cooldown", async (t) => {
   let coordinator;
   t.after(() => coordinator?.close());
@@ -2769,7 +2852,8 @@ test("live progress and one settled summary preserve frozen receipts, new arriva
                   {
                     id: "GHSA-summary",
                     summary: "Summary fixture advisory",
-                    severity: "high",
+                    // A critical or high one would not wait for the second project.
+                    severity: "moderate",
                     fixed: "1.5.0",
                     url: "https://osv.dev/vulnerability/GHSA-summary",
                   },
@@ -2823,10 +2907,14 @@ test("live progress and one settled summary preserve frozen receipts, new arriva
   assert.equal(frozen.projectCount, 2);
   assert.equal(frozen.pcCount, 0);
   assert.equal(frozen.filter, "all");
-  assert.equal(frozen.title, "High advisory: alias in fixture", "The worst new advisory is named");
+  assert.equal(
+    frozen.title,
+    "Moderate advisory: alias in fixture",
+    "The worst new advisory is named",
+  );
   assert.deepEqual(
     frozen.worst,
-    { findingId: initial.findings.find((f) => f.kind === "advisory").id, severity: "high" },
+    { findingId: initial.findings.find((f) => f.kind === "advisory").id, severity: "moderate" },
     "and carried, so the notification can open it and say how urgent it is",
   );
   assert.equal(

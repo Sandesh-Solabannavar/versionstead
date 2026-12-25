@@ -95,6 +95,8 @@ const cancelledByOwner = "Cancelled by you";
 // When every lookup of a scan failed, the network was usually not up yet (a PC that just woke): the
 // next automatic scan comes after these minutes instead of a full interval, once each.
 const offlineRetryMinutes = [1, 5, 15];
+/** The longest a notification summary waits for running and queued scans. */
+const summaryWaitMs = 5 * 60_000;
 // How often local projects are checked for a changed lockfile or manifest.
 const inputCheckMs = 15_000;
 
@@ -2215,12 +2217,13 @@ export class MonitoringCoordinator {
     const now = this.now();
     if (
       !this.state.settings.notifyNewFindings ||
-      this.worker ||
-      this.queue.size ||
       now - this.settledAt < 2000 ||
-      (this.state.notificationNextAt !== null && Date.parse(this.state.notificationNextAt!) > now)
+      (this.state.notificationNextAt !== null &&
+        Date.parse(this.state.notificationNextAt!) > now) ||
+      !this.state.notifications.some((n) => n.deliveredAt === null)
     )
       return null;
+    const scanning = this.worker !== null || this.queue.size > 0;
     const findings = new Map(this.state.findings.map((f) => [f.id, f]));
     const eligible = this.notificationFilter();
     const digestAt = this.state.settings.digestAt ?? null;
@@ -2240,6 +2243,22 @@ export class MonitoringCoordinator {
       );
     });
     if (!pending.length) return null;
+    // One scan cycle makes one summary, so it waits while scans run. A critical or high advisory
+    // does not wait for the other targets, and nothing waits past five minutes: a queue that never
+    // empties must not keep a finding quiet. With a daily digest the wait counts from the digest's
+    // time, which is when its events could first be shown.
+    if (
+      scanning &&
+      !pending.some((n) => {
+        const { kind, severity } = findings.get(n.findingId)!;
+        return (
+          (kind === "advisory" && (severity === "critical" || severity === "high")) ||
+          // `!(a < b)`: an event whose time cannot be read is presented, not held.
+          !(now - (digestAt === null ? Date.parse(n.createdAt) : cutoff) < summaryWaitMs)
+        );
+      })
+    )
+      return null;
     const pendingIds = new Set(pending.map((n) => n.id));
     const quiet = inQuietHours(this.state.settings.quietHours ?? null, new Date(now));
     const frozen = this.summaries.find(
