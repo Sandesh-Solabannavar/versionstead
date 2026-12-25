@@ -222,6 +222,8 @@ export async function call(
   path: string,
   method: "GET" | "POST",
   body: unknown = {},
+  /** The entity tag of a copy the caller holds: an unchanged resource then answers 304 without a body. */
+  held?: string,
 ) {
   const runtime = await readRuntime(context.dataDir);
   if (!runtime) return null;
@@ -231,12 +233,14 @@ export async function call(
       headers: {
         Authorization: `Bearer ${runtime.token}`,
         ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
+        ...(held ? { "If-None-Match": held } : {}),
       },
       ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(10_000),
     });
     return {
       status: response.status,
+      etag: response.headers.get("etag"),
       body: (await response.json().catch(() => null)) as unknown,
     };
   } catch {

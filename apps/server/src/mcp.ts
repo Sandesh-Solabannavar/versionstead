@@ -461,23 +461,45 @@ export function describe(
 
 /** The tools' handlers over the coordinator's loopback API, read anew on each call so a restart is harmless. */
 const handlers = (context: CliContext) => {
-  const request = <A>(path: string, decode: (body: unknown) => A, body?: unknown) =>
+  // The last answer to a read, by path, with the tag the coordinator gave it. A tag changes with
+  // every durable change and with every start of the coordinator, so a 304 means this copy is current.
+  const held = new Map<string, { tag: string; value: unknown }>();
+  const request = <A>(
+    path: string,
+    decode: (body: unknown) => A,
+    body?: unknown,
+    // Keep the decoded answer, and neither fetch nor validate it again while it is unchanged.
+    reuse = false,
+  ) =>
     Effect.tryPromise({
       try: async () => {
-        const reply = await call(context, path, body === undefined ? "GET" : "POST", body);
+        const copy = reuse ? held.get(path) : undefined;
+        const reply = await call(
+          context,
+          path,
+          body === undefined ? "GET" : "POST",
+          body,
+          copy?.tag,
+        );
         if (!reply) throw new McpFailure({ message: NOT_RUNNING });
+        if (reply.status === 304 && copy) return copy.value as A;
         if (reply.status >= 400) {
           const message = (reply.body as { error?: unknown } | null)?.error;
           throw new McpFailure({
             message: typeof message === "string" ? message.slice(0, 200) : UNREADABLE,
           });
         }
-        return decode(reply.body);
+        const value = decode(reply.body);
+        if (reuse && reply.etag) held.set(path, { tag: reply.etag, value });
+        else held.delete(path);
+        return value;
       },
       catch: (error) =>
         error instanceof McpFailure ? error : new McpFailure({ message: UNREADABLE }),
     });
-  const readSnapshot = request("/api/monitoring", decodeMonitoringSnapshot);
+  // What is scanning is not part of the tag, so a kept snapshot's own scanProgress may be old.
+  const readSnapshot = request("/api/monitoring", decodeMonitoringSnapshot, undefined, true);
+  const readProgress = request("/api/monitoring/progress", decodeMonitoringProgress);
   const find = (snapshot: MonitoringSnapshot, target: string) => {
     const selection = select(snapshot, target);
     return selection
@@ -510,7 +532,7 @@ const handlers = (context: CliContext) => {
     versionstead_overview: () =>
       Effect.gen(function* () {
         const snapshot = yield* readSnapshot;
-        const { active, queued } = snapshot.scanProgress ?? { active: null, queued: [] };
+        const { active, queued } = (yield* readProgress).scanProgress;
         // A coordinator without connections, or one that cannot be read, leaves the list out.
         const computers = yield* Effect.orElseSucceed(readComputers, () => null);
         const connectedComputers =
@@ -603,10 +625,7 @@ const handlers = (context: CliContext) => {
         let finished = false;
         while (!finished && Date.now() < deadline) {
           yield* Effect.sleep(POLL_MS);
-          const { scanProgress } = yield* request(
-            "/api/monitoring/progress",
-            decodeMonitoringProgress,
-          );
+          const { scanProgress } = yield* readProgress;
           finished = ![scanProgress.active, ...scanProgress.queued].some(
             (scan) => scan?.targetId === subjectId,
           );

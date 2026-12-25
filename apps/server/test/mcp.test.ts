@@ -450,6 +450,7 @@ test("a coding agent reads the PCs connected to this one, with when their eviden
     snapshotDigest: checkedAt && "digest",
   });
   const arrived = "2026-12-25T10:00:00.000Z";
+  const snapshotReads: number[] = [];
   // Connections need a keychain, so their two routes are answered here; the rest is the real server.
   const front = createServer((request, response) => {
     const answer = (status: number, body: unknown) =>
@@ -476,9 +477,19 @@ test("a coding agent reads the PCs connected to this one, with when their eviden
         error: "Not reachable",
         snapshot: null,
       });
+    const known = request.headers["if-none-match"];
     void fetch(`${server.origin}${request.url}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    }).then(async (reply) => answer(reply.status, await reply.json()));
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(typeof known === "string" && { "If-None-Match": known }),
+      },
+    }).then(async (reply) => {
+      if (request.url === "/api/monitoring") snapshotReads.push(reply.status);
+      const tag = reply.headers.get("etag");
+      response
+        .writeHead(reply.status, { "Content-Type": "application/json", ...(tag && { ETag: tag }) })
+        .end(reply.status === 304 ? undefined : JSON.stringify(await reply.json()));
+    });
   });
   await new Promise<void>((resolve) => front.listen(0, "127.0.0.1", resolve));
   let agent: Awaited<ReturnType<typeof connect>> | undefined;
@@ -540,11 +551,20 @@ test("a coding agent reads the PCs connected to this one, with when their eviden
     [update.packageName, update.availableVersion, update.address, update.declaredIn[0].command],
     ["example", "1.0.1", undefined, "pnpm add example@1.0.1 -w"],
   );
-  // This PC's own targets are still read without naming a computer.
+  // This PC's own targets are still read without naming a computer. Unchanged evidence is not
+  // sent or validated again: the agent names what it holds and the coordinator says it is current.
   assert.equal(
     (await agent.tool("versionstead_findings", { target: "this-pc" })).structuredContent.total,
     0,
   );
+  assert.deepEqual(snapshotReads, [200, 304]);
+  coordinator.changeSettings({ paused: true });
+  assert.equal(
+    (await agent.tool("versionstead_overview")).structuredContent.automaticScansPaused,
+    true,
+    "A change is read anew",
+  );
+  assert.deepEqual(snapshotReads, [200, 304, 200]);
   for (const [computer, message] of [
     [desktop, /No evidence has arrived/],
     ["33333333-3333-4333-8333-333333333333", /./],
