@@ -158,6 +158,9 @@ const certificateProblems = {
 } as const;
 /** The saved HTTPS certificate cannot be served; only the owner turning Network access on replaces it. */
 class CertificateNeedsRenewal extends InputError {}
+// The end of both messages about two PCs with one identity. The id is made once, at first start.
+const sharedIdentity =
+  "share one identity, which happens when Versionstead's data folder is copied from one PC to another. Start one of the two with a fresh data folder, then pair again.";
 /** A PC's name as its evidence gives it, or null when a pairing link could not have carried it. */
 const peerLabel = (label: string) =>
   label && label.length <= 100 && !Array.from(label).some((c) => c.charCodeAt(0) < 32)
@@ -1476,6 +1479,21 @@ export class ApplicationService {
     await this.refreshComputer(id);
     return { ...this.snapshot(), backError };
   }
+  /** Whether a connected PC answers at its saved address with its saved certificate and credential. */
+  private async answers(computer: typeof StoredComputer.Type) {
+    try {
+      await this.peer(computer.origin, computer.fingerprint, "/evidence", {
+        ...(await this.transport(computer)),
+        token: await this.secret(`computer:${computer.id}`),
+        nonce: randomBytes(32).toString("base64url"),
+        features,
+        signal: this.shutdown.signal,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
   private async connectComputer(invitation: string, ssh?: SshTarget, back = false) {
     let data;
     try {
@@ -1485,8 +1503,24 @@ export class ApplicationService {
     }
     if (ssh) validateSshTarget(ssh);
     if (data.deviceId === this.coordinator.device.id)
-      throw new InputError("This invitation belongs to this PC. Create it on the other PC.");
+      throw new InputError(
+        // This PC's identity under another certificate is another PC that carries the same identity.
+        data.fingerprint === this.state.sharing.fingerprint
+          ? "This invitation belongs to this PC. Create it on the other PC."
+          : `This invitation carries this PC's own identity. If it was made here, create one on the other PC instead. If it was made on ${data.label}, that PC and this one ${sharedIdentity}`,
+      );
     const existing = this.state.computers.find((c) => c.deviceId === data.deviceId);
+    // A new certificate under a known identity is that PC again, unless that PC still answers with
+    // the old one: then it is a second PC, and taking it would swap one for the other unasked.
+    if (
+      existing &&
+      existing.enabled !== false &&
+      existing.fingerprint !== data.fingerprint &&
+      (await this.answers(existing))
+    )
+      throw new InputError(
+        `${existing.label} still answers at ${new URL(existing.origin).host} under the identity this invitation carries, so nothing was changed. ${data.label} and ${existing.label} ${sharedIdentity}`,
+      );
     if (!existing && this.state.computers.length >= 8)
       throw new InputError("A maximum of eight connected computers is supported.");
     const origin = peerOrigin(data.origin);

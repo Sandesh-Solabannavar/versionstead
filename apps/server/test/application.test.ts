@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { mkdtemp, rm, readFile, mkdir, rename, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, rm, readFile, mkdir, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer as createHttpServer } from "node:http";
@@ -1440,6 +1440,59 @@ test("removing a connected PC says whether that PC was told to end this PC's acc
     ),
     "The credential is forgotten either way",
   );
+});
+
+test("a PC running on a copy of another PC's data folder is not taken for that PC", async (t) => {
+  const start = async (dataDir: string) => {
+    const core = new MonitoringCoordinator({ dataDir, lookup: false });
+    core.changeSettings({ paused: true });
+    const app = await ApplicationService.create(
+      core,
+      undefined,
+      undefined,
+      undefined,
+      fakeKeyring().options,
+    );
+    t.after(async () => {
+      await app.close();
+      await core.close();
+    });
+    await app.changeSharing(true, "127.0.0.1", await freePort());
+    return { app, core };
+  };
+  const first = await temporary(t);
+  await new MonitoringCoordinator({ dataDir: first, lookup: false }).close();
+  const second = await temporary(t);
+  await cp(first, second, { recursive: true });
+  const den = await start(first);
+  const copy = await start(second);
+  const desk = await start(await temporary(t));
+  t.after(() => cleanupTemporary(t));
+  assert.equal(copy.core.device.id, den.core.device.id, "The copy carries the same identity");
+  const link = (pc: typeof den) => pc.app.createInvitation().invitation;
+
+  // The two cannot pair, and now say why. A PC's own link pasted back is still the simple mistake.
+  await assert.rejects(copy.app.pairComputer(link(den)), { message: /share one identity/ });
+  await assert.rejects(den.app.pairComputer(link(den)), {
+    message: "This invitation belongs to this PC. Create it on the other PC.",
+  });
+
+  // A third PC that reads the den is not quietly pointed at the copy while the den still answers.
+  const [original] = (await desk.app.pairComputer(link(den))).computers;
+  await assert.rejects(desk.app.pairComputer(link(copy)), {
+    message: /still answers at .* share one identity/,
+  });
+  assert.deepEqual(
+    desk.app.snapshot().computers.map((c) => [c.id, c.origin, c.fingerprint]),
+    [[original.id, original.origin, original.fingerprint]],
+  );
+  assert.equal(copy.app.snapshot().sharing.clients.length, 0, "The copy's link was not used up");
+
+  // With the den gone, the same identity at a new place is that PC again, as after a new certificate.
+  await den.app.changeSharing(false);
+  const [moved] = (await desk.app.pairComputer(link(copy))).computers;
+  assert.equal(moved.id, original.id);
+  assert.equal(moved.fingerprint, copy.app.snapshot().sharing.fingerprint);
 });
 
 test("the certificate's expiry is told ahead, and a host still running when it passes stops serving it", async (t) => {
