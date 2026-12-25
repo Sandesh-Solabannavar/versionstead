@@ -376,6 +376,17 @@ function NotificationSettings() {
             onCheckedChange={(value) => update("notifyWatchOnly", value)}
           />
         </SettingRow>
+        <SettingRow
+          label="Notify when a runtime reaches end of life"
+          description="A runtime a project declares or this PC runs, such as Node.js or Bun, that has reached end of life is then announced once, whatever Notify about says. One that is only nearing it, and a deprecated package, stay in Needs attention. This applies only while Notify about new findings is on."
+        >
+          <Switch
+            aria-label="Notify when a runtime reaches end of life"
+            checked={snapshot.settings.notifyEndOfLife ?? false}
+            disabled={unavailable(actionKeys.setting("notifyEndOfLife"))}
+            onCheckedChange={(value) => update("notifyEndOfLife", value)}
+          />
+        </SettingRow>
       </SettingGroup>
       <SettingGroup title="When">
         <SettingRow

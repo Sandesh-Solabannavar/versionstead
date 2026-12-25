@@ -47,7 +47,7 @@ export function InAppNotifications() {
         id: `summary-${summary.id}`,
         title: summary.title,
         description: summary.body,
-        type: summary.newAdvisoryCount ? "warning" : "info",
+        type: summary.newAdvisoryCount || summary.endOfLifeCount ? "warning" : "info",
         timeout: 12000,
         actionProps: {
           children: "Review",

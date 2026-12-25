@@ -18,6 +18,7 @@ test("settings search finds actual controls across sections, ignores case, and m
   );
   assert.equal(searchSettings("tailscale")[0]?.path, "/settings/connections");
   assert.equal(searchSettings("quiet")[0]?.path, "/settings/notifications");
+  assert.equal(searchSettings("end of life")[0]?.path, "/settings/notifications");
   assert.equal(searchSettings("version")[0]?.path, "/settings/general");
   assert.equal(searchSettings("github")[0]?.path, "/settings/source-control");
   assert.equal(searchSettings("ssh")[0]?.path, "/settings/connections");

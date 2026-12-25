@@ -469,6 +469,8 @@ export const NotificationSummary = Schema.Struct({
   title: Schema.String,
   body: Schema.String,
   filter: Schema.Literals(["updates", "advisories", "all"]),
+  /** New runtimes that have reached end of life, when the owner asked to hear of them. */
+  endOfLifeCount: Schema.optional(Schema.Number),
   /** The worst new advisory, which the title names: what a click opens and how urgent it is. Absent without one, and from older coordinators. */
   worst: Schema.optional(
     Schema.Struct({
@@ -507,6 +509,8 @@ export const MonitoringSettings = Schema.Struct({
   notificationScope: Schema.optional(NotificationScope),
   /** Whether new findings in watch-only projects notify; off by default. */
   notifyWatchOnly: Schema.optional(Schema.Boolean),
+  /** Whether a runtime that has reached end of life notifies; off by default. */
+  notifyEndOfLife: Schema.optional(Schema.Boolean),
   /** Local quiet hours for native notifications; null when unset. */
   quietHours: Schema.optional(Schema.NullOr(QuietHours)),
   /** Local HH:MM of the daily digest; null delivers after each scan cycle. */
@@ -632,6 +636,8 @@ export const ChangeSettings = Schema.Struct({
   useDepsDev: Schema.optional(Schema.Boolean),
   notificationScope: Schema.optional(NotificationScope),
   notifyWatchOnly: Schema.optional(Schema.Boolean),
+  /** Whether a runtime that has reached end of life notifies; off by default. */
+  notifyEndOfLife: Schema.optional(Schema.Boolean),
   quietHours: Schema.optional(Schema.NullOr(QuietHours)),
   digestAt: Schema.optional(Schema.NullOr(HourMinute)),
   reviewedAt: Schema.optional(Schema.String.check(Schema.isMaxLength(40))),

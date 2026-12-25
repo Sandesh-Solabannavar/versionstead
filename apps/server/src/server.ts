@@ -630,6 +630,9 @@ export async function startServer(
                 ...(body.notifyWatchOnly === undefined
                   ? {}
                   : { notifyWatchOnly: body.notifyWatchOnly }),
+                ...(body.notifyEndOfLife === undefined
+                  ? {}
+                  : { notifyEndOfLife: body.notifyEndOfLife }),
                 ...(body.quietHours === undefined ? {} : { quietHours: body.quietHours }),
                 ...(body.digestAt === undefined ? {} : { digestAt: body.digestAt }),
                 ...(body.reviewedAt === undefined ? {} : { reviewedAt: body.reviewedAt }),

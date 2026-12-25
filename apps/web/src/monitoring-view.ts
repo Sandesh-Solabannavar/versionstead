@@ -1071,7 +1071,7 @@ export function deliveryStatus(
     snapshot.notifications.filter((item) => !item.deliveredAt).length;
   if (summary)
     return {
-      text: `${plural(summary.updateCount, "update")} and ${plural(summary.advisoryCount, "advisory finding")} are ready to review.${summary.quiet ? " The desktop notification waits until quiet hours end." : ""}`,
+      text: `${plural(summary.updateCount, "update")} and ${plural(summary.advisoryCount, "advisory finding")} are ready to review.${summary.endOfLifeCount ? ` ${plural(summary.endOfLifeCount, "runtime")} reached end of life.` : ""}${summary.quiet ? " The desktop notification waits until quiet hours end." : ""}`,
       pending: true,
     };
   if (waiting > 0)

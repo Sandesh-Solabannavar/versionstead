@@ -37,20 +37,36 @@ export function advisoryTitle(
   return `${rating} advisory: ${plainMessage(worst.name, 60)} in ${plainMessage(worst.subjectLabel, 60)}${more ? `, and ${more} more` : ""}`;
 }
 
+/** "End of life: Node.js 20 in shop-api, and 1 more": the runtimes that newly reached end of life. */
+export function endOfLifeTitle(ended: readonly Pick<Finding, "name" | "subjectLabel">[]): string {
+  const [first] = ended;
+  if (!first) return "";
+  const more = ended.length - 1;
+  return `End of life: ${plainMessage(first.name, 60)} in ${plainMessage(first.subjectLabel, 60)}${more ? `, and ${more} more` : ""}`;
+}
+
 /**
- * Whether a finding may produce a notification: only updates and advisories, never one a snooze or
- * ignore rule hides, a watch-only project's only when the owner asked, and within "Notify about".
+ * Whether a finding may produce a notification: only updates and advisories, and a runtime that
+ * has reached end of life when the owner asked for that; never one a snooze or ignore rule hides,
+ * a watch-only project's only when the owner asked, and within "Notify about".
  * "High and critical" also takes an advisory without a rating: a missing rating is not evidence of
  * safety.
  */
 export function notificationEligible(
-  finding: Pick<Finding, "kind" | "severity">,
-  settings: Pick<MonitoringSettings, "notificationScope" | "notifyWatchOnly">,
+  finding: Pick<Finding, "kind" | "severity"> & { packageName?: string | null },
+  settings: Pick<MonitoringSettings, "notificationScope" | "notifyWatchOnly" | "notifyEndOfLife">,
   projectMode: "maintained" | "watch" | null,
   suppressed: boolean,
 ): boolean {
-  if ((finding.kind !== "update" && finding.kind !== "advisory") || suppressed) return false;
-  if (projectMode === "watch" && settings.notifyWatchOnly !== true) return false;
+  if (suppressed || (projectMode === "watch" && settings.notifyWatchOnly !== true)) return false;
+  // A runtime (no package name) rated high has reached end of life; its switch is its own scope.
+  if (finding.kind === "lifecycle")
+    return (
+      settings.notifyEndOfLife === true &&
+      finding.packageName === null &&
+      finding.severity === "high"
+    );
+  if (finding.kind !== "update" && finding.kind !== "advisory") return false;
   const scope = settings.notificationScope ?? "all";
   return (
     scope === "all" ||

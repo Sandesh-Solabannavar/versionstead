@@ -115,6 +115,24 @@ test("only updates and advisories notify, never a hidden one, a watch-only proje
     false,
     "A kind this build does not know never notifies",
   );
+  // A runtime that has reached end of life notifies when the owner asked for that, whatever Notify
+  // about says; one that is only nearing it, and a deprecated package, never do.
+  const ended = { kind: "lifecycle", severity: "high", packageName: null } as const;
+  const asked = { notifyEndOfLife: true } as const;
+  assert.equal(notificationEligible(ended, {}, null, false), false);
+  assert.equal(notificationEligible(ended, { notifyEndOfLife: false }, null, false), false);
+  assert.equal(notificationEligible(ended, asked, null, false), true);
+  assert.equal(
+    notificationEligible(ended, { ...asked, notificationScope: "high-advisories" }, null, false),
+    true,
+  );
+  assert.equal(notificationEligible({ ...ended, severity: "moderate" }, asked, null, false), false);
+  assert.equal(
+    notificationEligible({ ...ended, packageName: "left-pad" }, asked, null, false),
+    false,
+  );
+  assert.equal(notificationEligible(ended, asked, null, true), false, "not a hidden one");
+  assert.equal(notificationEligible(ended, asked, "watch", false), false);
   assert.equal(
     notificationEligible(update, {}, null, true),
     false,
@@ -286,6 +304,8 @@ test("watch-only projects and Notify about decide which new findings create noti
     { notifyWatchOnly: "yes" },
     { notifyWatchOnly: 1 },
     { notifyWatchOnly: null },
+    { notifyEndOfLife: "yes" },
+    { notifyEndOfLife: null },
   ] as any[])
     assert.throws(
       () => coordinator.changeSettings(invalid),

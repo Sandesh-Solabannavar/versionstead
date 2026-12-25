@@ -73,6 +73,7 @@ const entries: readonly [SettingsPath, readonly string[]][] = [
       "Notify about new findings",
       "Notify about",
       "Notify about watch-only projects",
+      "Notify when a runtime reaches end of life",
       "Quiet hours",
       "Notification delivery",
     ],

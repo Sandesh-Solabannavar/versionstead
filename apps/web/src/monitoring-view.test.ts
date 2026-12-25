@@ -2801,6 +2801,15 @@ test("the Background service page says what waits for delivery and why, counting
     }).text,
     "2 updates and 0 advisory findings are ready to review. The desktop notification waits until quiet hours end.",
   );
+  // A runtime that reached end of life is neither an update nor an advisory, so it is said apart.
+  assert.equal(
+    deliveryStatus({
+      ...base,
+      notificationsWaiting: 1,
+      notificationSummary: { ...summary, endOfLifeCount: 1 },
+    }).text,
+    "2 updates and 0 advisory findings are ready to review. 1 runtime reached end of life.",
+  );
 });
 
 test("an installed app's background setup uses the versionstead command", () => {

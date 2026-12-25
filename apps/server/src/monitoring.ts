@@ -38,6 +38,7 @@ import { readDiagnostics } from "./diagnostics.ts";
 import { createRule, expiredRuleIds, matchingRule, ruleIndex, ruleKey } from "./finding-rules.ts";
 import {
   advisoryTitle,
+  endOfLifeTitle,
   worstAdvisory,
   inQuietHours,
   latestDailyTime,
@@ -365,6 +366,7 @@ export class MonitoringCoordinator {
     this.state.findingRules ??= [];
     this.state.settings.notificationScope ??= "all";
     this.state.settings.notifyWatchOnly ??= false;
+    this.state.settings.notifyEndOfLife ??= false;
     this.state.settings.quietHours ??= null;
     this.state.settings.digestAt ??= null;
     this.state.settings.releaseCooldownDays ??= 3;
@@ -718,7 +720,8 @@ export class MonitoringCoordinator {
     if (
       (input.notificationScope !== undefined &&
         !notificationScopes.includes(input.notificationScope)) ||
-      (input.notifyWatchOnly !== undefined && typeof input.notifyWatchOnly !== "boolean")
+      (input.notifyWatchOnly !== undefined && typeof input.notifyWatchOnly !== "boolean") ||
+      (input.notifyEndOfLife !== undefined && typeof input.notifyEndOfLife !== "boolean")
     )
       throw new InputError("Invalid monitoring settings.");
     // The type is checked here too: a direct call must not store a value the next start refuses to read.
@@ -2287,7 +2290,7 @@ export class MonitoringCoordinator {
             f.availableVersion ?? "",
             f.kind === "advisory" ? (f.advisoryUrl ?? f.id) : "update",
           );
-    const unique = (items: readonly Finding[], kind: "update" | "advisory") => [
+    const unique = (items: readonly Finding[], kind: "update" | "advisory" | "lifecycle") => [
       ...new Map(items.filter((f) => f.kind === kind).map((f) => [key(f), f])).values(),
     ];
     // Totals count what may notify: hidden, watch-only, and out-of-scope findings are left out.
@@ -2297,7 +2300,9 @@ export class MonitoringCoordinator {
     const newFindings = pending.map((n) => findings.get(n.findingId)!);
     const newUpdates = unique(newFindings, "update");
     const newAdvisories = unique(newFindings, "advisory");
-    const subjects = new Set([...updates, ...advisories].map((f) => f.subjectId));
+    // Only runtimes that reached end of life get this far, and only when the owner asked for them.
+    const ended = unique(newFindings, "lifecycle");
+    const subjects = new Set([...updates, ...advisories, ...ended].map((f) => f.subjectId));
     const pcCount = subjects.has(this.state.device.id) ? 1 : 0;
     const projectCount = this.state.projects.filter((p) => subjects.has(p.id)).length;
     const updateTitle = `${updates.length} update${updates.length === 1 ? "" : "s"} available`;
@@ -2310,7 +2315,11 @@ export class MonitoringCoordinator {
       pcCount,
       advisoryCount: advisories.length,
       newAdvisoryCount: newAdvisories.length,
-      title: newAdvisories.length ? advisoryTitle(newAdvisories) : updateTitle,
+      title: newAdvisories.length
+        ? advisoryTitle(newAdvisories)
+        : ended.length
+          ? endOfLifeTitle(ended)
+          : updateTitle,
       body: [
         newUpdates.length
           ? `${newUpdates.length} newly detected update${newUpdates.length === 1 ? "" : "s"}.`
@@ -2318,17 +2327,21 @@ export class MonitoringCoordinator {
         newAdvisories.length
           ? `${newAdvisories.length} newly detected security advisor${newAdvisories.length === 1 ? "y" : "ies"}.`
           : "",
+        ended.length
+          ? `${ended.length} runtime${ended.length === 1 ? "" : "s"} reached end of life.`
+          : "",
         `Across ${[pcCount ? "this PC" : "", projectCount ? `${projectCount} project${projectCount === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ")}. Click to review.`,
       ]
         .filter(Boolean)
         .join(" "),
       filter:
-        newUpdates.length && newAdvisories.length
+        ended.length || (newUpdates.length && newAdvisories.length)
           ? "all"
           : newUpdates.length
             ? "updates"
             : "advisories",
       ...(worst ? { worst: { findingId: worst.id, severity: worst.severity } } : {}),
+      ...(ended.length ? { endOfLifeCount: ended.length } : {}),
       // Native notifications wait for quiet hours to end; the in-app summary does not.
       quiet,
     };

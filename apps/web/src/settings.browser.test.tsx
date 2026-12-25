@@ -575,6 +575,21 @@ test("the desktop app opens the logs folder from Settings, and says when it cann
   }
 });
 
+test("the end-of-life notice is a switch under Notifications, off until turned on", async () => {
+  await page.viewport(1280, 900);
+  const patched: unknown[] = [];
+  render("/settings/notifications", application, (url, init) => {
+    if (!url.endsWith("/api/settings") || init?.method !== "PATCH") return undefined;
+    patched.push(JSON.parse(String(init.body)));
+    return Response.json({ ...monitoring.settings, notifyEndOfLife: true });
+  });
+  const notice = page.getByRole("switch", { name: "Notify when a runtime reaches end of life" });
+  await expect.element(notice).toBeVisible();
+  await expect.element(notice).not.toBeChecked();
+  await notice.click();
+  await expect.poll(() => patched).toEqual([{ notifyEndOfLife: true }]);
+});
+
 test("the notification address is saved only once a test message arrives, and can be removed", async () => {
   await page.viewport(1280, 900);
   const outbound = { configured: false, lastSentAt: null, error: null };

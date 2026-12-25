@@ -876,6 +876,63 @@ test("This PC's Node.js and Bun get lifecycle findings, and unreachable endoflif
   );
 });
 
+test("with the end-of-life notice on, a runtime that has reached end of life is announced", async (t) => {
+  const root = await temporary();
+  let nodeVersion = "24.3.0";
+  let clock = Date.now();
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    lookup: false,
+    now: () => clock,
+    inventoryLookup: inventoryOf(() => pcSources(root, nodeVersion)),
+    sourceFetch: endoflife([], {
+      nodejs: [
+        { name: "24", isEol: false, eolFrom: isoDay(600), isEoas: false, eoasFrom: isoDay(300) },
+        { name: "20", isEol: true, eolFrom: isoDay(-30) },
+      ],
+    }),
+  });
+  t.after(() => coordinator.close());
+  assert.equal(coordinator.snapshot().settings.notifyEndOfLife, false, "off until asked for");
+  coordinator.changeSettings({ paused: true, notifyEndOfLife: true });
+  await finishScan(coordinator, { target: "pc" });
+  nodeVersion = "20.11.1";
+  await finishScan(coordinator, { target: "pc" });
+  const [finding] = lifecycleOf(coordinator);
+  assert.deepEqual([finding.name, finding.severity], ["Node.js 20", "high"]);
+  clock += 2_000;
+  const summary = coordinator.snapshot().notificationSummary;
+  assert.deepEqual(
+    [summary.title, summary.body, summary.filter, summary.endOfLifeCount],
+    [
+      `End of life: Node.js 20 in ${finding.subjectLabel}`,
+      "1 runtime reached end of life. Across this PC. Click to review.",
+      "all",
+      1,
+    ],
+  );
+  // Turning the notice off withdraws what was not shown yet.
+  coordinator.changeSettings({ notifyEndOfLife: false });
+  assert.equal(coordinator.snapshot().notificationSummary, null);
+});
+
+test("turning the end-of-life notice on does not announce a runtime that was already past it", async (t) => {
+  const root = await temporary();
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    lookup: false,
+    inventoryLookup: inventoryOf(() => pcSources(root, "20.11.1")),
+    sourceFetch: endoflife([], { nodejs: [{ name: "20", isEol: true, eolFrom: isoDay(-30) }] }),
+  });
+  t.after(() => coordinator.close());
+  coordinator.changeSettings({ paused: true });
+  await finishScan(coordinator, { target: "pc" });
+  assert.equal(lifecycleOf(coordinator)[0].severity, "high");
+  coordinator.changeSettings({ notifyEndOfLife: true });
+  await finishScan(coordinator, { target: "pc" });
+  assert.equal(coordinator.snapshot().notifications.length, 0);
+});
+
 test("a PC scan that cannot capture Node.js keeps its Node.js finding, and one that can replaces it", async (t) => {
   const root = await temporary();
   let nodeVersion = "20.11.1";
