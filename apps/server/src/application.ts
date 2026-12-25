@@ -12,6 +12,7 @@ import {
   type ApplicationSnapshot,
   type ComputerSnapshot,
   type ProviderKind,
+  type ProviderSlot,
   type Repository,
   type AppUpdate,
   type TailscaleStatus,
@@ -86,6 +87,8 @@ const StoredComputer = Schema.Struct({
 const StoredApplication = Schema.Struct({
   preferences: ApplicationPreferences,
   providers: Schema.Array(ProviderConnection),
+  // Second accounts sit apart, so a build from before them still starts and reads the first two.
+  moreProviders: Schema.optional(Schema.Array(ProviderConnection)),
   computers: Schema.Array(StoredComputer),
   sharing: Sharing,
   secrets: Schema.Array(Schema.Struct({ key: Schema.String, encrypted: Schema.String })),
@@ -130,6 +133,8 @@ type State = Omit<{ -readonly [K in keyof Stored]: Stored[K] }, "computers"> & {
   computers: Computer[];
 };
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+/** Names one account of a provider in secret keys and caches; the first account keeps the bare kind. */
+const accountKey = (kind: ProviderKind, slot?: ProviderSlot) => (slot ? `${kind}:${slot}` : kind);
 const equal = (a: string, b: string) =>
   a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const now = () => new Date().toISOString();
@@ -172,9 +177,9 @@ export class ApplicationService {
   readonly remoteUpdates = new RemoteUpdateBroker();
   private state: State;
   private readonly plainSecrets = new Map<string, Redacted.Redacted<string>>();
-  private readonly repositoryLists = new Map<ProviderKind, readonly Repository[]>();
+  private readonly repositoryLists = new Map<string, readonly Repository[]>();
   // Repositories found by name that the account's own list does not hold; a new listing keeps them.
-  private readonly foundRepositories = new Map<ProviderKind, readonly Repository[]>();
+  private readonly foundRepositories = new Map<string, readonly Repository[]>();
   private readonly peerSupervisor = new PeerSupervisor();
   private readonly peerGeneration = new Map<string, number>();
   private readonly cliRefreshInFlight = new Map<ProviderKind, Promise<string | null>>();
@@ -334,11 +339,16 @@ export class ApplicationService {
         };
       }),
     };
+    const more = this.state.moreProviders ?? [];
     if (
       this.state.computers.length > 8 ||
       this.state.sharing.clients.length > 16 ||
       this.state.providers.length !== 2 ||
       new Set(this.state.providers.map((p) => p.kind)).size !== 2 ||
+      this.state.providers.some((p) => p.slot) ||
+      more.length > 2 ||
+      more.some((p) => p.slot !== 2 || !p.account) ||
+      new Set(more.map((p) => p.kind)).size !== more.length ||
       this.state.secrets.length > 20
     )
       throw new StartupFailure("Invalid connection storage.");
@@ -361,7 +371,7 @@ export class ApplicationService {
       (p) =>
         !p.repository ||
         (this.state.preferences.automaticRepositoryScans &&
-          this.provider(p.repository.provider).enabled),
+          this.provider(p.repository.provider, p.repository.slot).enabled),
     );
     this.save();
     this.timer = setInterval(() => {
@@ -463,16 +473,41 @@ export class ApplicationService {
     this.saved = durable;
     this.emitChange();
   }
-  private provider(kind: ProviderKind) {
-    return this.state.providers.find((p) => p.kind === kind)!;
+  /** Every account: the first of each provider, then the second ones that are connected. */
+  private get accounts() {
+    return [...this.state.providers, ...(this.state.moreProviders ?? [])];
+  }
+  private provider(kind: ProviderKind, slot?: ProviderSlot) {
+    return (
+      this.accounts.find((p) => p.kind === kind && p.slot === slot) ?? {
+        kind,
+        slot: 2 as const,
+        enabled: false,
+        account: null,
+        checkedAt: null,
+        error: null,
+      }
+    );
   }
   private updateProvider(
     kind: ProviderKind,
     patch: Partial<ApplicationSnapshot["providers"][number]>,
+    slot?: ProviderSlot,
   ) {
-    this.state.providers = this.state.providers.map((p) =>
-      p.kind === kind ? { ...p, ...patch } : p,
-    );
+    if (!slot) {
+      this.state.providers = this.state.providers.map((p) =>
+        p.kind === kind ? { ...p, ...patch } : p,
+      );
+      return;
+    }
+    // A second account has a row only while it is connected.
+    const more = this.state.moreProviders ?? [];
+    const next = { ...this.provider(kind, slot), ...patch };
+    this.state.moreProviders = !next.account
+      ? more.filter((p) => p.kind !== kind)
+      : more.some((p) => p.kind === kind)
+        ? more.map((p) => (p.kind === kind ? next : p))
+        : [...more, next];
   }
   /** Null when protected credentials can be stored here; otherwise what is missing and how to get it. */
   async checkCredentialStorage(force = false): Promise<string | null> {
@@ -668,9 +703,10 @@ export class ApplicationService {
   private async withProviderToken<T>(
     kind: ProviderKind,
     work: (token: string) => Promise<T>,
+    slot?: ProviderSlot,
   ): Promise<T> {
-    const key = `provider:${kind}`;
-    const expectedAccount = this.provider(kind).account;
+    const key = `provider:${accountKey(kind, slot)}`;
+    const expectedAccount = this.provider(kind, slot).account;
     const expectedEncrypted = this.state.secrets.find((s) => s.key === key)?.encrypted;
     const token = await this.secret(key);
     try {
@@ -679,6 +715,8 @@ export class ApplicationService {
       if (
         error instanceof SourceHttpError &&
         error.httpStatus === 401 &&
+        // The CLI's sign-in is the first account's; a second account is always a token.
+        !slot &&
         this.isCliProvider(kind)
       ) {
         const currentEncrypted = this.state.secrets.find((s) => s.key === key)?.encrypted;
@@ -708,7 +746,7 @@ export class ApplicationService {
     return structuredClone({
       localOrigin: this.localOrigin,
       preferences: this.state.preferences,
-      providers: this.state.providers,
+      providers: this.accounts,
       tools: this.tools,
       networkAddresses: this.currentNetworkAddresses(),
       tailscale: this.tailscaleStatus,
@@ -780,15 +818,17 @@ export class ApplicationService {
     }
     if (refreshAuthentication) {
       await Promise.all(
-        this.state.providers.map(async (provider) => {
+        this.accounts.map(async (provider) => {
           if (!provider.account) return;
-          const key = `provider:${provider.kind}`;
+          const key = `provider:${accountKey(provider.kind, provider.slot)}`;
           const credential = this.state.secrets.find((entry) => entry.key === key)?.encrypted;
           let account = provider.account;
           let error: string | null = null;
           try {
-            account = await this.withProviderToken(provider.kind, (token) =>
-              providerAccount(provider.kind, token, this.fetcher, this.shutdown.signal),
+            account = await this.withProviderToken(
+              provider.kind,
+              (token) => providerAccount(provider.kind, token, this.fetcher, this.shutdown.signal),
+              provider.slot,
             );
           } catch (cause) {
             error =
@@ -798,12 +838,12 @@ export class ApplicationService {
           }
           if (
             this.shutdown.signal.aborted ||
-            this.provider(provider.kind).account !== provider.account ||
-            (!this.isCliProvider(provider.kind) &&
+            this.provider(provider.kind, provider.slot).account !== provider.account ||
+            (!(!provider.slot && this.isCliProvider(provider.kind)) &&
               this.state.secrets.find((entry) => entry.key === key)?.encrypted !== credential)
           )
             return;
-          this.updateProvider(provider.kind, { account, checkedAt: now(), error });
+          this.updateProvider(provider.kind, { account, checkedAt: now(), error }, provider.slot);
         }),
       );
       this.save();
@@ -908,70 +948,94 @@ export class ApplicationService {
     // Whether Git may run decides what is reported of it, and polling no longer refreshes that.
     return this.state.preferences.gitEnabled === gitEnabled ? this.snapshot() : this.discover();
   }
-  async connectProvider(kind: ProviderKind, token?: string, useCli = false) {
+  /** Connects an account of a provider: the first, or with `slot` 2 a second one, which is always a token. */
+  async connectProvider(kind: ProviderKind, token?: string, useCli = false, slot?: ProviderSlot) {
+    if (useCli && slot)
+      throw new InputError(
+        "A second account is connected with a token; the signed-in CLI is used for the first.",
+      );
     // The background host runs as the owner too, so it reads the same CLI sign-in as the app session.
     if (useCli) token = await this.readCliToken(kind);
     if (!token || token.length > 4096 || /[^\x21-\x7e]/.test(token))
       throw new InputError("Enter a valid read-only provider token.");
     const account = await providerAccount(kind, token, this.fetcher);
-    await this.storeSecret(`provider:${kind}`, token);
-    this.setCliProvider(kind, useCli);
-    this.updateProvider(kind, { account, enabled: true, checkedAt: now(), error: null });
-    this.repositoryLists.delete(kind);
+    // One account in both rows would be scanned twice and paused in two places.
+    if (this.provider(kind, slot ? undefined : 2).account === account)
+      throw new InputError("That account is already connected. Enter a token of another account.");
+    const key = accountKey(kind, slot);
+    await this.storeSecret(`provider:${key}`, token);
+    if (!slot) this.setCliProvider(kind, useCli);
+    this.updateProvider(kind, { account, enabled: true, checkedAt: now(), error: null }, slot);
+    this.repositoryLists.delete(key);
     this.save();
     return this.snapshot();
   }
-  async changeProvider(kind: ProviderKind, enabled: boolean, disconnect = false) {
-    const provider = this.provider(kind);
+  async changeProvider(
+    kind: ProviderKind,
+    enabled: boolean,
+    disconnect = false,
+    slot?: ProviderSlot,
+  ) {
+    const provider = this.provider(kind, slot);
     if (disconnect) {
-      this.setCliProvider(kind, false);
-      const forgetting = this.forgetSecret(`provider:${kind}`);
-      this.repositoryLists.delete(kind);
-      this.foundRepositories.delete(kind);
-      this.updateProvider(kind, { account: null, enabled: false, error: null });
+      const key = accountKey(kind, slot);
+      if (!slot) this.setCliProvider(kind, false);
+      const forgetting = this.forgetSecret(`provider:${key}`);
+      this.repositoryLists.delete(key);
+      this.foundRepositories.delete(key);
+      this.updateProvider(kind, { account: null, enabled: false, error: null }, slot);
       this.save();
       await forgetting;
     } else {
       if (enabled && !provider.account)
         throw new InputError("Connect the provider before enabling repository scans.");
-      this.updateProvider(kind, { enabled });
+      this.updateProvider(kind, { enabled }, slot);
       this.save();
     }
     return this.snapshot();
   }
-  async repositories(kind: ProviderKind) {
-    if (!this.provider(kind).enabled)
+  async repositories(kind: ProviderKind, slot?: ProviderSlot) {
+    if (!this.provider(kind, slot).enabled)
       throw new InputError("Connect and enable this provider first.");
     try {
-      const repositories = await this.withProviderToken(kind, (token) =>
-        listRepositories(kind, token, this.fetcher, this.shutdown.signal),
+      const repositories = await this.withProviderToken(
+        kind,
+        (token) => listRepositories(kind, token, this.fetcher, this.shutdown.signal),
+        slot,
       );
-      this.repositoryLists.set(kind, repositories);
-      this.updateProvider(kind, { checkedAt: now(), error: null });
+      this.repositoryLists.set(accountKey(kind, slot), repositories);
+      this.updateProvider(kind, { checkedAt: now(), error: null }, slot);
       this.save();
       return repositories;
     } catch (cause) {
-      this.updateProvider(kind, {
-        error:
-          cause instanceof CredentialStorageUnavailable
-            ? cause.message
-            : "Repository discovery failed. Check read permissions, authentication, and the provider rate limit.",
-      });
+      this.updateProvider(
+        kind,
+        {
+          error:
+            cause instanceof CredentialStorageUnavailable
+              ? cause.message
+              : "Repository discovery failed. Check read permissions, authentication, and the provider rate limit.",
+        },
+        slot,
+      );
       this.save();
-      throw new InputError(this.provider(kind).error!);
+      throw new InputError(this.provider(kind, slot).error!);
     }
   }
   /**
    * Looks up one repository by owner/name, for a public repository the account is not a member of.
    * Null when the provider shows none; what it finds can then be selected like a listed one.
    */
-  async findRepository(kind: ProviderKind, name: string) {
-    if (!this.provider(kind).enabled)
+  async findRepository(kind: ProviderKind, name: string, slot?: ProviderSlot) {
+    if (!this.provider(kind, slot).enabled)
       throw new InputError("Connect and enable this provider first.");
+    const key = accountKey(kind, slot);
     let found;
     try {
-      found = await this.withProviderToken(kind, (token) =>
-        findRepository(kind, token, name.trim(), this.fetcher, this.shutdown.signal),
+      found = await this.withProviderToken(
+        kind,
+        (token) => findRepository(kind, token, name.trim(), this.fetcher, this.shutdown.signal),
+        slot,
       );
     } catch (cause) {
       if (cause instanceof InputError) throw cause;
@@ -980,8 +1044,8 @@ export class ApplicationService {
       );
     }
     if (found) {
-      const others = (this.foundRepositories.get(kind) ?? []).filter((r) => r.id !== found.id);
-      this.foundRepositories.set(kind, [...others, found].slice(-50));
+      const others = (this.foundRepositories.get(key) ?? []).filter((r) => r.id !== found.id);
+      this.foundRepositories.set(key, [...others, found].slice(-50));
     }
     return found;
   }
@@ -991,12 +1055,14 @@ export class ApplicationService {
     ref: string | undefined,
     mode: "maintained" | "watch",
     folder?: string,
+    slot?: ProviderSlot,
   ) {
-    const repos = this.repositoryLists.get(kind) ?? (await this.repositories(kind));
+    const key = accountKey(kind, slot);
+    const repos = this.repositoryLists.get(key) ?? (await this.repositories(kind, slot));
     const repo =
       repos.find((r) => r.id === repositoryId) ??
-      this.foundRepositories.get(kind)?.find((r) => r.id === repositoryId);
-    if (!repo || !this.provider(kind).enabled)
+      this.foundRepositories.get(key)?.find((r) => r.id === repositoryId);
+    if (!repo || !this.provider(kind, slot).enabled)
       throw new InputError("Choose a repository from this connected provider.");
     const branch = ref?.trim() || repo.defaultBranch;
     if (branch.length > 200 || Array.from(branch).some((char) => char.charCodeAt(0) < 32))
@@ -1005,6 +1071,7 @@ export class ApplicationService {
     return this.coordinator.addRepository(
       {
         provider: kind,
+        ...(slot ? { slot } : {}),
         repositoryId: repo.id,
         name: repo.name,
         ref: branch,
@@ -1018,13 +1085,15 @@ export class ApplicationService {
   }
   private async inspect(project: Project, signal?: AbortSignal, ownerScopes?: readonly string[]) {
     if (project.repository) {
-      const provider = this.provider(project.repository.provider);
+      const provider = this.provider(project.repository.provider, project.repository.slot);
       if (!provider.enabled || !provider.account)
         throw new InputError(
           "This repository provider is disconnected or paused; previous evidence is retained.",
         );
-      return this.withProviderToken(provider.kind, (token) =>
-        inspectRepository(project, token, this.fetcher, signal, ownerScopes),
+      return this.withProviderToken(
+        provider.kind,
+        (token) => inspectRepository(project, token, this.fetcher, signal, ownerScopes),
+        project.repository.slot,
       );
     }
     const result = await inspectProject(project.path, signal, ownerScopes);

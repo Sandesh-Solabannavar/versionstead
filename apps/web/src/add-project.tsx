@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, ChevronRight, FolderPlus, FolderTree, Link2, Search } from "lucide-react";
-import type { ProviderKind } from "@versionstead/contracts/application";
+import type { ProviderKind, ProviderSlot } from "@versionstead/contracts/application";
 import { decodeProject, type Project } from "@versionstead/contracts/monitoring";
 import { useApplication } from "./application";
 import { useMonitoring } from "./monitoring";
@@ -44,11 +44,14 @@ export function AddProjectDialog({
   close,
   added,
   initialSource,
+  initialSlot,
   initialPath,
 }: {
   close: () => void;
   added: (id: string) => void;
   initialSource?: ProviderKind;
+  /** With `initialSource`: the provider's second account. */
+  initialSlot?: ProviderSlot;
   /** A folder the owner already pointed at: the dialog opens on the folder form with it filled in. */
   initialPath?: string;
 }) {
@@ -60,12 +63,15 @@ export function AddProjectDialog({
   const [source, setSource] = useState<Source>(
     initialPath ? "local" : (initialSource ?? "sources"),
   );
+  // Which account of the chosen provider: its second one, or the first when absent.
+  const [slot, setSlot] = useState<ProviderSlot>(initialSlot);
   const [query, setQuery] = useState("");
   const [url, setUrl] = useState("");
   const [repositoryName, setRepositoryName] = useState<string | undefined>();
   const [error, setError] = useState<string | null>(null);
   const back = () => {
     setSource("sources");
+    setSlot(undefined);
     setRepositoryName(undefined);
     setError(null);
     setQuery("");
@@ -75,11 +81,19 @@ export function AddProjectDialog({
     void navigate({ to: "/settings/source-control" });
   };
   const disabled = connection !== "connected";
+  // The first account of each provider always has a row; a second one only while it is connected.
   const providers = (["github", "gitlab"] as const)
-    .map((kind) => {
-      const provider = app?.providers.find((p) => p.kind === kind);
+    .flatMap((kind) => [
+      { kind, slot: undefined },
+      ...(app?.providers.some((p) => p.kind === kind && p.slot)
+        ? [{ kind, slot: 2 as const }]
+        : []),
+    ])
+    .map(({ kind, slot: account }) => {
+      const provider = app?.providers.find((p) => p.kind === kind && p.slot === account);
       return {
         kind,
+        slot: account,
         name: kind === "github" ? "GitHub" : "GitLab",
         icon: kind === "github" ? <GitHubIcon /> : <GitLabIcon />,
         ready: !!provider?.account && provider.enabled && !provider.error,
@@ -182,18 +196,21 @@ export function AddProjectDialog({
             {providers
               .filter((p) => `${p.name} repository`.toLowerCase().includes(query.toLowerCase()))
               .map((provider) => (
-                <div className="project-source-option" key={provider.kind}>
+                <div className="project-source-option" key={`${provider.kind}:${provider.slot}`}>
                   <Button
                     variant="ghost"
                     disabled={disabled || !provider.ready}
                     onClick={() => {
                       setSource(provider.kind);
+                      setSlot(provider.slot);
                       setRepositoryName(undefined);
                     }}
                   >
                     {provider.icon}
                     <span>
-                      <strong>{provider.name} repository</strong>
+                      <strong>
+                        {provider.name} repository{provider.slot ? " (second account)" : ""}
+                      </strong>
                       <span className="table-subtext">
                         {provider.ready
                           ? "Choose repositories from your connected account"
@@ -205,7 +222,7 @@ export function AddProjectDialog({
                   {!provider.ready && (
                     <Button
                       size="sm"
-                      aria-label={`Setup required for ${provider.name}`}
+                      aria-label={`Setup required for ${provider.name}${provider.slot ? " (second account)" : ""}`}
                       disabled={disabled}
                       onClick={setup}
                     >
@@ -239,10 +256,14 @@ export function AddProjectDialog({
               );
               return;
             }
-            if (!providers.find((p) => p.kind === parsed.kind)?.ready) {
+            // shortcut: an address is asked of the provider's first ready account only, when a
+            // repository only the second can read is added by address, ask each in turn.
+            const account = providers.find((p) => p.kind === parsed.kind && p.ready);
+            if (!account) {
               setError("Connect and enable this provider in Source Control first.");
               return;
             }
+            setSlot(account.slot);
             setRepositoryName(parsed.name);
             setSource(parsed.kind);
             setError(null);
@@ -290,8 +311,9 @@ export function AddProjectDialog({
         </form>
       ) : (
         <RepositorySelection
-          key={`${source}:${repositoryName ?? ""}`}
+          key={`${source}:${slot ?? ""}:${repositoryName ?? ""}`}
           kind={source}
+          slot={slot}
           onBack={back}
           onDone={close}
           onAdded={added}

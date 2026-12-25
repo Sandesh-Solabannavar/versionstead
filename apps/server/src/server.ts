@@ -389,7 +389,12 @@ export async function startServer(
             const input = decode(ConnectProvider, await readJson(request));
             json(
               decodeApplicationSnapshot(
-                await application.connectProvider(input.kind, input.token, input.useCli),
+                await application.connectProvider(
+                  input.kind,
+                  input.token,
+                  input.useCli,
+                  input.slot,
+                ),
               ),
             );
             return;
@@ -398,21 +403,36 @@ export async function startServer(
             const input = decode(ChangeProvider, await readJson(request));
             json(
               decodeApplicationSnapshot(
-                await application.changeProvider(input.kind, input.enabled, input.disconnect),
+                await application.changeProvider(
+                  input.kind,
+                  input.enabled,
+                  input.disconnect,
+                  input.slot,
+                ),
               ),
             );
             return;
           }
-          const provider = /^\/api\/application\/repositories\/(github|gitlab)$/.exec(path)?.[1];
-          if (provider && request.method === "GET") {
+          // A trailing /2 names the provider's second account.
+          const listed = /^\/api\/application\/repositories\/(github|gitlab)(\/2)?$/.exec(path);
+          if (listed && request.method === "GET") {
             json(
-              decodeRepositoryList(await application.repositories(decode(ProviderKind, provider))),
+              decodeRepositoryList(
+                await application.repositories(
+                  decode(ProviderKind, listed[1]),
+                  listed[2] ? 2 : undefined,
+                ),
+              ),
             );
             return;
           }
           if (path === "/api/application/repositories/find" && request.method === "POST") {
             const input = decode(FindRepository, await readJson(request));
-            json(decodeFoundRepository(await application.findRepository(input.kind, input.name)));
+            json(
+              decodeFoundRepository(
+                await application.findRepository(input.kind, input.name, input.slot),
+              ),
+            );
             return;
           }
           if (path === "/api/application/repositories" && request.method === "POST") {
@@ -425,6 +445,7 @@ export async function startServer(
                   input.ref,
                   input.mode,
                   input.directory,
+                  input.slot,
                 ),
               ),
               201,

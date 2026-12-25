@@ -36,8 +36,12 @@ export const Repository = Schema.Struct({
   private: Schema.Boolean,
 });
 export type Repository = typeof Repository.Type;
+/** Which account of a provider: absent for the first, 2 for the second. */
+export const ProviderSlot = Schema.optional(Schema.Literal(2));
+export type ProviderSlot = typeof ProviderSlot.Type;
 export const ProviderConnection = Schema.Struct({
   kind: ProviderKind,
+  slot: ProviderSlot,
   enabled: Schema.Boolean,
   account: NullableString,
   checkedAt: NullableString,
@@ -176,22 +180,26 @@ export const decodeRemovedComputer = Schema.decodeUnknownSync(RemovedComputer);
 export const decodeRepositoryList = Schema.decodeUnknownSync(Schema.Array(Repository));
 export const FindRepository = Schema.Struct({
   kind: ProviderKind,
+  slot: ProviderSlot,
   name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
 });
 /** One repository looked up by name, or null when the provider shows none to this account. */
 export const decodeFoundRepository = Schema.decodeUnknownSync(Schema.NullOr(Repository));
 export const ConnectProvider = Schema.Struct({
   kind: ProviderKind,
+  slot: ProviderSlot,
   token: Schema.optional(Schema.String),
   useCli: Schema.optional(Schema.Boolean),
 });
 export const ChangeProvider = Schema.Struct({
   kind: ProviderKind,
+  slot: ProviderSlot,
   enabled: Schema.Boolean,
   disconnect: Schema.optional(Schema.Boolean),
 });
 export const SelectRepository = Schema.Struct({
   kind: ProviderKind,
+  slot: ProviderSlot,
   repositoryId: Schema.String,
   ref: Schema.optional(Schema.String),
   /** The folder inside the repository that holds the project; absent or empty for the root. */

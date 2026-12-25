@@ -4,6 +4,7 @@ import {
   decodeFoundRepository,
   decodeRepositoryList,
   type ProviderKind,
+  type ProviderSlot,
   type Repository,
 } from "@versionstead/contracts/application";
 import { decodeProject, type Project } from "@versionstead/contracts/monitoring";
@@ -21,8 +22,11 @@ export function RepositorySelection({
   onDone,
   onAdded,
   repositoryName,
+  slot,
 }: {
   kind: ProviderKind;
+  /** The provider's second account; absent for the first. */
+  slot?: ProviderSlot;
   onBack: () => void;
   onDone: () => void;
   onAdded: (id: string) => void;
@@ -44,7 +48,7 @@ export function RepositorySelection({
   const [outside, setOutside] = useState<string | null>(null);
   const [generation, setGeneration] = useState(0);
   const name = kind === "github" ? "GitHub" : "GitLab";
-  const provider = app?.providers.find((p) => p.kind === kind);
+  const provider = app?.providers.find((p) => p.kind === kind && p.slot === slot);
   const available = !!provider?.account && provider.enabled;
   useEffect(() => {
     const current = new AbortController();
@@ -52,9 +56,11 @@ export function RepositorySelection({
       setLoading(true);
       setError(null);
       try {
-        const rows = await request(`/api/application/repositories/${kind}`, decodeRepositoryList, {
-          signal: AbortSignal.any([current.signal, AbortSignal.timeout(30000)]),
-        });
+        const rows = await request(
+          `/api/application/repositories/${kind}${slot ? "/2" : ""}`,
+          decodeRepositoryList,
+          { signal: AbortSignal.any([current.signal, AbortSignal.timeout(30000)]) },
+        );
         if (current.signal.aborted) return;
         setRepositories(rows);
         if (repositoryName && generation === 0) {
@@ -72,7 +78,7 @@ export function RepositorySelection({
               {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ kind, name: repositoryName }),
+                body: JSON.stringify({ kind, slot, name: repositoryName }),
                 signal: AbortSignal.any([current.signal, AbortSignal.timeout(30000)]),
               },
             );
@@ -105,7 +111,7 @@ export function RepositorySelection({
       window.clearTimeout(timer);
       current.abort();
     };
-  }, [kind, repositoryName, refresh, generation]);
+  }, [kind, slot, repositoryName, refresh, generation]);
   const count = Object.keys(selected).length;
   const disabled = submitting || connection !== "connected" || !available;
   const add = async () => {
@@ -116,7 +122,7 @@ export function RepositorySelection({
       for (const [repositoryId, ref] of Object.entries(selected)) {
         const project = await mutate(
           "/api/application/repositories",
-          { kind, repositoryId, ref, directory: folders[repositoryId] ?? "", mode },
+          { kind, slot, repositoryId, ref, directory: folders[repositoryId] ?? "", mode },
           decodeProject,
           "Repository selected for monitoring.",
           "POST",

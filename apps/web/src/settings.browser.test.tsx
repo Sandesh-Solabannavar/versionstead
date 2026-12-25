@@ -1041,6 +1041,100 @@ test("a public repository outside the account's own list is found by its address
   ]);
 });
 
+test("a second GitHub account is connected with a token, has its own row, and lists its own repositories", async () => {
+  await page.viewport(1280, 900);
+  const first = {
+    kind: "github" as const,
+    checkedAt: null,
+    error: null,
+    enabled: true,
+    account: "owner",
+  };
+  const one = { ...application, providers: [first] } as ApplicationSnapshot;
+  const two = {
+    ...one,
+    providers: [first, { ...first, slot: 2, account: "work" }],
+  } as ApplicationSnapshot;
+  const posted: unknown[] = [];
+  const listed: string[] = [];
+  render("/settings/source-control", one, (url, init) => {
+    if (url.endsWith("/api/application/providers/connect")) {
+      posted.push(JSON.parse(String(init?.body)));
+      return Response.json(two);
+    }
+    // Once the second account is connected, every later read shows it.
+    if (url.endsWith("/api/application") && posted.length) return Response.json(two);
+    if (url.includes("/api/application/repositories/github")) {
+      listed.push(new URL(url, location.origin).pathname);
+      return Response.json([
+        {
+          id: "9",
+          name: "work/api",
+          defaultBranch: "main",
+          url: "https://github.com/work/api",
+          private: true,
+        },
+      ]);
+    }
+    if (url.endsWith("/api/application/repositories")) {
+      posted.push(JSON.parse(String(init?.body)));
+      return Response.json(
+        { ...monitoring.projects[0]!, id: "r9", name: "work/api" },
+        { status: 201 },
+      );
+    }
+    return undefined;
+  });
+  await userEvent.click(page.getByRole("link", { name: "Source control", exact: true }));
+  const details = (name: string) =>
+    page.getByRole("button", { name: `Toggle ${name} details`, exact: true });
+  await userEvent.click(details("GitHub"));
+  const another = page.getByRole("button", { name: "Add a second GitHub account" });
+  await userEvent.click(another);
+  const dialog = page.getByRole("dialog", { name: "Connect a second GitHub account" });
+  await expect.element(dialog).toBeVisible();
+  // The CLI holds one sign-in, which is the first account's.
+  await expect
+    .element(page.getByRole("button", { name: "Use signed-in gh CLI" }))
+    .not.toBeInTheDocument();
+  await userEvent.fill(page.getByLabelText("Read-only access token"), "second-token");
+  await userEvent.click(page.getByRole("button", { name: "Connect", exact: true }));
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(posted).toEqual([{ kind: "github", slot: 2, token: "second-token" }]);
+  await expect
+    .element(page.getByRole("switch", { name: "Enable GitHub (second account) repository scans" }))
+    .toHaveAttribute("aria-checked", "true");
+  await expect.element(another).not.toBeInTheDocument();
+
+  // Each account lists and adds its own repositories.
+  await userEvent.click(details("GitHub"));
+  await userEvent.click(details("GitHub (second account)"));
+  await userEvent.click(page.getByRole("button", { name: "Select repositories" }));
+  await userEvent.click(page.getByRole("button", { name: "Sources" }));
+  await expect
+    .element(page.getByRole("button", { name: /^GitHub repository Choose/ }))
+    .toBeVisible();
+  await userEvent.click(
+    page.getByRole("button", { name: /^GitHub repository \(second account\)/ }),
+  );
+  await userEvent.click(page.getByRole("checkbox", { name: /work\/api/ }));
+  await userEvent.click(page.getByRole("button", { name: "Continue" }));
+  await userEvent.click(page.getByRole("button", { name: "Monitor 1 repository" }));
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  expect(listed).toEqual([
+    "/api/application/repositories/github/2",
+    "/api/application/repositories/github/2",
+  ]);
+  expect(posted[1]).toEqual({
+    kind: "github",
+    slot: 2,
+    repositoryId: "9",
+    ref: "main",
+    directory: "",
+    mode: "maintained",
+  });
+});
+
 test("removing a connected PC says when the other PC could not be told", async () => {
   await page.viewport(1280, 900);
   const den = {

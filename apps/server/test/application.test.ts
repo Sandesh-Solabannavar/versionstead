@@ -81,13 +81,26 @@ function providerFixture() {
     assert(["api.github.com", "gitlab.com"].includes(url.hostname));
     assert.equal(init.redirect, "manual");
     const kind = url.hostname === "api.github.com" ? "github" : "gitlab";
+    // A second account of the same provider: its own name and its own repositories.
+    const second =
+      (init.headers as Record<string, string>)?.Authorization === "Bearer second-token";
     if (url.pathname.endsWith("/user")) {
       if (holdAuth && kind === "github") await holdAuth;
       if (failAuth) return new Response("denied", { status: 401 });
-      return response(
-        kind === "github" ? { login: "fixture-owner" } : { username: "fixture-owner" },
-      );
+      const owner = second ? "second-owner" : "fixture-owner";
+      return response(kind === "github" ? { login: owner } : { username: owner });
     }
+    if (second && (url.pathname.endsWith("/user/repos") || url.pathname === "/api/v4/projects"))
+      return response([
+        kind === "github"
+          ? { id: 9, full_name: "second/repo-9", default_branch: "main", private: true }
+          : {
+              id: 9,
+              path_with_namespace: "second/repo-9",
+              default_branch: "main",
+              visibility: "private",
+            },
+      ]);
     if (url.pathname.endsWith("/user/repos"))
       return response(
         [1, 2].map((id) => ({
@@ -597,6 +610,129 @@ test("selected repositories scan automatically; protected credentials and retain
   await app.changeProvider("github", false, true);
   assert.equal((core.readApplication() as StoredApplication).secrets.length, 0);
   assert.equal(core.snapshot().projects.length, 2);
+});
+
+test("a second account of one provider has its own token, repositories and switch", async (t) => {
+  const credentials = fakeKeyring().options;
+  const dataDir = await temporary(t);
+  let core = new MonitoringCoordinator({ dataDir, lookup: false });
+  core.changeSettings({ paused: true });
+  const fixture = providerFixture();
+  let app = await ApplicationService.create(
+    core,
+    fixture.fetcher,
+    undefined,
+    undefined,
+    credentials,
+  );
+  t.after(async () => {
+    await app.close();
+    await core.close();
+    await cleanupTemporary(t);
+  });
+  const accounts = () =>
+    app.snapshot().providers.map((p) => [p.kind, p.slot, p.account, p.enabled]);
+  for (const kind of ["github", "gitlab"] as const) {
+    await app.connectProvider(kind, "first-token");
+    // The CLI holds one sign-in, and the same account twice would be one account with two rows.
+    await assert.rejects(app.connectProvider(kind, undefined, true, 2), {
+      message:
+        "A second account is connected with a token; the signed-in CLI is used for the first.",
+    });
+    await assert.rejects(app.connectProvider(kind, "first-token", false, 2), {
+      message: "That account is already connected. Enter a token of another account.",
+    });
+    await app.connectProvider(kind, "second-token", false, 2);
+    await assert.rejects(app.connectProvider(kind, "second-token"), {
+      message: "That account is already connected. Enter a token of another account.",
+    });
+  }
+  assert.deepEqual(accounts(), [
+    ["github", undefined, "fixture-owner", true],
+    ["gitlab", undefined, "fixture-owner", true],
+    ["github", 2, "second-owner", true],
+    ["gitlab", 2, "second-owner", true],
+  ]);
+  assert.deepEqual(
+    (await app.repositories("github", 2)).map((repo) => repo.name),
+    ["second/repo-9"],
+  );
+  assert.deepEqual(
+    (await app.repositories("github")).map((repo) => repo.name),
+    ["fixture/repo-1", "fixture/repo-2"],
+  );
+  // A repository belongs to the account that lists it.
+  await assert.rejects(app.selectRepository("github", "9", undefined, "watch"), {
+    message: "Choose a repository from this connected provider.",
+  });
+  fixture.requests.length = 0;
+  const added = await app.selectRepository("github", "9", undefined, "maintained", undefined, 2);
+  assert.equal(added.repository?.slot, 2);
+  core.requestScan({ target: "projects", projectId: added.id });
+  await waitFor(
+    () =>
+      core.snapshot().projects[0]?.repository.commit === sha &&
+      core.snapshot().scanProgress.active === null,
+  );
+  assert(fixture.requests.length > 0);
+  assert(
+    fixture.requests.every((r) => r.headers["Authorization"] === "Bearer second-token"),
+    "The scan reads with the account the repository was chosen from",
+  );
+
+  // Pausing the first account leaves the second one's repository scanning, and the other way round.
+  await app.changeProvider("github", false);
+  fixture.requests.length = 0;
+  core.requestScan({ target: "projects", projectId: added.id });
+  await waitFor(() => fixture.requests.length > 0 && core.snapshot().scanProgress.active === null);
+  assert.notEqual(core.snapshot().projects[0].evidence.status, "failed");
+  await app.changeProvider("github", true);
+  await app.changeProvider("github", false, false, 2);
+  core.requestScan({ target: "projects", projectId: added.id });
+  await waitFor(() => core.snapshot().projects[0].evidence.status === "failed");
+  await app.changeProvider("github", true, false, 2);
+
+  // Both accounts are still there after a restart, each with its own credential.
+  await app.close();
+  await core.close();
+  core = new MonitoringCoordinator({ dataDir, lookup: false });
+  core.changeSettings({ paused: true });
+  app = await ApplicationService.create(core, fixture.fetcher, undefined, undefined, credentials);
+  assert.equal(accounts().length, 4);
+  assert.deepEqual(
+    (await app.repositories("github", 2)).map((repo) => repo.name),
+    ["second/repo-9"],
+  );
+  const checked = await app.discover(true);
+  assert.deepEqual(
+    checked.providers.map((p) => [p.account, p.error]),
+    [
+      ["fixture-owner", null],
+      ["fixture-owner", null],
+      ["second-owner", null],
+      ["second-owner", null],
+    ],
+  );
+
+  // Disconnecting the second account forgets only its credential and its row.
+  const secrets = () => (core.readApplication() as StoredApplication).secrets.map((s) => s.key);
+  assert.deepEqual(secrets().sort(), [
+    "provider:github",
+    "provider:github:2",
+    "provider:gitlab",
+    "provider:gitlab:2",
+  ]);
+  await app.changeProvider("github", false, true, 2);
+  assert.deepEqual(secrets().sort(), ["provider:github", "provider:gitlab", "provider:gitlab:2"]);
+  assert.deepEqual(accounts(), [
+    ["github", undefined, "fixture-owner", true],
+    ["gitlab", undefined, "fixture-owner", true],
+    ["gitlab", 2, "second-owner", true],
+  ]);
+  await assert.rejects(app.repositories("github", 2), {
+    message: "Connect and enable this provider first.",
+  });
+  assert.equal(core.snapshot().projects.length, 1, "Its repository keeps its evidence");
 });
 
 test("source control refresh rechecks authentication, retains errors and pause state, and cannot undo disconnect", async (t) => {

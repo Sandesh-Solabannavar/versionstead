@@ -183,6 +183,8 @@ export const Project = Schema.Struct({
   repository: Schema.optional(
     Schema.Struct({
       provider: Schema.Literals(["github", "gitlab"]),
+      /** The provider account it is read with: absent for the first, 2 for the second. */
+      slot: Schema.optional(Schema.Literal(2)),
       repositoryId: Schema.String,
       name: Schema.String,
       ref: Schema.String,

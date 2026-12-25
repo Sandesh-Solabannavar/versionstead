@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useMatch } from "@tanstack/react-router";
-import { type ProviderKind } from "@versionstead/contracts/application";
+import { type ProviderKind, type ProviderSlot } from "@versionstead/contracts/application";
 import {
   decodeCommandItemState,
   decodeLoginItemState,
@@ -67,7 +67,11 @@ import { SettingsSearchTargets } from "./components/settings-controls";
 
 // These route pages load on demand; the always-visible settings chrome lives in router.tsx.
 
-const providerName = (kind: ProviderKind) => (kind === "github" ? "GitHub" : "GitLab");
+/** One account of a provider: its first, or with `slot` its second. */
+type Account = { kind: ProviderKind; slot: ProviderSlot };
+const providerName = (kind: ProviderKind, slot?: ProviderSlot) =>
+  `${kind === "github" ? "GitHub" : "GitLab"}${slot ? " (second account)" : ""}`;
+const accountKey = ({ kind, slot }: Account) => actionKeys.provider(slot ? `${kind}:2` : kind);
 
 function scanIntervals(current: number) {
   return scanIntervalMinutes(current).map((value) => ({
@@ -870,27 +874,31 @@ function KeybindingsSettings() {
   );
 }
 
-function ConnectProviderDialog({ kind, onClose }: { kind: ProviderKind; onClose: () => void }) {
+function ConnectProviderDialog({ kind, slot, onClose }: Account & { onClose: () => void }) {
   const { snapshot, change } = useApplication();
   const { snapshot: monitoring, pending } = useMonitoring();
   const [token, setToken] = useState("");
   // Why the last attempt failed. It belongs to this dialog, so it never outlives it or leaks elsewhere.
   const [error, fail, clearError] = useFailure();
   const name = kind === "github" ? "GitHub" : "GitLab";
-  const key = actionKeys.provider(kind);
+  const key = accountKey({ kind, slot });
   const connecting = pending.has(key);
   const storageNote = snapshot ? credentialStorageMessage(snapshot) : null;
   return (
     // Closing mid-request would lose the message, so the dialog stays until the request settles.
-    <Dialog title={`Connect ${name}`} onClose={onClose} dismissible={!connecting}>
+    <Dialog
+      title={slot ? `Connect a second ${name} account` : `Connect ${name}`}
+      onClose={onClose}
+      dismissible={!connecting}
+    >
       <form
         onSubmit={(event) => {
           event.preventDefault();
           clearError();
           void change(
             "providers/connect",
-            { kind, token },
-            `${name} connected. Select repositories to start monitoring.`,
+            { kind, slot, token },
+            `${providerName(kind, slot)} connected. Select repositories to start monitoring.`,
             "POST",
             { key, onError: fail },
           ).then((result) => {
@@ -931,26 +939,31 @@ function ConnectProviderDialog({ kind, onClose }: { kind: ProviderKind; onClose:
           >
             Connect
           </Button>
-          <Button
-            type="button"
-            disabled={
-              connecting || !snapshot?.credentialStorageAvailable || !snapshot.tools[kind].available
-            }
-            onClick={() => {
-              clearError();
-              void change(
-                "providers/connect",
-                { kind, useCli: true },
-                `${name} connected from your signed-in CLI.`,
-                "POST",
-                { key, onError: fail },
-              ).then((result) => {
-                if (result) onClose();
-              });
-            }}
-          >
-            Use signed-in {kind === "github" ? "gh" : "glab"} CLI
-          </Button>
+          {/* The CLI holds one sign-in, and that is the first account's. */}
+          {!slot && (
+            <Button
+              type="button"
+              disabled={
+                connecting ||
+                !snapshot?.credentialStorageAvailable ||
+                !snapshot.tools[kind].available
+              }
+              onClick={() => {
+                clearError();
+                void change(
+                  "providers/connect",
+                  { kind, useCli: true },
+                  `${name} connected from your signed-in CLI.`,
+                  "POST",
+                  { key, onError: fail },
+                ).then((result) => {
+                  if (result) onClose();
+                });
+              }}
+            >
+              Use signed-in {kind === "github" ? "gh" : "glab"} CLI
+            </Button>
+          )}
         </div>
         {storageNote && <p role="alert">{storageNote}</p>}
         {error && (
@@ -965,9 +978,9 @@ function ConnectProviderDialog({ kind, onClose }: { kind: ProviderKind; onClose:
 function SourceControlSettings() {
   const { snapshot: app, change, discover, discovering } = useApplication();
   const { snapshot, pending, connection } = useMonitoring();
-  const [connect, setConnect] = useState<ProviderKind | null>(null);
-  const [picker, setPicker] = useState<ProviderKind | null>(null);
-  const [disconnecting, setDisconnecting] = useState<ProviderKind | null>(null);
+  const [connect, setConnect] = useState<Account | null>(null);
+  const [picker, setPicker] = useState<Account | null>(null);
+  const [disconnecting, setDisconnecting] = useState<Account | null>(null);
   const [disconnectError, failDisconnect, clearDisconnectError] = useFailure(
     disconnecting !== null,
   );
@@ -984,134 +997,147 @@ function SourceControlSettings() {
         </p>
       )}
       <SettingGroup title="Accounts">
-        {app.providers.map((provider) => {
-          const name = provider.kind === "github" ? "GitHub" : "GitLab";
-          const Icon = provider.kind === "github" ? GitHubIcon : GitLabIcon;
-          const tool = app.tools[provider.kind];
-          const presentation = providerPresentation(provider, tool);
-          const selected = snapshot.projects.filter(
-            (p) => p.repository?.provider === provider.kind,
-          );
-          return (
-            <SourceControlRow
-              key={provider.kind}
-              name={name}
-              icon={<Icon />}
-              version={tool.version}
-              status={presentation.status}
-              badge={presentation.badge}
-              description={
-                presentation.account ? (
-                  <>
-                    Authenticated as{" "}
-                    <RedactedSensitiveText
-                      key={`${provider.kind}:${presentation.account}`}
-                      value={presentation.account}
-                      ariaLabel={`Toggle ${name} account visibility`}
-                      revealTooltip="Click to reveal account"
-                      hideTooltip="Click to hide account"
-                    />
-                    {presentation.description}
-                  </>
-                ) : (
-                  <span role={provider.error ? "alert" : undefined}>
-                    {presentation.description}
-                  </span>
-                )
-              }
-              control={
-                <Switch
-                  aria-label={`Enable ${name} repository scans`}
-                  checked={!!provider.account && provider.enabled}
-                  disabled={
-                    unavailable(actionKeys.provider(provider.kind)) ||
-                    (!provider.account && !app.credentialStorageAvailable)
-                  }
-                  onCheckedChange={(enabled) => {
-                    if (!provider.account) {
-                      // The CLI's sign-in is all that is needed; Connect in the details takes a token instead.
-                      if (tool.available && tool.signedIn === true)
-                        void change(
-                          "providers/connect",
-                          { kind: provider.kind, useCli: true },
-                          `${name} connected from your signed-in CLI.`,
-                          "POST",
-                          { key: actionKeys.provider(provider.kind) },
-                        );
-                      else setConnect(provider.kind);
-                      return;
+        {/* A provider's second account sits under its first. */}
+        {app.providers
+          .toSorted((a, b) => a.kind.localeCompare(b.kind) || (a.slot ?? 1) - (b.slot ?? 1))
+          .map((provider) => {
+            const account: Account = { kind: provider.kind, slot: provider.slot };
+            const key = accountKey(account);
+            const name = providerName(provider.kind, provider.slot);
+            const Icon = provider.kind === "github" ? GitHubIcon : GitLabIcon;
+            const tool = app.tools[provider.kind];
+            const presentation = providerPresentation(provider, tool);
+            const selected = snapshot.projects.filter(
+              (p) =>
+                p.repository?.provider === provider.kind && p.repository.slot === provider.slot,
+            );
+            return (
+              <SourceControlRow
+                key={key}
+                name={name}
+                icon={<Icon />}
+                version={provider.slot ? null : tool.version}
+                status={presentation.status}
+                badge={presentation.badge}
+                description={
+                  presentation.account ? (
+                    <>
+                      Authenticated as{" "}
+                      <RedactedSensitiveText
+                        key={`${key}:${presentation.account}`}
+                        value={presentation.account}
+                        ariaLabel={`Toggle ${name} account visibility`}
+                        revealTooltip="Click to reveal account"
+                        hideTooltip="Click to hide account"
+                      />
+                      {presentation.description}
+                    </>
+                  ) : (
+                    <span role={provider.error ? "alert" : undefined}>
+                      {presentation.description}
+                    </span>
+                  )
+                }
+                control={
+                  <Switch
+                    aria-label={`Enable ${name} repository scans`}
+                    checked={!!provider.account && provider.enabled}
+                    disabled={
+                      unavailable(key) || (!provider.account && !app.credentialStorageAvailable)
                     }
-                    void change(
-                      "providers",
-                      { kind: provider.kind, enabled },
-                      `${name} scans ${enabled ? "enabled" : "paused"}.`,
-                      "PATCH",
-                      { key: actionKeys.provider(provider.kind) },
-                    );
-                  }}
-                />
-              }
-            >
-              <div className="provider-detail-heading">
-                <h4>Selected repositories</h4>
-                <span className="muted small">{selected.length} selected</span>
-              </div>
-              <p>
-                {provider.account
-                  ? "Choose the repositories and branches to monitor. Automatic scans follow your Scanning settings."
-                  : "Connect your account, then choose the repositories to monitor. Account access alone never starts a scan."}
-              </p>
-              {selected.length > 0 && (
-                <ul className="provider-selected-repositories">
-                  {selected.map((project) => (
-                    <li key={project.id}>
-                      <Link to="/projects" className="text-link">
-                        {project.name}
-                      </Link>
-                      <code>{project.repository?.ref}</code>
-                      <EvidenceBadge status={project.evidence.status} />
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {storageNote && <p role="status">{storageNote}</p>}
-              <div className="provider-actions">
-                <Button
-                  size="sm"
-                  disabled={
-                    unavailable(actionKeys.provider(provider.kind)) ||
-                    !app.credentialStorageAvailable
-                  }
-                  onClick={() => setConnect(provider.kind)}
-                >
-                  {provider.account ? "Reconnect" : `Connect ${name}`}
-                </Button>
-                {provider.account && (
-                  <>
-                    <Button
-                      size="sm"
-                      disabled={disabled || !provider.enabled}
-                      onClick={() => setPicker(provider.kind)}
-                    >
-                      Select repositories
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={unavailable(actionKeys.provider(provider.kind))}
-                      onClick={() => {
-                        clearDisconnectError();
-                        setDisconnecting(provider.kind);
-                      }}
-                    >
-                      Disconnect
-                    </Button>
-                  </>
+                    onCheckedChange={(enabled) => {
+                      if (!provider.account) {
+                        // The CLI's sign-in is all that is needed; Connect in the details takes a token instead.
+                        if (tool.available && tool.signedIn === true)
+                          void change(
+                            "providers/connect",
+                            { kind: provider.kind, useCli: true },
+                            `${name} connected from your signed-in CLI.`,
+                            "POST",
+                            { key },
+                          );
+                        else setConnect(account);
+                        return;
+                      }
+                      void change(
+                        "providers",
+                        { ...account, enabled },
+                        `${name} scans ${enabled ? "enabled" : "paused"}.`,
+                        "PATCH",
+                        { key },
+                      );
+                    }}
+                  />
+                }
+              >
+                <div className="provider-detail-heading">
+                  <h4>Selected repositories</h4>
+                  <span className="muted small">{selected.length} selected</span>
+                </div>
+                <p>
+                  {provider.account
+                    ? "Choose the repositories and branches to monitor. Automatic scans follow your Scanning settings."
+                    : "Connect your account, then choose the repositories to monitor. Account access alone never starts a scan."}
+                </p>
+                {selected.length > 0 && (
+                  <ul className="provider-selected-repositories">
+                    {selected.map((project) => (
+                      <li key={project.id}>
+                        <Link to="/projects" className="text-link">
+                          {project.name}
+                        </Link>
+                        <code>{project.repository?.ref}</code>
+                        <EvidenceBadge status={project.evidence.status} />
+                      </li>
+                    ))}
+                  </ul>
                 )}
-              </div>
-            </SourceControlRow>
-          );
-        })}
+                {storageNote && <p role="status">{storageNote}</p>}
+                <div className="provider-actions">
+                  <Button
+                    size="sm"
+                    disabled={unavailable(key) || !app.credentialStorageAvailable}
+                    onClick={() => setConnect(account)}
+                  >
+                    {provider.account ? "Reconnect" : `Connect ${name}`}
+                  </Button>
+                  {provider.account && (
+                    <>
+                      <Button
+                        size="sm"
+                        disabled={disabled || !provider.enabled}
+                        onClick={() => setPicker(account)}
+                      >
+                        Select repositories
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={unavailable(key)}
+                        onClick={() => {
+                          clearDisconnectError();
+                          setDisconnecting(account);
+                        }}
+                      >
+                        Disconnect
+                      </Button>
+                      {!provider.slot &&
+                        !app.providers.some((p) => p.kind === provider.kind && p.slot) && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={disabled || !app.credentialStorageAvailable}
+                            onClick={() => setConnect({ kind: provider.kind, slot: 2 })}
+                          >
+                            Add a second {name} account
+                          </Button>
+                        )}
+                    </>
+                  )}
+                </div>
+              </SourceControlRow>
+            );
+          })}
       </SettingGroup>
       <SettingGroup
         title="On this PC"
@@ -1198,27 +1224,32 @@ function SourceControlSettings() {
       <p className="source-control-note">
         Not supported yet: Jujutsu, Azure DevOps, Bitbucket, Forgejo and Gitea.
       </p>
-      {connect && <ConnectProviderDialog kind={connect} onClose={() => setConnect(null)} />}
+      {connect && <ConnectProviderDialog {...connect} onClose={() => setConnect(null)} />}
       {picker && (
-        <AddProjectDialog initialSource={picker} close={() => setPicker(null)} added={() => {}} />
+        <AddProjectDialog
+          initialSource={picker.kind}
+          initialSlot={picker.slot}
+          close={() => setPicker(null)}
+          added={() => {}}
+        />
       )}
       {disconnecting && (
         <ConfirmDialog
           danger
-          title={`Disconnect ${providerName(disconnecting)}?`}
+          title={`Disconnect ${providerName(disconnecting.kind, disconnecting.slot)}?`}
           description="Versionstead forgets the saved credential. Selected repositories keep their evidence but are not scanned until you reconnect. Revoke the token with the provider to fully end access."
           confirmLabel="Disconnect"
-          pending={pending.has(actionKeys.provider(disconnecting))}
+          pending={pending.has(accountKey(disconnecting))}
           error={disconnectError}
           onClose={() => setDisconnecting(null)}
           onConfirm={() => {
             clearDisconnectError();
             void change(
               "providers",
-              { kind: disconnecting, enabled: false, disconnect: true },
-              `${providerName(disconnecting)} disconnected. Previous repository evidence is retained.`,
+              { ...disconnecting, enabled: false, disconnect: true },
+              `${providerName(disconnecting.kind, disconnecting.slot)} disconnected. Previous repository evidence is retained.`,
               "PATCH",
-              { key: actionKeys.provider(disconnecting), onError: failDisconnect },
+              { key: accountKey(disconnecting), onError: failDisconnect },
             ).then((result) => {
               if (result) setDisconnecting(null);
             });

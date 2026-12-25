@@ -885,6 +885,19 @@ test("environment endpoints require local authentication and validate fields", a
       400,
       JSON.stringify(body),
     );
+  // Only a first and a second account exist; any other number is refused before anything is read.
+  for (const slot of [1, 3, "2"]) {
+    assert.equal(
+      (await call("/api/application/repositories/find", { kind: "github", name: "a/b", slot }))
+        .status,
+      400,
+    );
+    assert.equal(
+      (await call("/api/application/providers/connect", { kind: "github", token: "t", slot }))
+        .status,
+      400,
+    );
+  }
   assert.equal(
     (await call("/api/application/computers/scan", { id: randomUUID(), projectId: 5 })).status,
     400,
