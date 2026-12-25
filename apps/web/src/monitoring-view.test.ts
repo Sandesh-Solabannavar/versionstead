@@ -34,6 +34,7 @@ import {
   dependencyFindings,
   dependencyUpgradeOption,
   evidenceStale,
+  evidenceStatusNote,
   failedTargetCount,
   filterInstallations,
   groupInstallations,
@@ -2626,6 +2627,20 @@ test("New since last scan compares detection with each target's previous success
     attentionGroups(gaps, filter).map((group) => group.id);
   assert.deepEqual(gapGroups("new"), ["pc", "compared"]);
   assert.deepEqual(gapGroups("resolved"), ["compared"]);
+});
+
+test("each status that is not a clean result says what it means and whether a retry can help", () => {
+  assert.match(
+    evidenceStatusNote("partial") ?? "",
+    /Some checks did not finish.*Retry failed checks/,
+  );
+  assert.match(evidenceStatusNote("failed") ?? "", /did not finish.*Earlier findings are kept/);
+  // Scanning again does not help until the target itself changes.
+  assert.match(evidenceStatusNote("unsupported") ?? "", /cannot check this target.*not retried/);
+  assert.match(evidenceStatusNote("not-scanned") ?? "", /Nothing is known/);
+  // A clean result and a running scan need no explanation.
+  assert.equal(evidenceStatusNote("complete"), null);
+  assert.equal(evidenceStatusNote("scanning"), null);
 });
 
 test("a background host that nobody hears from is said, and only then", () => {

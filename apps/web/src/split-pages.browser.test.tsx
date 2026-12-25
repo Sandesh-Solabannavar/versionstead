@@ -651,6 +651,19 @@ const failedProject = (id: string, errors: string[]): Project => ({
   evidence: { status: "failed", lastAttempt: scanned, lastSuccess: null, coverage: [], errors },
 });
 
+test("a Failed badge says what Failed means, for a pointer and for a screen reader", async () => {
+  open("/projects", () => ({
+    ...snapshot(),
+    projects: [failedProject("broken", ["The lockfile is malformed."])],
+    findings: [],
+  }));
+  await expect.element(heading("broken")).toBeVisible();
+  const badge = [...document.querySelectorAll('[data-slot="badge"]')].find((item) =>
+    item.textContent?.startsWith("Failed"),
+  );
+  expect(badge?.textContent).toMatch(/^Failed\. The last scan did not finish/);
+});
+
 test("projects that never scanned are not reported as clean, matching, or covered by a later success", async () => {
   open("/projects", () => ({
     ...snapshot(),

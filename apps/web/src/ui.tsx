@@ -15,6 +15,7 @@ import { Check, Copy, Ellipsis, ExternalLink, X } from "lucide-react";
 import type { Finding, MonitoringSnapshot, ScanEvidence } from "@versionstead/contracts/monitoring";
 import {
   evidenceStale,
+  evidenceStatusNote,
   relativeTime,
   scanDuration,
   scanStage,
@@ -148,7 +149,17 @@ export function EvidenceBadge({ status }: { status: ScanEvidence["status"] }) {
           : status === "scanning"
             ? "info"
             : "neutral";
-  return <Badge tone={tone}>{labels[status]}</Badge>;
+  const detail = evidenceStatusNote(status);
+  return detail ? (
+    <SharedTooltip content={detail}>
+      <Badge tone={tone}>
+        {labels[status]}
+        <span className="sr-only">. {detail}</span>
+      </Badge>
+    </SharedTooltip>
+  ) : (
+    <Badge tone={tone}>{labels[status]}</Badge>
+  );
 }
 
 // One shared clock re-renders every relative time together, instead of a timer for each.

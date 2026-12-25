@@ -875,6 +875,19 @@ export function latestScanNotice(status: ScanEvidence["status"]): string | null 
     : null;
 }
 
+/** What a status badge means and whether scanning again can help; null for a clean result or a running scan. */
+export function evidenceStatusNote(status: ScanEvidence["status"]): string | null {
+  if (status === "partial")
+    return "Some checks did not finish, so the result may have gaps. Retry failed checks runs it again.";
+  if (status === "failed")
+    return "The last scan did not finish. Earlier findings are kept, and Retry failed checks runs it again.";
+  if (status === "unsupported")
+    return "Versionstead cannot check this target as it is, for example a project with no supported lockfile. It is not retried by Retry failed checks; scan again once that changes.";
+  if (status === "not-scanned")
+    return "No scan has finished yet. Nothing is known about this target, good or bad.";
+  return null;
+}
+
 const retryable = (evidence: ScanEvidence | undefined) =>
   evidence?.status === "failed" || evidence?.status === "partial";
 
