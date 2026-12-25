@@ -853,6 +853,17 @@ export class MonitoringCoordinator {
     this.persist();
   }
 
+  /** Removes every listed rule that still exists, saving once; one already gone does not stop the others. */
+  removeFindingRules(ids: readonly string[]): void {
+    this.assertOpen();
+    const rules = this.state.findingRules ?? [];
+    const kept = rules.filter((rule) => !ids.includes(rule.id));
+    if (kept.length === rules.length)
+      throw new InputError("The snooze or ignore rules no longer exist.");
+    this.state.findingRules = kept;
+    this.persist();
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;

@@ -200,6 +200,10 @@ function open(
         201,
       );
     }
+    if (url.endsWith("/api/findings/rules") && init?.method === "DELETE") {
+      deleted.push(...(JSON.parse(String(init.body)) as { ids: string[] }).ids);
+      return json({ accepted: true });
+    }
     if (url.includes("/api/findings/rules/") && init?.method === "DELETE") {
       deleted.push(url.split("/").at(-1)!);
       return json({ accepted: true });
@@ -830,6 +834,60 @@ test("a dialog opened from a row's menu returns focus to that row", async () => 
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
   await expect.element(row("vite")).toHaveFocus();
+});
+
+test("the commands for a selection are copied together, one per line", async () => {
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  open("/", () => ({
+    ...snapshot(),
+    findings: [
+      ...snapshot().findings,
+      finding("z", "api", "zod", { installedVersion: "3.1.0", availableVersion: "3.1.5" }),
+    ],
+  }));
+  await page.getByRole("checkbox", { name: /^Select vite/ }).click();
+  // An indirect package has no command of its own to add.
+  await page.getByRole("checkbox", { name: /^Select ws/ }).click();
+  await page.getByRole("checkbox", { name: /^Select zod/ }).click();
+  await page.getByRole("button", { name: "Copy 2 commands" }).click();
+  await expect.poll(() => write.mock.calls.length).toBe(1);
+  // Each project's commands sit under a comment naming it: they run in different folders.
+  expect(String(write.mock.calls[0]![0]).split("\n").toSorted()).toEqual([
+    "# api",
+    "# shop",
+    "pnpm add vite@1.0.7",
+    "pnpm add zod@3.1.5",
+  ]);
+  expect(String(write.mock.calls[0]![0])).toMatch(/# shop\npnpm add vite@1\.0\.7/);
+});
+
+test("Snoozed & ignored brings every listed finding back in one request, after asking", async () => {
+  const rule = (id: string, packageName: string) => ({
+    id,
+    scope: { subjectId: "shop", kind: "advisory" as const, packageName },
+    mode: "ignore" as const,
+    reason: "later",
+    createdAt: scanned,
+  });
+  open("/?filter=suppressed", () => ({
+    ...snapshot(),
+    findings: [
+      // Two advisories of one package under one rule, and another package under its own.
+      finding("a", "shop", "vite", { ruleId: "rule-vite" }),
+      finding("b", "shop", "vite", { ruleId: "rule-vite" }),
+      finding("c", "shop", "ws", { ruleId: "rule-ws" }),
+    ],
+    findingRules: [rule("rule-vite", "vite"), rule("rule-ws", "ws")],
+  }));
+  await page.getByRole("button", { name: "Bring all 3 back" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect.element(dialog).toBeVisible();
+  expect(dialog.element().textContent).toContain("2 rules");
+  expect(deleted).toEqual([]);
+  await dialog.getByRole("button", { name: "Bring back" }).click();
+  await expect.poll(() => deleted).toEqual(["rule-vite", "rule-ws"]);
+  // The message itself is a toast from the app shell, which this page test does not mount.
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
 });
 
 test("a dependency says where its version check came from, and a project whether its inputs changed", async () => {

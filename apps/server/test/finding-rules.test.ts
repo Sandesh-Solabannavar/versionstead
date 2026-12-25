@@ -981,6 +981,32 @@ test("rule routes validate requests, change nothing on rejection, and require th
   assert.equal((await call(`/api/findings/rules/${rule.id}`, "DELETE")).status, 400);
   assert.equal((await call("/api/findings/rules/not%20an%20id!", "DELETE")).status, 400);
   assert.equal(coordinator.snapshot().findings.find((f) => f.id === update.id).ruleId, undefined);
+
+  // Several rules go in one request; one that is already gone does not stop the others.
+  const again = await call("/api/findings/rules", "POST", {
+    findingId: update.id,
+    mode: "snooze",
+    days: 7,
+  });
+  const ids = [
+    ((await again.json()) as FindingRule).id,
+    hiddenGap.ruleId,
+    "00000000-0000-4000-8000-000000000000",
+  ];
+  assert.equal(coordinator.snapshot().findingRules.length, 2);
+  for (const body of [{}, { ids: [] }, { ids: ["not an id!"] }, { ids: "all" }])
+    assert.equal((await call("/api/findings/rules", "DELETE", body)).status, 400);
+  const anonymousBulk = await fetch(`${server.origin}/api/findings/rules`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids }),
+  });
+  assert.equal(anonymousBulk.status, 401);
+  assert.equal(coordinator.snapshot().findingRules.length, 2, "Rejected requests remove nothing");
+  assert.equal((await call("/api/findings/rules", "DELETE", { ids })).status, 200);
+  assert.deepEqual(coordinator.snapshot().findingRules, []);
+  // Nothing left to remove is said, not reported as done.
+  assert.equal((await call("/api/findings/rules", "DELETE", { ids })).status, 400);
 });
 
 test("at most 500 rules are kept", async (t) => {

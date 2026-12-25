@@ -656,6 +656,13 @@ export const CreateFindingRule = Schema.Struct({
 });
 export type CreateFindingRule = typeof CreateFindingRule.Type;
 export const decodeCreateFindingRule = Schema.decodeUnknownSync(CreateFindingRule);
+/** Several snooze and ignore rules to remove in one request. */
+export const RemoveFindingRules = Schema.Struct({
+  ids: Schema.Array(Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9-]{1,100}$/))).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(500),
+  ),
+});
 /** What Settings › Diagnostics reads on request. It holds no path, name or evidence, so it can be shared. */
 export const Diagnostics = Schema.Struct({
   checkedAt: Schema.String,

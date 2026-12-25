@@ -13,6 +13,7 @@ import {
   ChangeSettings,
   ChangeGlobalToolSources,
   CreateFindingRule,
+  RemoveFindingRules,
   RequestScan,
   decodeDiagnostics,
   decodeFindingRule,
@@ -710,6 +711,11 @@ export async function startServer(
         if (path === "/api/findings/rules" && request.method === "POST") {
           const body = decode(CreateFindingRule, await readJson(request));
           json(decodeFindingRule(coordinator.addFindingRule(body)), 201);
+          return;
+        }
+        if (path === "/api/findings/rules" && request.method === "DELETE") {
+          coordinator.removeFindingRules(decode(RemoveFindingRules, await readJson(request)).ids);
+          json({ accepted: true });
           return;
         }
         const ruleId = /^\/api\/findings\/rules\/([^/]+)$/.exec(path)?.[1];
