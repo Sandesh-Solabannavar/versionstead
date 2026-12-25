@@ -1068,11 +1068,11 @@ if (!app.requestSingleInstanceLock()) {
       });
       ipcMain.handle(desktopChannels.openProject, async (event, input: unknown) => {
         assertActionSender(event);
-        const { projectId, target } = decodeOpenProjectRequest(input);
+        const { projectId, target, app: chosen } = decodeOpenProjectRequest(input);
         const connected = await readyCoordinator();
         const project = connected?.snapshot.projects.find((p) => p.id === projectId);
         if (!project) throw new Error("This selected project is unavailable. Refresh and retry.");
-        await openProject(project, target, shell);
+        await openProject(project, target, shell, process.platform, chosen);
       });
       ipcMain.handle(desktopChannels.projectActionShell, async (event) => {
         assertActionSender(event);

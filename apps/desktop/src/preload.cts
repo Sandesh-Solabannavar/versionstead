@@ -38,8 +38,8 @@ const bridge = {
     ipcRenderer.invoke("versionstead:command-item-set", installed),
   openLogsFolder: (): Promise<void> => ipcRenderer.invoke("versionstead:open-logs-folder"),
   sendTestNotification: (): Promise<void> => ipcRenderer.invoke("versionstead:test-notification"),
-  openProject: (projectId: string, target: string): Promise<void> =>
-    ipcRenderer.invoke("versionstead:open-project", { projectId, target }),
+  openProject: (projectId: string, target: string, app?: string): Promise<void> =>
+    ipcRenderer.invoke("versionstead:open-project", { projectId, target, ...(app ? { app } : {}) }),
   updateGlobalTool: (input: unknown): Promise<unknown> =>
     ipcRenderer.invoke("versionstead:global-tool-update-start", input),
   globalToolUpdateCommand: (input: unknown): Promise<unknown> =>

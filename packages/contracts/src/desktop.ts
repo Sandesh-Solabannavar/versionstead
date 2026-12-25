@@ -137,7 +137,7 @@ export interface DesktopBridge {
   openLogsFolder?: () => Promise<void>;
   /** Shows one native notification; rejects when the system refuses or does not confirm it. */
   sendTestNotification?: () => Promise<void>;
-  openProject?: (projectId: string, target: OpenProjectTarget) => Promise<void>;
+  openProject?: (projectId: string, target: OpenProjectTarget, app?: string) => Promise<void>;
   updateGlobalTool: (input: unknown) => Promise<unknown>;
   globalToolUpdateCommand: (input: unknown) => Promise<unknown>;
   globalToolUpdateStatus: () => Promise<unknown>;

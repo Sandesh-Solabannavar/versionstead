@@ -43,6 +43,7 @@ import {
 import { scanIntervalMinutes } from "../project-rows";
 import { candidateSeen } from "../release-signals";
 import { Choice } from "../components/settings-controls";
+import { openerChoices, readOpener } from "../project-openers";
 import {
   AffectedCandidateBadge,
   Badge,
@@ -231,7 +232,15 @@ export const matchesDependency = (item: Dependency, search: string) =>
   `${item.name} ${item.packageName} ${item.importer} ${item.origin}`.toLowerCase().includes(search);
 export const noFindings: readonly Finding[] = [];
 
-/** Opens a project's folder, or a terminal in it; null where that is not possible. */
+const openFailures: Readonly<Record<OpenProjectTarget, string>> = {
+  folder: "The folder could not be opened. Check that it still exists.",
+  terminal:
+    "A terminal could not be opened. Check that the folder still exists and that this PC has a terminal app, or the one chosen in Settings.",
+  editor:
+    "An editor could not be opened. Check that the folder still exists and that the editor (the one chosen in Settings, if any) is installed with its command on PATH.",
+};
+
+/** Opens a project's folder, or a terminal or an editor in it; null where that is not possible. */
 export function useOpenProject(project: Project | null) {
   const { snapshot } = useMonitoring();
   const openProject = window.versionstead?.openProject;
@@ -244,14 +253,13 @@ export function useOpenProject(project: Project | null) {
     !snapshot?.projects.some(({ id, path }) => id === project.id && path === project.path)
   )
     return null;
-  return (target: OpenProjectTarget, onError: (message: string) => void = reportError) =>
-    void openProject(project.id, target).catch(() =>
-      onError(
-        target === "folder"
-          ? "The folder could not be opened. Check that it still exists."
-          : "A terminal could not be opened. Check that the folder still exists and that this PC has a terminal app.",
-      ),
+  return (target: OpenProjectTarget, onError: (message: string) => void = reportError) => {
+    const chosen =
+      target === "folder" ? undefined : readOpener(target, window.versionstead?.platform);
+    void (chosen ? openProject(project.id, target, chosen) : openProject(project.id, target)).catch(
+      () => onError(openFailures[target]),
     );
+  };
 }
 
 /** Where a package can be copied or opened from; items mount only while the menu is open. */
@@ -307,6 +315,9 @@ export function PackageMenuItems({
         <>
           <MenuItem onClick={() => openProject("folder")}>Open folder</MenuItem>
           <MenuItem onClick={() => openProject("terminal")}>Open terminal here</MenuItem>
+          {openerChoices("editor", window.versionstead?.platform) && (
+            <MenuItem onClick={() => openProject("editor")}>Open in editor</MenuItem>
+          )}
         </>
       )}
     </>

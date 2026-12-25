@@ -1,3 +1,5 @@
+import { openerChoices } from "./project-openers.ts";
+
 export const settingsSections = [
   {
     path: "/settings/scanning",
@@ -110,7 +112,10 @@ const entries: readonly [SettingsPath, readonly string[]][] = [
 ];
 // Rows only the desktop app renders; a browser search must not land on a row that is not there.
 const desktopEntries: readonly [SettingsPath, readonly string[]][] = [
-  ["/settings/general", ["Open Versionstead at login", "Logs folder"]],
+  [
+    "/settings/general",
+    ["Open Versionstead at login", "Editor for projects", "Terminal for projects", "Logs folder"],
+  ],
   ["/settings/notifications", ["Test notification"]],
 ];
 const rows = (list: readonly [SettingsPath, readonly string[]][]) =>
@@ -145,6 +150,8 @@ const pageKeywords: Partial<Record<SettingsPath, string>> = {
 const rowKeywords: Readonly<Record<string, string>> = {
   "Notification delivery": "digest daily",
   "Open Versionstead at login": "startup autostart",
+  "Editor for projects": "open vs code cursor zed sublime ide",
+  "Terminal for projects": "open shell console ghostty iterm kitty",
   "Health checks": "diagnostics doctor database log report troubleshoot",
   "Logs folder": "diagnostics troubleshoot",
 };
@@ -153,6 +160,9 @@ export function desktopSettingRows(): string[] {
   const app = globalThis.window?.versionstead;
   return [
     ...(app?.loginItem && app.setLoginItem ? ["Open Versionstead at login"] : []),
+    ...(app?.openProject && openerChoices("editor", app.platform)
+      ? ["Editor for projects", "Terminal for projects"]
+      : []),
     ...(app?.openLogsFolder ? ["Logs folder"] : []),
     ...(app?.sendTestNotification ? ["Test notification"] : []),
   ];

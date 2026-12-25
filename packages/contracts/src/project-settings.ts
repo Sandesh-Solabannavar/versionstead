@@ -122,8 +122,41 @@ export const decodeActionRunHistory = Schema.decodeUnknownSync(
 /** What the desktop app opens in a project's folder; it looks the folder up by the project's ID. */
 export const OpenProjectRequest = Schema.Struct({
   projectId: text(100),
-  target: Schema.Literals(["folder", "terminal"]),
+  target: Schema.Literals(["folder", "terminal", "editor"]),
+  /** The owner's choice from the lists below; absent is the first one found on the PC. */
+  app: Schema.optional(text(40).check(Schema.isPattern(/^[A-Za-z0-9-]+$/))),
 });
+/** Editors the desktop app can open a project in: the program it starts, and its name. */
+export const projectEditors = {
+  code: "VS Code",
+  cursor: "Cursor",
+  windsurf: "Windsurf",
+  codium: "VSCodium",
+  zed: "Zed",
+  subl: "Sublime Text",
+} as const;
+/** Terminals the owner can pick: the program on Linux, the application on macOS. */
+export const projectTerminals = {
+  linux: {
+    "gnome-terminal": "GNOME Terminal",
+    konsole: "Konsole",
+    "xfce4-terminal": "Xfce Terminal",
+    foot: "foot",
+    alacritty: "Alacritty",
+    kitty: "kitty",
+    ghostty: "Ghostty",
+    xterm: "xterm",
+  },
+  darwin: {
+    Terminal: "Terminal",
+    iTerm: "iTerm",
+    Ghostty: "Ghostty",
+    Warp: "Warp",
+    kitty: "kitty",
+    Alacritty: "Alacritty",
+    WezTerm: "WezTerm",
+  },
+} as const;
 export type OpenProjectTarget = (typeof OpenProjectRequest.Type)["target"];
 export const decodeOpenProjectRequest = Schema.decodeUnknownSync(OpenProjectRequest);
 /** What runs owner commands, shown in the command dialog: "Windows PowerShell" or a shell path. */

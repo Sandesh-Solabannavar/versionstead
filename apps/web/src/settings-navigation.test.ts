@@ -69,6 +69,12 @@ test("the desktop rows follow the bridge methods they need", (t) => {
   assert.deepEqual(desktopSettingRows(), ["Open Versionstead at login", "Logs folder"]);
   bridge({ sendTestNotification: () => {} });
   assert.deepEqual(desktopSettingRows(), ["Test notification"]);
+  bridge({ openProject: () => {}, platform: "linux" });
+  assert.deepEqual(desktopSettingRows(), ["Editor for projects", "Terminal for projects"]);
+  assert.equal(searchSettings("vs code", desktopSettingRows())[0]?.label, "Editor for projects");
+  bridge({ openProject: () => {}, platform: "win32" });
+  assert.deepEqual(desktopSettingRows(), [], "Windows has no choice of either yet");
+  bridge({ sendTestNotification: () => {} });
   assert.equal(
     searchSettings("test notification", desktopSettingRows())[0]?.path,
     "/settings/notifications",

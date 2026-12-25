@@ -69,6 +69,7 @@ import { useLoginItem } from "./login-item";
 import { scanIntervalMinutes } from "./project-rows";
 import { settingsSections } from "./settings-navigation";
 import { SettingsSearchTargets } from "./components/settings-controls";
+import { openerChoices, readOpener, saveOpener } from "./project-openers";
 
 // These route pages load on demand; the always-visible settings chrome lives in router.tsx.
 
@@ -198,6 +199,35 @@ function CommandItemRow({
   );
 }
 
+/** Desktop on Linux and macOS: which editor or terminal Open in editor and Open terminal here start. */
+function OpenerRow({ kind }: { kind: "editor" | "terminal" }) {
+  const platform = window.versionstead?.platform;
+  const choices = window.versionstead?.openProject ? openerChoices(kind, platform) : null;
+  const [value, setValue] = useState(() => readOpener(kind, platform) ?? "automatic");
+  if (!choices) return null;
+  const label = kind === "editor" ? "Editor for projects" : "Terminal for projects";
+  return (
+    <SettingRow
+      label={label}
+      description={
+        kind === "editor"
+          ? "What Open in editor starts in a project's folder. Automatic uses the first of these found on this PC. The editor's command must be on PATH."
+          : "What Open terminal here starts. Automatic uses the terminal chosen for the desktop, then the first one found."
+      }
+    >
+      <Choice
+        label={label}
+        value={value}
+        items={choices}
+        onChange={(next) => {
+          saveOpener(kind, next);
+          setValue(next);
+        }}
+      />
+    </SettingRow>
+  );
+}
+
 /** One "Desktop app" group for whichever desktop rows this app offers. */
 function DesktopAppSettings() {
   const api = window.versionstead;
@@ -217,11 +247,14 @@ function DesktopAppSettings() {
       active = false;
     };
   }, [api]);
-  if (!api?.loginItem && !command?.available) return null;
+  const openers = api?.openProject && openerChoices("editor", api.platform);
+  if (!api?.loginItem && !command?.available && !openers) return null;
   return (
     <SettingGroup title="Desktop app">
       <LoginItemRow />
       {command && <CommandItemRow state={command} onChange={setCommand} />}
+      <OpenerRow kind="editor" />
+      <OpenerRow kind="terminal" />
     </SettingGroup>
   );
 }

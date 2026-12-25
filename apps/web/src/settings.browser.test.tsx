@@ -721,6 +721,31 @@ test("Open at login says when a background host scans and nothing would announce
   }
 });
 
+test("the desktop app's Settings choose the editor and terminal that projects open in", async () => {
+  await page.viewport(1280, 900);
+  window.versionstead = {
+    openProject: async () => {},
+    platform: "linux",
+    setWindowTheme: async () => {},
+  } as unknown as DesktopBridge;
+  try {
+    render("/settings/general");
+    await page.getByRole("combobox", { name: "Editor for projects" }).click();
+    await page.getByRole("option", { name: "Zed" }).click();
+    expect(localStorage.getItem("versionstead.open-editor")).toBe("zed");
+    await page.getByRole("combobox", { name: "Terminal for projects" }).click();
+    await page.getByRole("option", { name: "Ghostty" }).click();
+    expect(localStorage.getItem("versionstead.open-terminal")).toBe("ghostty");
+    await page.getByRole("combobox", { name: "Editor for projects" }).click();
+    await page.getByRole("option", { name: "Automatic" }).click();
+    expect(localStorage.getItem("versionstead.open-editor")).toBeNull();
+  } finally {
+    localStorage.removeItem("versionstead.open-editor");
+    localStorage.removeItem("versionstead.open-terminal");
+    delete window.versionstead;
+  }
+});
+
 test("the desktop app sends a test notification from Settings, and says when the system did not show it", async () => {
   await page.viewport(1280, 900);
   const sendTestNotification = vi

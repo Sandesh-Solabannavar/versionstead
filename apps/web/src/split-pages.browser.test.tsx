@@ -1060,6 +1060,10 @@ test("the desktop app opens a local project's folder or a terminal in it, and a 
   } as unknown as DesktopBridge;
   try {
     await userEvent.click(row("vite"), { button: "right" });
+    // No editor entry without a platform that has one (Windows, or an older desktop app).
+    await expect
+      .element(page.getByRole("menuitem", { name: "Open in editor" }))
+      .not.toBeInTheDocument();
     await page.getByRole("menuitem", { name: "Open folder" }).click();
     expect(openProject.mock.lastCall).toEqual(["shop", "folder"]);
     await userEvent.click(row("vite"), { button: "right" });
@@ -1076,7 +1080,22 @@ test("the desktop app opens a local project's folder or a terminal in it, and a 
     await expect
       .element(dialog.getByRole("status").getByText(/^A terminal could not be opened\./))
       .toBeVisible();
+    await dialog.getByRole("button", { name: "Close" }).first().click();
+
+    // On Linux and macOS: the editor, and the owner's choices from Settings go with the request.
+    window.versionstead = { ...window.versionstead, platform: "linux" } as DesktopBridge;
+    localStorage.setItem("versionstead.open-editor", "zed");
+    localStorage.setItem("versionstead.open-terminal", "ghostty");
+    await userEvent.click(row("vite"), { button: "right" });
+    await page.getByRole("menuitem", { name: "Open in editor" }).click();
+    expect(openProject.mock.lastCall).toEqual(["shop", "editor", "zed"]);
+    await expect.element(page.getByText(/^An editor could not be opened\./)).toBeVisible();
+    await userEvent.click(row("vite"), { button: "right" });
+    await page.getByRole("menuitem", { name: "Open terminal here" }).click();
+    expect(openProject.mock.lastCall).toEqual(["shop", "terminal", "ghostty"]);
   } finally {
+    localStorage.removeItem("versionstead.open-editor");
+    localStorage.removeItem("versionstead.open-terminal");
     delete window.versionstead;
   }
 });
