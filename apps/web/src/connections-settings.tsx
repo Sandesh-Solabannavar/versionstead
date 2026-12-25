@@ -385,7 +385,7 @@ function SavedEnvironment({
   computer: ConnectedComputer;
   connected: boolean;
 }) {
-  const { change } = useApplication();
+  const { change, removeComputer } = useApplication();
   const { pending } = useMonitoring();
   // Every action on this environment waits for the one running on it, and no other.
   const key = actionKeys.environment(computer.id);
@@ -546,7 +546,7 @@ function SavedEnvironment({
       {removing && (
         <Dialog
           title="Remove environment?"
-          description="Saved evidence and this connection will be removed. If the PC is offline, revoke this client's access there as well."
+          description="Saved evidence and this connection will be removed, and the other PC is told to stop listing this one. You are told if it could not be reached."
           dismissible={!pending.has(key)}
           onClose={() => setRemoving(false)}
         >
@@ -564,14 +564,8 @@ function SavedEnvironment({
               disabled={disabled}
               onClick={() => {
                 clearRemoveError();
-                void change(
-                  "computers/remove",
-                  { id: computer.id },
-                  "Environment removed. Revoke access on the other PC if it was offline.",
-                  "POST",
-                  { key, onError: failRemove },
-                ).then((result) => {
-                  if (result) setRemoving(false);
+                void removeComputer(computer, { key, onError: failRemove }).then((removed) => {
+                  if (removed) setRemoving(false);
                 });
               }}
             >

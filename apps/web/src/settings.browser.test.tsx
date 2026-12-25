@@ -976,6 +976,60 @@ test("this PC is renamed from its menu in Connections, and a refused name stays 
   ]);
 });
 
+test("removing a connected PC says when the other PC could not be told", async () => {
+  await page.viewport(1280, 900);
+  const den = {
+    id: "den",
+    label: "Den",
+    origin: "https://192.168.1.20:4389",
+    fingerprint: "a".repeat(64),
+    deviceId: "den-device",
+    checkedAt: null,
+    error: null,
+    snapshotDigest: null,
+  };
+  let revokeError: string | null = "Den did not answer.";
+  render("/settings/connections", { ...application, computers: [den] }, (url) =>
+    url.endsWith("/api/application/computers/remove")
+      ? Response.json({ ...application, revokeError })
+      : undefined,
+  );
+  await userEvent.click(page.getByRole("button", { name: "More actions for Den" }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Remove environment" }));
+  await userEvent.click(
+    page.getByRole("dialog").getByRole("button", { name: "Remove environment" }),
+  );
+  await expect.element(page.getByText("Removed here, but Den still lists this PC.")).toBeVisible();
+  await expect
+    .element(
+      page.getByText(
+        "Den did not answer. On Den, open Settings › Connections and revoke this PC under Authorized clients.",
+      ),
+    )
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("link", { name: "Den", exact: true }))
+    .not.toBeInTheDocument();
+
+  root?.unmount();
+  container?.remove();
+  vi.restoreAllMocks();
+  revokeError = null;
+  render("/settings/connections", { ...application, computers: [den] }, (url) =>
+    url.endsWith("/api/application/computers/remove")
+      ? Response.json({ ...application, revokeError })
+      : undefined,
+  );
+  await userEvent.click(page.getByRole("button", { name: "More actions for Den" }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Remove environment" }));
+  await userEvent.click(
+    page.getByRole("dialog").getByRole("button", { name: "Remove environment" }),
+  );
+  await expect
+    .element(page.getByText("Environment removed, and Den no longer lists this PC."))
+    .toBeVisible();
+});
+
 // A pairing link from a PC called Den, as that PC writes it.
 const linkFrom = (mutual: boolean, code = "c".repeat(43)) =>
   `https://192.168.1.20:4389/#pair=${btoa(

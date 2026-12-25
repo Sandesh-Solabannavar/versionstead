@@ -1740,6 +1740,8 @@ export class ApplicationService {
   async removeComputer(id: string) {
     const c = this.state.computers.find((computer) => computer.id === id);
     if (!c) throw new InputError("This PC is no longer connected.");
+    // Why the other PC still lists this one. Removal goes ahead here regardless, and says so.
+    let revokeError: string | null = null;
     try {
       await this.peer(c.origin, c.fingerprint, "/revoke", {
         ...(await this.transport(c)),
@@ -1747,8 +1749,15 @@ export class ApplicationService {
         body: {},
         signal: this.shutdown.signal,
       });
-    } catch {
-      /* Revoke the client on the host PC if it is currently unreachable. */
+    } catch (error) {
+      // A PC that no longer accepts this pairing has nothing left to end.
+      if (!(error instanceof PeerRequestError && error.kind === "unauthorized"))
+        revokeError =
+          error instanceof PeerRequestError
+            ? peerFailure(error.kind, c).message
+            : error instanceof InputError
+              ? error.message
+              : peerFailure("transient", c).message;
     }
     this.bumpPeerGeneration(id);
     await this.closeTunnel(id);
@@ -1757,7 +1766,7 @@ export class ApplicationService {
     this.state.computers = this.state.computers.filter((computer) => computer.id !== id);
     this.save();
     await forgetting;
-    return this.snapshot();
+    return { ...this.snapshot(), revokeError };
   }
   // Never rejects: the timer chain has no handler, and one offline PC never delays the others.
   private async poll() {

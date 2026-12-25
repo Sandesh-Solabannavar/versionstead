@@ -48,6 +48,7 @@ import {
   ProviderKind,
   decodeApplicationSnapshot,
   decodePairedComputer,
+  decodeRemovedComputer,
   decodeComputerSnapshot,
   decodeRepositoryList,
   decodeInvitation,
@@ -532,7 +533,8 @@ export async function startServer(
               application.revokeClient(input.id);
               json(decodeApplicationSnapshot(application.snapshot()));
             } else {
-              const result = decodeApplicationSnapshot(
+              // A removal also says whether the other PC was told; the decoder keeps that field.
+              const result = decodeRemovedComputer(
                 await (action === "refresh"
                   ? application.refreshComputer(input.id)
                   : action === "scan"

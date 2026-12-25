@@ -1407,6 +1407,41 @@ test("a connected PC is asked to scan one project, and a project it no longer ha
   assert.equal(asked.mock.callCount(), 2);
 });
 
+test("removing a connected PC says whether that PC was told to end this PC's access", async (t) => {
+  const { desk, den } = await twoSharingPcs(t);
+  const pair = async () =>
+    (await desk.app.pairComputer(den.app.createInvitation().invitation)).computers[0].id;
+  const listed = () => den.app.snapshot().sharing.clients.length;
+
+  const told = await desk.app.removeComputer(await pair());
+  assert.equal(told.revokeError, null);
+  assert.equal(told.computers.length, 0);
+  assert.equal(listed(), 0, "The den dropped the desk");
+
+  // The den ended the pairing first: there is nothing left there to end.
+  const ended = await pair();
+  den.app.revokeClient(den.app.snapshot().sharing.clients[0].id);
+  assert.equal((await desk.app.removeComputer(ended)).revokeError, null);
+
+  // The den cannot be reached: the desk forgets it all the same, and says the den still lists it.
+  const unreachable = await pair();
+  const label = den.core.device.label;
+  await den.app.changeSharing(false);
+  const untold = await desk.app.removeComputer(unreachable);
+  assert.equal(
+    untold.revokeError,
+    `${label}'s address answered, but Versionstead is not accepting connections there.`,
+  );
+  assert.equal(untold.computers.length, 0);
+  assert.equal(listed(), 1, "Still an authorized client there");
+  assert(
+    !(desk.core.readApplication() as StoredApplication).secrets.some((secret) =>
+      secret.key.startsWith("computer:"),
+    ),
+    "The credential is forgotten either way",
+  );
+});
+
 test("the certificate's expiry is told ahead, and a host still running when it passes stops serving it", async (t) => {
   const keyring = fakeKeyring();
   // Made 360 days ago, so it has just under five days left.

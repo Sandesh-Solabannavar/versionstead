@@ -164,6 +164,15 @@ export const PairedComputer = Schema.Struct({
   backError: Schema.optional(NullableString),
 });
 export const decodePairedComputer = Schema.decodeUnknownSync(PairedComputer);
+/**
+ * What removing a connected PC answers. `revokeError` is why that PC could not be told to end this
+ * PC's access, so it still lists this PC; null when it was told, or had ended the pairing already.
+ */
+export const RemovedComputer = Schema.Struct({
+  ...ApplicationSnapshot.fields,
+  revokeError: Schema.optional(NullableString),
+});
+export const decodeRemovedComputer = Schema.decodeUnknownSync(RemovedComputer);
 export const decodeRepositoryList = Schema.decodeUnknownSync(Schema.Array(Repository));
 export const ConnectProvider = Schema.Struct({
   kind: ProviderKind,
