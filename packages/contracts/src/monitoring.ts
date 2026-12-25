@@ -257,6 +257,12 @@ export const Finding = Schema.Struct({
    * lockfile that records no ranges (pnpm).
    */
   refreshReachesFix: Schema.optional(Schema.Boolean),
+  /**
+   * Advisory findings a repository's provider reported (GitHub Dependabot alerts): the manifests the
+   * provider names, as one line. Such a finding has no installed version, and its package may
+   * belong to a package manager this app does not parse.
+   */
+  manifestPath: Schema.optional(Schema.String.check(Schema.isMaxLength(300))),
   /** Set in snapshots while a snooze or ignore rule hides this finding; never stored. */
   ruleId: Schema.optional(Schema.String),
 });

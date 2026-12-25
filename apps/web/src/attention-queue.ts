@@ -174,9 +174,19 @@ const roleLabels = {
   transitive: "Indirect dependency",
 } as const;
 
+/**
+ * Only the repository's provider reported it (GitHub Dependabot alerts): it names a manifest but no
+ * installed version, so nothing here knows whether the package is direct, or how to update it.
+ */
+export const providerReported = (item: PackageItem) =>
+  item.direct.length === 0 &&
+  item.tools.length === 0 &&
+  item.advisories.every((finding) => finding.manifestPath !== undefined);
+
 /** "Dev dependency in 2 workspaces", or that another package brings it in, and where it ends up. */
 export function packageRole(item: PackageItem): string {
   if (!item.project) return "Global tool";
+  if (providerReported(item)) return `In ${item.advisories[0]!.manifestPath}`;
   const lead = item.direct[0];
   if (!lead) return `${roleLabels.transitive}${developmentOnly(item) ? ", development only" : ""}`;
   const workspaces = new Set(item.direct.map((dependency) => dependency.importer)).size;
@@ -235,9 +245,13 @@ export function attentionQueue(groups: readonly AttentionGroup[], gaps: boolean)
     fixable: packages.filter((item) => item.fix !== null),
     // Nothing brings a global tool in: This PC's packages are never indirect.
     unresolved: packages.filter(
-      (item) => item.fix === null && (item.direct.length > 0 || item.project === null),
+      (item) =>
+        item.fix === null &&
+        (item.direct.length > 0 || item.project === null || providerReported(item)),
     ),
-    indirect: packages.filter((item) => item.project !== null && item.direct.length === 0),
+    indirect: packages.filter(
+      (item) => item.project !== null && item.direct.length === 0 && !providerReported(item),
+    ),
     updates: sections("update"),
     lifecycle: sections("lifecycle"),
     other: sections("other"),

@@ -106,6 +106,8 @@ const AgentFinding = Schema.Struct({
   cvss: Finding.fields.cvss,
   /** Advisories: the day CISA listed one of the advisory's CVE numbers as known to be exploited; absent when not listed or the list was not read. */
   knownExploitedSince: Finding.fields.knownExploitedSince,
+  /** Advisories a repository's provider reported (GitHub Dependabot alerts): the manifest it names; such a finding has no installed version. */
+  manifestPath: Finding.fields.manifestPath,
   /** Project advisories: true when only development dependencies lead to this copy, false when shipped code does; absent when unknown. */
   developmentOnly: Finding.fields.developmentOnly,
   /** Advisories in a package only other packages bring in: the declared packages that lead to it (five named, all counted). */

@@ -913,3 +913,64 @@ test("a package with an advisory on CISA's exploited list says so on its row and
     .element(page.getByRole("link", { name: "Find everywhere it applies" }))
     .toHaveAttribute("href", expect.stringMatching(/^\/find\?q=./));
 });
+
+test("an alert the repository's provider reported names its manifest, offers no command, and says the version is not known", async () => {
+  const data = snapshot();
+  open("/", () => ({
+    ...data,
+    findings: [
+      ...data.findings,
+      finding("pip", "shop", "requests (pip)", {
+        packageName: null,
+        installedVersion: null,
+        availableVersion: "2.32.0",
+        source: "GitHub Dependabot alerts",
+        description: "Session does not verify requests. Affected versions: < 2.32.0.",
+        manifestPath: "services/api/requirements.txt",
+      }),
+    ],
+  }));
+  await userEvent.click(page.getByRole("button", { name: "requests (pip)", exact: true }));
+  await expect.element(page.getByText("shop · In services/api/requirements.txt")).toBeVisible();
+  await expect.element(page.getByText("No command to copy")).toBeVisible();
+  await expect
+    .element(page.getByText(/GitHub reports the alert without the installed version/))
+    .toBeVisible();
+  // Nothing npm-specific is offered for another package manager's package.
+  expect(page.getByText(/npm why|pnpm why|Another package brings this in/).elements()).toEqual([]);
+  await userEvent.click(page.getByRole("button", { name: /Session does not verify requests/ }));
+  await expect.element(page.getByText("Reported for")).toBeVisible();
+  await expect.element(page.getByText("Not reported by the provider")).toBeVisible();
+});
+
+test("a project lists the alerts its repository's provider reported, which have no package row", async () => {
+  const data = snapshot();
+  open("/projects", () => ({
+    ...data,
+    findings: [
+      ...data.findings,
+      finding("pip", "shop", "requests (pip)", {
+        packageName: null,
+        installedVersion: null,
+        availableVersion: "2.32.0",
+        source: "GitHub Dependabot alerts",
+        description: "Session does not verify requests.",
+        manifestPath: "services/api/requirements.txt",
+      }),
+    ],
+  }));
+  await userEvent.click(page.getByRole("button", { name: /^shop/ }).first());
+  await expect
+    .element(page.getByRole("heading", { name: "GitHub Dependabot alerts" }))
+    .toBeVisible();
+  await expect
+    .element(
+      page.getByText(
+        "requests (pip): Session does not verify requests. In services/api/requirements.txt.",
+      ),
+    )
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("link", { name: "Review in Needs attention: shop alerts" }))
+    .toBeVisible();
+});

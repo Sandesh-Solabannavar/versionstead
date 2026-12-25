@@ -49,8 +49,17 @@ export function FindingDetails({ finding, close }: { finding: Finding; close: ()
       <dl className="details-list">
         <dt>Affected target</dt>
         <dd>{finding.subjectLabel}</dd>
+        {finding.manifestPath !== undefined && (
+          <>
+            <dt>Reported for</dt>
+            <dd className="mono">{finding.manifestPath}</dd>
+          </>
+        )}
         <dt>{runtime ? "Declared or installed version" : "Observed version"}</dt>
-        <dd className="mono">{finding.installedVersion ?? "Unknown"}</dd>
+        <dd className="mono">
+          {finding.installedVersion ??
+            (finding.manifestPath !== undefined ? "Not reported by the provider" : "Unknown")}
+        </dd>
         {runtime ? (
           <>
             <dt>Effective date</dt>

@@ -9,6 +9,7 @@ import semver from "semver";
 import { parseTree, getNodeValue, type ParseError } from "jsonc-parser";
 import { decodeBunConfiguration } from "./bun-config.ts";
 import type { DeclaredRuntime } from "./lifecycle.ts";
+import type { ProviderAlerts } from "./repositories.ts";
 import { declaredRuntimes } from "./runtimes.ts";
 import type { Dependency, Project } from "@versionstead/contracts/monitoring";
 
@@ -403,6 +404,8 @@ export type ProjectInputs = {
   runtimes?: DeclaredRuntime[];
   /** A .nvmrc or .node-version could not be read, so `runtimes` may lack a line it declares. */
   runtimeFileUnreadable?: boolean;
+  /** A selected repository: the open alerts its provider reports, or why they were not read. */
+  providerAlerts?: ProviderAlerts;
 };
 
 function parseJson(text: string) {

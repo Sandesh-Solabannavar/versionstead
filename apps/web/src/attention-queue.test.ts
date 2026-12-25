@@ -418,3 +418,36 @@ test("the tray's counts are the lengths of Fix now and Not checked", () => {
     );
   }
 });
+
+test("an alert the repository's provider reported names its manifest, offers no command, and is not an indirect package", () => {
+  const reported = (changes: Partial<Finding> = {}) =>
+    advisory("requests (pip)", "GHSA-9wx4-h78v-vm56", {
+      packageName: null,
+      installedVersion: null,
+      availableVersion: "2.32.0",
+      source: "GitHub Dependabot alerts",
+      manifestPath: "services/api/requirements.txt",
+      ...changes,
+    });
+  const owner = project([dependency("hono")]);
+  const [item] = items(owner, [reported()]);
+  assert.equal(item!.fix, null, "GitHub does not say which version is installed");
+  assert.equal(packageRole(item!), "In services/api/requirements.txt");
+  const data = {
+    device: { id: "pc", label: "PC", platform: "linux" },
+    inventory: { evidence, installations: [] },
+    projects: [owner],
+    findings: [reported()],
+    settings: { pcIntervalMinutes: 60, projectIntervalMinutes: 60 },
+  } as unknown as MonitoringSnapshot;
+  const queue = attentionQueue(
+    attentionGroups(data, "all", "", Date.parse(evidence.lastSuccess)),
+    true,
+  );
+  assert.deepEqual(
+    queue.unresolved.map((entry) => entry.name),
+    ["requests (pip)"],
+  );
+  assert.deepEqual(queue.indirect, []);
+  assert.equal(attentionCounts(data, Date.parse(evidence.lastSuccess)).fixable, 0);
+});

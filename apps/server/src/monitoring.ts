@@ -72,6 +72,7 @@ import {
 } from "./adapters/lifecycle.ts";
 import { lookupReleaseFacts } from "./adapters/release-facts.ts";
 import { isCve, loadExploited } from "./adapters/exploited.ts";
+import type { ProviderAlert, ProviderAlerts } from "./adapters/repositories.ts";
 import { pcRuntimes } from "./adapters/runtimes.ts";
 import { StartupFailure } from "./runtime.ts";
 export { InputError } from "./adapters/projects.ts";
@@ -1287,6 +1288,15 @@ export class MonitoringCoordinator {
             findings.push({ ...finding, ...fixPath(dep, finding.availableVersion) });
           }
         }
+        findings.push(
+          ...this.alertFindings(
+            project,
+            inputs.providerAlerts,
+            findings,
+            attempt,
+            retainedFindingIds,
+          ),
+        );
         findings = await this.withReleaseFacts(findings, publicUpdates, attempt, signal);
         findings = await this.withExploited(findings, attempt, signal);
         const lifecycle = await this.lifecycleFindings(
@@ -1722,6 +1732,92 @@ export class MonitoringCoordinator {
         }).filter(([, value]) => value !== undefined),
       ),
     };
+  }
+
+  /**
+   * The open alerts a repository's provider reports, as advisory findings beside OSV's. The provider
+   * names the package and its manifest but not the installed version, so these carry none and no
+   * command is built from them. An alert OSV already lists for that npm package is not repeated.
+   * Alerts that were not read are a note and keep the earlier ones: unread is never none.
+   */
+  private alertFindings(
+    project: Project,
+    reported: ProviderAlerts | undefined,
+    found: readonly Finding[],
+    attempt: Mutable<ScanRecord>,
+    retained: Set<string>,
+  ): Finding[] {
+    if (!reported) return [];
+    if (!reported.alerts) {
+      if (reported.note) attempt.coverage.push(reported.note);
+      for (const old of this.state.findings)
+        if (
+          old.subjectId === project.id &&
+          old.kind === "advisory" &&
+          old.source === reported.source
+        )
+          retained.add(old.id);
+      return [];
+    }
+    // What OSV holds for each package: the IDs it files advisories under, and their other IDs.
+    const listed = new Set<string>();
+    for (const dependency of project.dependencies)
+      for (const id of dependency.advisoryIds) listed.add(`${dependency.packageName}\n${id}`);
+    for (const finding of found)
+      if (finding.kind === "advisory")
+        for (const id of finding.aliases ?? []) listed.add(`${finding.packageName}\n${id}`);
+    const fresh = reported.alerts.filter(
+      (alert) =>
+        alert.ecosystem !== "npm" ||
+        ![alert.id, ...alert.aliases].some((id) => listed.has(`${alert.packageName}\n${id}`)),
+    );
+    const repeated = reported.alerts.length - fresh.length;
+    attempt.coverage.push(
+      `${reported.source} read: ${reported.alerts.length ? `${reported.alerts.length} open` : "none open"}${
+        repeated ? `, ${repeated} already listed by OSV` : ""
+      }. GitHub reports them for the default branch.`,
+    );
+    // One finding per advisory, package and listed fix, naming every manifest it was reported for.
+    const grouped = new Map<string, { alert: ProviderAlert; manifests: string[] }>();
+    for (const alert of fresh) {
+      const key = `alert/${alert.ecosystem}/${alert.packageName}/${alert.id}/${alert.fixed ?? ""}`;
+      const group = grouped.get(key) ?? { alert, manifests: [] };
+      grouped.set(key, group);
+      if (!group.manifests.includes(alert.manifestPath)) group.manifests.push(alert.manifestPath);
+    }
+    return [...grouped].map(([key, { alert, manifests }]) => {
+      const npm = alert.ecosystem === "npm";
+      // As many manifests as fit the field, and how many more.
+      let shown = manifests.length;
+      const named = () =>
+        manifests.slice(0, shown).join(", ") +
+        (shown < manifests.length ? ` and ${manifests.length - shown} more` : "");
+      while (shown > 1 && named().length > 300) shown -= 1;
+      return {
+        ...this.finding(
+          project.id,
+          project.name,
+          "advisory",
+          key,
+          // Another package manager's package is named with it, and is never offered npm's links.
+          npm ? alert.packageName : `${alert.packageName} (${alert.ecosystem})`,
+          npm ? alert.packageName : null,
+          null,
+          alert.fixed,
+          alert.severity,
+          reported.source,
+          `${alert.summary}${alert.range ? ` Affected versions: ${alert.range}.` : ""}`,
+          // OSV holds every GitHub advisory under the same ID.
+          `https://osv.dev/vulnerability/${alert.id}`,
+        ),
+        manifestPath: named(),
+        ...(alert.aliases.length ? { aliases: alert.aliases } : {}),
+        ...(alert.published ? { advisoryPublishedAt: alert.published } : {}),
+        ...(alert.modified ? { advisoryModifiedAt: alert.modified } : {}),
+        ...(alert.cvss ? { cvss: alert.cvss } : {}),
+        ...(alert.developmentOnly !== undefined ? { developmentOnly: alert.developmentOnly } : {}),
+      };
+    });
   }
 
   /**

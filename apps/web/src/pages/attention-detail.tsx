@@ -4,6 +4,7 @@ import {
   installedCopies,
   onlyStale,
   packageRole,
+  providerReported,
   type FindingSection,
   type PackageItem,
 } from "../attention-queue";
@@ -124,11 +125,15 @@ export function PackageDetail({
   const held = busy || connection !== "connected";
   const complete = fix?.covered === advisories.length;
   const copies = installedCopies(advisories);
-  const why = item.project ? dependencyWhyCommand(item.project, item.packageName) : null;
+  // The repository's provider names no installed version, so nothing is built from its alert.
+  const reported = providerReported(item);
+  const why =
+    item.project && !reported ? dependencyWhyCommand(item.project, item.packageName) : null;
   const indirect =
-    item.project && !item.direct.length
+    item.project && !item.direct.length && !reported
       ? indirectFix(item.project, item.name, item.packageName, copies)
       : null;
+  const own = item.direct.length > 0 || !item.project || reported;
   const path = indirectPath(advisories);
   return (
     <>
@@ -227,18 +232,20 @@ export function PackageDetail({
       ) : (
         <div className="fix-card">
           <h3>
-            {item.direct.length || !item.project
+            {own
               ? copies.some((copy) => copy.fix)
                 ? "No command to copy"
                 : "No fixed version listed"
               : "Another package brings this in"}
           </h3>
           <p className="muted">
-            {item.direct.length || !item.project
+            {own
               ? copies.some((copy) => copy.fix)
-                ? item.project
-                  ? "It is an alias, comes from another source, or sits in a workspace path that cannot be quoted safely. Update it in the project's own files."
-                  : "It is installed under another name, so no command is safe to copy. Update it with the package manager that installed it."
+                ? reported
+                  ? `${item.advisories[0]!.source.split(" ")[0]} reports the alert without the installed version, so no command is built. Update it in ${item.advisories[0]!.manifestPath} with the package manager that owns that file.`
+                  : item.project
+                    ? "It is an alias, comes from another source, or sits in a workspace path that cannot be quoted safely. Update it in the project's own files."
+                    : "It is installed under another name, so no command is safe to copy. Update it with the package manager that installed it."
                 : "The advisory lists no version that fixes it. Read the advisory for a workaround, or plan a replacement."
               : `${path.via ? `Brought in by ${path.via}. ` : ""}${
                   !indirect

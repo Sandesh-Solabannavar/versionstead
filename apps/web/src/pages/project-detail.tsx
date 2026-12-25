@@ -25,6 +25,7 @@ import {
   latestScanNotice,
   plural,
   ruleLabel,
+  advisoryTitle,
   runtimeNotices,
   uniqueRowLabels,
   workspaceLabel,
@@ -732,6 +733,10 @@ export function ProjectDetail({
   const visible = view === "security" ? inView.toSorted(bySeverity) : inView;
   const rules = new Map((snapshot?.findingRules ?? []).map((rule) => [rule.id, rule]));
   const notices = runtimeNotices(findings);
+  // What the repository's provider reported has no package row: it names no installed version.
+  const alerts = findings.filter(
+    (finding) => finding.kind === "advisory" && finding.manifestPath !== undefined,
+  );
   const scanning =
     project.evidence.status === "scanning" ||
     snapshot?.scanProgress?.active?.targetId === project.id;
@@ -830,6 +835,35 @@ export function ProjectDetail({
                     : "suppressed",
                 }}
                 aria-label={`Review in Needs attention: ${project.name}`}
+              >
+                Review in Needs attention
+              </Link>
+            </div>
+          )}
+        </section>
+      )}
+      {alerts.length > 0 && (
+        <section className="notice">
+          <h3>{alerts[0]!.source}</h3>
+          <ul>
+            {alerts.map((alert) => (
+              <li key={alert.id}>
+                {alert.name}: {advisoryTitle(alert)} In {alert.manifestPath}.
+                {alert.ruleId !== undefined &&
+                  rules.get(alert.ruleId) &&
+                  ` (${ruleLabel(rules.get(alert.ruleId)!)})`}
+              </li>
+            ))}
+          </ul>
+          {!remote && (
+            <div className="mt-2">
+              <Link
+                className="text-link"
+                to="/"
+                search={
+                  alerts.some((alert) => alert.ruleId === undefined) ? {} : { filter: "suppressed" }
+                }
+                aria-label={`Review in Needs attention: ${project.name} alerts`}
               >
                 Review in Needs attention
               </Link>
