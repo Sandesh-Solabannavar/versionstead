@@ -7,6 +7,7 @@ import { useMonitoring } from "../monitoring";
 import {
   advisoryName,
   findingSummary,
+  dayLabel,
   isEffectiveDay,
   plural,
   ruleLabel,
@@ -66,7 +67,7 @@ export function FindingDetails({ finding, close }: { finding: Finding; close: ()
             <dd>
               {/* A day, not a moment: a local-time tooltip would show the evening before west of UTC. */}
               {isEffectiveDay(finding.effectiveDate) ? (
-                <time dateTime={finding.effectiveDate}>{finding.effectiveDate}</time>
+                <time dateTime={finding.effectiveDate}>{dayLabel(finding.effectiveDate)}</time>
               ) : (
                 "No date announced"
               )}
@@ -119,7 +120,9 @@ export function FindingDetails({ finding, close }: { finding: Finding; close: ()
             <dt>Known exploited</dt>
             <dd>
               On CISA's list since{" "}
-              <time dateTime={finding.knownExploitedSince}>{finding.knownExploitedSince}</time>
+              <time dateTime={finding.knownExploitedSince}>
+                {dayLabel(finding.knownExploitedSince)}
+              </time>
             </dd>
           </>
         )}
@@ -461,7 +464,7 @@ export const FindingsTable = memo(
                     <> → {finding.availableVersion}</>
                   ))}
                 {finding.kind === "lifecycle" && isEffectiveDay(finding.effectiveDate) && (
-                  <span className="table-subtext">Effective {finding.effectiveDate}</span>
+                  <span className="table-subtext">Effective {dayLabel(finding.effectiveDate)}</span>
                 )}
                 {retained && <span className="table-subtext">Previous, unverified</span>}
               </td>

@@ -111,6 +111,23 @@ export function isEffectiveDay(value: string | undefined): value is string {
   return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value);
 }
 
+const dayFormat = (year: boolean) =>
+  new Intl.DateTimeFormat("en", {
+    month: "short",
+    day: "numeric",
+    ...(year ? { year: "numeric" as const } : {}),
+    // A day, not a moment: local time would show the evening before west of UTC.
+    timeZone: "UTC",
+  });
+/**
+ * A YYYY-MM-DD day as a snooze date reads: "Apr 30", with the year when it is not this one.
+ * Anything that is not a real day is returned as it came.
+ */
+export function dayLabel(value: string, now = Date.now()): string {
+  if (!isEffectiveDay(value)) return value;
+  return dayFormat(!value.startsWith(`${new Date(now).getFullYear()}-`)).format(Date.parse(value));
+}
+
 /** A lifecycle finding's support state: a deprecated package, or where a runtime line stands. */
 export function supportStateLabel(
   finding: Pick<Finding, "severity" | "packageName" | "lastSeenAt" | "effectiveDate">,

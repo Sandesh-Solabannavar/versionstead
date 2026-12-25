@@ -35,6 +35,7 @@ import {
   dependencyUpgradeOption,
   advisoryPage,
   evidenceStale,
+  dayLabel,
   evidenceStatusNote,
   inputsNote,
   failedTargetCount,
@@ -2669,6 +2670,18 @@ test("a project says whether its inputs changed between its last two scans that 
   );
   // One reading has nothing to compare with: unknown is not "unchanged".
   assert.equal(inputsNote([attempt("shop", "a"), attempt("api", "a")], "shop"), null);
+});
+
+test("a calendar day reads the way a snooze date does: month and day, with the year when it is another one", () => {
+  const now = Date.parse("2026-12-25T12:00:00Z");
+  assert.equal(dayLabel("2026-04-30", now), "Apr 30");
+  assert.equal(dayLabel("2027-04-30", now), "Apr 30, 2027");
+  // A day, not a moment: it is the same day in every time zone, the first and last of a year included.
+  assert.equal(dayLabel("2026-01-01", now), "Jan 1");
+  assert.equal(dayLabel("2025-12-31", now), "Dec 31, 2025");
+  // What is not a real day is shown as it came, never as an invented date.
+  assert.equal(dayLabel("2026-02-31", now), "2026-02-31");
+  assert.equal(dayLabel("soon", now), "soon");
 });
 
 test("a background host that nobody hears from is said, and only then", () => {

@@ -1311,7 +1311,7 @@ test("a package with an advisory on CISA's exploited list says so on its row and
   await userEvent.click(page.getByRole("button", { name: "ws", exact: true }));
   await userEvent.click(page.getByRole("button", { name: "problem c" }));
   // The day CISA listed it, in the advisory's evidence.
-  await expect.element(page.getByText("2021-12-10")).toBeVisible();
+  await expect.element(page.getByText("Dec 10, 2021")).toBeVisible();
   // The advisory's evidence also leads to every other project and PC it affects.
   await expect
     .element(page.getByRole("link", { name: "Find everywhere it applies" }))
