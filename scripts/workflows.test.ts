@@ -16,7 +16,10 @@ function block(lines, start, depth = indent(lines[start])) {
   return lines.slice(start, end);
 }
 
-/** Lines granting a write permission; only `contents: write` in release.yml's `release` job is allowed. */
+/**
+ * Lines granting a write permission. Only release.yml's `release` job may: `contents` for the draft,
+ * and `id-token` and `attestations` for the build attestation of its files.
+ */
 function writeGrantViolations(name, lines) {
   const allowed = new Set();
   const jobs = lines.findIndex((line) => /^jobs:\s*$/.test(line));
@@ -26,7 +29,8 @@ function writeGrantViolations(name, lines) {
     const permissions = job.findIndex((line) => /^ {4}permissions:\s*$/.test(line));
     if (permissions >= 0)
       block(job, permissions).forEach((line, offset) => {
-        if (/^ {6}contents:\s*write\s*$/.test(line)) allowed.add(release + permissions + offset);
+        if (/^ {6}(?:contents|id-token|attestations):\s*write\s*$/.test(line))
+          allowed.add(release + permissions + offset);
       });
   }
   return lines.filter((line, index) => /:\s*write\b|write-all/.test(line) && !allowed.has(index));
@@ -34,7 +38,7 @@ function writeGrantViolations(name, lines) {
 
 test("there are workflows to check", () => assert.ok(workflows.length > 0));
 
-test("only release.yml's release job may write contents", () => {
+test("only release.yml's release job may write: contents, and what attesting its files needs", () => {
   const release = [
     "permissions:",
     "  contents: read",
@@ -44,10 +48,21 @@ test("only release.yml's release job may write contents", () => {
     "  release:",
     "    permissions:",
     "      contents: write",
+    "      id-token: write",
+    "      attestations: write",
     "    timeout-minutes: 5",
   ];
   assert.deepEqual(writeGrantViolations("release.yml", release), []);
-  assert.equal(writeGrantViolations("ci.yml", release).length, 1);
+  assert.equal(
+    writeGrantViolations("release.yml", [
+      "jobs:",
+      "  build:",
+      "    permissions:",
+      "      id-token: write",
+    ]).length,
+    1,
+  );
+  assert.equal(writeGrantViolations("ci.yml", release).length, 3);
   assert.equal(
     writeGrantViolations("release.yml", ["permissions:", "  contents: write"]).length,
     1,
@@ -73,6 +88,23 @@ test("only release.yml's release job may write contents", () => {
     writeGrantViolations("release.yml", ["jobs:", "  release:", "    permissions: write-all"])
       .length,
     1,
+  );
+});
+
+test("a release attests the files its checksum list names, after checking them and before the draft", () => {
+  const { lines } = workflows.find(({ name }) => name === "release.yml")!;
+  const at = (pattern: RegExp) => lines.findIndex((line) => pattern.test(line));
+  const checked = at(/sha256sum --check SHA256SUMS/);
+  const attest = at(/uses:\s*actions\/attest@[0-9a-f]{40}/);
+  const draft = at(/gh release create/);
+  assert.ok(checked >= 0 && attest > checked && draft > attest, "check, attest, then draft");
+  let start = attest;
+  while (!/^\s*-\s/.test(lines[start])) start--;
+  assert.ok(
+    block(lines, start).some((line) =>
+      /^\s*subject-checksums:\s*release\/SHA256SUMS\s*$/.test(line),
+    ),
+    "the subjects are the files in release/SHA256SUMS",
   );
 });
 

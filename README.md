@@ -6,7 +6,7 @@ The name combines **version** with **stead**: a home for the software you look a
 
 ## Install (Windows)
 
-Download `Versionstead-Setup-<version>.exe` from the GitHub Releases page and run it. The installer is not code-signed, so Windows SmartScreen shows "Windows protected your PC": choose **More info**, then **Run anyway**. It installs for your user only into `%LOCALAPPDATA%\Programs\versionstead` and needs no administrator rights.
+Download `Versionstead-Setup-<version>.exe` from the GitHub Releases page and run it. The installer is not code-signed, so Windows SmartScreen shows "Windows protected your PC": choose **More info**, then **Run anyway**. Releases built after December 26, 2026 carry a build attestation for each file, which `gh attestation verify FILE -R Sandesh-Solabannavar/versionstead` checks (no release has been built with it yet). It installs for your user only into `%LOCALAPPDATA%\Programs\versionstead` and needs no administrator rights.
 
 - The tray app starts when you run the installer normally; a silent (`/S`) install does not start it.
 - The first launch puts a `versionstead` command on your user PATH; open a new terminal to use it. It does so only when the app has no saved desktop settings yet: a PC that ran a checkout's desktop app shares them, so use Settings › Desktop app › Install there. Settings › Desktop app can install or remove the command, and a removal is kept across launches.
