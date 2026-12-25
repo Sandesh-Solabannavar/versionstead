@@ -331,12 +331,20 @@ export async function peerBody(
   }
 }
 
+type PairAnswer = { token: string; deviceId: string; back?: true | string };
+
 export async function startPeerServer(options: {
   address: string;
   port: number;
   certificate: PeerCertificate;
   snapshot: () => MonitoringSnapshot;
-  pair: (code: string, label: string, deviceId: string) => { token: string; deviceId: string };
+  /** `back` is the client's own invitation, offered so this PC can read it in return. */
+  pair: (
+    code: string,
+    label: string,
+    deviceId: string,
+    back?: string,
+  ) => PairAnswer | Promise<PairAnswer>;
   authenticate: (token: string) => string | null;
   scan: () => void;
   revoke: (id: string) => void;
@@ -395,10 +403,11 @@ export async function startPeerServer(options: {
             typeof data.deviceId !== "string" ||
             data.label.length > 100 ||
             Array.from(data.label).some((char) => char.charCodeAt(0) < 32) ||
-            !/^[a-f0-9-]{36}$/.test(data.deviceId)
+            !/^[a-f0-9-]{36}$/.test(data.deviceId) ||
+            (data.back !== undefined && (typeof data.back !== "string" || data.back.length > 4096))
           )
             throw new InputError("Invalid pairing identity.");
-          reply(options.pair(data.code, data.label, data.deviceId));
+          reply(await options.pair(data.code, data.label, data.deviceId, data.back));
           return;
         }
         const authorization = request.headers.authorization;

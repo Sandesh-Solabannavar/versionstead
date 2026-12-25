@@ -937,6 +937,107 @@ test("Network access warns in the last 30 days of this PC's certificate, and not
     );
 });
 
+// A pairing link from a PC called Den, as that PC writes it.
+const linkFrom = (mutual: boolean, code = "c".repeat(43)) =>
+  `https://192.168.1.20:4389/#pair=${btoa(
+    JSON.stringify({
+      version: 1,
+      origin: "https://192.168.1.20:4389",
+      fingerprint: "b".repeat(64),
+      deviceId: "11111111-2222-4333-8444-555555555555",
+      label: "Den",
+      code,
+      ...(mutual ? { mutual: true } : {}),
+    }),
+  )
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "")}`;
+const sharingHere = {
+  ...application,
+  sharing: {
+    ...application.sharing,
+    enabled: true,
+    address: "192.168.1.5",
+    fingerprint: "a".repeat(64),
+  },
+};
+
+test("a pairing link can be made for both ways, which asks for a new link", async () => {
+  await page.viewport(1280, 900);
+  const asked: unknown[] = [];
+  render("/settings/connections", sharingHere, (url, init) => {
+    if (!url.endsWith("/api/application/invitation")) return undefined;
+    const body = JSON.parse(String(init?.body)) as { mutual?: boolean };
+    asked.push(body);
+    return Response.json({
+      invitation: linkFrom(body.mutual === true, (body.mutual ? "m" : "o").repeat(43)),
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    });
+  });
+  await userEvent.click(page.getByRole("button", { name: "Pair device" }));
+  const link = page.getByRole("textbox", { name: "Pairing link", exact: true });
+  await expect.element(link).toHaveValue(linkFrom(false, "o".repeat(43)));
+  const both = page.getByRole("switch", { name: "Also read that PC from here" });
+  await expect.element(both).not.toBeChecked();
+
+  await userEvent.click(both);
+  await expect.element(link).toHaveValue(linkFrom(true, "m".repeat(43)));
+  await expect.element(both).toBeChecked();
+  expect(asked).toEqual([{}, { mutual: true }]);
+});
+
+test("Add Environment offers the way back only for a link that asks for it, and says why it failed", async () => {
+  await page.viewport(1280, 900);
+  const sent: unknown[] = [];
+  render("/settings/connections", sharingHere, (url, init) => {
+    if (!url.endsWith("/api/application/computers") || init?.method !== "POST") return undefined;
+    sent.push(JSON.parse(String(init.body)));
+    return Response.json({
+      ...sharingHere,
+      computers: [
+        {
+          id: "den",
+          label: "Den",
+          origin: "https://192.168.1.20:4389",
+          fingerprint: "b".repeat(64),
+          deviceId: "11111111-2222-4333-8444-555555555555",
+          checkedAt: null,
+          error: null,
+          snapshotDigest: null,
+        },
+      ],
+      backError: "Unlock the login keyring on Den.",
+    });
+  });
+  await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+  const host = page.getByRole("textbox", { name: "Host" });
+  const back = page.getByRole("checkbox", { name: "Let Den read this PC too" });
+  await userEvent.fill(host, linkFrom(false));
+  await expect.element(page.getByRole("textbox", { name: "Pairing code" })).not.toHaveValue("");
+  await expect.element(back).not.toBeInTheDocument();
+
+  await userEvent.fill(host, linkFrom(true));
+  await expect.element(back).not.toBeChecked();
+  await userEvent.click(back);
+  await userEvent.click(page.getByRole("dialog").getByRole("button", { name: "Add environment" }));
+  await expect.element(page.getByText("Connected, but Den cannot read this PC.")).toBeVisible();
+  await expect.element(page.getByText("Unlock the login keyring on Den.")).toBeVisible();
+  expect(sent).toEqual([{ invitation: linkFrom(true), back: true }]);
+});
+
+test("the way back cannot be ticked while this PC's Network access is off", async () => {
+  await page.viewport(1280, 900);
+  render("/settings/connections");
+  await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+  await userEvent.fill(page.getByRole("textbox", { name: "Host" }), linkFrom(true));
+  const back = page.getByRole("checkbox", { name: "Let Den read this PC too" });
+  await expect.element(back).toBeDisabled();
+  await expect
+    .element(back)
+    .toHaveAccessibleDescription("Turn on Network access on this PC first.");
+});
+
 test("a connected PC's address is changed from its menu, and a refusal stays in the dialog", async () => {
   await page.viewport(1280, 900);
   const den = {

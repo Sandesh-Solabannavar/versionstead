@@ -155,6 +155,15 @@ export const ApplicationSnapshot = Schema.Struct({
 });
 export type ApplicationSnapshot = typeof ApplicationSnapshot.Type;
 export const decodeApplicationSnapshot = Schema.decodeUnknownSync(ApplicationSnapshot);
+/**
+ * What pairing with another PC answers. `backError` is why that PC could not be given the way back
+ * that was asked for; null when it was given, or not asked for.
+ */
+export const PairedComputer = Schema.Struct({
+  ...ApplicationSnapshot.fields,
+  backError: Schema.optional(NullableString),
+});
+export const decodePairedComputer = Schema.decodeUnknownSync(PairedComputer);
 export const decodeRepositoryList = Schema.decodeUnknownSync(Schema.Array(Repository));
 export const ConnectProvider = Schema.Struct({
   kind: ProviderKind,
@@ -191,7 +200,11 @@ export const ChangeSharing = Schema.Struct({
 export const PairComputer = Schema.Struct({
   invitation: Schema.String,
   ssh: Schema.optional(SshTarget),
+  // Also let the PC that made the invitation read this one, which its link must have asked for.
+  back: Schema.optional(Schema.Boolean),
 });
+/** `mutual`: this PC also wants to read the one that uses the link. */
+export const CreateInvitation = Schema.Struct({ mutual: Schema.optional(Schema.Boolean) });
 export const ChangeClientUpdates = Schema.Struct({ id: Schema.String, allowed: Schema.Boolean });
 export const ChangeComputer = Schema.Struct({ id: Schema.String, enabled: Schema.Boolean });
 /** A connected PC's new address, as typed: an HTTPS origin, or an address and port. */
@@ -218,6 +231,8 @@ const PairingIdentity = Schema.Struct({
   deviceId: Schema.String,
   label: Schema.String,
   code: Schema.String,
+  // The PC that made the link also wants to read the one that uses it. Absent from one-way links.
+  mutual: Schema.optional(Schema.Boolean),
 });
 
 /** Shared by the native host and renderer. The opaque code includes the certificate pin. */

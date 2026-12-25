@@ -12,6 +12,8 @@ import {
 import {
   decodeApplicationSnapshot,
   decodeComputerSnapshot,
+  decodePairedComputer,
+  parsePairingInvitation,
   type ApplicationSnapshot,
   type SshTarget,
 } from "@versionstead/contracts/application";
@@ -40,7 +42,8 @@ const Context = createContext<{
   refresh: () => Promise<void>;
   discovering: boolean;
   discover: () => Promise<void>;
-  connectComputer: (invitation: string, ssh?: SshTarget) => Promise<void>;
+  /** `back`: also let that PC read this one, which its pairing link must have asked for. */
+  connectComputer: (invitation: string, ssh?: SshTarget, back?: boolean) => Promise<void>;
   change: (
     path: string,
     body: unknown,
@@ -267,17 +270,35 @@ export function ApplicationProvider({ children }: { children: ReactNode }) {
     [invalidatePoll, mutate, refresh],
   );
   const connectComputer = useCallback(
-    async (invitation: string, ssh?: SshTarget) => {
-      const result = await request("/api/application/computers", decodeApplicationSnapshot, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ invitation, ...(ssh ? { ssh } : {}) }),
-        signal: AbortSignal.timeout(45000),
-      });
+    async (invitation: string, ssh?: SshTarget, back?: boolean) => {
+      const { backError, ...result } = await request(
+        "/api/application/computers",
+        decodePairedComputer,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ invitation, ...(ssh ? { ssh } : {}), ...(back ? { back } : {}) }),
+          signal: AbortSignal.timeout(45000),
+        },
+      );
       invalidatePoll();
       setSnapshot(result);
       setError(null);
-      toast.add({ id: "action-feedback", title: "Remote environment connected.", type: "success" });
+      // The pairing itself worked: only the way back is reported as failed, with the other PC's reason.
+      if (backError) {
+        const { label } = parsePairingInvitation(invitation).identity;
+        toast.add({
+          id: "action-feedback",
+          title: `Connected, but ${label} cannot read this PC.`,
+          description: backError,
+          type: "warning",
+        });
+      } else
+        toast.add({
+          id: "action-feedback",
+          title: back ? "Both PCs connected." : "Remote environment connected.",
+          type: "success",
+        });
     },
     [invalidatePoll],
   );

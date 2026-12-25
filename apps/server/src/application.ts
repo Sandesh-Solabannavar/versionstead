@@ -186,7 +186,8 @@ export class ApplicationService {
   // When the certificate `peerServer` serves ends (epoch ms), or null when it has no readable date.
   private certificateExpiry: number | null = null;
   private readonly tunnels = new Map<string, Promise<Awaited<ReturnType<typeof startSshTunnel>>>>();
-  private invitation: { code: string; expires: number; attempts: number } | null = null;
+  private invitation: { code: string; expires: number; attempts: number; mutual?: boolean } | null =
+    null;
   private readonly shutdown = new AbortController();
   private readonly timer: ReturnType<typeof setInterval>;
   private polling: Promise<void> | null = null;
@@ -1132,7 +1133,7 @@ export class ApplicationService {
       port,
       certificate,
       snapshot: () => this.coordinator.snapshot(),
-      pair: (code, label, deviceId) => this.acceptPair(code, label, deviceId),
+      pair: (code, label, deviceId, back) => this.acceptPairing(code, label, deviceId, back),
       authenticate: (token) => this.authenticateClient(token),
       scan: () => this.coordinator.requestScan({ target: "all" }),
       revoke: (id) => this.revokeClient(id),
@@ -1236,12 +1237,13 @@ export class ApplicationService {
     await this.storeSecret("certificate", JSON.stringify(certificate));
     return { certificate, notice: problem && certificateProblems[problem].notice };
   }
-  createInvitation() {
+  /** `mutual`: the owner also wants this PC to read the one that uses the link. */
+  createInvitation(mutual = false) {
     if (!this.peerServer || !this.state.sharing.fingerprint)
       throw new InputError("Enable HTTPS sharing on this PC first.");
     const code = randomBytes(32).toString("base64url");
     const expires = Date.now() + 5 * 60000;
-    this.invitation = { code, expires, attempts: 0 };
+    this.invitation = { code, expires, attempts: 0, mutual };
     const device = this.coordinator.device;
     return {
       invitation: Buffer.from(
@@ -1252,10 +1254,40 @@ export class ApplicationService {
           deviceId: device.id,
           label: device.label,
           code,
+          ...(mutual ? { mutual: true } : {}),
         }),
       ).toString("base64url"),
       expiresAt: new Date(expires).toISOString(),
     };
+  }
+  /**
+   * Pairs the client, then takes the way back it offers: its own invitation, used here so this PC
+   * reads it too. That adds a PC to this one's list, so it happens only for a link this PC's owner
+   * made for both ways, and only for an invitation to the PC that is pairing. A refusal still leaves
+   * the client paired, and is told to it.
+   */
+  private async acceptPairing(code: string, label: string, deviceId: string, back?: string) {
+    const mutual = this.invitation?.mutual === true;
+    const accepted = this.acceptPair(code, label, deviceId);
+    if (back === undefined) return accepted;
+    const here = this.coordinator.device.label;
+    try {
+      if (!mutual) throw new InputError(`${here} did not ask to read that PC.`);
+      if (parsePairingInvitation(back).identity.deviceId !== deviceId)
+        throw new InputError("The invitation for the way back belongs to another PC.");
+      const { id } = await this.connectComputer(back);
+      // Not awaited: the client is still waiting for this answer.
+      void this.refreshComputer(id).catch(() => {});
+      return { ...accepted, back: true as const };
+    } catch (error) {
+      return {
+        ...accepted,
+        back:
+          error instanceof InputError || error instanceof PeerRequestError
+            ? error.message
+            : `${here} could not pair with that PC.`,
+      };
+    }
   }
   private acceptPair(code: string, label: string, deviceId: string) {
     const invite = this.invitation;
@@ -1417,7 +1449,16 @@ export class ApplicationService {
     this.save();
     return this.refreshComputer(id);
   }
-  async pairComputer(invitation: string, ssh?: SshTarget) {
+  /**
+   * Pairs with the PC that made `invitation`. With `back`, that PC is offered an invitation to this
+   * one in the same request, which its link must have asked for (`mutual`).
+   */
+  async pairComputer(invitation: string, ssh?: SshTarget, back = false) {
+    const { id, backError } = await this.connectComputer(invitation, ssh, back);
+    await this.refreshComputer(id);
+    return { ...this.snapshot(), backError };
+  }
+  private async connectComputer(invitation: string, ssh?: SshTarget, back = false) {
     let data;
     try {
       data = parsePairingInvitation(invitation).identity;
@@ -1433,18 +1474,41 @@ export class ApplicationService {
     const origin = peerOrigin(data.origin);
     const local = this.coordinator.device;
     const id = existing?.id ?? randomUUID();
+    if (back && ssh)
+      throw new InputError(
+        `${data.label} is reached over SSH, so it cannot reach this PC back. Pair it from there with a link made here.`,
+      );
+    if (back && data.mutual !== true)
+      throw new InputError(
+        `${data.label} did not ask to read this PC. Make its pairing link with "Also read that PC from here" on.`,
+      );
     // Verify OS-backed storage before consuming the remote one-time invitation.
     await this.verifyCredentialStorage();
     if (existing) await this.closeTunnel(id);
+    // This PC's own invitation, for the other PC to use while it answers. It takes the one slot, so a
+    // link the owner was showing here stops working.
+    const offer = back ? this.createInvitation().invitation : undefined;
+    const offered = this.invitation;
     let response;
+    let backError: string | null = null;
     try {
       response = object(
         await this.peer(origin, data.fingerprint, "/pair", {
           ...(await this.transport({ id, origin, ...(ssh ? { ssh } : {}) })),
-          body: { code: data.code, label: local.label, deviceId: local.id },
+          body: {
+            code: data.code,
+            label: local.label,
+            deviceId: local.id,
+            ...(offer ? { back: offer } : {}),
+          },
           signal: this.shutdown.signal,
         }),
       );
+      if (offer && response.back !== true)
+        backError =
+          typeof response.back === "string"
+            ? response.back.slice(0, 500)
+            : `${data.label} runs a Versionstead that cannot pair both ways. Update it, or pair it from there with a link made here.`;
       if (
         response.deviceId !== data.deviceId ||
         typeof response.token !== "string" ||
@@ -1491,9 +1555,11 @@ export class ApplicationService {
     } catch (error) {
       await this.closeTunnel(id);
       throw error;
+    } finally {
+      // Whatever the other PC did with the offer, it is not left open for the rest of its five minutes.
+      if (offer && this.invitation === offered) this.invitation = null;
     }
-    await this.refreshComputer(id);
-    return this.snapshot();
+    return { id, backError };
   }
   async refreshComputer(id: string) {
     const computer = this.state.computers.find((candidate) => candidate.id === id);

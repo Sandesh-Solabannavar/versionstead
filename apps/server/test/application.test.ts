@@ -30,6 +30,7 @@ import {
 import {
   decodeApplicationSnapshot,
   decodeComputerSnapshot,
+  parsePairingInvitation,
   type ApplicationSnapshot,
   type ConnectedComputer,
 } from "@versionstead/contracts/application";
@@ -1265,6 +1266,122 @@ test("an expired certificate is replaced only when the owner turns sharing on", 
     error: expiredCertificate,
     notice: expiredNotice,
   });
+});
+
+// Two PCs, each with Network access on over real HTTPS on loopback and its own stand-in keyring.
+async function twoSharingPcs(t: TestContext) {
+  const pc = async () => {
+    const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+    core.changeSettings({ paused: true });
+    const app = await ApplicationService.create(
+      core,
+      undefined,
+      undefined,
+      undefined,
+      fakeKeyring().options,
+    );
+    t.after(async () => {
+      await app.close();
+      await core.close();
+    });
+    const port = await freePort();
+    await app.changeSharing(true, "127.0.0.1", port);
+    return { app, core, origin: `https://127.0.0.1:${port}` };
+  };
+  const pcs = { desk: await pc(), den: await pc() };
+  t.after(() => cleanupTemporary(t));
+  return pcs;
+}
+
+test("one pairing link connects both PCs when each owner agrees to it", async (t) => {
+  const { desk, den } = await twoSharingPcs(t);
+  const link = den.app.createInvitation(true).invitation;
+  assert.equal(parsePairingInvitation(link).identity.mutual, true);
+
+  const paired = await desk.app.pairComputer(link, undefined, true);
+  assert.equal(paired.backError, null);
+  // The desk reads the den, and is one of its paired clients.
+  assert.deepEqual(
+    paired.computers.map((c) => [c.deviceId, c.origin, c.error]),
+    [[den.core.device.id, den.origin, null]],
+  );
+  assert.deepEqual(
+    den.app.snapshot().sharing.clients.map((c) => c.deviceId),
+    [desk.core.device.id],
+  );
+  // And the den reads the desk, without a second link.
+  const [back] = den.app.snapshot().computers;
+  assert.equal(back.deviceId, desk.core.device.id);
+  assert.equal(back.origin, desk.origin);
+  assert.deepEqual(
+    desk.app.snapshot().sharing.clients.map((c) => c.deviceId),
+    [den.core.device.id],
+  );
+  const read = await den.app.refreshComputer(back.id);
+  assert.equal(read.computers[0].error, null);
+  assert.equal(den.app.computerSnapshot(back.id).snapshot?.device.id, desk.core.device.id);
+  // Neither side's update or triage permission is granted by this.
+  for (const pcs of [desk, den])
+    assert.deepEqual(
+      pcs.app.snapshot().sharing.clients.map((c) => [c.canUpdate, c.canTriage]),
+      [[undefined, undefined]],
+    );
+  // The link the desk made for the way back was used, and no other is left open.
+  assert.throws(() => (desk.app as any).acceptPair("x".repeat(43), "Other", randomUUID()), {
+    message: /invalid, expired, or already used/,
+  });
+});
+
+test("the way back is offered only for a link made for both ways, and only with Network access on here", async (t) => {
+  const { desk, den } = await twoSharingPcs(t);
+  const oneWay = den.app.createInvitation().invitation;
+  assert.equal(parsePairingInvitation(oneWay).identity.mutual, undefined);
+  await assert.rejects(desk.app.pairComputer(oneWay, undefined, true), {
+    message: /did not ask to read this PC/,
+  });
+  await desk.app.changeSharing(false);
+  const bothWays = den.app.createInvitation(true).invitation;
+  await assert.rejects(desk.app.pairComputer(bothWays, undefined, true), {
+    message: "Enable HTTPS sharing on this PC first.",
+  });
+  await assert.rejects(desk.app.pairComputer(bothWays, { host: "den", port: 22 }, true), {
+    message: /over SSH/,
+  });
+  assert.equal(den.app.snapshot().sharing.clients.length, 0, "No refusal used the link up");
+  // Unticked, the same link pairs one way as before.
+  const paired = await desk.app.pairComputer(bothWays);
+  assert.equal(paired.backError, null);
+  assert.equal(paired.computers.length, 1);
+  assert.equal(den.app.snapshot().computers.length, 0);
+});
+
+test("a PC adds the other one only when its own owner made the link for both ways", async (t) => {
+  const { desk, den } = await twoSharingPcs(t);
+  const send = (link: string, back: string) => {
+    const { identity } = parsePairingInvitation(link);
+    return peerRequest(identity.origin, identity.fingerprint, "/pair", {
+      body: { code: identity.code, label: "Desk", deviceId: desk.core.device.id, back },
+    }) as Promise<{ token: string; back?: unknown }>;
+  };
+  // A one-way link: the client is paired, and its offer of the way back is refused.
+  const unasked = await send(
+    den.app.createInvitation().invitation,
+    desk.app.createInvitation().invitation,
+  );
+  assert.match(unasked.token, /^[A-Za-z0-9_-]{43}$/);
+  assert.match(String(unasked.back), /did not ask to read that PC/);
+  assert.equal(den.app.snapshot().computers.length, 0);
+
+  // A link for both ways, answered with an invitation to some other PC than the one pairing.
+  const elsewhere = Buffer.from(
+    JSON.stringify({
+      ...parsePairingInvitation(desk.app.createInvitation().invitation).identity,
+      deviceId: randomUUID(),
+    }),
+  ).toString("base64url");
+  const swapped = await send(den.app.createInvitation(true).invitation, elsewhere);
+  assert.match(String(swapped.back), /another PC/);
+  assert.equal(den.app.snapshot().computers.length, 0);
 });
 
 test("the certificate's expiry is told ahead, and a host still running when it passes stops serving it", async (t) => {

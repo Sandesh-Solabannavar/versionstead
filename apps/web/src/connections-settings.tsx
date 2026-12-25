@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { Autocomplete } from "@base-ui/react/autocomplete";
 import {
@@ -90,7 +90,7 @@ function sshFields(host: string, username: string, port: string): SshTarget {
 }
 
 export function AddEnvironmentDialog({ close }: { close: () => void }) {
-  const { connectComputer } = useApplication();
+  const { connectComputer, snapshot: app } = useApplication();
   const { connection } = useMonitoring();
   const [mode, setMode] = useState<"remote" | "ssh">("remote");
   const [host, setHost] = useState("");
@@ -102,6 +102,19 @@ export function AddEnvironmentDialog({ close }: { close: () => void }) {
   const [discovery, setDiscovery] = useState<ReturnType<typeof decodeSshHostList> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [back, setBack] = useState(false);
+  const backNote = useId();
+  // The PC whose link is in the fields, when that link asks to read this PC too.
+  const asking = useMemo(() => {
+    try {
+      const { identity } = parsePairingInvitation(remotePairingFields(host, code));
+      return identity.mutual ? identity.label : null;
+    } catch {
+      return null;
+    }
+  }, [host, code]);
+  const sharingHere = !!app?.sharing.enabled && !app.sharing.error;
+  const giveBack = back && mode === "remote" && asking !== null && sharingHere;
   const autocompleteContainer = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (mode !== "ssh") return;
@@ -133,7 +146,11 @@ export function AddEnvironmentDialog({ close }: { close: () => void }) {
       }
       const invitation = remotePairingFields(host, code);
       setPending(true);
-      await connectComputer(invitation, mode === "ssh" ? (target ?? undefined) : undefined);
+      await connectComputer(
+        invitation,
+        mode === "ssh" ? (target ?? undefined) : undefined,
+        giveBack,
+      );
       close();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "The environment could not connect.");
@@ -311,6 +328,27 @@ export function AddEnvironmentDialog({ close }: { close: () => void }) {
             <p className="muted small">
               Paste a full pairing URL into Host to fill both fields automatically.
             </p>
+            {mode === "remote" && asking !== null && (
+              <label className="repository-choice">
+                <input
+                  type="checkbox"
+                  // The name is the visible label alone; the line under it reads as its description.
+                  aria-label={`Let ${asking} read this PC too`}
+                  aria-describedby={backNote}
+                  checked={giveBack}
+                  disabled={pending || !sharingHere}
+                  onChange={(event) => setBack(event.target.checked)}
+                />
+                <span>
+                  Let {asking} read this PC too
+                  <span id={backNote} className="muted small block">
+                    {sharingHere
+                      ? `${asking} asked for it. It gets the same read access a pairing link made here would give.`
+                      : "Turn on Network access on this PC first."}
+                  </span>
+                </span>
+              </label>
+            )}
           </div>
         )}
         {error && (
@@ -559,6 +597,8 @@ export function ConnectionsSettings() {
   const [invite, setInvite] = useState<ReturnType<typeof decodeInvitation> | null>(null);
   const [copyMessage, setCopyMessage] = useState<string | null>(null);
   const [clock, setClock] = useState(() => Date.now());
+  // Whether the pairing link on show was made for both ways. A link made from the row starts one way.
+  const [bothWays, setBothWays] = useState(false);
   const now = useNow();
   // A dialog shows why its own action failed, since a toast cannot be reached from a modal dialog.
   // If a dialog has closed by the time the answer arrives, a toast says it instead.
@@ -622,11 +662,11 @@ export function ConnectionsSettings() {
     );
   };
   // `onError` is for a dialog that shows the failure itself; from a menu or button it is a toast.
-  const makeInvitation = (onError?: (message: string) => void) => {
+  const makeInvitation = (onError?: (message: string) => void, mutual = bothWays) => {
     clearInviteError();
     void mutate(
       "/api/application/invitation",
-      {},
+      mutual ? { mutual } : {},
       decodeInvitation,
       "Pairing link created.",
       "POST",
@@ -634,6 +674,7 @@ export function ConnectionsSettings() {
     ).then((result) => {
       if (result) {
         setInvite(result);
+        setBothWays(mutual);
         setClock(Date.now());
         setCopyMessage(null);
       }
@@ -685,7 +726,7 @@ export function ConnectionsSettings() {
                 disabled={
                   waiting(actionKeys.invitation) || !app.sharing.enabled || !!app.sharing.error
                 }
-                onClick={() => makeInvitation()}
+                onClick={() => makeInvitation(undefined, false)}
               >
                 Create pairing link
               </MenuItem>
@@ -729,7 +770,7 @@ export function ConnectionsSettings() {
               <Button
                 variant="ghost"
                 disabled={waiting(actionKeys.invitation)}
-                onClick={() => makeInvitation()}
+                onClick={() => makeInvitation(undefined, false)}
               >
                 Pair device
               </Button>
@@ -806,7 +847,7 @@ export function ConnectionsSettings() {
                 disabled={
                   waiting(actionKeys.invitation) || !app.sharing.enabled || !!app.sharing.error
                 }
-                onClick={() => makeInvitation()}
+                onClick={() => makeInvitation(undefined, false)}
               >
                 Create pairing link
               </Button>
@@ -1093,6 +1134,21 @@ export function ConnectionsSettings() {
               Create new link
             </Button>
           </div>
+          <label className="field-label flex-row items-center justify-between gap-3">
+            <span>
+              Also read that PC from here
+              <span className="muted small block">
+                The other PC is asked to let this one read it in the same step. Changing this makes
+                a new link.
+              </span>
+            </span>
+            <Switch
+              aria-label="Also read that PC from here"
+              checked={bothWays}
+              disabled={waiting(actionKeys.invitation)}
+              onCheckedChange={(value) => makeInvitation(failInvite, value)}
+            />
+          </label>
           {inviteError && (
             <p className="connection-form-error" role="alert">
               {inviteError}

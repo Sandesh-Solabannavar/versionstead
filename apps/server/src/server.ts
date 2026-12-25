@@ -40,10 +40,12 @@ import {
   ChangeClientUpdates,
   ChangeComputer,
   ChangeComputerAddress,
+  CreateInvitation,
   decodeSshHostList,
   ComputerAction,
   ProviderKind,
   decodeApplicationSnapshot,
+  decodePairedComputer,
   decodeComputerSnapshot,
   decodeRepositoryList,
   decodeInvitation,
@@ -434,8 +436,8 @@ export async function startServer(
             return;
           }
           if (path === "/api/application/invitation" && request.method === "POST") {
-            decode(Schema.Struct({}), await readJson(request));
-            json(decodeInvitation(application.createInvitation()));
+            const input = decode(CreateInvitation, await readJson(request));
+            json(decodeInvitation(application.createInvitation(input.mutual)));
             return;
           }
           if (path === "/api/application/ssh-hosts" && request.method === "GET") {
@@ -479,8 +481,8 @@ export async function startServer(
           if (path === "/api/application/computers" && request.method === "POST") {
             const input = decode(PairComputer, await readJson(request));
             json(
-              decodeApplicationSnapshot(
-                await application.pairComputer(input.invitation, input.ssh),
+              decodePairedComputer(
+                await application.pairComputer(input.invitation, input.ssh, input.back),
               ),
             );
             return;
