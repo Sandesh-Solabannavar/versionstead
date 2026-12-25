@@ -1,6 +1,11 @@
 import * as Schema from "effect/Schema";
 import { MonitoringSnapshot } from "./monitoring.ts";
 
+/** This application's own repository on GitHub, as `owner/name`. Written here only. */
+export const REPOSITORY = "Sandesh-Solabannavar/versionstead";
+/** Its page: the address every release and pull request of it starts with. */
+export const REPOSITORY_URL = `https://github.com/${REPOSITORY}`;
+
 const NullableString = Schema.NullOr(Schema.String);
 export const ProviderKind = Schema.Literals(["github", "gitlab"]);
 export type ProviderKind = typeof ProviderKind.Type;

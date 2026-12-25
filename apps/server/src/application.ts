@@ -19,6 +19,8 @@ import {
   decodeRemoteEvidence,
   isUnchangedEvidence,
   parsePairingInvitation,
+  REPOSITORY,
+  REPOSITORY_URL,
   type SshTarget,
 } from "@versionstead/contracts/application";
 import {
@@ -1172,16 +1174,13 @@ export class ApplicationService {
     if (this.update.status === "checking") return this.snapshot();
     this.update = { ...this.update, status: "checking", error: null };
     try {
-      const text = await readSource(
-        "https://api.github.com/repos/Sandesh-Solabannavar/versionstead/releases/latest",
-        {
-          fetcher: this.fetcher,
-          missing: true,
-          headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2026-03-10" },
-          signal: this.shutdown.signal,
-          limit: 1024 * 1024,
-        },
-      );
+      const text = await readSource(`https://api.github.com/repos/${REPOSITORY}/releases/latest`, {
+        fetcher: this.fetcher,
+        missing: true,
+        headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2026-03-10" },
+        signal: this.shutdown.signal,
+        limit: 1024 * 1024,
+      });
       if (text === null)
         this.update = {
           ...this.update,
@@ -1203,9 +1202,7 @@ export class ApplicationService {
           release.draft === true ||
           release.prerelease === true ||
           typeof release.html_url !== "string" ||
-          !release.html_url.startsWith(
-            "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/",
-          )
+          !release.html_url.startsWith(`${REPOSITORY_URL}/releases/tag/`)
         )
           throw new Error();
         this.update = {

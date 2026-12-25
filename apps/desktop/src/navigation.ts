@@ -1,3 +1,5 @@
+import { REPOSITORY } from "@versionstead/contracts/application";
+
 export function externalAdvisoryUrl(value: string): string | null {
   try {
     const url = new URL(value);
@@ -87,6 +89,9 @@ export function externalIssueUrl(value: string): string | null {
   }
 }
 
+// A release of this application: the only page of its repository the app opens.
+const releaseTagPath = `/${REPOSITORY}/releases/tag/`;
+
 export function externalApplicationUrl(value: string): string | null {
   const advisory = externalAdvisoryUrl(value);
   if (advisory) return advisory;
@@ -102,9 +107,8 @@ export function externalApplicationUrl(value: string): string | null {
       !url.password &&
       !url.search &&
       !url.hash &&
-      /^\/Sandesh-Solabannavar\/versionstead\/releases\/tag\/[A-Za-z0-9._-]{1,100}$/.test(
-        url.pathname,
-      )
+      url.pathname.startsWith(releaseTagPath) &&
+      /^[A-Za-z0-9._-]{1,100}$/.test(url.pathname.slice(releaseTagPath.length))
       ? url.href
       : null;
   } catch {

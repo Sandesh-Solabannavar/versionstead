@@ -14,7 +14,7 @@
     "dist:win": "node scripts/dist.mjs win",
     "dist:linux": "node scripts/dist.mjs linux",
     "typecheck": "pnpm --filter @versionstead/desktop... build && pnpm -r typecheck",
-    "test:run": "node --test scripts/workflows.test.ts scripts/dist.test.ts scripts/mock-update-server.test.ts scripts/set-version.test.ts scripts/update-smoke.test.ts scripts/window-page.test.ts && pnpm --filter @versionstead/server test && pnpm --filter @versionstead/desktop test && node --test \"apps/web/src/**/*.test.ts\"",
+    "test:run": "node --test scripts/workflows.test.ts scripts/dist.test.ts scripts/mock-update-server.test.ts scripts/set-version.test.ts scripts/update-smoke.test.ts scripts/window-page.test.ts scripts/repository.test.ts && pnpm --filter @versionstead/server test && pnpm --filter @versionstead/desktop test && node --test \"apps/web/src/**/*.test.ts\"",
     "test": "pnpm --filter @versionstead/desktop... build && pnpm run test:run",
     "test:browser": "pnpm --filter @versionstead/web test:browser",
     "lint": "vp lint",
