@@ -642,6 +642,22 @@ export class MonitoringCoordinator {
     return structuredClone(project);
   }
 
+  /**
+   * Names this PC, which starts as its host name. The identity paired PCs know it by is its id, so a
+   * new name reaches them with the next evidence they read and no pairing changes.
+   */
+  renameDevice(input: unknown) {
+    this.assertOpen();
+    const label = typeof input === "string" ? input.trim() : "";
+    if (!label || label.length > 100 || Array.from(label).some((c) => c.charCodeAt(0) < 32))
+      throw new InputError("Name this PC in 1 to 100 characters, on one line.");
+    this.state.device.label = label;
+    for (const finding of this.state.findings)
+      if (finding.subjectId === this.state.device.id) finding.subjectLabel = label;
+    this.persist();
+    return structuredClone(this.state.device);
+  }
+
   removeProject(id: string): void {
     this.assertOpen();
     this.project(id);

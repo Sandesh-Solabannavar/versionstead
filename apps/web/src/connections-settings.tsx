@@ -19,6 +19,7 @@ import {
   type SshTarget,
   type ConnectedComputer,
 } from "@versionstead/contracts/application";
+import { decodeDevice } from "@versionstead/contracts/monitoring";
 import { useApplication } from "./application";
 import { request, useMonitoring } from "./monitoring";
 import { actionKeys } from "./monitoring-actions";
@@ -603,6 +604,9 @@ export function ConnectionsSettings() {
   // A dialog shows why its own action failed, since a toast cannot be reached from a modal dialog.
   // If a dialog has closed by the time the answer arrives, a toast says it instead.
   const [networkError, failNetwork, clearNetworkError] = useFailure(networkOpen);
+  // The name being typed for this PC, or null while its dialog is closed.
+  const [naming, setNaming] = useState<string | null>(null);
+  const [nameError, failName, clearNameError] = useFailure(naming !== null);
   const [inviteError, failInvite, clearInviteError] = useFailure(invite !== null);
   const revokingOpen = app?.sharing.clients.some((client) => client.id === revoking) ?? false;
   const [revokeError, failRevoke, clearRevokeError] = useFailure(revokingOpen);
@@ -618,6 +622,7 @@ export function ConnectionsSettings() {
   const connected = connection === "connected";
   // Each control waits only for its own action, so a slow one never holds back the rest.
   const waiting = (key: string) => !connected || pending.has(key);
+  const renameKey = "device:rename";
   const applying = pending.has(actionKeys.sharing);
   // Network access, pairing, and saved environments all keep a protected credential. Where there is
   // no protected storage they stay off, and the note explains why.
@@ -721,6 +726,15 @@ export function ConnectionsSettings() {
                 }}
               >
                 Refresh connections
+              </MenuItem>
+              <MenuItem
+                disabled={!connected}
+                onClick={() => {
+                  clearNameError();
+                  setNaming(snapshot.device.label);
+                }}
+              >
+                Rename this PC…
               </MenuItem>
               <MenuItem
                 disabled={
@@ -1096,6 +1110,57 @@ export function ConnectionsSettings() {
                 disabled={waiting(actionKeys.sharing) || !chosen}
               >
                 {applying ? "Applying…" : app.sharing.enabled ? "Save" : "Enable"}
+              </Button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+      {naming !== null && (
+        <Dialog
+          title="Rename this PC"
+          description="The name this PC goes by here and on the PCs connected to it, which pick it up the next time they read this one. Pairings are not affected."
+          dismissible={!pending.has(renameKey)}
+          onClose={() => setNaming(null)}
+        >
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              clearNameError();
+              void mutate(
+                "/api/device",
+                { label: naming },
+                decodeDevice,
+                "This PC was renamed.",
+                "PATCH",
+                { key: renameKey, onError: failName },
+              ).then((result) => {
+                if (result) setNaming(null);
+              });
+            }}
+          >
+            <Input
+              aria-label="Name of this PC"
+              value={naming}
+              onChange={(event) => setNaming(event.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={pending.has(renameKey)}
+            />
+            {nameError && (
+              <p className="error-text mt-3" role="alert">
+                {nameError}
+              </p>
+            )}
+            <div className="row-actions mt-3">
+              <Button onClick={() => setNaming(null)} disabled={pending.has(renameKey)}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={waiting(renameKey) || !naming.trim()}
+              >
+                Rename
               </Button>
             </div>
           </form>

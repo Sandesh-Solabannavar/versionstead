@@ -522,6 +522,14 @@ export const MonitoringSettings = Schema.Struct({
 });
 export type MonitoringSettings = typeof MonitoringSettings.Type;
 
+/** This PC: `label` starts as the host name and is the owner's to change; `id` never changes. */
+export const Device = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  platform: Schema.String,
+});
+export const decodeDevice = Schema.decodeUnknownSync(Device);
+export const RenameDevice = Schema.Struct({ label: Schema.String.check(Schema.isMaxLength(400)) });
 export const MonitoringSnapshot = Schema.Struct({
   protocolVersion: Schema.Literal(1),
   // Forward-compatible feature marker so newer coordinators (v11+) do not break older local readers.
@@ -537,7 +545,7 @@ export const MonitoringSnapshot = Schema.Struct({
     packaged: Schema.optional(Schema.Boolean),
     nextScanAt: NullableString,
   }),
-  device: Schema.Struct({ id: Schema.String, label: Schema.String, platform: Schema.String }),
+  device: Device,
   settings: MonitoringSettings,
   inventory: Schema.Struct({
     collector: Schema.optional(Schema.Literal("npm-bun-global-v1")),

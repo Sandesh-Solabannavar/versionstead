@@ -18,7 +18,9 @@ import {
   decodeDiagnostics,
   decodeFindingRule,
   decodeMonitoringSnapshot,
+  decodeDevice,
   decodeMonitoringSettings,
+  RenameDevice,
   decodeProject,
 } from "@versionstead/contracts/monitoring";
 import { InputError, type MonitoringCoordinator } from "./monitoring.ts";
@@ -616,6 +618,11 @@ export async function startServer(
         if (path === "/api/scans/cancel" && request.method === "POST") {
           coordinator.cancelScan(decode(CancelScan, await readJson(request)).scanId);
           json({ accepted: true });
+          return;
+        }
+        if (path === "/api/device" && request.method === "PATCH") {
+          const body = decode(RenameDevice, await readJson(request));
+          json(decodeDevice(coordinator.renameDevice(body.label)));
           return;
         }
         if (path === "/api/settings" && request.method === "PATCH") {

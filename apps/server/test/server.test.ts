@@ -152,6 +152,16 @@ test("private monitoring validates capabilities, origins, bodies, and durable mu
         site,
       );
     assert.equal((await call("/api/settings", "PATCH", { pcIntervalMinutes: 0 })).status, 400);
+    for (const body of [{}, { label: 5 }, { label: "" }, { label: "x".repeat(101) }])
+      assert.equal((await call("/api/device", "PATCH", body)).status, 400, JSON.stringify(body));
+    assert.equal(
+      (await call("/api/device", "PATCH", { label: "Den" }, { "Sec-Fetch-Site": "cross-site" }))
+        .status,
+      403,
+    );
+    const renamed = await call("/api/device", "PATCH", { label: " Den " });
+    assert.equal(renamed.status, 200);
+    assert.equal(((await renamed.json()) as { label: string }).label, "Den");
     for (const body of [
       { notificationScope: "everything" },
       { notificationScope: null },

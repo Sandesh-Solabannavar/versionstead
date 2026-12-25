@@ -4962,3 +4962,39 @@ test("the snapshot a coordinator serves counts as the current build, and an olde
   const { collector: _collector, ...inventory } = snapshot.inventory;
   assert.equal(currentBuild({ ...snapshot, inventory }), false);
 });
+
+test("this PC can be renamed, and its findings and the saved state follow the new name", async (t) => {
+  const dataDir = join(await temporary(t), "state");
+  await mkdir(dataDir);
+  const storage = new MonitoringStorage(dataDir);
+  // The fixture is a version 1 state written as plain data; the coordinator brings it up to date.
+  storage.write(storedFixture() as unknown as Parameters<MonitoringStorage["write"]>[0]);
+  storage.close();
+  let coordinator = new MonitoringCoordinator({ dataDir, nativeVersionLookup: false });
+  t.after(() => coordinator.close());
+  assert.equal(coordinator.snapshot().device.label, "Owner PC");
+  const before = coordinator.revision;
+
+  for (const label of ["", "   ", "x".repeat(101), "two\nlines", 7, null, undefined])
+    assert.throws(() => coordinator.renameDevice(label), {
+      message: "Name this PC in 1 to 100 characters, on one line.",
+    });
+  assert.equal(coordinator.snapshot().device.label, "Owner PC");
+
+  assert.deepEqual(coordinator.renameDevice("  Studio desk  "), {
+    id: "device-1",
+    label: "Studio desk",
+    platform: process.platform,
+  });
+  assert.notEqual(coordinator.revision, before, "The interface is told to read again");
+  const labels = () =>
+    Object.fromEntries(coordinator.snapshot().findings.map((f) => [f.id, f.subjectLabel]));
+  assert.equal(labels()["pc-update"], "Studio desk");
+  assert.equal(labels()["a-update"], "project-a", "A project's findings keep the project's name");
+
+  await coordinator.close();
+  coordinator = new MonitoringCoordinator({ dataDir, nativeVersionLookup: false });
+  assert.equal(coordinator.snapshot().device.label, "Studio desk");
+  assert.equal(coordinator.snapshot().device.id, "device-1");
+  assert.equal(labels()["pc-update"], "Studio desk");
+});

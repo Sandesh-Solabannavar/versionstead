@@ -1781,6 +1781,8 @@ async function pairedApplication(t) {
   const { credentials } = await testCredentials(t);
   const remote = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
   remote.changeSettings({ paused: true });
+  // The name it was paired under: a reader takes a PC's name from its evidence, not this machine's.
+  remote.renameDevice("remote");
   const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
   core.changeSettings({ paused: true });
   const computer = { ...pairedComputer("remote"), deviceId: remote.device.id };
@@ -1828,6 +1830,24 @@ async function pairedApplication(t) {
   };
   return { core, remote, computer, peer, open, app: await open() };
 }
+
+test("a connected PC that was renamed is listed under its new name after the next read", async (t) => {
+  const { app, core, remote, computer, peer } = await pairedApplication(t);
+  remote.renameDevice("Studio desk");
+  const read = await app.refreshComputer(computer.id);
+  assert.equal(read.computers[0].label, "Studio desk");
+  assert.equal((core.readApplication() as StoredApplication).computers[0].label, "Studio desk");
+  // A name this PC would refuse in a pairing link is not taken from evidence either.
+  for (const label of ["x".repeat(101), "two\nlines", ""]) {
+    peer.answer = (options) => ({
+      nonce: options.nonce,
+      snapshot: { ...sharedEvidence(remote.snapshot()), device: { ...remote.device, label } },
+    });
+    await app.refreshComputer(computer.id);
+    assert.equal(app.snapshot().computers[0].label, "Studio desk");
+    assert.equal(app.snapshot().computers[0].error, null);
+  }
+});
 
 test("a refresh that brings the evidence already held is not saved, and a changed one is", async (t) => {
   const { app, core, remote, computer } = await pairedApplication(t);

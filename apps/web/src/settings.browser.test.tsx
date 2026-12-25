@@ -937,6 +937,45 @@ test("Network access warns in the last 30 days of this PC's certificate, and not
     );
 });
 
+test("this PC is renamed from its menu in Connections, and a refused name stays in the dialog", async () => {
+  await page.viewport(1280, 900);
+  let label = monitoring.device.label;
+  const sent: unknown[] = [];
+  render("/settings/connections", application, (url, init) => {
+    if (url.endsWith("/api/monitoring"))
+      return Response.json({ ...monitoring, device: { ...monitoring.device, label } });
+    if (!url.endsWith("/api/device")) return undefined;
+    const body = JSON.parse(String(init?.body)) as { label: string };
+    sent.push([init?.method, body]);
+    if (body.label.length > 100)
+      return Response.json(
+        { error: "Name this PC in 1 to 100 characters, on one line." },
+        { status: 400 },
+      );
+    label = body.label;
+    return Response.json({ ...monitoring.device, label });
+  });
+  await userEvent.click(page.getByRole("button", { name: "More actions for this machine" }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Rename this PC…" }));
+  const name = page.getByRole("textbox", { name: "Name of this PC" });
+  await expect.element(name).toHaveValue("My PC");
+
+  await userEvent.fill(name, "x".repeat(101));
+  await userEvent.click(page.getByRole("button", { name: "Rename", exact: true }));
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("Name this PC in 1 to 100 characters, on one line.");
+
+  await userEvent.fill(name, "Studio desk");
+  await userEvent.click(page.getByRole("button", { name: "Rename", exact: true }));
+  await expect.element(name).not.toBeInTheDocument();
+  await expect.element(page.getByRole("heading", { name: "Studio desk" })).toBeVisible();
+  expect(sent).toEqual([
+    ["PATCH", { label: "x".repeat(101) }],
+    ["PATCH", { label: "Studio desk" }],
+  ]);
+});
+
 // A pairing link from a PC called Den, as that PC writes it.
 const linkFrom = (mutual: boolean, code = "c".repeat(43)) =>
   `https://192.168.1.20:4389/#pair=${btoa(

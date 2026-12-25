@@ -158,6 +158,11 @@ const certificateProblems = {
 } as const;
 /** The saved HTTPS certificate cannot be served; only the owner turning Network access on replaces it. */
 class CertificateNeedsRenewal extends InputError {}
+/** A PC's name as its evidence gives it, or null when a pairing link could not have carried it. */
+const peerLabel = (label: string) =>
+  label && label.length <= 100 && !Array.from(label).some((c) => c.charCodeAt(0) < 32)
+    ? label
+    : null;
 
 export class ApplicationService {
   readonly remoteUpdates = new RemoteUpdateBroker();
@@ -1608,6 +1613,8 @@ export class ApplicationService {
               ...c,
               // Evidence the digest says is unchanged keeps the snapshot already held.
               ...(received && received.snapshotDigest !== c.snapshotDigest ? received : {}),
+              // The owner may have renamed that PC since it was paired.
+              label: (received && peerLabel(received.snapshot.device.label)) ?? c.label,
               checkedAt: now(),
               error: null,
             }
