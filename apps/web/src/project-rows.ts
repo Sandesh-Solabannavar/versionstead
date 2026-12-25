@@ -110,7 +110,9 @@ export function dependencyRows(
       views.add("security");
     if (candidate)
       views.add(updateKind(lead.resolved, candidate) === "major" ? "major" : "compatible");
-    if (related.some((finding) => finding.kind === "lifecycle")) views.add("deprecated");
+    // A deprecation finding, or the lockfile's own word for a package no lookup read.
+    if (lead.deprecated !== undefined || related.some((finding) => finding.kind === "lifecycle"))
+      views.add("deprecated");
     if (items.some(unchecked)) views.add("unchecked");
     return { key, items, findings: related, views };
   });

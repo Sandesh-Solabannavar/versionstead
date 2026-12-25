@@ -103,6 +103,14 @@ export const Dependency = Schema.Struct({
   ),
   advisoryStatus: Schema.Literals(["not-checked", "checked", "failed", "unsupported"]),
   advisoryIds: Schema.Array(Schema.String),
+  /**
+   * What the lockfile itself records for this package, indirect ones included: its publisher's
+   * deprecation message, that installing it runs a script, and its license. Absent when the
+   * lockfile records none (pnpm records only the deprecation, Bun nothing): absent is unknown.
+   */
+  deprecated: Schema.optional(Schema.String.check(Schema.isMaxLength(300))),
+  installScript: Schema.optional(Schema.Literal(true)),
+  license: Schema.optional(Schema.String.check(Schema.isMaxLength(100))),
 });
 export type Dependency = typeof Dependency.Type;
 

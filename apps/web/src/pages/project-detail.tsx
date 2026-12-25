@@ -131,6 +131,24 @@ export function DependencyDetails({
         </dd>
         <dt>Origin</dt>
         <dd>{dependency.origin}</dd>
+        {dependency.deprecated !== undefined && (
+          <>
+            <dt>Deprecation in the lockfile</dt>
+            <dd>{dependency.deprecated}</dd>
+          </>
+        )}
+        {dependency.installScript && (
+          <>
+            <dt>Install script</dt>
+            <dd>Runs a script when installed</dd>
+          </>
+        )}
+        {dependency.license !== undefined && (
+          <>
+            <dt>License in the lockfile</dt>
+            <dd>{dependency.license}</dd>
+          </>
+        )}
         <dt>{uses.length > 1 ? "Workspaces" : "Workspace"}</dt>
         <dd>
           <ul className="dependency-uses">
@@ -475,6 +493,12 @@ const DependencyTable = memo(function DependencyTable({
                   )
                 )}
                 <PackageSignals findings={row.findings} cooldownDays={cooldownDays} />
+                {/* From the lockfile itself, where no deprecation finding already says so. */}
+                {lead.deprecated !== undefined &&
+                  !row.findings.some((finding) => finding.kind === "lifecycle") && (
+                    <Badge>Deprecated</Badge>
+                  )}
+                {lead.installScript && <Badge>Install script</Badge>}
               </div>
             </td>
             <td>

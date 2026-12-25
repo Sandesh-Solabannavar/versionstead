@@ -69,6 +69,11 @@ test("a row's views say what it needs, and an unknown result is never clean", ()
     "all",
     "deprecated",
   ]);
+  assert.deepEqual(
+    views(dependency("a", { role: "transitive", deprecated: "Use b." })),
+    ["all", "deprecated"],
+    "The lockfile's own deprecation, with no finding, an indirect package included",
+  );
   assert.deepEqual(views(dependency("a", { versionStatus: "failed" })), ["all", "unchecked"]);
   assert.deepEqual(views(dependency("a", { advisoryStatus: "not-checked" })), ["all", "unchecked"]);
   // Versions are looked up only for direct packages, and a workspace package has no registry.

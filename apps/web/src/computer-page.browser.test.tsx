@@ -143,7 +143,12 @@ const snap = (id: string, label: string) => ({
   },
   projects: [
     proj("api-server", [
-      dep("hono", "4.6.1", "4.6.9", "4.6.9", ["GHSA-1"]),
+      {
+        ...dep("hono", "4.6.1", "4.6.9", "4.6.9", ["GHSA-1"]),
+        deprecated: "Use hono 5.",
+        installScript: true as const,
+        license: "MIT",
+      },
       dep("zod", "3.23.0", "3.25.0", "4.1.0"),
     ]),
     proj("storefront", [dep("react", "19.0.0", null, null)], "partial"),
@@ -287,8 +292,14 @@ test("a connected PC lists its tools as This PC does, and its projects without t
   expect(projects.getByText("Project settings").elements()).toHaveLength(0);
   await userEvent.click(page.getByRole("button", { name: "Go to projects" }));
   await expect.element(projects).toHaveFocus();
+  // What the lockfile records about the package is marked on its row and listed in its evidence.
+  await expect.element(projects.getByText("Deprecated", { exact: true })).toBeVisible();
+  await expect.element(projects.getByText("Install script", { exact: true })).toBeVisible();
   await userEvent.click(projects.getByRole("button", { name: "hono", exact: true }));
   await expect.element(page.getByText("Dependency evidence")).toBeVisible();
+  await expect.element(page.getByText("Use hono 5.")).toBeVisible();
+  await expect.element(page.getByText("Runs a script when installed")).toBeVisible();
+  await expect.element(page.getByText("MIT", { exact: true })).toBeVisible();
 });
 
 test("a connected PC's project keeps its folder to itself", async () => {

@@ -1,9 +1,17 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { stripVTControlCharacters } from "node:util";
 import semver from "semver";
 import type { Dependency, Project } from "@versionstead/contracts/monitoring";
 import type { NativeVersions } from "./outdated.ts";
-import { InputError, object, packageName, requestedRange, string } from "./projects.ts";
+import {
+  InputError,
+  object,
+  packageName,
+  plainMessage,
+  requestedRange,
+  string,
+} from "./projects.ts";
+
+export { plainMessage };
 
 export type Advisory = {
   id: string;
@@ -322,16 +330,6 @@ function eligible(dependency: Dependency) {
     dependency.resolved &&
     semver.valid(dependency.resolved)
   );
-}
-
-/** Publisher text as one plain line: escape sequences, control, zero-width and bidirectional characters removed, whitespace collapsed, at most `limit` characters. Never HTML. */
-export function plainMessage(value: string, limit = 300): string {
-  // Only the first 4,096 characters are cleaned, which bounds the work on a hostile message.
-  const text = stripVTControlCharacters(value.slice(0, 4096))
-    .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
-    .trim();
-  const characters = Array.from(text);
-  return characters.length > limit ? `${characters.slice(0, limit - 1).join("")}…` : text;
 }
 
 function versionDetails(manifest: unknown): VersionDetails {

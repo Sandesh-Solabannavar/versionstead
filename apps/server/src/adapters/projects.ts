@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { isAlias, isScalar, parseAllDocuments, visit } from "yaml";
 import semver from "semver";
@@ -24,6 +25,16 @@ export const string = (value: unknown): string | null =>
   typeof value === "string" && value.length <= 4096 ? value : null;
 export const packageName = (name: string) =>
   /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(name) && name.length <= 214;
+
+/** Publisher text as one plain line: escape sequences, control, zero-width and bidirectional characters removed, whitespace collapsed, at most `limit` characters. Never HTML. */
+export function plainMessage(value: string, limit = 300): string {
+  // Only the first 4,096 characters are cleaned, which bounds the work on a hostile message.
+  const text = stripVTControlCharacters(value.slice(0, 4096))
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+    .trim();
+  const characters = Array.from(text);
+  return characters.length > limit ? `${characters.slice(0, limit - 1).join("")}…` : text;
+}
 
 export class InputError extends Error {
   readonly status: "failed" | "unsupported";
@@ -205,6 +216,60 @@ function dependency(
     advisoryStatus: source === "registry" ? "not-checked" : "unsupported",
     advisoryIds: [],
   };
+}
+
+/**
+ * What an npm or pnpm lockfile entry records about its package. A value in another shape is left
+ * out: absent is unknown, never "not deprecated" or "no script".
+ */
+function lockFacts(
+  entry: Record<string, unknown> | null,
+): Pick<Dependency, "deprecated" | "installScript" | "license"> {
+  // Not `string()`, which drops a long deprecation message and so reads as none.
+  const text = (value: unknown, limit: number) =>
+    typeof value === "string" ? plainMessage(value, limit) : "";
+  const deprecated = text(entry?.deprecated, 300);
+  const license = text(entry?.license, 100);
+  return {
+    ...(deprecated ? { deprecated } : {}),
+    ...(entry?.hasInstallScript === true ? { installScript: true as const } : {}),
+    ...(license ? { license } : {}),
+  };
+}
+
+const distinct = (records: readonly Dependency[]) =>
+  new Set(records.map((record) => `${record.packageName}@${record.resolved}`)).size;
+const deprecatedCount = (dependencies: readonly Dependency[]) =>
+  distinct(dependencies.filter((record) => record.deprecated !== undefined));
+
+/**
+ * A note naming the hosts, other than the public npm registry, that the lockfile downloads packages
+ * from: a private registry reads here as well as a tampered address. Only the host is named, never
+ * the rest of the address, which can carry a credential.
+ */
+function outsideRegistry(addresses: readonly (string | null)[]): string[] {
+  const hosts = new Set<string>();
+  let count = 0;
+  for (const address of addresses) {
+    if (!address || !/^https?:/i.test(address)) continue;
+    let url: URL;
+    try {
+      url = new URL(address);
+    } catch {
+      continue;
+    }
+    if (url.origin === "https://registry.npmjs.org") continue;
+    count++;
+    hosts.add((url.protocol === "https:" ? url.host : url.origin).slice(0, 100));
+  }
+  if (!count) return [];
+  const named = [...hosts].slice(0, 3).join(", ");
+  const more = hosts.size > 3 ? `, and ${hosts.size - 3} more` : "";
+  return [
+    count === 1
+      ? `1 package is downloaded from outside the public npm registry (${named}). It is not checked; make sure the address is one you expect.`
+      : `${count} packages are downloaded from outside the public npm registry (${named}${more}). They are not checked; make sure each address is one you expect.`,
+  ];
 }
 
 /**
@@ -415,15 +480,18 @@ async function npmInputs(
         errors.push("A resolved npm version does not satisfy the current manifest range.");
       if (entry?.name && expected.packageName !== actualName)
         errors.push("An npm alias target differs between manifest and lockfile.");
-      const record = dependency(
-        location,
-        declaration.name,
-        version,
-        string(entry?.resolved),
-        declaration,
-        actualName,
-        entry?.link === true,
-      );
+      const record = {
+        ...dependency(
+          location,
+          declaration.name,
+          version,
+          string(entry?.resolved),
+          declaration,
+          actualName,
+          entry?.link === true,
+        ),
+        ...lockFacts(entry),
+      };
       dependencies.push(record);
       if (entry) place(at, location, record);
       directlyResolved.add(location);
@@ -438,15 +506,18 @@ async function npmInputs(
       throw new InputError("The project exceeds 10,000 dependency records.", "unsupported");
     const name = location.split("node_modules/").at(-1) ?? "";
     if (!packageName(name)) throw new InputError("An npm package identity is malformed.");
-    const record = dependency(
-      location,
-      name,
-      string(entry.version),
-      string(entry.resolved),
-      undefined,
-      string(entry.name) ?? name,
-      entry.link === true,
-    );
+    const record = {
+      ...dependency(
+        location,
+        name,
+        string(entry.version),
+        string(entry.resolved),
+        undefined,
+        string(entry.name) ?? name,
+        entry.link === true,
+      ),
+      ...lockFacts(entry),
+    };
     dependencies.push(record);
     place(at, location, record);
   }
@@ -479,6 +550,12 @@ async function npmInputs(
       `npm lockfile v${lock.lockfileVersion}: requested and resolved dependencies`,
       `${importers.size} selected workspace importer(s)`,
       "Lockfile evidence only; node_modules is not inspected",
+      `Lockfile facts for every package: deprecation, install scripts and license (${deprecatedCount(dependencies)} deprecated, ${distinct(dependencies.filter((record) => record.installScript))} with an install script).`,
+      ...outsideRegistry(
+        entries.map(([location, value]) =>
+          location.includes("node_modules/") ? string(object(value).resolved) : null,
+        ),
+      ),
       ...(linkedOutside
         ? ["A linked dependency outside the selected project was not inspected."]
         : []),
@@ -680,15 +757,18 @@ async function pnpmInputs(
           errors.push("A pnpm importer resolution is missing from packages.");
         if (locked && !snapshots[snapshotKey])
           errors.push("A pnpm importer resolution is missing from snapshots.");
-        const record = dependency(
-          `${importer}/${name}/${ref}`,
-          name,
-          version,
-          string(resolution?.tarball),
-          declaration,
-          actualName,
-          ref.startsWith("link:"),
-        );
+        const record = {
+          ...dependency(
+            `${importer}/${name}/${ref}`,
+            name,
+            version,
+            string(resolution?.tarball),
+            declaration,
+            actualName,
+            ref.startsWith("link:"),
+          ),
+          ...lockFacts(locked),
+        };
         dependencies.push(record);
         place(at, snapshotKey, record);
         direct.add(snapshotKey);
@@ -721,7 +801,10 @@ async function pnpmInputs(
       : null;
     if (!entry) errors.push("A pnpm snapshot has no package resolution metadata.");
     const resolution = entry?.resolution === undefined ? null : object(entry.resolution);
-    const record = dependency(key, parsed.name, parsed.version, string(resolution?.tarball));
+    const record = {
+      ...dependency(key, parsed.name, parsed.version, string(resolution?.tarball)),
+      ...lockFacts(entry),
+    };
     dependencies.push(record);
     place(at, key, record);
   }
@@ -757,6 +840,13 @@ async function pnpmInputs(
       "pnpm lockfile v9: workspace importers and resolved snapshots",
       `${Object.keys(importers).length} selected workspace importer(s)`,
       "Lockfile evidence only; node_modules is not inspected",
+      `Lockfile facts for every package: deprecation (${deprecatedCount(dependencies)} deprecated). pnpm's lockfile records no install scripts or licenses.`,
+      ...outsideRegistry(
+        Object.values(packages).map((value) => {
+          const entry = object(value);
+          return entry.resolution === undefined ? null : string(object(entry.resolution).tarball);
+        }),
+      ),
       ...(documents.length === 2
         ? ["pnpm's own version and config dependencies in this lockfile are not inspected."]
         : []),
@@ -1005,6 +1095,8 @@ async function bunInputs(
       `${workspaceEntries.length} selected workspace importer(s)`,
       "Lockfile evidence only; node_modules is not inspected",
       "Bun registry classification uses lockfile resolutions and selected-root bunfig.toml; a default registry set outside the project is not inspected",
+      "Bun's lockfile records no deprecation, install script or license for its packages; those are unknown here.",
+      ...outsideRegistry([...resolved.values()].map((entry) => entry.registry)),
     ],
   };
 }
