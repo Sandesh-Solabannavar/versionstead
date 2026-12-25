@@ -11,7 +11,7 @@ import {
 } from "@versionstead/contracts/global-tool-updates";
 import { decodeAcceptedResponse } from "@versionstead/contracts/monitoring";
 import { ChevronDown, RotateCcw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useApplication } from "./application";
 import { Badge } from "./components/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./components/ui/collapsible";
@@ -23,22 +23,27 @@ import { Button } from "./ui";
 import { ipcMessage, updateRequest } from "./update-all";
 import { UPDATE_START_FAILED, type useAppUpdateState } from "./update-drawer";
 import {
+  pcRunning as running,
   planPc,
+  readStoredRun,
   UP_TO_DATE,
   updatePc,
   type PcDeps,
   type PcPlan,
+  type PcRow as Row,
   type PcStage,
 } from "./update-everything";
 
-/** One PC in the panel; `stage` is null until it takes part in a run. */
-type Row = {
-  plan: PcPlan;
-  stage: PcStage | null;
-  failure: string | null;
-  /** The tools that updated in this run. */
-  updated: readonly string[];
-};
+// Session storage is this window's own: it outlives a reload and ends with the window, so two
+// windows never pick up the same run.
+const STORED_RUN = "versionstead.update-everything";
+function storedRun(): Row[] | null {
+  try {
+    return readStoredRun(sessionStorage.getItem(STORED_RUN));
+  } catch {
+    return null;
+  }
+}
 
 const stageText: Record<PcStage, string> = {
   waiting: "Waiting",
@@ -49,8 +54,6 @@ const stageText: Record<PcStage, string> = {
   done: "Updated",
   failed: "Failed",
 };
-const running = (row: Row) =>
-  row.stage !== null && !["ready", "done", "failed"].includes(row.stage);
 const RESTART_SECONDS = 5;
 const STATUS_POLL_MS = 10_000;
 
@@ -117,7 +120,10 @@ const localStatus = (
 /**
  * Update everything: what each PC would do, and the run in progress. Held where the drawer is opened
  * from, so a run outlives the drawer and page changes. `show` opens the drawer once a run has ended.
- * ponytail: a run lives in this window, and reloading it forgets the run while PCs that started finish on their own; move it to the coordinator if a run must survive that.
+ * The run is also kept in the window's session storage, so a reload picks it up: each PC went on by
+ * itself meanwhile, and is watched from the stage it had without anything being sent to it again.
+ * shortcut: closing the window or quitting ends the run's follow-up (a PC still updating its tools
+ * finishes them, and its Versionstead update is not started), move the run to the coordinator if it must survive that.
  */
 export function useUpdateEverything({
   open,
@@ -135,8 +141,17 @@ export function useUpdateEverything({
   >(new Map());
   // When the statuses were read; release ages are counted in days, so that is recent enough.
   const [now, setNow] = useState(() => Date.now());
-  const [run, setRun] = useState<Row[] | null>(null);
+  const [run, setRun] = useState<Row[] | null>(storedRun);
   const [countdown, setCountdown] = useState<number | null>(null);
+  const stop = useRef<AbortController | null>(null);
+  useEffect(() => {
+    try {
+      if (run) sessionStorage.setItem(STORED_RUN, JSON.stringify(run));
+      else sessionStorage.removeItem(STORED_RUN);
+    } catch {
+      // Without storage the run still works; only a reload forgets it.
+    }
+  }, [run]);
   const active = run?.some(running) ?? false;
   const computers = application?.computers ?? [];
   const reachable = computers
@@ -224,22 +239,43 @@ export function useUpdateEverything({
     ];
   };
 
-  /** Runs every row that is waiting; the others keep the result they have. */
-  const launch = async (next: Row[]) => {
+  /**
+   * Runs every row that is waiting; the others keep the result they have. `resumed`: the rows come
+   * from before a reload, and each one still under way is picked up at the stage it had.
+   */
+  const launch = async (next: Row[], resumed = false) => {
+    // One run at a time drives the PCs. A run whose panel has gone (see the effect below) sends
+    // and shows nothing more: the one that picks it up goes on from the stored stages.
+    stop.current?.abort();
+    const { signal } = (stop.current = new AbortController());
+    const live =
+      <A extends unknown[], T>(call: (...args: A) => Promise<T>) =>
+      (...args: A) =>
+        signal.aborted ? Promise.reject(new Error("The run was handed over.")) : call(...args);
     setRun(next);
     const update = ({ id, label }: PcPlan, changes: Partial<Row>) => {
+      if (signal.aborted) return;
       setRun((rows) => rows && rows.map((r) => (r.plan.id === id ? { ...r, ...changes } : r)));
       if (changes.stage) announce(`${label}: ${stageText[changes.stage]}.`, `update-${id}`);
     };
     const failures = await Promise.all(
-      next.map(async ({ plan, stage, failure: earlier, updated: before }) => {
-        if (stage !== "waiting") return earlier;
-        const { failure, updated } = await updatePc(plan, {
-          ...(plan.local ? localDeps(version) : remoteDeps(plan.id)),
-          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-          now: Date.now,
-          onStage: (reached) => update(plan, { stage: reached }),
-        });
+      next.map(async (row) => {
+        const { plan, stage, failure: earlier, updated: before } = row;
+        if (stage === null || (stage !== "waiting" && !(resumed && running(row)))) return earlier;
+        const deps = plan.local ? localDeps(version) : remoteDeps(plan.id);
+        const { failure, updated } = await updatePc(
+          plan,
+          {
+            read: live(deps.read),
+            startTools: live(deps.startTools),
+            startApp: live(deps.startApp),
+            sleep: live((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+            now: Date.now,
+            onStage: (reached) => update(plan, { stage: reached }),
+          },
+          stage === "waiting" ? undefined : stage,
+        );
+        if (signal.aborted) return earlier;
         update(plan, { failure, updated: [...before, ...updated] });
         // The coordinator reads every PC again within 30 seconds, so a failed refresh loses nothing.
         if (!plan.local)
@@ -249,6 +285,7 @@ export function useUpdateEverything({
         return failure;
       }),
     );
+    if (signal.aborted) return;
     // This PC restarts by itself only after a clean run, and never behind a closed drawer.
     if (
       failures.every((failure) => failure === null) &&
@@ -258,7 +295,24 @@ export function useUpdateEverything({
     show();
   };
 
+  // A run this window stored before it reloaded goes on, once this PC's version is known. When the
+  // panel goes away its run stops driving, so one that is mounted again takes over the same way.
+  const loaded = application !== null;
+  const takeOver = useEffectEvent(() => {
+    if (!stop.current && run?.some(running)) void launch(run, true);
+  });
+  useEffect(() => {
+    if (!loaded) return;
+    takeOver();
+    return () => {
+      stop.current?.abort();
+      stop.current = null;
+    };
+  }, [loaded]);
+
   return {
+    /** How many PCs are updating now, for the sign outside the drawer. */
+    activeCount: run?.filter(running).length ?? 0,
     /** Null without a paired PC: this PC alone has its own controls. */
     rows:
       !open || !computers.length

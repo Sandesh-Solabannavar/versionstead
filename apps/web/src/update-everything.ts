@@ -1,5 +1,9 @@
 import { NO_INSTALLER } from "@versionstead/contracts/desktop";
-import type { RemoteUpdateStatus } from "@versionstead/contracts/global-tool-updates";
+import {
+  decodeUpdateEverythingRun,
+  type GlobalToolUpdateBatch,
+  type RemoteUpdateStatus,
+} from "@versionstead/contracts/global-tool-updates";
 import type { Installation, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { pcUpdateHold, plural } from "./monitoring-view.ts";
 import { updateAllEntries } from "./update-all.ts";
@@ -9,7 +13,7 @@ export type PcPlan = {
   id: string;
   label: string;
   local: boolean;
-  tools: Installation[];
+  tools: readonly Installation[];
   /** Updates with a warning, or held by the owner. */
   leftOut: number;
   /** The running version, and the release it moves to; `to` is null when there is none to install. */
@@ -25,6 +29,26 @@ export type PcStage =
   | "ready"
   | "done"
   | "failed";
+/** One PC in a run; `stage` is null until it takes part. */
+export type PcRow = {
+  plan: PcPlan;
+  stage: PcStage | null;
+  failure: string | null;
+  /** The tools that updated in this run. */
+  updated: readonly string[];
+};
+export const pcRunning = (row: PcRow) =>
+  row.stage !== null && !["ready", "done", "failed"].includes(row.stage);
+
+/** A run as its window stored it before a reload; null for anything that is not one. */
+export function readStoredRun(text: string | null): PcRow[] | null {
+  try {
+    return text ? [...decodeUpdateEverythingRun(JSON.parse(text))] : null;
+  } catch {
+    return null;
+  }
+}
+
 export type PcDeps = {
   read(): Promise<RemoteUpdateStatus>;
   startTools(items: readonly Installation[]): Promise<void>;
@@ -109,15 +133,31 @@ async function watch<T>(
   }
 }
 
+/** Whether the batch a PC holds is this plan's request: every tool, to the same version. */
+const ours = (plan: PcPlan, batch: GlobalToolUpdateBatch | null) =>
+  batch !== null &&
+  plan.tools.every((tool) =>
+    batch.items.some(
+      (item) => item.installationId === tool.id && item.targetVersion === tool.availableVersion,
+    ),
+  );
+
 /**
  * Runs one PC's plan: its tools, then Versionstead. A newer reported version is the only proof that
  * the app update worked. Never rejects. `failure` is null on success; a local plan ends at "ready",
  * before its restart. `updated` names the tools that succeeded, which a retry must not send again: the
  * PC refuses a whole request in which one version has moved on.
+ *
+ * `resume` is the stage the PC had when its window reloaded. The PC went on by itself, so nothing
+ * it already holds is sent again: its batch is watched when it is this plan's, and a Versionstead
+ * update that was under way is only watched.
+ * shortcut: an earlier batch of the very same tools and versions counts as this request, tell them
+ * apart by an id from the PC if a reload is ever seen to pick up a stale one.
  */
 export async function updatePc(
   plan: PcPlan,
   deps: PcDeps,
+  resume?: PcStage,
 ): Promise<{ failure: string | null; updated: string[] }> {
   const failures: string[] = [];
   let updated: string[] = [];
@@ -125,23 +165,33 @@ export async function updatePc(
   const show = (next: PcStage) => {
     if (next !== stage) deps.onStage((stage = next));
   };
+  const silent = `${plan.label} stopped answering.`;
+  const appUnderWay = resume === "downloading" || resume === "restarting";
   try {
+    if (appUnderWay) show(resume);
     if (plan.tools.length) {
-      show("tools");
-      await deps.startTools(plan.tools);
-      const batch = await watch(deps, `${plan.label} stopped answering.`, (status) =>
-        status?.batch?.status === "finished" ? status.batch : undefined,
-      );
-      updated = batch.items
-        .filter((item) => item.status === "succeeded")
-        .map((item) => item.installationId);
-      if (batch.stopped) throw new Error("The tool updates were stopped.");
-      const failed = batch.items.length - updated.length;
-      if (failed) failures.push(`${plural(failed, "tool")} could not be updated.`);
+      if (!appUnderWay) show("tools");
+      const held =
+        (resume === "tools" || appUnderWay) &&
+        ours(plan, (await watch(deps, silent, (status) => status ?? undefined)).batch);
+      if (!held && !appUnderWay) await deps.startTools(plan.tools);
+      if (held || !appUnderWay) {
+        const batch = await watch(deps, silent, (status) =>
+          status?.batch?.status === "finished" ? status.batch : undefined,
+        );
+        updated = batch.items
+          .filter((item) => item.status === "succeeded")
+          .map((item) => item.installationId);
+        if (batch.stopped) throw new Error("The tool updates were stopped.");
+        const failed = batch.items.length - updated.length;
+        if (failed) failures.push(`${plural(failed, "tool")} could not be updated.`);
+      }
     }
     if (plan.app.to !== null) {
-      show("downloading");
-      await deps.startApp();
+      if (!appUnderWay) {
+        show("downloading");
+        await deps.startApp();
+      }
       await watch(deps, `${plan.label} did not come back within 10 minutes.`, (status) =>
         appUpdated(plan, status, show),
       );

@@ -65,7 +65,9 @@ The Versionstead updates drawer (the download icon in the sidebar) shows **Updat
 - **Success is a newer version reported by that PC.** It fails with its reason if the download fails, the install does not take, or nothing changes for ten minutes.
 - **This PC restarts last.** When every PC in the run succeeded, the drawer counts down five seconds; **Later** or closing the drawer keeps it running, and Restart to install is still there. If any PC failed, nothing restarts here by itself, and **Retry failed** runs only the ones that failed.
 
-Closing the drawer does not stop a run, and the drawer opens when it ends. Reloading or quitting this window forgets the run; PCs that already started finish on their own.
+Closing the drawer does not stop a run, and the drawer opens when it ends. While a run is under way the sidebar's update button turns and reads **Updating N PCs**, with **Updating…** beside it, on every page.
+
+A run survives a reload of its window. The window keeps the run in its own session storage, and after a reload picks each PC up at the stage it had: the PCs went on by themselves meanwhile, so nothing is sent to them a second time. A PC whose tools were updating is watched until they finish and then gets its Versionstead update; one whose Versionstead update was under way is only watched; a request that had not reached its PC before the reload is sent then. Results that were already in stay listed. Closing the window or quitting Versionstead still ends the run's follow-up: a PC that is updating its tools finishes them, and its Versionstead update is not started; start Update everything again for that. Two windows never share a run. Covered by unit tests and a rendered test that remounts the page with stand-in PCs; not tried with real PCs or a real reload of the desktop window.
 
 ## Connect through SSH
 

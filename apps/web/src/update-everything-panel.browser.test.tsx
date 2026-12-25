@@ -134,6 +134,8 @@ type Peer = {
   refuse?: string | undefined;
   /** Its own download fails, after its tools have updated. */
   failDownload?: boolean;
+  /** Its tools keep installing until the test sets its status. */
+  slowTools?: boolean;
   posts: string[];
 };
 const peer = (changes: Partial<RemoteUpdateStatus> = {}): Peer => ({
@@ -151,6 +153,8 @@ let root: Root | undefined;
 afterEach(() => {
   root?.unmount();
   document.body.replaceChildren();
+  // A run is kept for a reload of its window; the next test is another window.
+  sessionStorage.clear();
   delete window.versionstead;
   vi.restoreAllMocks();
 });
@@ -177,7 +181,12 @@ async function open(connected: Record<string, Peer>) {
       if (target.refuse) return Response.json({ error: target.refuse }, { status: 400 });
       target.status =
         path === "updates"
-          ? { ...target.status, batch: finished() }
+          ? {
+              ...target.status,
+              batch: target.slowTools
+                ? { ...finished(), status: "running", finishedAt: null }
+                : finished(),
+            }
           : target.failDownload
             ? {
                 ...target.status,
@@ -337,3 +346,33 @@ test("Retry failed does not send tools that already updated", async () => {
   await expect.element(row("Studio-PC")).toMatchTextContent("Updated");
   expect(studio.posts).toEqual(["updates", "updates/app", "updates/app"]);
 });
+
+test("a run goes on after the window reloads, sends nothing twice, and the sidebar says it is running", async () => {
+  const studio = peer();
+  studio.slowTools = true;
+  await open({ studio });
+  await userEvent.click(button("Update 1 PC"));
+  await expect.element(row("Studio-PC")).toMatchTextContent("Updating tools");
+  await userEvent.keyboard("{Escape}");
+  // Behind the closed drawer, on any page.
+  const sign = button("Updating 1 PC. Open to see the progress.");
+  await expect.element(sign).toBeVisible();
+  await expect.element(button("Updating…")).toBeVisible();
+  // The window reloads: everything it held in memory is gone.
+  root!.unmount();
+  document.body.replaceChildren();
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  root.render(<RouterProvider router={router} />);
+  await expect.element(sign).toBeVisible();
+  await userEvent.click(sign);
+  await expect.element(row("Studio-PC")).toMatchTextContent("Updating tools");
+  expect(studio.posts).toEqual(["updates"]);
+  // The PC finishes its tools; the run goes on to Versionstead itself and ends.
+  studio.status = { ...studio.status, batch: finished() };
+  await expect.element(row("Studio-PC")).toMatchTextContent("Updated");
+  expect(studio.posts).toEqual(["updates", "updates/app"]);
+  await expect.element(sign).not.toBeInTheDocument();
+  // Seen and closed, the run is forgotten: another reload starts from the plan.
+  await userEvent.keyboard("{Escape}");
+  expect(sessionStorage.getItem("versionstead.update-everything")).toBe(null);
+}, 30_000);

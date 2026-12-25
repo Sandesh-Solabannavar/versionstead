@@ -6,7 +6,7 @@ import type {
   RemoteUpdateStatus,
 } from "@versionstead/contracts/global-tool-updates";
 import type { Finding, Installation, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
-import { planPc, updatePc, type PcPlan, type PcStage } from "./update-everything.ts";
+import { planPc, readStoredRun, updatePc, type PcPlan, type PcStage } from "./update-everything.ts";
 
 const now = Date.parse("2026-12-22T12:00:00.000Z");
 const tool = (name: string, changes: Partial<Installation> = {}): Installation => ({
@@ -229,6 +229,7 @@ async function run(
   changes: Partial<PcPlan>,
   reads: (RemoteUpdateStatus | Error)[],
   overrides: { startTools?: () => Promise<void>; startApp?: () => Promise<void> } = {},
+  resume?: PcStage,
 ) {
   const stages: PcStage[] = [];
   const calls: string[] = [];
@@ -257,6 +258,7 @@ async function run(
       now: () => clock,
       onStage: (stage) => stages.push(stage),
     },
+    resume,
   );
   return { ...result, stages, calls, clock };
 }
@@ -364,4 +366,88 @@ test("this PC stops at ready, before its restart", async () => {
   ]);
   assert.equal(result.failure, null);
   assert.deepEqual(result.stages, ["downloading", "ready"]);
+});
+
+test("after a reload a PC's run is picked up where it was, and nothing is sent twice", async () => {
+  const mine = [tool("eslint", { id: "0".repeat(32) })];
+  const sent = (calls: string[]) => calls.filter((call) => call !== "read");
+  const done = status({ batch: batch("finished", ["succeeded"]) });
+  // Its tools were running: the batch the PC holds is this request, so it is watched, not sent.
+  const atTools = await run(
+    { tools: mine },
+    [
+      lost,
+      status({ batch: batch("running", ["updating"]) }),
+      done,
+      { ...done, app: app("0.4.15", null) },
+    ],
+    {},
+    "tools",
+  );
+  assert.equal(atTools.failure, null);
+  assert.deepEqual(sent(atTools.calls), ["startApp"]);
+  assert.deepEqual(atTools.updated, ["0".repeat(32)]);
+  assert.deepEqual(atTools.stages, ["tools", "downloading", "done"]);
+  // The request had not reached the PC: it holds no batch of these tools, so it is sent now.
+  const unsent = await run(
+    { tools: mine },
+    [status(), done, status({ app: app("0.4.15") })],
+    {},
+    "tools",
+  );
+  assert.deepEqual(sent(unsent.calls), ["startTools", "startApp"]);
+  // Versionstead itself was under way: neither request is sent, and the kept batch says what updated.
+  for (const resume of ["downloading", "restarting"] as const) {
+    const atApp = await run(
+      { tools: mine },
+      [
+        { ...done, app: app("0.4.14", downloading(50)) },
+        lost,
+        { ...done, app: app("0.4.15", null) },
+      ],
+      {},
+      resume,
+    );
+    assert.deepEqual(sent(atApp.calls), [], resume);
+    assert.equal(atApp.failure, null);
+    assert.deepEqual(atApp.updated, ["0".repeat(32)]);
+    assert.equal(atApp.stages[0], resume, "The stage it had is the first one shown");
+    assert.equal(atApp.stages.at(-1), "done");
+  }
+  // A failed tool of that batch is still reported after the reload.
+  const failed = await run(
+    { tools: mine },
+    [status({ batch: batch("finished", ["failed"]), app: app("0.4.15", null) })],
+    {},
+    "restarting",
+  );
+  assert.equal(failed.failure, "1 tool could not be updated.");
+  // Another batch replaced it on the PC: these tools are neither sent again nor claimed.
+  const replaced = await run(
+    { tools: [tool("eslint", { id: "9".repeat(32) })] },
+    [{ ...done, app: app("0.4.15", null) }],
+    {},
+    "restarting",
+  );
+  assert.deepEqual(sent(replaced.calls), []);
+  assert.deepEqual(replaced.updated, []);
+  assert.equal(replaced.failure, null);
+});
+
+test("a stored run is read back only when it is one", () => {
+  const rows = [
+    { plan: { ...basePlan, tools }, stage: "tools", failure: null, updated: [] },
+    { plan: { ...basePlan, id: "", local: true }, stage: null, failure: "No.", updated: ["a"] },
+  ];
+  assert.deepEqual(readStoredRun(JSON.stringify(rows)), rows);
+  for (const bad of [
+    null,
+    "",
+    "{",
+    "[1]",
+    JSON.stringify([{ ...rows[0], stage: "exploding" }]),
+    JSON.stringify([{ ...rows[0], plan: { ...basePlan, tools: [{ id: 1 }] } }]),
+    JSON.stringify([{ ...rows[0], updated: "all" }]),
+  ])
+    assert.equal(readStoredRun(bad), null, String(bad));
 });

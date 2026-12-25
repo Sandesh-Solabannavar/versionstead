@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AppUpdateState } from "./desktop.ts";
+import { Installation } from "./monitoring.ts";
 
 const id = Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/));
 const version = Schema.String.check(
@@ -164,3 +165,37 @@ export const RemoteUpdateStatus = Schema.Struct({
 });
 export type RemoteUpdateStatus = typeof RemoteUpdateStatus.Type;
 export const decodeRemoteUpdateStatus = Schema.decodeUnknownSync(RemoteUpdateStatus);
+
+const text = Schema.NullOr(Schema.String);
+/**
+ * An Update everything run as the window that started it keeps it across a reload: each PC's plan,
+ * the stage it reached, and how it went. Read back from the window's own storage, so checked.
+ */
+export const decodeUpdateEverythingRun = Schema.decodeUnknownSync(
+  Schema.Array(
+    Schema.Struct({
+      plan: Schema.Struct({
+        id: Schema.String,
+        label: Schema.String,
+        local: Schema.Boolean,
+        tools: Schema.Array(Installation),
+        leftOut: Schema.Number,
+        app: Schema.Struct({ from: text, to: text, note: text }),
+        skipped: text,
+      }),
+      stage: Schema.NullOr(
+        Schema.Literals([
+          "waiting",
+          "tools",
+          "downloading",
+          "restarting",
+          "ready",
+          "done",
+          "failed",
+        ]),
+      ),
+      failure: text,
+      updated: Schema.Array(Schema.String),
+    }),
+  ).check(Schema.isMaxLength(500)),
+);

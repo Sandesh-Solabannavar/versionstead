@@ -838,13 +838,17 @@ function UtilityControls() {
   }, [appUpdate]);
   const everything = useUpdateEverything({ open, show: () => setOpen(true), bridge });
   const highlightUpdate = available || downloading || readyToInstall;
-  const updateTooltip = readyToInstall
-    ? `Versionstead ${appUpdate.version} ready to install`
-    : downloading
-      ? appUpdateProgress(appUpdate)
-      : available
-        ? `Versionstead ${update.latestVersion} available`
-        : "Versionstead updates";
+  // An Update everything run goes on behind a closed drawer and on any page, so it is said here.
+  const updatingPcs = everything.activeCount;
+  const updateTooltip = updatingPcs
+    ? `Updating ${plural(updatingPcs, "PC")}. Open to see the progress.`
+    : readyToInstall
+      ? `Versionstead ${appUpdate.version} ready to install`
+      : downloading
+        ? appUpdateProgress(appUpdate)
+        : available
+          ? `Versionstead ${update.latestVersion} available`
+          : "Versionstead updates";
   return (
     <>
       <div className="sidebar-utilities">
@@ -863,7 +867,7 @@ function UtilityControls() {
               if (update?.status === "idle") checkForUpdate();
             }}
           >
-            {update?.status === "checking" ? (
+            {update?.status === "checking" || updatingPcs > 0 ? (
               <RefreshCw size={17} className="update-checking" aria-hidden />
             ) : (
               <Download size={17} aria-hidden />
@@ -871,7 +875,11 @@ function UtilityControls() {
             {highlightUpdate && <span className="update-indicator" />}
           </Button>
         </SharedTooltip>
-        {downloading ? (
+        {updatingPcs > 0 ? (
+          <button type="button" className="text-link small" onClick={() => setOpen(true)}>
+            Updating…
+          </button>
+        ) : downloading ? (
           <span className="muted small">{Math.round(appUpdate.percent)}%</span>
         ) : readyToInstall ? (
           <button type="button" className="text-link small" onClick={() => setOpen(true)}>
