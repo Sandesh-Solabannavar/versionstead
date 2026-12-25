@@ -624,6 +624,57 @@ export const AddProject = Schema.Struct({
 /** How many projects one coordinator monitors. */
 export const maxProjects = 50;
 export const FindProjects = Schema.Struct({ path: Schema.String });
+
+export const CheckFolder = Schema.Struct({ path: Schema.String.check(Schema.isMaxLength(4096)) });
+const Declared = Schema.Struct({
+  importer: Dependency.fields.importer,
+  role: Dependency.fields.role,
+  requested: Dependency.fields.requested,
+  /** Run in the folder: adds this declaration at the highest fixed version listed. Absent when no safe command can be built. */
+  command: Schema.optional(Schema.String),
+});
+/**
+ * One read of a folder nobody selected: its manifest and lockfile, with what the public sources say
+ * about them now. Nothing of it is stored, and the owner's snoozes and ignores do not apply to it.
+ */
+export const FolderCheck = Schema.Struct({
+  path: Schema.String,
+  packageManager: Project.fields.packageManager,
+  checkedAt: Schema.String,
+  /** Resolved packages, one for each workspace that uses one, and how many of them have no completed check. */
+  packages: Schema.Struct({
+    total: Schema.Number,
+    advisoriesUnchecked: Schema.Number,
+    versionsUnchecked: Schema.Number,
+  }),
+  coverage: Schema.Array(Schema.String),
+  errors: Schema.Array(Schema.String),
+  /** Known advisories, most severe first; `declaredIn` is empty for a package only other packages bring in. */
+  advisories: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      packageName: Schema.String,
+      installedVersion: Schema.String,
+      severity: Finding.fields.severity,
+      summary: Schema.String,
+      fixedVersion: NullableString,
+      url: NullableString,
+      declaredIn: Schema.Array(Declared),
+    }),
+  ),
+  /** Declared packages with a newer release; release age and the new version's own advisories are not looked up here. */
+  updates: Schema.Array(
+    Schema.Struct({
+      packageName: Schema.String,
+      installedVersion: Schema.String,
+      availableVersion: Schema.String,
+      latestVersion: NullableString,
+      declaredIn: Schema.Array(Declared),
+    }),
+  ),
+});
+export type FolderCheck = typeof FolderCheck.Type;
+export const decodeFolderCheck = Schema.decodeUnknownSync(FolderCheck);
 /** The projects inside a folder, and one level further down in a folder that is no project; finding them selects none. */
 export const FoundProjects = Schema.Struct({
   path: Schema.String,

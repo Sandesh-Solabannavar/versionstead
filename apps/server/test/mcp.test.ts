@@ -162,6 +162,7 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
       ["versionstead_overview", true, false],
       ["versionstead_findings", true, false],
       ["versionstead_rescan", false, false],
+      ["versionstead_check_folder", true, false],
     ],
   );
   for (const tool of tools)
@@ -238,6 +239,68 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
     undefined,
     ["pnpm add example@1.0.1 -w", "pnpm --filter ./apps/web add example@1.0.1 -D"],
   ]);
+
+  // The agent's own checkout already has the fix. It is read as it is, and nothing is recorded.
+  const checkout = join(root, "checkout");
+  await workspace(checkout, "1.0.1");
+  const check = async (path: string) =>
+    (await agent.tool("versionstead_check_folder", { path })).structuredContent;
+  const recorded = JSON.stringify(coordinator.snapshot().history);
+  const fresh = await check(checkout);
+  assert.deepEqual(
+    [fresh.packageManager, fresh.packages, fresh.advisories, fresh.updates],
+    ["pnpm", { total: 2, advisoriesUnchecked: 1, versionsUnchecked: 0 }, [], []],
+  );
+  assert.ok(fresh.errors.includes("Some advisory lookups failed."), "A partial check says so");
+  await workspace(checkout, "1.0.0");
+  const stale = await check(checkout);
+  assert.deepEqual(stale.advisories, [
+    {
+      id: "GHSA-fixture",
+      packageName: "example",
+      installedVersion: "1.0.0",
+      severity: "high",
+      summary: "Fixture advisory",
+      fixedVersion: "1.0.1",
+      url: "https://osv.dev/vulnerability/GHSA-fixture",
+      declaredIn: [
+        {
+          importer: ".",
+          role: "production",
+          requested: "^1.0.0",
+          command: "pnpm add example@1.0.1 -w",
+        },
+        {
+          importer: "apps/web",
+          role: "development",
+          requested: "^1.0.0",
+          command: "pnpm --filter ./apps/web add example@1.0.1 -D",
+        },
+      ],
+    },
+  ]);
+  assert.deepEqual(stale.updates, [
+    {
+      packageName: "example",
+      installedVersion: "1.0.0",
+      availableVersion: "1.0.1",
+      latestVersion: "2.0.0",
+      declaredIn: [
+        { importer: ".", role: "production", requested: "^1.0.0" },
+        { importer: "apps/web", role: "development", requested: "^1.0.0" },
+      ],
+    },
+  ]);
+  assert.equal(coordinator.snapshot().projects.length, 1);
+  assert.equal(JSON.stringify(coordinator.snapshot().history), recorded);
+  for (const path of [join(root, "nowhere"), "checkout", root]) {
+    const refused = await agent.tool("versionstead_check_folder", { path });
+    assert.equal(refused.isError, true, path);
+  }
+  assert.match(
+    (await agent.tool("versionstead_check_folder", { path: root })).content[0].text,
+    /No package\.json was found/,
+  );
 
   // What the owner hid is counted, and shown with the reason only when asked for.
   const advisory = coordinator.snapshot().findings.find((f) => f.kind === "advisory");

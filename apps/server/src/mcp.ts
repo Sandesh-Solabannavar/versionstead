@@ -12,11 +12,13 @@ import * as Stream from "effect/Stream";
 import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
 import {
   decodeAcceptedResponse,
+  decodeFolderCheck,
   decodeMonitoringProgress,
   decodeMonitoringSnapshot,
   Dependency,
   Finding,
   FindingRule,
+  FolderCheck,
   MonitoringSettings,
   Project,
   ScanEvidence,
@@ -40,7 +42,7 @@ const RESCAN_WAIT_MS = 45_000;
 const POLL_MS = 1_500;
 
 const instructions = `Versionstead records which package updates, known advisories and end-of-life runtimes affect this computer and the owner's selected projects.
-Call versionstead_overview first and match a project to your working directory by path. A scan reads the listed path, or the listed repository ref, never another checkout or worktree.
+Call versionstead_overview first and match a project to your working directory by path. A scan reads the listed path, or the listed repository ref, never another checkout or worktree; for one of those, or a folder that is not listed, call versionstead_check_folder.
 No finding does not mean safe: read the evidence status, errors, coverage and unchecked counts beside it, and tell the user when a check is partial, failed or old.
 After you change dependencies, call versionstead_rescan before you rely on findings again. Nothing here installs or changes packages.
 A finding's command is text for you or the owner to run in the project folder; use it as given rather than writing one, and read commandWithheld when there is none.
@@ -252,7 +254,24 @@ const RescanTool = Tool.make("versionstead_rescan", {
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, true);
 
-const toolkit = Toolkit.make(OverviewTool, FindingsTool, RescanTool);
+const CheckFolderTool = Tool.make("versionstead_check_folder", {
+  description:
+    "Check a folder that versionstead_overview does not list as it is now, such as the worktree or clone you are editing: reads its package.json and lockfile (npm, pnpm, Bun or Yarn) and looks its packages up in public registries and advisory sources. Returns known advisories with the command that installs the fix, and available updates. Records nothing, runs nothing in the folder, and takes up to 40 seconds. The owner's snoozed and ignored findings are not applied, and end-of-life runtimes, release age and install scripts are not checked.",
+  parameters: Schema.Struct({
+    path: Schema.String.check(Schema.isMaxLength(4096)).annotate({
+      description: "The folder's absolute path: the one that holds package.json and the lockfile.",
+    }),
+  }),
+  success: FolderCheck,
+  failure: McpFailure,
+})
+  .annotate(Tool.Title, "Check a folder that is not monitored")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true);
+
+const toolkit = Toolkit.make(OverviewTool, FindingsTool, RescanTool, CheckFolderTool);
 
 type Selection = NonNullable<ReturnType<typeof select>>;
 
@@ -449,6 +468,8 @@ const handlers = (context: CliContext) => {
             .map((finding) => describe(snapshot, project, finding, Date.now())),
         };
       }),
+    versionstead_check_folder: ({ path }) =>
+      request("/api/folder-checks", decodeFolderCheck, { path }),
     versionstead_rescan: ({ target }) =>
       Effect.gen(function* () {
         const { project, subjectId } = yield* find(yield* readSnapshot, target);

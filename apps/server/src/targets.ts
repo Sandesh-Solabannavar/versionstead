@@ -5,7 +5,7 @@ export const THIS_PC = "this-pc";
 
 // Advisories lead at equal severity; an unknown severity ranks above low so it is never buried.
 const kinds: readonly Finding["kind"][] = ["advisory", "lifecycle", "update", "coverage", "other"];
-const severities: readonly Finding["severity"][] = [
+export const severities: readonly Finding["severity"][] = [
   "critical",
   "high",
   "moderate",

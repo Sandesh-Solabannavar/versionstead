@@ -5,6 +5,8 @@ import * as Schema from "effect/Schema";
 import { decodeStatus } from "@versionstead/contracts/status";
 import {
   AddProject,
+  CheckFolder,
+  decodeFolderCheck,
   decodeFoundProjects,
   FindProjects,
   AcknowledgeNotificationSummary,
@@ -614,6 +616,13 @@ export async function startServer(
           if (body.path.length > 4096 || body.path.includes("\0"))
             throw new HttpError(400, "Invalid project path");
           json(decodeProject(await coordinator.addProject(body)), 201);
+          return;
+        }
+        // One read of a folder for whoever holds the owner's access code; nothing of it is kept.
+        if (path === "/api/folder-checks" && request.method === "POST") {
+          const body = decode(CheckFolder, await readJson(request));
+          if (body.path.includes("\0")) throw new HttpError(400, "Invalid folder path");
+          json(decodeFolderCheck(await coordinator.checkFolder(body.path)));
           return;
         }
         // Reads folder names for the owner to choose from; a POST keeps the path out of the address.

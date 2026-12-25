@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { attentionCounts, projectScanInterval } from "@versionstead/contracts/attention";
+import {
+  attentionCounts,
+  dependencyUpgradeCommand,
+  highestVersion,
+  projectScanInterval,
+} from "@versionstead/contracts/attention";
 import { validateProjectChanges } from "@versionstead/contracts/project-settings";
 import {
   decodeMonitoringProgress,
@@ -15,6 +20,7 @@ import {
   type Diagnostics,
   type Finding,
   type FindingRule,
+  type FolderCheck,
   type GlobalToolSource,
   type SystemPackages,
   type MonitoringProgress,
@@ -80,6 +86,7 @@ import { isCve, loadExploited } from "./adapters/exploited.ts";
 import type { ProviderAlert, ProviderAlerts } from "./adapters/repositories.ts";
 import { nodeConflict, pcRuntimes } from "./adapters/runtimes.ts";
 import { StartupFailure } from "./runtime.ts";
+import { severities } from "./targets.ts";
 export { InputError } from "./adapters/projects.ts";
 
 type Mutable<T> = T extends readonly (infer U)[]
@@ -188,6 +195,85 @@ export function keepHistory<T extends { targetId: string }>(history: readonly T[
   });
 }
 
+// Under the 60 seconds after which some MCP clients give up on a tool call.
+const FOLDER_CHECK_MS = 40_000;
+
+/** What one read of a folder found, as its caller gets it: one advisory or update for each package version. */
+function folderCheck(
+  path: string,
+  inputs: ProjectInputs,
+  lookedUp: LookupResult,
+  checkedAt: string,
+): FolderCheck {
+  const dependencies = lookedUp.dependencies.filter(
+    (dep): dep is typeof dep & { resolved: string } => dep.resolved !== null,
+  );
+  const project = { ...inputs, dependencies: lookedUp.dependencies };
+  const copy = (dep: { packageName: string; resolved: string }) =>
+    JSON.stringify([dep.packageName, dep.resolved]);
+  const declaredIn = (of: string, to: string | null) =>
+    dependencies
+      .filter((dep) => dep.role !== "transitive" && copy(dep) === of)
+      .map((dep) => {
+        const command = dependencyUpgradeCommand(project, dep, to);
+        return {
+          importer: dep.importer,
+          role: dep.role,
+          requested: dep.requested,
+          ...(command && { command }),
+        };
+      });
+  const advisories = new Map<string, FolderCheck["advisories"][number]>();
+  const updates = new Map<string, FolderCheck["updates"][number]>();
+  for (const dep of dependencies) {
+    const found = lookedUp.advisories.get(dep.id) ?? [];
+    // One command reaches every listed fix of this copy, so each advisory names the highest.
+    const fix = highestVersion(found.map((advisory) => advisory.fixed));
+    for (const advisory of found)
+      advisories.set(JSON.stringify([copy(dep), advisory.id]), {
+        id: advisory.id,
+        packageName: dep.packageName,
+        installedVersion: dep.resolved,
+        severity: advisory.severity,
+        summary: advisory.summary,
+        fixedVersion: advisory.fixed,
+        url: advisory.url,
+        declaredIn: declaredIn(copy(dep), fix),
+      });
+    const available = dep.availableVersion ?? dep.latestVersion;
+    if (available)
+      updates.set(copy(dep), {
+        packageName: dep.packageName,
+        installedVersion: dep.resolved,
+        availableVersion: available,
+        latestVersion: dep.latestVersion,
+        // No command: nothing here knows how old the release is or whether it has advisories of its own.
+        declaredIn: declaredIn(copy(dep), null),
+      });
+  }
+  const registry = dependencies.filter((dep) => dep.origin === "registry");
+  return {
+    path,
+    packageManager: inputs.packageManager,
+    checkedAt,
+    packages: {
+      total: dependencies.length,
+      advisoriesUnchecked: dependencies.filter((dep) => dep.advisoryStatus !== "checked").length,
+      versionsUnchecked: registry.filter(
+        (dep) => dep.role !== "transitive" && dep.versionStatus !== "checked",
+      ).length,
+    },
+    coverage: [...inputs.coverage, ...lookedUp.coverage],
+    errors: [...new Set([...inputs.errors, ...lookedUp.errors])],
+    advisories: [...advisories.values()].sort(
+      (a, b) =>
+        severities.indexOf(a.severity) - severities.indexOf(b.severity) ||
+        a.packageName.localeCompare(b.packageName),
+    ),
+    updates: [...updates.values()].sort((a, b) => a.packageName.localeCompare(b.packageName)),
+  };
+}
+
 export class MonitoringCoordinator {
   private projectInspection = (
     project: Project,
@@ -212,6 +298,7 @@ export class MonitoringCoordinator {
   private worker: Promise<void> | null = null;
   private readonly timer: ReturnType<typeof setInterval>;
   private closed = false;
+  private checkingFolder = false;
   private readonly lookup: DependencyLookup | null;
   private readonly listeners = new Set<(kind: "monitoring" | "progress") => void>();
   private readonly inventoryLookup: typeof inspectInventory;
@@ -606,6 +693,47 @@ export class MonitoringCoordinator {
     this.due[project.id] = Date.now();
     this.persist();
     return structuredClone(project);
+  }
+
+  /**
+   * Reads a folder's manifest and lockfile and asks the public sources about them, as a project
+   * scan does, without selecting the folder: nothing is stored, no scan is recorded, and the
+   * owner's snoozes and ignores do not apply. For a checkout a coding agent works in.
+   */
+  async checkFolder(path: string): Promise<FolderCheck> {
+    this.assertOpen();
+    // shortcut: one folder at a time, queue them when agents check folders in parallel.
+    if (this.checkingFolder)
+      throw new InputError("Another folder is being checked; ask again when it has finished.");
+    this.checkingFolder = true;
+    const signal = AbortSignal.timeout(FOLDER_CHECK_MS);
+    try {
+      const root = await selectDirectory(path);
+      // Scopes the last This PC scan found routed away from the public registry stay private here.
+      const inputs = await inspectProject(root, signal, [
+        ...new Set((this.state.inventory.managers ?? []).flatMap((m) => m.blockedScopes)),
+      ]);
+      const lookedUp: LookupResult = this.lookup
+        ? await this.lookup(inputs.dependencies, signal)
+        : {
+            dependencies: inputs.dependencies,
+            advisories: new Map(),
+            coverage: [],
+            errors: [
+              "Public-registry and advisory lookups are disabled; update and security status are unknown.",
+            ],
+          };
+      signal.throwIfAborted();
+      return folderCheck(root, inputs, lookedUp, timestamp());
+    } catch (error) {
+      if (signal.aborted)
+        throw new InputError(
+          "Checking this folder took longer than 40 seconds, so there is no answer for it. Ask again, or have its owner select it as a project.",
+        );
+      throw error;
+    } finally {
+      this.checkingFolder = false;
+    }
   }
 
   changeProject(id: string, input: unknown): Project {
