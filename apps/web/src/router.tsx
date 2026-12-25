@@ -44,6 +44,7 @@ import { WorkspaceChromeProvider, sidebarWidths, useWorkspaceChrome } from "./wo
 import { commands, defaultBindings, hasCommandModifier, isMac, keyChord } from "./keybindings";
 import { defaultAppearance, readThemeHalves } from "./appearance";
 import {
+  currentBuild,
   decodeAcceptedResponse,
   decodeMonitoringSettings,
 } from "@versionstead/contracts/monitoring";
@@ -185,9 +186,7 @@ function ConnectionNotice() {
   if (
     connection === "connected" &&
     snapshot &&
-    (!snapshot.scanProgress ||
-      snapshot.inventory.collector !== "npm-bun-global-v1" ||
-      snapshot.features !== "settings-repositories-connections-v11") &&
+    !currentBuild(snapshot) &&
     snapshot.runtime.startedAt !== dismissedBuild
   )
     // Nothing is held back by this banner (the PC scan controls say so themselves), so it can be

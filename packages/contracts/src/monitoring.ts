@@ -561,6 +561,15 @@ export const MonitoringSnapshot = Schema.Struct({
   scanProgress: Schema.optional(ScanProgress),
 });
 export type MonitoringSnapshot = typeof MonitoringSnapshot.Type;
+
+/** The marker this build's coordinator serves as `features`. Raised when the interface needs more. */
+export const monitoringFeatures = "settings-repositories-connections-v11";
+
+/** Whether the coordinator that served `snapshot` is this build, not an older one still running. */
+export const currentBuild = (snapshot: MonitoringSnapshot) =>
+  snapshot.scanProgress !== undefined &&
+  snapshot.features === monitoringFeatures &&
+  snapshot.inventory.collector === "npm-bun-global-v1";
 export const decodeMonitoringSnapshot = Schema.decodeUnknownSync(MonitoringSnapshot);
 /** What the tray says needs attention: packages to fix now, and targets not fully checked. */
 export const AttentionCounts = Schema.Struct({

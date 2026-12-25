@@ -12,6 +12,7 @@ import type {
   Installation,
   Project,
 } from "@versionstead/contracts/monitoring";
+import { currentBuild, monitoringFeatures } from "@versionstead/contracts/monitoring";
 import { MonitoringCoordinator, keepHistory } from "../dist/monitoring.js";
 import { MonitoringStorage } from "../dist/storage.js";
 import { StartupFailure } from "../dist/runtime.js";
@@ -4940,3 +4941,24 @@ function holdSource(hand: (release: () => void) => void) {
       hand(release);
     });
 }
+
+test("the snapshot a coordinator serves counts as the current build, and an older build's does not", async (t) => {
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(await temporary(t), "state"),
+    nativeVersionLookup: false,
+  });
+  t.after(() => coordinator.close());
+  coordinator.changeSettings({ paused: true });
+  const snapshot = coordinator.snapshot();
+  // The interface's older-build banner and the desktop's restart both ask this one question.
+  assert.equal(snapshot.features, monitoringFeatures);
+  assert.equal(currentBuild(snapshot), true);
+  assert.equal(
+    currentBuild({ ...snapshot, features: "settings-repositories-connections-v10" }),
+    false,
+  );
+  const { scanProgress: _progress, ...beforeProgress } = snapshot;
+  assert.equal(currentBuild(beforeProgress), false);
+  const { collector: _collector, ...inventory } = snapshot.inventory;
+  assert.equal(currentBuild({ ...snapshot, inventory }), false);
+});

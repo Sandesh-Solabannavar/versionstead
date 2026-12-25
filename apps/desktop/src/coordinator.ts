@@ -23,6 +23,7 @@ import {
   type MonitoringSettings,
   type NotificationSummary,
   type Project,
+  currentBuild,
 } from "@versionstead/contracts/monitoring";
 import { decodeStatus } from "@versionstead/contracts/status";
 import { appImageScript, ownAppImage } from "@versionstead/server/appimage";
@@ -464,10 +465,7 @@ async function connectCoordinator(restart: boolean) {
   }
   if (existing) {
     const session = existing.runtime.host === "session" && existing.runtime.mode === "interactive";
-    const current =
-      existing.snapshot.scanProgress &&
-      existing.snapshot.features === "settings-repositories-connections-v11" &&
-      existing.snapshot.inventory.collector === "npm-bun-global-v1";
+    const current = currentBuild(existing.snapshot);
     if (!restart && (current || !session)) return existing;
     if (!session) throw new StartupError(backgroundRestartMessage());
   }
