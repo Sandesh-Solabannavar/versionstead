@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
-import { request as httpsRequest } from "node:https";
+import { randomBytes } from "node:crypto";
+import { createServer, request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -15,8 +16,10 @@ import {
   ScanStage,
 } from "@versionstead/contracts/monitoring";
 import { features, MonitoringCoordinator } from "../dist/monitoring.js";
+import { gzipSync } from "node:zlib";
 import {
   createPeerCertificate,
+  peerBody,
   peerRequest,
   sharedEvidence,
   startPeerServer,
@@ -463,4 +466,126 @@ test("MonitoringSnapshot accepts future versioned feature markers and rejects ar
     "settings-repositories-connections-v11",
   );
   assert.throws(() => decode({ ...snapshot, features: "not-a-valid-marker" }));
+});
+
+/** A real listener serving `snapshot`, and a reader's evidence request to it. */
+async function evidenceHost(t, snapshot) {
+  const certificate = await createPeerCertificate();
+  const peer = await startPeerServer({
+    address: "127.0.0.1",
+    port: 0,
+    certificate,
+    snapshot: () => snapshot,
+    pair: () => {
+      throw new Error("unused");
+    },
+    authenticate: (token) => (token === "fixture-token" ? "fixture-client" : null),
+    scan: () => {},
+    revoke: () => {},
+    rule: () => {},
+    updates: {
+      checkAllowed: () => {},
+      start: async () => {},
+      startApp: async () => {},
+      read: () => ({ allowed: false, appRunning: false, batch: null }),
+      stop: () => {},
+    },
+  });
+  t.after(() => peer.close());
+  return {
+    port: peer.port,
+    read: () =>
+      peerRequest(`https://127.0.0.1:${peer.port}`, certificate.fingerprint, "/evidence", {
+        token: "fixture-token",
+        nonce: "n".repeat(43),
+        features,
+      }) as Promise<{ snapshot: MonitoringSnapshot }>,
+  };
+}
+const mebibyte = 1024 * 1024;
+const withDescription = async (description: string) => {
+  const snapshot = await wave4Snapshot();
+  return { ...snapshot, findings: [{ ...snapshot.findings[0], description }] };
+};
+
+test("evidence over 16 MiB as JSON arrives compressed, and a reader that does not ask for that still gets plain JSON", async (t) => {
+  // Evidence is repetitive, like the same fields of many packages: far over the limit, small on the wire.
+  const host = await evidenceHost(t, await withDescription("package ".repeat(3 * mebibyte)));
+  const evidence = await host.read();
+  assert.equal(evidence.snapshot.findings[0].description.length, 24 * mebibyte);
+
+  // A build from before this sends no Accept-Encoding and must keep reading what it always got.
+  const plain = await new Promise<{ encoding: unknown; bytes: number }>((resolve, reject) => {
+    const request = httpsRequest(
+      {
+        host: "127.0.0.1",
+        port: host.port,
+        path: "/evidence",
+        agent: false,
+        rejectUnauthorized: false,
+        headers: { Authorization: "Bearer fixture-token", "X-Versionstead-Nonce": "n".repeat(43) },
+      },
+      (response) => {
+        let bytes = 0;
+        response.on("data", (chunk) => (bytes += chunk.length));
+        response.on("end", () =>
+          resolve({ encoding: response.headers["content-encoding"], bytes }),
+        );
+      },
+    );
+    request.on("error", reject);
+    request.end();
+  });
+  assert.equal(plain.encoding, undefined);
+  assert.ok(plain.bytes > 24 * mebibyte);
+});
+
+test("evidence too large even compressed is refused by the size it declares, with what to do about it", async (t) => {
+  // Random text does not compress: 32 MiB of it is still about 24 MiB on the wire.
+  const host = await evidenceHost(
+    t,
+    await withDescription(randomBytes(24 * mebibyte).toString("base64")),
+  );
+  await assert.rejects(host.read(), (error: Error) => {
+    assert.match(error.message, /too large to read here: 2\d MiB, and at most 16 MiB/);
+    assert.match(error.message, /Monitor fewer projects on that PC\./);
+    return true;
+  });
+});
+
+test("a host from before compression that sends over 16 MiB is refused with advice to update it", async (t) => {
+  const certificate = await createPeerCertificate();
+  const server = createServer(
+    { key: certificate.key, cert: certificate.cert },
+    (_request, response) => {
+      // No length and no encoding, as the listener answered before it compressed.
+      response.writeHead(200);
+      const chunk = Buffer.alloc(mebibyte, "a");
+      let sent = 0;
+      const more = () => {
+        while (sent++ < 18) if (!response.write(chunk)) return void response.once("drain", more);
+        response.end();
+      };
+      response.on("error", () => {});
+      more();
+    },
+  );
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const { port } = server.address() as { port: number };
+  await assert.rejects(
+    peerRequest(`https://127.0.0.1:${port}`, certificate.fingerprint, "/evidence", {
+      token: "fixture-token",
+      nonce: "n".repeat(43),
+    }),
+    /too large to read here: more than 16 MiB\. Update Versionstead on that PC, which then sends it compressed, or monitor fewer projects there\./,
+  );
+});
+
+test("a compressed answer is refused when it unpacks to more than the limit", async () => {
+  const packed = gzipSync(Buffer.alloc(mebibyte, "a"));
+  assert.equal(await peerBody(packed, "gzip", 2 * mebibyte), "a".repeat(mebibyte));
+  await assert.rejects(peerBody(packed, "gzip", mebibyte / 2), /too large to read here/);
+  // Anything not marked as compressed is read as it is.
+  assert.equal(await peerBody(Buffer.from("{}"), undefined), "{}");
 });

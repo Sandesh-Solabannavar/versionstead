@@ -1,6 +1,8 @@
 import { X509Certificate } from "node:crypto";
 import { createServer, request as httpsRequest, Agent } from "node:https";
 import { connect } from "node:tls";
+import { promisify } from "node:util";
+import { gunzip, gzip } from "node:zlib";
 import { networkInterfaces } from "node:os";
 import type { IncomingMessage } from "node:http";
 import type {
@@ -292,6 +294,34 @@ async function body(request: IncomingMessage, limit = 4096) {
   }
 }
 
+const mebibyte = 1024 * 1024;
+/** The most a reader takes off the wire for one answer. */
+const wireLimit = 16 * mebibyte;
+/**
+ * The most a compressed answer may unpack to. A package record is roughly 400 bytes of JSON (an
+ * estimate), so this is about 160,000 of them: 50 projects of 3,200 packages.
+ */
+const unpackedLimit = 64 * mebibyte;
+const tooLarge = (size: string, advice: string) =>
+  new InputError(`That PC's evidence is too large to read here: ${size}. ${advice}`);
+const fewerProjects = "Monitor fewer projects on that PC.";
+
+/** The text of a paired PC's answer: unpacked when the host compressed it, and never past `limit`. */
+export async function peerBody(
+  received: Buffer,
+  encoding: string | undefined,
+  limit = unpackedLimit,
+) {
+  if (encoding !== "gzip") return received.toString("utf8");
+  try {
+    return (await promisify(gunzip)(received, { maxOutputLength: limit })).toString("utf8");
+  } catch (error) {
+    throw (error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE"
+      ? tooLarge(`it unpacks to more than ${limit / mebibyte} MiB`, fewerProjects)
+      : new PeerRequestError("malformed", "The paired PC returned malformed evidence.");
+  }
+}
+
 export async function startPeerServer(options: {
   address: string;
   port: number;
@@ -374,13 +404,22 @@ export async function startPeerServer(options: {
           if (typeof nonce !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(nonce))
             throw new InputError("Invalid evidence nonce.");
           const declared = request.headers[featuresHeader];
-          reply({
+          const evidence = {
             nonce,
             snapshot: sharedEvidence(
               options.snapshot(),
               typeof declared === "string" ? declared : undefined,
             ),
-          });
+          };
+          // Evidence is the same fields for every package, so it packs to a fraction of its size.
+          // Only a reader that asks gets it packed: one from before this reads plain JSON.
+          if (/\bgzip\b/.test(String(request.headers["accept-encoding"] ?? ""))) {
+            const packed = await promisify(gzip)(JSON.stringify(evidence));
+            // The length lets the reader refuse an answer it cannot take before downloading it.
+            response
+              .writeHead(200, { "Content-Encoding": "gzip", "Content-Length": packed.length })
+              .end(packed);
+          } else reply(evidence);
           return;
         }
         if (request.url === "/scan" && request.method === "POST") {
@@ -552,6 +591,7 @@ export async function peerRequest(
           signal,
           headers: {
             "Content-Type": "application/json",
+            "Accept-Encoding": "gzip",
             ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
             ...(options.nonce ? { "X-Versionstead-Nonce": options.nonce } : {}),
             ...(options.features ? { [featuresHeader]: options.features } : {}),
@@ -560,11 +600,29 @@ export async function peerRequest(
         (response) => {
           const chunks: Buffer[] = [];
           let size = 0;
+          const encoding = response.headers["content-encoding"];
+          // A host from before compression sends plain JSON, which a newer one would pack.
+          const advice =
+            encoding === "gzip"
+              ? fewerProjects
+              : "Update Versionstead on that PC, which then sends it compressed, or monitor fewer projects there.";
+          const declared = Number(response.headers["content-length"]);
+          if (declared > wireLimit) {
+            // Refused by its declared size, so a retry does not download it again.
+            response.destroy();
+            reject(
+              tooLarge(
+                `${Math.ceil(declared / mebibyte)} MiB, and at most ${wireLimit / mebibyte} MiB can be read`,
+                advice,
+              ),
+            );
+            return;
+          }
           response.on("data", (chunk) => {
             size += chunk.length;
-            if (size > 16 * 1024 * 1024) {
+            if (size > wireLimit) {
               response.destroy();
-              reject(new InputError("Paired-PC evidence exceeds its supported size."));
+              reject(tooLarge(`more than ${wireLimit / mebibyte} MiB`, advice));
             } else chunks.push(Buffer.from(chunk));
           });
           response.on("error", reject);
@@ -593,13 +651,15 @@ export async function peerRequest(
               );
               return;
             }
-            try {
-              resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-            } catch {
-              reject(
-                new PeerRequestError("malformed", "The paired PC returned malformed evidence."),
-              );
-            }
+            peerBody(Buffer.concat(chunks), encoding).then((text) => {
+              try {
+                resolve(JSON.parse(text));
+              } catch {
+                reject(
+                  new PeerRequestError("malformed", "The paired PC returned malformed evidence."),
+                );
+              }
+            }, reject);
           });
         },
       );

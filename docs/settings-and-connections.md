@@ -52,7 +52,7 @@ The paired endpoint uses a self-signed P-256 certificate that Versionstead gener
 
 Revoke a client on the host (after confirming) to block future reads/scans immediately. Remove attempts remote revocation; if the host is offline, revoke the client there when it returns. Disable sharing to stop listening while keeping pairing records. Offline evidence retains its last-received time and an explicit connection error. A refresh that brings the evidence already held is not written to the database, and its time is saved with the next change, so after a restart the time shown can be older than the last contact, never newer.
 
-Current limits: eight outgoing PCs, sixteen incoming clients, IPv4 literal endpoints, 4 KiB request bodies, 16 MiB received evidence, and one scan request per ten seconds per client. Certificates expire after one year; rotation/recovery UI remains future work. Central notifications for remote findings and physical LAN/Tailscale/firewall/sign-out validation remain open.
+Current limits: eight outgoing PCs, sixteen incoming clients, IPv4 literal endpoints, 4 KiB request bodies, received evidence of at most 16 MiB compressed and 64 MiB unpacked (by estimate about 160,000 package records, such as 50 projects of 3,200 packages each; when both PCs run a build that compresses it), and one scan request per ten seconds per client. Certificates expire after one year; rotation/recovery UI remains future work. Central notifications for remote findings and physical LAN/Tailscale/firewall/sign-out validation remain open.
 
 ### Update everything
 
