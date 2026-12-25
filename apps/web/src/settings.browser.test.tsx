@@ -355,6 +355,12 @@ test("a parent folder lists its projects to tick, and adds only those", async ()
     path,
   });
   await userEvent.click(page.getByRole("button", { name: "Add project", exact: true }));
+  // What is not built yet is said in words, not shown as a row that looks like a choice.
+  await expect
+    .element(page.getByText("Not supported yet: Azure DevOps, Bitbucket, Forgejo and Gitea."))
+    .toBeVisible();
+  await expect.element(page.getByText("Coming soon")).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: /Bitbucket/ })).not.toBeInTheDocument();
   await userEvent.click(page.getByRole("button", { name: /^Several projects/ }));
   await userEvent.fill(page.getByRole("textbox", { name: "Parent folder path" }), "/work");
   await userEvent.click(page.getByRole("button", { name: "Find projects" }));

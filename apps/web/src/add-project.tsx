@@ -6,14 +6,8 @@ import { decodeProject, type Project } from "@versionstead/contracts/monitoring"
 import { useApplication } from "./application";
 import { useMonitoring } from "./monitoring";
 import { actionKeys } from "./monitoring-actions";
-import { Button, Badge, Dialog, Input, useFailure } from "./ui";
-import {
-  GitHubIcon,
-  GitLabIcon,
-  AzureDevOpsIcon,
-  BitbucketIcon,
-  ForgejoIcon,
-} from "./components/source-control-icons";
+import { Button, Dialog, Input, useFailure } from "./ui";
+import { GitHubIcon, GitLabIcon } from "./components/source-control-icons";
 import { RepositorySelection } from "./repository-picker";
 import { FolderField, MaintenanceIntent, ParentFolderForm } from "./parent-folder";
 import { repositoryLocation } from "./project-sources";
@@ -188,27 +182,12 @@ export function AddProjectDialog({
                   )}
                 </div>
               ))}
-            {[
-              { name: "Azure DevOps", icon: <AzureDevOpsIcon /> },
-              { name: "Bitbucket", icon: <BitbucketIcon /> },
-              { name: "Forgejo / Gitea", icon: <ForgejoIcon /> },
-            ]
-              .filter((p) => p.name.toLowerCase().includes(query.toLowerCase()))
-              .map((provider) => (
-                <div className="project-source-option" key={provider.name}>
-                  <Button variant="ghost" disabled>
-                    {provider.icon}
-                    <span>
-                      <strong>{provider.name} repository</strong>
-                      <span className="table-subtext">Repository monitoring is planned</span>
-                    </span>
-                  </Button>
-                  <Badge tone="warning">Coming soon</Badge>
-                </div>
-              ))}
           </div>
           <div className="project-picker-footer">
             <span className="muted small">Choose a source before selecting a project.</span>
+            <span className="muted small">
+              Not supported yet: Azure DevOps, Bitbucket, Forgejo and Gitea.
+            </span>
             <kbd>Esc to close</kbd>
           </div>
         </div>

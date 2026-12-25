@@ -33,13 +33,7 @@ export function SourceControlRow({
             </span>
             {name}
             {version && <code className="setting-version">{version}</code>}
-            {badge && (
-              <Badge
-                tone={status === "attention" || badge === "Coming soon" ? "warning" : "neutral"}
-              >
-                {badge}
-              </Badge>
-            )}
+            {badge && <Badge tone={status === "attention" ? "warning" : "neutral"}>{badge}</Badge>}
           </h3>
           <p>{description}</p>
         </div>
