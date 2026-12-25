@@ -48,6 +48,22 @@ const repositoryName = (name: string, kind: ProviderKind) =>
   name.split("/").every((part) => part !== "." && part !== "..") &&
   (kind !== "github" || name.split("/").length === 2);
 
+/**
+ * The folder inside a repository the owner typed, without the slashes around it; undefined for the
+ * repository root. Anything that is not a plain folder path inside the repository throws.
+ */
+export function repositoryDirectory(input: string | undefined) {
+  const directory = (input ?? "").trim().replace(/^\/+|\/+$/g, "");
+  if (!directory) return undefined;
+  if (
+    directory.length > 300 ||
+    /[\\\p{Cc}]/u.test(directory) ||
+    directory.split("/").some((part) => part === "" || part === "." || part === "..")
+  )
+    throw new InputError("Invalid folder: give its path inside the repository, such as apps/web.");
+  return directory;
+}
+
 export function providerHeaders(kind: ProviderKind, token: string): Record<string, string> {
   if (kind === "github") {
     return {
@@ -376,6 +392,15 @@ export async function repositoryAlerts(
   }
 }
 
+/** Whether a saved folder is one `repositoryDirectory` would have written. */
+function storedDirectory(directory: string) {
+  try {
+    return repositoryDirectory(directory) === directory;
+  } catch {
+    return false;
+  }
+}
+
 export async function inspectRepository(
   project: Project,
   token: string,
@@ -385,7 +410,17 @@ export async function inspectRepository(
 ) {
   const inputs = await repositoryInputs(project, token, fetcher, signal, ownerScopes);
   // Alerts change without a commit, so every scan reads them, outside the commit cache.
-  inputs.providerAlerts = await repositoryAlerts(project.repository!, token, fetcher, signal);
+  const alerts = await repositoryAlerts(project.repository!, token, fetcher, signal);
+  const directory = project.repository!.directory;
+  inputs.providerAlerts = alerts;
+  // The provider reports the whole repository; another folder's alerts belong to another project.
+  if (directory && alerts.alerts) {
+    inputs.providerAlerts = {
+      ...alerts,
+      alerts: alerts.alerts.filter((alert) => alert.manifestPath.startsWith(`${directory}/`)),
+    };
+    inputs.coverage.push(`${alerts.source} are listed only for files in the folder ${directory}.`);
+  }
   return inputs;
 }
 
@@ -403,9 +438,11 @@ async function repositoryInputs(
     !/^\d+$/.test(source.repositoryId) ||
     !source.ref ||
     source.ref.length > 200 ||
-    Array.from(source.ref).some((char) => char.charCodeAt(0) < 32)
+    Array.from(source.ref).some((char) => char.charCodeAt(0) < 32) ||
+    (source.directory !== undefined && !storedDirectory(source.directory))
   )
     throw new InputError("Invalid selected repository identity.");
+  const folder = source.directory ? `${source.directory}/` : "";
   const base =
     source.provider === "github"
       ? `/repos/${source.name}`
@@ -449,7 +486,7 @@ async function repositoryInputs(
   // reuse its parsed inputs without re-downloading manifests/lockfiles.
   const inputsCache = getCache(commitInputsCaches, fetcher);
   // The owner's private scopes change what the same commit may ask public sources about.
-  const inputsKey = `${source.provider}:${tokenScope(token)}:${source.repositoryId}:${commit}:${[...ownerScopes].sort().join(",")}`;
+  const inputsKey = `${source.provider}:${tokenScope(token)}:${source.repositoryId}:${commit}:${[...ownerScopes].sort().join(",")}:${folder}`;
   if (source.commit === commit) {
     const cachedInputs = inputsCache.get(inputsKey);
     if (cachedInputs) {
@@ -458,14 +495,15 @@ async function repositoryInputs(
   }
 
   const inputs = await inspectProjectFiles(
-    async (name, limit = 10 * 1024 * 1024) => {
+    async (file, limit = 10 * 1024 * 1024) => {
+      const name = folder + file;
       if (
         name.startsWith("/") ||
         name.includes("\\") ||
         name.includes("\0") ||
         name.split("/").some((p) => p === ".." || p === "" || p === ".") ||
         !(
-          /(^|\/)package\.json$/.test(name) ||
+          /(^|\/)package\.json$/.test(file) ||
           [
             "package-lock.json",
             "pnpm-lock.yaml",
@@ -478,7 +516,7 @@ async function repositoryInputs(
             ".nvmrc",
             ".node-version",
             ".tool-versions",
-          ].includes(name)
+          ].includes(file)
         )
       )
         throw new InputError("A repository input path is unsupported.");
@@ -528,7 +566,9 @@ async function repositoryInputs(
   );
   inputs.repositoryCommit = commit;
   inputs.coverage.unshift(
-    `${source.provider === "github" ? "GitHub" : "GitLab"} read-only repository files at commit ${commit}`,
+    `${source.provider === "github" ? "GitHub" : "GitLab"} read-only repository files at commit ${commit}${
+      source.directory ? `, in the folder ${source.directory}` : ""
+    }`,
   );
   if (inputs.errors.length === 0) {
     putBounded(inputsCache, inputsKey, structuredClone(inputs), MAX_CACHED_COMMIT_INPUTS);

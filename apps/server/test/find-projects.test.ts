@@ -19,7 +19,7 @@ async function folder(parent: string, name: string, ...files: string[]) {
   for (const file of files) await writeFile(join(parent, name, file), "\0unread");
 }
 
-test("a parent folder lists the projects directly inside it, and names those it cannot check", async (t) => {
+test("a parent folder lists the projects inside it, also one level further down in a folder that is no project, and names those it cannot check", async (t) => {
   const root = await temporary(t);
   await folder(root, "web", "package.json", "pnpm-lock.yaml");
   await folder(root, "api", "package.json", "package-lock.json");
@@ -31,6 +31,11 @@ test("a parent folder lists the projects directly inside it, and names those it 
   await folder(root, "photos", "one.png");
   await folder(root, "lock-only", "bun.lock");
   await folder(root, "group/nested", "package.json", "bun.lock");
+  await folder(root, "group/no-lock", "package.json");
+  await folder(root, "group/deep/er", "package.json", "bun.lock");
+  await folder(root, "group/node_modules", "package.json", "bun.lock");
+  // A project's own folders are not searched: a workspace package is no project to add.
+  await folder(root, "web/packages", "package.json", "bun.lock");
   await folder(root, "node_modules", "package.json", "bun.lock");
   await folder(root, ".cache", "package.json", "bun.lock");
   await mkdir(join(root, "lock-folder", "bun.lock"), { recursive: true });
@@ -42,10 +47,11 @@ test("a parent folder lists the projects directly inside it, and names those it 
     projects: [
       { path: join(root, "api"), name: "api", packageManager: "npm" },
       { path: join(root, "bot"), name: "bot", packageManager: "bun" },
+      { path: join(root, "group", "nested"), name: "group/nested", packageManager: "bun" },
       { path: join(root, "site"), name: "site", packageManager: "yarn" },
       { path: join(root, "web"), name: "web", packageManager: "pnpm" },
     ],
-    unsupported: ["lock-folder", "no-lock", "old-bun", "two-locks"],
+    unsupported: ["group/no-lock", "lock-folder", "no-lock", "old-bun", "two-locks"],
     unreadable: [],
     truncated: false,
   });
@@ -104,6 +110,19 @@ test("a very large folder is searched up to a limit, and says so", async (t) => 
     [found.projects.map((project) => project.name), found.truncated],
     [["a", "b"], true],
   );
+});
+
+test("the folders one level further down are searched up to the same limit, and it says so", async (t) => {
+  const root = await temporary(t);
+  await folder(root, "app", "package.json", "bun.lock");
+  for (const name of ["a", "b", "c"])
+    await folder(root, `repo/${name}`, "package.json", "bun.lock");
+  const found = await findProjects(root, 2);
+  assert.deepEqual(
+    [found.projects.map((project) => project.name), found.truncated],
+    [["app", "repo/a", "repo/b"], true],
+  );
+  assert.equal((await findProjects(root, 3)).truncated, false);
 });
 
 test("the route finds projects without adding any, and needs the access code", async (t) => {

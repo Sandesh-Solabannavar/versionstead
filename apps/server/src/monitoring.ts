@@ -507,14 +507,15 @@ export class MonitoringCoordinator {
       (p) =>
         p.repository?.provider === repository.provider &&
         p.repository.repositoryId === repository.repositoryId &&
-        p.repository.ref === repository.ref,
+        p.repository.ref === repository.ref &&
+        p.repository.directory === repository.directory,
     );
     if (existing) return structuredClone(existing);
     if (this.state.projects.length >= maxProjects)
       throw new InputError(`A maximum of ${maxProjects} selected projects is supported.`);
     const project: Mutable<Project> = {
       id: randomUUID(),
-      name: repository.name,
+      name: repository.directory ? `${repository.name}/${repository.directory}` : repository.name,
       path: repository.url,
       mode,
       packageManager: "unknown",

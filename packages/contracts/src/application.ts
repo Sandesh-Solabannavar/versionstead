@@ -163,6 +163,8 @@ export const SelectRepository = Schema.Struct({
   kind: ProviderKind,
   repositoryId: Schema.String,
   ref: Schema.optional(Schema.String),
+  /** The folder inside the repository that holds the project; absent or empty for the root. */
+  directory: Schema.optional(Schema.String),
   mode: Schema.Literals(["maintained", "watch"]),
 });
 /** Sets the notification address, or removes it with null. */

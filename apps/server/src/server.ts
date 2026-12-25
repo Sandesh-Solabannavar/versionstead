@@ -409,6 +409,7 @@ export async function startServer(
                   input.repositoryId,
                   input.ref,
                   input.mode,
+                  input.directory,
                 ),
               ),
               201,

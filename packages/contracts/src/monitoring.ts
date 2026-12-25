@@ -168,6 +168,8 @@ export const Project = Schema.Struct({
       ref: Schema.String,
       commit: NullableString,
       url: Schema.String,
+      /** The folder inside the repository that holds the project; absent for the repository root. */
+      directory: Schema.optional(Schema.String),
     }),
   ),
   git: Schema.optional(
@@ -517,7 +519,7 @@ export const AddProject = Schema.Struct({
 /** How many projects one coordinator monitors. */
 export const maxProjects = 50;
 export const FindProjects = Schema.Struct({ path: Schema.String });
-/** The projects directly inside a folder; finding them selects none. */
+/** The projects inside a folder, and one level further down in a folder that is no project; finding them selects none. */
 export const FoundProjects = Schema.Struct({
   path: Schema.String,
   projects: Schema.Array(

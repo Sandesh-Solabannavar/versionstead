@@ -34,6 +34,7 @@ export function RepositorySelection({
   const [addError, failAdd, clearAddError] = useFailure();
   const [query, setQuery] = useState(repositoryName ?? "");
   const [selected, setSelected] = useState<Record<string, string>>({});
+  const [folders, setFolders] = useState<Record<string, string>>({});
   const [confirming, setConfirming] = useState(false);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -92,7 +93,7 @@ export function RepositorySelection({
       for (const [repositoryId, ref] of Object.entries(selected)) {
         const project = await mutate(
           "/api/application/repositories",
-          { kind, repositoryId, ref, mode },
+          { kind, repositoryId, ref, directory: folders[repositoryId] ?? "", mode },
           decodeProject,
           "Repository selected for monitoring.",
           "POST",
@@ -162,7 +163,7 @@ export function RepositorySelection({
       </div>
       <p className="muted small">
         {confirming
-          ? "Confirm the repositories and refs to monitor. Only this selection will be scanned."
+          ? "Confirm the repositories, refs and folders to monitor. Only this selection will be scanned."
           : `Choose from the repositories your connected ${name} account can read.`}
       </p>
       {!available && (
@@ -196,6 +197,23 @@ export function RepositorySelection({
                         setSelected((previous) => ({ ...previous, [repo.id]: event.target.value }))
                       }
                     />
+                  </label>
+                  <label className="field-label">
+                    Folder (optional)
+                    <Input
+                      aria-label={`Folder in ${repo.name}`}
+                      placeholder="The repository root"
+                      value={folders[repo.id] ?? ""}
+                      maxLength={300}
+                      disabled={submitting}
+                      onChange={(event) =>
+                        setFolders((previous) => ({ ...previous, [repo.id]: event.target.value }))
+                      }
+                    />
+                    <span className="table-subtext">
+                      For a project that sits in a folder of the repository with its own lockfile,
+                      such as apps/web. Add the repository again for another folder.
+                    </span>
                   </label>
                 </div>
               ))}

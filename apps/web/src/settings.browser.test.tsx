@@ -366,7 +366,7 @@ test("a parent folder lists its projects to tick, and adds only those", async ()
   await userEvent.click(page.getByRole("button", { name: "Find projects" }));
 
   // Escape goes back one step with the path kept, instead of closing the dialog.
-  await expect.element(page.getByText("4 projects directly inside /work.")).toHaveFocus();
+  await expect.element(page.getByText("4 projects inside /work.")).toHaveFocus();
   await userEvent.keyboard("{Escape}");
   await expect
     .element(page.getByRole("textbox", { name: "Parent folder path" }))

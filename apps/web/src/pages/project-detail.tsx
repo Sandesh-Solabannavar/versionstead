@@ -289,7 +289,17 @@ export function UpgradeCommandsDialog({
             ))}
           </ul>
           <p className="muted small">
-            Run from {project.repository ? "your clone of" : "the folder"}{" "}
+            Run from{" "}
+            {project.repository?.directory ? (
+              <>
+                the folder <span className="mono">{project.repository.directory}</span> in your
+                clone of
+              </>
+            ) : project.repository ? (
+              "your clone of"
+            ) : (
+              "the folder"
+            )}{" "}
             <span className="mono">{project.repository?.url ?? project.path}</span>.
           </p>
         </>
@@ -949,7 +959,9 @@ export function ProjectDetail({
         {project.repository && (
           <p className="muted">
             {project.repository.provider === "github" ? "GitHub" : "GitLab"} ·{" "}
-            {project.repository.ref} · Commit {project.repository.commit ?? "not yet checked"}
+            {project.repository.ref}
+            {project.repository.directory && ` · Folder ${project.repository.directory}`} · Commit{" "}
+            {project.repository.commit ?? "not yet checked"}
           </p>
         )}
         {project.git && (

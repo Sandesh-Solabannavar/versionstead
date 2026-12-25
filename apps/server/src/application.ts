@@ -34,7 +34,12 @@ import { RemoteUpdateBroker, RemoteUpdateRefused } from "./remote-updates.ts";
 import { features, type MonitoringCoordinator } from "./monitoring.ts";
 import { InputError, inspectProject, object } from "./adapters/projects.ts";
 import { discoverTools, inspectGit, runTool } from "./adapters/development-tools.ts";
-import { providerAccount, listRepositories, inspectRepository } from "./adapters/repositories.ts";
+import {
+  providerAccount,
+  listRepositories,
+  inspectRepository,
+  repositoryDirectory,
+} from "./adapters/repositories.ts";
 import {
   allPrivateNetworkAddresses,
   createPeerCertificate,
@@ -937,6 +942,7 @@ export class ApplicationService {
     repositoryId: string,
     ref: string | undefined,
     mode: "maintained" | "watch",
+    folder?: string,
   ) {
     const repos = this.repositoryLists.get(kind) ?? (await this.repositories(kind));
     const repo = repos.find((r) => r.id === repositoryId);
@@ -945,6 +951,7 @@ export class ApplicationService {
     const branch = ref?.trim() || repo.defaultBranch;
     if (branch.length > 200 || Array.from(branch).some((char) => char.charCodeAt(0) < 32))
       throw new InputError("Invalid branch or ref.");
+    const directory = repositoryDirectory(folder);
     return this.coordinator.addRepository(
       {
         provider: kind,
@@ -953,6 +960,7 @@ export class ApplicationService {
         ref: branch,
         commit: null,
         url: repo.url,
+        ...(directory ? { directory } : {}),
       },
       mode,
       this.state.preferences.automaticRepositoryScans,

@@ -8,13 +8,14 @@ import {
   type Bindings,
 } from "./keybindings.ts";
 export type ProjectSettingsMember = { environment: string; label: string; project: Project };
+/** One settings group per repository folder, shared by every PC that monitors it. */
+export const repositoryKey = (repo: NonNullable<Project["repository"]>) =>
+  `${repo.provider}:${repo.repositoryId}${repo.directory ? `:${repo.directory}` : ""}`;
 export function groupSettingsProjects(members: readonly ProjectSettingsMember[]) {
   const groups = new Map<string, { key: string; name: string; members: ProjectSettingsMember[] }>();
   for (const member of members) {
     const repo = member.project.repository;
-    const key = repo
-      ? `${repo.provider}:${repo.repositoryId}`
-      : `${member.environment}:${member.project.id}`;
+    const key = repo ? repositoryKey(repo) : `${member.environment}:${member.project.id}`;
     const group = groups.get(key) ?? { key, name: member.project.name, members: [] };
     group.members.push(member);
     groups.set(key, group);

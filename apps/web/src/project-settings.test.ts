@@ -41,6 +41,16 @@ test("project grouping preserves source/environment identity and shortcut confli
     groups[0]!.members.map((m) => m.environment),
     ["local", "peer"],
   );
+  // Another folder of the same repository is another project, with settings of its own.
+  const folder = { ...repo, id: "web", repository: { ...repo.repository!, directory: "apps/web" } };
+  assert.deepEqual(
+    groupSettingsProjects([
+      { environment: "local", label: "PC", project: repo },
+      { environment: "local", label: "PC", project: folder },
+      { environment: "peer", label: "Other PC", project: folder },
+    ]).map((group) => group.members.length),
+    [1, 2],
+  );
   const actions = [
     { id: "one", name: "Test", icon: "test", command: "pnpm test", shortcut: "mod+alt+t" },
   ] as const;

@@ -46,6 +46,7 @@ import {
   commandSyntaxNote,
   commandsNote,
   groupSettingsProjects,
+  repositoryKey,
   actionForChord,
   actionShortcutConflict,
   actionShortcutProblem,
@@ -94,9 +95,7 @@ export function ProjectCommands({ project }: { project: Project }) {
         className="text-link"
         to="/settings/project"
         search={{
-          project: project.repository
-            ? `${project.repository.provider}:${project.repository.repositoryId}`
-            : `local:${project.id}`,
+          project: project.repository ? repositoryKey(project.repository) : `local:${project.id}`,
           environment: "local",
         }}
       >
@@ -1025,6 +1024,8 @@ export function ProjectSettings() {
 
 function projectLocation(project: Project) {
   return project.repository
-    ? `${project.repository.provider === "github" ? "GitHub" : "GitLab"} · ${project.repository.name}`
+    ? `${project.repository.provider === "github" ? "GitHub" : "GitLab"} · ${project.repository.name}${
+        project.repository.directory ? `/${project.repository.directory}` : ""
+      }`
     : project.path;
 }

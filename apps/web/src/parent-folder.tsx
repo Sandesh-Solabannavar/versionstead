@@ -109,7 +109,7 @@ const nameList = (names: readonly string[]) =>
  * Escape outside this form closes the whole dialog. */
 const focusOnShow = (element: HTMLElement | null) => element?.focus();
 
-/** Adds the ticked projects among those directly inside one folder. Nothing is ticked beforehand. */
+/** Adds the ticked projects among those found inside one folder. Nothing is ticked beforehand. */
 export function ParentFolderForm({
   close,
   added,
@@ -218,8 +218,8 @@ export function ParentFolderForm({
         <>
           <p className="muted small" tabIndex={-1} ref={focusOnShow}>
             {found.projects.length
-              ? `${plural(found.projects.length, "project")} directly inside ${found.path}.`
-              : `No project with a supported lockfile directly inside ${found.path}. To add that folder itself, choose Local folder.`}
+              ? `${plural(found.projects.length, "project")} inside ${found.path}.`
+              : `No project with a supported lockfile inside ${found.path}. To add that folder itself, choose Local folder.`}
           </p>
           {found.projects.length > 0 && (
             <div className="repository-list">
@@ -293,7 +293,8 @@ export function ParentFolderForm({
           />
           <p className="muted small">
             Looks one level down for folders with a package.json and a supported lockfile, by file
-            name only. You choose which of them to add.
+            name only, and one level further in a folder that is not a project itself. You choose
+            which of them to add.
           </p>
         </form>
       )}
