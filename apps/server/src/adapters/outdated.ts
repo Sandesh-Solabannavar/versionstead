@@ -28,6 +28,12 @@ export type OutdatedRunner = (
   signal?: AbortSignal,
 ) => Promise<CommandResult>;
 
+// Only versions whose output and no-install switches were checked against the real CLI are run.
+// shortcut: pnpm 12 is a native program whose Node wrapper downloads it when missing, find and verify the program itself to add it.
+const verified: Record<Manager, string> = { npm: "11 || 12", pnpm: "10 || 11", bun: "1.4 || 1.5" };
+const isVerified = (manager: Manager, version: string) =>
+  semver.satisfies(version, verified[manager]);
+
 const inside = (root: string, path: string) => {
   const part = relative(root, path);
   return part === "" || (!isAbsolute(part) && part !== ".." && !part.startsWith(`..${sep}`));
@@ -70,31 +76,27 @@ export async function outdatedExecutable(
       const launcher = await realpath(
         join(canonical, manager + (process.platform === "win32" ? ".cmd" : "")),
       );
-      const script = manager === "npm" ? "npm-cli.js" : "pnpm.cjs";
+      // pnpm 11 names pnpm.mjs in its package.json and keeps pnpm.cjs, which only loads it.
+      const scripts = manager === "npm" ? ["npm-cli.js"] : ["pnpm.cjs", "pnpm.mjs"];
       // Beside the launcher, or beside the Node that runs it when the launcher is a version-manager shim.
-      const candidates = [
+      const candidates = scripts.flatMap((script) => [
         join(dirname(launcher), "node_modules", manager, "bin", script),
         launcher,
         join(dirname(launcher), "..", "lib", "node_modules", manager, "bin", script),
         join(dirname(node), "node_modules", manager, "bin", script),
         join(dirname(node), "..", "lib", "node_modules", manager, "bin", script),
-      ];
+      ]);
       for (const candidate of candidates) {
         try {
           const cli = await realpath(candidate);
-          if (inside(root, cli) || basename(cli) !== script) continue;
+          if (inside(root, cli) || !scripts.includes(basename(cli))) continue;
           const parent = await realpath(join(dirname(cli), ".."));
           const pkg = object(
             JSON.parse((await readSelectedFile(parent, "package.json", 256 * 1024)) ?? "null"),
           );
           if (pkg.name !== manager || typeof pkg.version !== "string" || !semver.valid(pkg.version))
             continue;
-          // Only versions whose output and no-install switches are verified are enabled.
-          if (
-            (manager === "npm" && semver.major(pkg.version) !== 11) ||
-            (manager === "pnpm" && semver.major(pkg.version) !== 10)
-          )
-            continue;
+          if (!isVerified(manager, pkg.version)) continue;
           return { executable: node, prefix: [cli], version: pkg.version };
         } catch {
           /* Try another installed layout. */
@@ -161,6 +163,15 @@ type Row = {
   latest: string | null;
   location?: string | null;
 };
+// An aliased package's row has a longer name: npm prints "alias:real@range" and Bun "alias@npm:real".
+// pnpm 11 tells two copies of one package apart as "real@version".
+function rowName(manager: Manager, key: string) {
+  if (manager === "npm") return key.split(":")[0]!;
+  if (manager === "bun") return key.replace(/@npm:.+$/, "");
+  const at = key.lastIndexOf("@");
+  return at > 0 && semver.valid(key.slice(at + 1)) ? key.slice(0, at) : key;
+}
+
 export function parseOutdated(manager: Manager, output: string): Row[] {
   const text = stripVTControlCharacters(output)
     .replace(/^\uFEFF/, "")
@@ -170,7 +181,8 @@ export function parseOutdated(manager: Manager, output: string): Row[] {
     const data = object(JSON.parse(text));
     if (Object.hasOwn(data, "error") || Object.keys(data).length > 10000)
       throw new Error("Invalid outdated report.");
-    return Object.entries(data).flatMap(([name, value]) => {
+    return Object.entries(data).flatMap(([key, value]) => {
+      const name = rowName(manager, key);
       if (!packageName(name)) throw new Error("Invalid package identity.");
       return (Array.isArray(value) ? value : [value]).map((item) => {
         const row = object(item);
@@ -184,11 +196,11 @@ export function parseOutdated(manager: Manager, output: string): Row[] {
       });
     });
   }
-  // Bun 1.4 renders an ASCII or box-drawing table. Never interpret unrecognized output as clean.
+  // Bun 1.4 and 1.5 render an ASCII or box-drawing table. Never interpret unrecognized output as clean.
   const rows: Row[] = [];
   let header = false;
   for (const line of text.split(/\r?\n/)) {
-    if (!header && /^bun outdated v1\.4\.\d+ \([a-f0-9]+\)$/.test(line)) continue;
+    if (!header && /^bun outdated v1\.[45]\.\d+ \([a-f0-9]+\)$/.test(line)) continue;
     if (/^[\s┌┐└┘├┤┬┴┼─+|:-]+$/.test(line)) continue;
     if (!line.trim().startsWith("|") && !line.trim().startsWith("│"))
       throw new Error("Unknown Bun outdated output.");
@@ -204,7 +216,7 @@ export function parseOutdated(manager: Manager, output: string): Row[] {
       continue;
     }
     if (cells.length !== 4) throw new Error("Incomplete Bun table row.");
-    const name = cells[0]!.replace(/\s+\((dev|optional|peer)\)$/, "");
+    const name = rowName(manager, cells[0]!.replace(/\s+\((dev|optional|peer)\)$/, ""));
     if (!packageName(name) || rows.length >= 10000)
       throw new Error("Invalid Bun package identity.");
     rows.push({ name, current: cells[1]!, wanted: cells[2]!, latest: cells[3]! });
@@ -264,17 +276,22 @@ export async function checkNativeVersions(
     if (manager === "pnpm" && !(await safePnpmConfiguration(root)))
       return fallback("pnpm configuration plugins require execution");
     const command = await (options.executable ?? outdatedExecutable)(manager, root);
-    if (!command || (manager === "bun" && !semver.satisfies(command.version, ">=1.4.0 <1.5.0")))
+    if (!command || !isVerified(manager, command.version))
       return fallback(`${manager} is missing or its CLI version is unverified`);
     configuration = await mkdtemp(join(tmpdir(), "versionstead-outdated-"));
     const userConfig = join(configuration, "user.npmrc");
     const globalConfig = join(configuration, "global.npmrc");
     await writeFile(userConfig, "");
     await writeFile(globalConfig, "");
+    // pnpm 11 replaced its two version-management settings with pmOnFail, without which it downloads
+    // the pnpm a project pins. It also fails every uncached request when fetch-timeout arrives as a
+    // switch, so that one goes through the environment, which pnpm 11 reads as pnpm_config_*.
+    const pnpm11 = manager === "pnpm" && semver.major(command.version) === 11;
     const env = {
       ...safeEnvironment(),
       npm_config_userconfig: userConfig,
       npm_config_globalconfig: globalConfig,
+      ...(pnpm11 ? { pnpm_config_pm_on_fail: "ignore", pnpm_config_fetch_timeout: "12000" } : {}),
     };
     const groups = new Map<string, Dependency[]>();
     for (const dep of eligible) {
@@ -342,10 +359,14 @@ export async function checkNativeVersions(
                     cwd,
                     "--config.ignore-scripts=true",
                     "--config.ignore-pnpmfile=true",
-                    "--config.manage-package-manager-versions=false",
-                    "--config.package-manager-strict-version=false",
+                    ...(pnpm11
+                      ? ["--config.pm-on-fail=ignore"]
+                      : [
+                          "--config.manage-package-manager-versions=false",
+                          "--config.package-manager-strict-version=false",
+                          "--config.fetch-timeout=12000",
+                        ]),
                     "--config.fetch-retries=0",
-                    "--config.fetch-timeout=12000",
                   ]
                 : ["outdated", ...selected, "--ignore-scripts", "--no-progress"];
           const run = options.run ?? runOutdatedCommand;

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import test from "node:test";
@@ -671,4 +671,150 @@ test("coordinator supplies native CLI context only to owner-session local projec
       await core.close();
     }
   }
+});
+
+// Shapes below were printed by npm 11.17.0, 11.21.3 and 12.2.3 (identical), pnpm 11.29.1 and Bun 1.5.0
+// for one workspace on 2026-12-25.
+test("an aliased package's row is read under the name the project uses, in each manager's own spelling", () => {
+  const row = { current: "2.1.1", wanted: "2.1.3", latest: "2.1.3" };
+  assert.deepEqual(
+    parseOutdated("npm", JSON.stringify({ "alias-ms:ms@^2.1.1": row, "@s/a:@s/real@^1": row })).map(
+      (r) => r.name,
+    ),
+    ["alias-ms", "@s/a"],
+  );
+  // pnpm 11 tells two copies of one package apart by version; pnpm 10 printed one row.
+  assert.deepEqual(
+    parseOutdated("pnpm", JSON.stringify({ "ms@2.1.1": row, "@s/real@2.0.0-rc.1": row })).map(
+      (r) => r.name,
+    ),
+    ["ms", "@s/real"],
+  );
+  const bun = `bun outdated v1.5.0 (9749a871a)
+|---------------------------------------------|
+| Package         | Current | Update | Latest |
+|-----------------|---------|--------|--------|
+| alias-ms@npm:ms | 2.1.1   | 2.1.3  | 2.1.3  |
+|-----------------|---------|--------|--------|
+| @s/a@npm:@s/b   | 2.0.0   | 2.1.3  | 2.1.3  |
+|-----------------|---------|--------|--------|
+| chalk (dev)     | 4.0.0   | 4.1.2  | 6.0.1  |
+|---------------------------------------------|`;
+  assert.deepEqual(
+    parseOutdated("bun", bun).map((r) => [r.name, r.wanted]),
+    [
+      ["alias-ms", "2.1.3"],
+      ["@s/a", "2.1.3"],
+      ["chalk", "4.1.2"],
+    ],
+  );
+  for (const [manager, key] of [
+    ["npm", "not a name:ms@^2"],
+    ["npm", "ms@2.1.1"],
+    ["pnpm", "alias-ms:ms@^2.1.1"],
+    ["pnpm", "ms@latest"],
+  ] as const)
+    assert.throws(() => parseOutdated(manager, JSON.stringify({ [key]: row })), key);
+  assert.throws(() => parseOutdated("bun", bun.replace("alias-ms@npm:ms", "alias ms@npm:ms")));
+  assert.throws(() => parseOutdated("bun", bun.replace("v1.5.0", "v1.6.0")));
+});
+
+test("npm 12 and pnpm 11 are found and run; a newer major and pnpm 12's downloading wrapper are not", async (t) => {
+  const base = await temporary(t);
+  const root = await temporary(t);
+  const node = join(base, "no-node-here", "node");
+  // npm's global layout on Windows, which needs no links: the launcher beside node_modules.
+  const install = async (name: string, manager: string, version: string, scripts: string[]) => {
+    const bin = join(base, name);
+    const pkg = join(bin, "node_modules", manager);
+    await mkdir(join(pkg, "bin"), { recursive: true });
+    await writeFile(join(bin, manager + (process.platform === "win32" ? ".cmd" : "")), "");
+    await writeFile(join(pkg, "package.json"), JSON.stringify({ name: manager, version }));
+    for (const file of scripts) await writeFile(join(pkg, "bin", file), "");
+    return bin;
+  };
+  const found = async (manager: "npm" | "pnpm", bin: string) => {
+    const command = await outdatedExecutable(manager, root, [bin], node);
+    return command && [command.executable, command.prefix[0]!.split(sep).at(-1), command.version];
+  };
+  assert.deepEqual(await found("npm", await install("npm12", "npm", "12.2.3", ["npm-cli.js"])), [
+    node,
+    "npm-cli.js",
+    "12.2.3",
+  ]);
+  assert.equal(await found("npm", await install("npm13", "npm", "13.0.0", ["npm-cli.js"])), null);
+  assert.deepEqual(
+    await found("pnpm", await install("pnpm11", "pnpm", "11.29.1", ["pnpm.cjs", "pnpm.mjs"])),
+    [node, "pnpm.cjs", "11.29.1"],
+  );
+  // pnpm 12 is a native program; its bin/pnpm.mjs downloads one when it is missing.
+  assert.equal(await found("pnpm", await install("pnpm12", "pnpm", "12.30.1", ["pnpm.mjs"])), null);
+  if (process.platform === "win32") return;
+  // Elsewhere npm links the launcher to the script package.json names, which is pnpm.mjs since pnpm 11.
+  const prefix = join(base, "prefix");
+  const pkg = join(prefix, "lib", "node_modules", "pnpm");
+  await mkdir(join(pkg, "bin"), { recursive: true });
+  await mkdir(join(prefix, "bin"));
+  await writeFile(join(pkg, "package.json"), JSON.stringify({ name: "pnpm", version: "11.29.1" }));
+  await writeFile(join(pkg, "bin", "pnpm.mjs"), "");
+  await symlink(join(pkg, "bin", "pnpm.mjs"), join(prefix, "bin", "pnpm"));
+  assert.deepEqual(await found("pnpm", join(prefix, "bin")), [node, "pnpm.mjs", "11.29.1"]);
+});
+
+test("pnpm 11 gets its own switches: no download of a pinned pnpm, and the request timeout it accepts", async (t) => {
+  const root = await temporary(t);
+  const seen: { args: string[]; env: NodeJS.ProcessEnv }[] = [];
+  const check = (version: string) =>
+    checkNativeVersions(root, "pnpm", [dependency("root")], undefined, undefined, {
+      executable: async () => ({ executable: process.execPath, prefix: [], version }),
+      run: async (_command, args, _cwd, env) => {
+        seen.push({ args, env });
+        return {
+          code: 1,
+          stdout: JSON.stringify({
+            example: { wanted: "1.0.0", latest: args.includes("--compatible") ? "1.9.0" : "2.0.0" },
+          }),
+          stderr: "",
+        };
+      },
+    });
+  const eleven = await check("11.29.1");
+  assert.equal(eleven.checked.get("root")!.source, "pnpm outdated 11.29.1");
+  assert.equal(seen.length, 2);
+  for (const { args, env } of seen) {
+    assert.ok(args.includes("--config.pm-on-fail=ignore"));
+    assert.ok(args.includes("--config.ignore-pnpmfile=true"));
+    assert.ok(args.includes("--config.ignore-scripts=true"));
+    assert.ok(args.includes("--config.fetch-retries=0"));
+    // pnpm 11 fails every uncached request when this arrives as a switch.
+    assert.ok(!args.some((arg) => arg.startsWith("--config.fetch-timeout")));
+    assert.equal(env.pnpm_config_fetch_timeout, "12000");
+    assert.equal(env.pnpm_config_pm_on_fail, "ignore");
+  }
+  seen.length = 0;
+  await check("10.14.0");
+  for (const { args } of seen) {
+    assert.ok(args.includes("--config.fetch-timeout=12000"));
+    assert.ok(args.includes("--config.manage-package-manager-versions=false"));
+  }
+  const twelve = await check("12.30.1");
+  assert.equal(twelve.checked.size, 0);
+  assert.ok(twelve.coverage.some((line) => line.includes("unverified")));
+});
+
+test("Bun 1.5 is run and Bun 1.6 is not", async (t) => {
+  const root = await temporary(t);
+  const check = (version: string) =>
+    checkNativeVersions(root, "bun", [dependency("root")], undefined, undefined, {
+      executable: async () => ({ executable: process.execPath, prefix: [], version }),
+      run: async () => ({
+        code: 0,
+        stdout: `bun outdated v${version} (9749a871a)\n| Package | Current | Update | Latest |\n|---|---|---|---|\n| example | 1.0.0 | 1.9.0 | 2.0.0 |`,
+        stderr: "",
+      }),
+    });
+  assert.equal((await check("1.5.0")).checked.get("root")!.source, "bun outdated 1.5.0");
+  const later = await check("1.6.0");
+  assert.equal(later.checked.size, 0);
+  assert.ok(later.coverage.some((line) => line.includes("unverified")));
 });
