@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
+import type { Finding } from "@versionstead/contracts/monitoring";
 import { useNavigate, useSearch } from "@tanstack/react-router";
+import { decodeFindingRule } from "@versionstead/contracts/monitoring";
 import { useMonitoring } from "../monitoring";
+import { actionKeys } from "../monitoring-actions";
 import {
   UpdateAllButton,
   UpdateAllProgress,
@@ -9,12 +12,15 @@ import {
 } from "../global-tool-updates";
 import { restartAdvice } from "../monitoring-view";
 import { EmptyState, PageHeading, ScanProgress } from "../ui";
-import { CancelScanButton, ExportButton, ScanButton } from "./shared";
+import { SnoozeUntilDialog } from "./finding-views";
+import { CancelScanButton, ExportButton, IgnoreFindingDialog, ScanButton } from "./shared";
 import { ToolCoverage, ToolList, ToolSheet } from "./tool-list";
 
 export function ThisPc() {
-  const { snapshot, connection } = useMonitoring();
+  const { snapshot, connection, pending, mutate } = useMonitoring();
   const updater = useGlobalToolUpdates();
+  const [ignoring, setIgnoring] = useState<Finding | null>(null);
+  const [snoozing, setSnoozing] = useState<Finding | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // A link to one installation (the command palette) opens its evidence sheet once, then the address
   // goes back to plain /pc.
@@ -106,6 +112,10 @@ export function ThisPc() {
             snapshot={snapshot}
             updater={updater}
             scan={<ScanButton target="pc" />}
+            rules={{
+              snoozeUntil: ([finding]) => setSnoozing(finding ?? null),
+              ignore: setIgnoring,
+            }}
             select={setSelectedId}
           />
           <ToolCoverage snapshot={snapshot} />
@@ -121,6 +131,26 @@ export function ThisPc() {
           updater={updater}
           id={selectedId}
           close={() => setSelectedId(null)}
+        />
+      )}
+      {ignoring && <IgnoreFindingDialog finding={ignoring} close={() => setIgnoring(null)} />}
+      {snoozing && (
+        <SnoozeUntilDialog
+          findings={[snoozing]}
+          saving={pending.has(actionKeys.findingRule(snoozing.id))}
+          close={() => setSnoozing(null)}
+          onSubmit={(until, fail) =>
+            void mutate(
+              "/api/findings/rules",
+              { findingId: snoozing.id, mode: "snooze", until },
+              decodeFindingRule,
+              "Finding snoozed. It is listed under Snoozed & ignored.",
+              "POST",
+              { key: actionKeys.findingRule(snoozing.id), onError: fail },
+            ).then((result) => {
+              if (result) setSnoozing(null);
+            })
+          }
         />
       )}
     </>

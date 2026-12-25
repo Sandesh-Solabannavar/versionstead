@@ -47,12 +47,19 @@ import {
   Evidence,
   Input,
   ReleaseFacts,
+  RowActions,
   safeExternalUrl,
   StaleBadge,
   timestamp,
   UpdateKindBadge,
 } from "../ui";
-import { PackageSignals, PagedTable, SelectControl } from "./shared";
+import {
+  FindingMenuItems,
+  PackageMenuItems,
+  PackageSignals,
+  PagedTable,
+  SelectControl,
+} from "./shared";
 
 const filters: { value: InventoryFilter; label: string }[] = [
   { value: "all", label: "All tools" },
@@ -173,10 +180,16 @@ export function ToolList({
   updater,
   retained = false,
   scan,
+  rules,
   select,
 }: {
   snapshot: MonitoringSnapshot;
   updater: Updater;
+  /** Opens the dialogs that snooze or ignore a tool's update; only this PC's own tools take a rule here. */
+  rules?: {
+    snoozeUntil: (findings: readonly Finding[]) => void;
+    ignore: (finding: Finding) => void;
+  };
   /** The PC cannot be read now, so its results are earlier ones. */
   retained?: boolean;
   /** The scan button an empty list offers. */
@@ -339,68 +352,85 @@ export function ToolList({
                   </tr>
                 }
                 rows={items}
-                renderRow={(item) => (
-                  <tr key={item.id} className="tool-row">
-                    <td className="tool-row-name">
-                      <ToolIcon item={item} />
-                      <div className="min-w-0">
-                        {/* Stretched over the row by CSS, so a click anywhere opens the details. */}
-                        <button className="item-label" onClick={() => select(item.id)}>
-                          {item.name}
-                        </button>
-                        <span className="table-subtext">{toolDetail(item)}</span>
-                      </div>
-                    </td>
-                    <td className="tool-row-version mono">
-                      {item.version}
-                      {item.availableVersion && (
-                        <>
-                          <ArrowRight aria-hidden="true" />
-                          <span className="sr-only"> to </span>
-                          <strong>{installationCandidate(item, previous)}</strong>
-                        </>
-                      )}
-                    </td>
-                    <td className="tool-row-status">
-                      <div className="package-checks">
-                        {item.updateStatus === "unknown" ? (
-                          <span className="tool-status">
-                            <CircleDashed aria-hidden="true" />
-                            Unverified
-                          </span>
-                        ) : previous ? (
-                          <Badge>Previous result</Badge>
-                        ) : item.updateStatus === "available" ? (
+                renderRow={(item) => {
+                  const update = rules && installationUpdate(findings, deviceId, item);
+                  return (
+                    <tr key={item.id} className="tool-row">
+                      <td className="tool-row-name">
+                        <ToolIcon item={item} />
+                        <div className="min-w-0">
+                          {/* Stretched over the row by CSS, so a click anywhere opens the details. */}
+                          <button className="item-label" onClick={() => select(item.id)}>
+                            {item.name}
+                          </button>
+                          <span className="table-subtext">{toolDetail(item)}</span>
+                        </div>
+                      </td>
+                      <td className="tool-row-version mono">
+                        {item.version}
+                        {item.availableVersion && (
                           <>
-                            <Badge tone="info">Update available</Badge>
-                            <UpdateKindBadge
-                              installed={item.version}
-                              candidate={item.availableVersion}
-                            />
+                            <ArrowRight aria-hidden="true" />
+                            <span className="sr-only"> to </span>
+                            <strong>{installationCandidate(item, previous)}</strong>
                           </>
-                        ) : (
-                          <span className="tool-status" data-tone="success">
-                            <CircleCheck aria-hidden="true" />
-                            Up to date
-                          </span>
                         )}
-                        <AdvisoryBadge
-                          advisories={installationAdvisories(findings, deviceId, item)}
-                        />
-                        <PackageSignals
-                          findings={installationFindings(findings, deviceId, item)}
-                          cooldownDays={cooldownDays}
-                        />
-                      </div>
-                    </td>
-                    <td className="tool-row-action">
-                      <div>
-                        <GlobalToolUpdateButton item={item} updater={updater} />
-                        <ChevronRight className="tool-row-chevron" aria-hidden="true" />
-                      </div>
-                    </td>
-                  </tr>
-                )}
+                      </td>
+                      <td className="tool-row-status">
+                        <div className="package-checks">
+                          {item.updateStatus === "unknown" ? (
+                            <span className="tool-status">
+                              <CircleDashed aria-hidden="true" />
+                              Unverified
+                            </span>
+                          ) : previous ? (
+                            <Badge>Previous result</Badge>
+                          ) : item.updateStatus === "available" ? (
+                            <>
+                              <Badge tone="info">Update available</Badge>
+                              <UpdateKindBadge
+                                installed={item.version}
+                                candidate={item.availableVersion}
+                              />
+                            </>
+                          ) : (
+                            <span className="tool-status" data-tone="success">
+                              <CircleCheck aria-hidden="true" />
+                              Up to date
+                            </span>
+                          )}
+                          <AdvisoryBadge
+                            advisories={installationAdvisories(findings, deviceId, item)}
+                          />
+                          <PackageSignals
+                            findings={installationFindings(findings, deviceId, item)}
+                            cooldownDays={cooldownDays}
+                          />
+                        </div>
+                      </td>
+                      <td className="tool-row-action">
+                        <div>
+                          <GlobalToolUpdateButton item={item} updater={updater} />
+                          {/* A tool that is no registry package and has no update has nothing to offer. */}
+                          {(update || item.packageId) && (
+                            <RowActions label={`Actions for ${item.name}`}>
+                              {update ? (
+                                <FindingMenuItems finding={update} project={null} {...rules} />
+                              ) : (
+                                <PackageMenuItems
+                                  packageName={item.packageId ?? null}
+                                  upgrades={[]}
+                                  project={null}
+                                />
+                              )}
+                            </RowActions>
+                          )}
+                          <ChevronRight className="tool-row-chevron" aria-hidden="true" />
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                }}
               />
             )}
             {state && manager.status !== "detected" && (

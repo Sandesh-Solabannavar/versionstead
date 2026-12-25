@@ -261,3 +261,53 @@ test("This PC opens on every tool, grouped with updates first, and a click anywh
   (target as HTMLElement).click();
   await expect.element(page.getByText("Installation evidence")).toBeVisible();
 });
+
+test("a tool row has a menu: its package's links, and snoozing its update without leaving This PC", async () => {
+  show({
+    ...snapshot,
+    findings: [
+      {
+        id: "zeta-update",
+        kind: "update",
+        severity: "low",
+        subjectId: "pc",
+        subjectLabel: "My PC",
+        name: "zeta",
+        packageName: "zeta",
+        installedVersion: "1.0.0",
+        availableVersion: "2.0.0",
+        source: "npm global",
+        description: "zeta 2.0.0 is available",
+        advisoryUrl: null,
+        detectedAt: at,
+        lastSeenAt: at,
+      },
+    ],
+  });
+  await expect.element(page.getByRole("button", { name: "Actions for zeta" })).toBeVisible();
+  // A tool that is no registry package and has no update has nothing to offer, so no empty menu.
+  expect(page.getByRole("button", { name: "Actions for Claude Code" }).elements().length).toBe(0);
+
+  // A package with no update finding still gets its links, and nothing to snooze.
+  await userEvent.click(page.getByRole("button", { name: "Actions for alpha" }));
+  await expect.element(page.getByRole("menuitem", { name: "Open on npm" })).toBeVisible();
+  expect(page.getByRole("menuitem", { name: "Snooze 7 days" }).elements().length).toBe(0);
+  await userEvent.keyboard("{Escape}");
+
+  await userEvent.click(page.getByRole("button", { name: "Actions for zeta" }));
+  await expect.element(page.getByRole("menuitem", { name: "Open on npm" })).toBeVisible();
+  await expect.element(page.getByRole("menuitem", { name: "Ignore…" })).toBeVisible();
+  await userEvent.click(page.getByRole("menuitem", { name: "Snooze 7 days" }));
+  await vi.waitFor(() => {
+    const sent = vi
+      .mocked(fetch)
+      .mock.calls.find(([input]) => String(input).endsWith("/api/findings/rules"));
+    expect(JSON.parse(String(sent?.[1]?.body))).toEqual({
+      findingId: "zeta-update",
+      mode: "snooze",
+      days: 7,
+    });
+  });
+  // The menu did not open the row's details.
+  expect(page.getByText("Installation evidence").elements().length).toBe(0);
+});
