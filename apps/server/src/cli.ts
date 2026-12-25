@@ -21,6 +21,7 @@ import { coordinatorLogPath, coordinatorLogSize } from "./logger.ts";
 import { acquireCoordinatorLock, readRuntime, StartupFailure } from "./runtime.ts";
 import {
   backupDatabase,
+  damagedFix,
   compactDatabase,
   inspectDatabase,
   isDamaged,
@@ -649,8 +650,7 @@ export async function doctorCommand(
         error =
           "The monitoring database could not be opened. Check file permissions or the data directory.";
       } else if (database.exists && !database.integrityOk) {
-        error =
-          "The monitoring database is damaged and cannot be compacted. Restore it from a backup or move it aside to start fresh.";
+        error = `The monitoring database is damaged and cannot be compacted. To fix it, ${damagedFix}`;
       } else if (database.exists) {
         try {
           database = compactDatabase(context.dataDir);

@@ -21,7 +21,10 @@ test("a file that holds something never reads as 0 KB, nor as 1000 KB", () => {
 
 test("each database result says what it means, and only a passed check says so", () => {
   assert.equal(databaseText(checked("ok").database), "The database passed its check (5.3 MB).");
-  assert.match(databaseText(checked("damaged").database), /damaged.*Quit Versionstead/);
+  assert.match(
+    databaseText(checked("damaged").database),
+    /damaged.*Quit Versionstead, then run versionstead restore FILE with a backup made by versionstead backup/,
+  );
   assert.match(databaseText(checked("unreadable").database), /could not be opened, so it was not/);
   assert.match(databaseText(checked("missing").database), /file is missing/);
 });

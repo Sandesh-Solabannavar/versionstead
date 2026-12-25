@@ -2956,7 +2956,7 @@ test("a failed durable write is recorded as a sanitized attempt error and never 
 
   // A damaged database names the owner's fix instead of the generic reason, at either write.
   const damaged =
-    "The monitoring database is damaged, so changes are not being saved. Quit Versionstead, then restore it from a backup or move it aside to start fresh.";
+    "The monitoring database is damaged, so changes are not being saved. Quit Versionstead, then run versionstead restore FILE with a backup made by versionstead backup, or move the database aside to start fresh.";
   failure = Object.assign(new Error("database disk image is malformed"), { errcode: 11 });
   for (const at of [1, 2]) {
     failAt = writes + at;
@@ -3469,7 +3469,7 @@ test("a damaged database reports a fixed message", async (t) => {
     (error) =>
       error instanceof StartupFailure &&
       error.message ===
-        "The monitoring database is damaged. Restore it from a backup or move it aside to start fresh.",
+        "The monitoring database is damaged. To fix it, run versionstead restore FILE with a backup made by versionstead backup, or move the database aside to start fresh.",
   );
 });
 

@@ -69,15 +69,16 @@ export const isDamaged = (error: unknown) =>
   isObject(error) &&
   typeof error.errcode === "number" &&
   ((error.errcode & 0xff) === 11 || (error.errcode & 0xff) === 26);
+/** The owner's ways out of a damaged database. The only backups are the ones they made. */
+export const damagedFix =
+  "run versionstead restore FILE with a backup made by versionstead backup, or move the database aside to start fresh.";
 /** Damage found while running: the app keeps its state in memory but saves nothing until restarted. */
-export const damagedWhileRunning =
-  "The monitoring database is damaged, so changes are not being saved. Quit Versionstead, then restore it from a backup or move it aside to start fresh.";
+export const damagedWhileRunning = `The monitoring database is damaged, so changes are not being saved. Quit Versionstead, then ${damagedFix}`;
 const damaged = (error: unknown) =>
   isDamaged(error)
-    ? new StartupFailure(
-        "The monitoring database is damaged. Restore it from a backup or move it aside to start fresh.",
-        { cause: error },
-      )
+    ? new StartupFailure(`The monitoring database is damaged. To fix it, ${damagedFix}`, {
+        cause: error,
+      })
     : error;
 
 function validated(snapshot: unknown, due: unknown, notified: unknown): StoredMonitoring {

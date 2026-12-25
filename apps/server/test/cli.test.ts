@@ -391,7 +391,10 @@ test("doctor inspects database and log state, compacts offline, and handles brok
   assert.equal(damagedReport.database.readable, true);
   assert.equal(damagedReport.database.integrityOk, false);
   assert.equal(damagedReport.compacted, false);
-  assert.match(damagedReport.error, /damaged/);
+  assert.equal(
+    damagedReport.error,
+    "The monitoring database is damaged and cannot be compacted. To fix it, run versionstead restore FILE with a backup made by versionstead backup, or move the database aside to start fresh.",
+  );
 
   // Unopenable database path (e.g., directory instead of file) returns structured JSON and reports open failure, not corruption.
   await rm(join(h.dir, "monitoring.sqlite"), { force: true });
@@ -670,6 +673,32 @@ test("backup copies the data while monitoring runs, and restore replaces it only
     readdirSync(here).filter((name) => name.endsWith(".tmp")),
     [],
   );
+});
+
+test("the restore a damaged database's message names puts a backup in its place", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "versionstead-restore-damaged-"));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const lines: string[] = [];
+  const context = {
+    dataDir,
+    out: (l: string) => void lines.push(l),
+    err: (l: string) => void lines.push(l),
+  };
+  const seed = new MonitoringCoordinator({ dataDir, lookup: false });
+  seed.changeSettings({ pcIntervalMinutes: 720 });
+  await seed.close();
+  const file = join(dataDir, "copy.sqlite");
+  assert.equal(await backupCommand(context, { file }), 0);
+
+  await writeFile(join(dataDir, "monitoring.sqlite"), "corrupt bytes");
+  assert.throws(
+    () => new MonitoringCoordinator({ dataDir, lookup: false }),
+    /versionstead restore FILE with a backup made by versionstead backup/,
+  );
+  assert.equal(await restoreCommand(context, { file }), 0, lines.join("\n"));
+  const restored = new MonitoringCoordinator({ dataDir, lookup: false });
+  assert.equal(restored.snapshot().settings.pcIntervalMinutes, 720);
+  await restored.close();
 });
 
 test("a restore never brings back a paired client or Network access that this PC no longer has", async (t) => {

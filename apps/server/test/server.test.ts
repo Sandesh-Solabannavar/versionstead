@@ -838,7 +838,7 @@ test("a coordinator that cannot open its monitoring database says why, without l
     ]),
     [
       randomBytes(4096),
-      "The monitoring database is damaged. Restore it from a backup or move it aside to start fresh.",
+      "The monitoring database is damaged. To fix it, run versionstead restore FILE with a backup made by versionstead backup, or move the database aside to start fresh.",
     ],
   ] as [string | Buffer, string][]) {
     for (const suffix of ["", "-wal", "-shm"])
@@ -1337,7 +1337,7 @@ test("a request that hits a damaged database names the fix, not the generic fail
   assert.equal(response.status, 500);
   assert.deepEqual(await response.json(), {
     error:
-      "The monitoring database is damaged, so changes are not being saved. Quit Versionstead, then restore it from a backup or move it aside to start fresh.",
+      "The monitoring database is damaged, so changes are not being saved. Quit Versionstead, then run versionstead restore FILE with a backup made by versionstead backup, or move the database aside to start fresh.",
   });
   write.mock.restore(); // Shutdown saves too.
 });
