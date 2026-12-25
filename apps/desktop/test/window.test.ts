@@ -19,8 +19,10 @@ import {
   saveWindowPreferences,
   secondInstanceAction,
   titleBarOptions,
+  trayIconPixels,
   trayScan,
   traySignature,
+  trayState,
   monitorIsOlder,
   notificationShown,
   staleMonitoringAdvice,
@@ -385,6 +387,35 @@ test("the tray says what is being scanned, how many wait, and when the last scan
     trayTooltip(true, false, { fixable: 3, incomplete: 0 }, true),
     "Versionstead — scanning · 3 to fix",
   );
+});
+
+test("the tray icon changes with the state: a dot when something is to fix or scans are paused, grey when disconnected", () => {
+  assert.equal(trayState(false, false, { fixable: 3, incomplete: 0 }), "disconnected");
+  assert.equal(trayState(true, true, { fixable: 3, incomplete: 0 }), "attention");
+  assert.equal(trayState(true, true, { fixable: 0, incomplete: 2 }), "paused");
+  // Targets that are not fully checked are common and are said in words; they add no dot.
+  assert.equal(trayState(true, false, { fixable: 0, incomplete: 2 }), "ok");
+  assert.equal(trayState(true, false, null), "ok");
+
+  // Bytes are blue, green, red, alpha, as Electron's bitmap wants them.
+  const pixel = (state: Parameters<typeof trayIconPixels>[0], x: number, y: number) => [
+    ...trayIconPixels(state).subarray((y * 32 + x) * 4, (y * 32 + x) * 4 + 4),
+  ];
+  const blue = [245, 104, 48, 255];
+  const white = [255, 255, 255, 255];
+  assert.deepEqual(pixel("ok", 16, 5), blue);
+  assert.deepEqual(pixel("ok", 24, 24), blue, "No dot when all is well");
+  assert.deepEqual(pixel("ok", 0, 0), [0, 0, 0, 0], "Outside the rounded square is clear");
+  assert.deepEqual(pixel(undefined, 16, 5), blue, "The icon used elsewhere is the plain one");
+  assert.deepEqual(pixel("attention", 24, 24), [12, 89, 232, 255]);
+  assert.deepEqual(pixel("paused", 24, 24), [130, 130, 130, 255]);
+  // A white ring keeps the dot apart from the square, and the dot hangs over its corner.
+  assert.deepEqual(pixel("attention", 25, 17), white);
+  assert.deepEqual(pixel("attention", 30, 30)[3], 255);
+  assert.deepEqual(pixel("disconnected", 16, 5), [150, 150, 150, 255]);
+  assert.deepEqual(pixel("disconnected", 24, 24), [150, 150, 150, 255], "No dot: nothing is known");
+  for (const state of ["ok", "attention", "paused", "disconnected"] as const)
+    assert.deepEqual(pixel(state, 9, 9), white, `${state}: the letter stays`);
 });
 
 test("the tray says what needs attention, and never that nothing does", () => {

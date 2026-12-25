@@ -280,6 +280,55 @@ export function traySignature(
   return `connected:${paused ? "paused" : "active"}:${runtime.host}:${runtime.mode}${counts ? `:${counts}` : ""}${release ? `:release ${release}` : ""}${scan?.line ? `:${scan.line}:${scan.cancel ?? ""}` : ""}`;
 }
 
+export type TrayState = "ok" | "attention" | "paused" | "disconnected";
+
+/** What the tray icon shows; the tooltip and the menu say the same in words. */
+export const trayState = (
+  connected: boolean,
+  paused: boolean,
+  attention: AttentionCounts | null,
+): TrayState =>
+  !connected ? "disconnected" : attention?.fixable ? "attention" : paused ? "paused" : "ok";
+
+/**
+ * The 32 px icon as Electron's bitmap bytes (blue, green, red, alpha): a rounded square with a V.
+ * Something to fix adds an orange dot and paused scans a grey one, each in a white ring over the
+ * lower right corner; a monitor that cannot be reached turns the square grey, with no dot, because
+ * nothing is known. A small bitmap drawn here avoids an asset pipeline.
+ */
+export function trayIconPixels(state: TrayState = "ok"): Buffer {
+  const pixels = Buffer.alloc(32 * 32 * 4);
+  const paint = (x: number, y: number, [red, green, blue]: readonly [number, number, number]) =>
+    pixels.set([blue, green, red, 255], (y * 32 + x) * 4);
+  const square = state === "disconnected" ? ([150, 150, 150] as const) : ([48, 104, 245] as const);
+  const white = [255, 255, 255] as const;
+  for (let y = 3; y < 29; y++) {
+    for (let x = 3; x < 29; x++) {
+      const letter =
+        y >= 9 &&
+        y <= 23 &&
+        (Math.abs(x - (9 + (y - 9) * 0.5)) < 2 || Math.abs(x - (23 - (y - 9) * 0.5)) < 2);
+      const cornerX = x < 9 ? 9 - x : x > 22 ? x - 22 : 0;
+      const cornerY = y < 9 ? 9 - y : y > 22 ? y - 22 : 0;
+      if (cornerX * cornerX + cornerY * cornerY > 36) continue;
+      paint(x, y, letter ? white : square);
+    }
+  }
+  const dot =
+    state === "attention"
+      ? ([232, 89, 12] as const)
+      : state === "paused"
+        ? ([130, 130, 130] as const)
+        : null;
+  if (dot)
+    for (let y = 17; y < 32; y++)
+      for (let x = 17; x < 32; x++) {
+        const distance = (x - 25) ** 2 + (y - 25) ** 2;
+        if (distance <= 64) paint(x, y, distance <= 36 ? dot : white);
+      }
+  return pixels;
+}
+
 /**
  * The tray's line about scanning: the scan that runs and how many wait, else when a scan last saved
  * its results (the time today, the date before). `cancel` is the scan Cancel would stop, null once

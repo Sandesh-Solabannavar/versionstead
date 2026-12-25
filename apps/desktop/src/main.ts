@@ -118,8 +118,11 @@ import {
   notificationShown,
   staleMonitoringAdvice,
   trayCanRestart,
+  trayIconPixels,
   trayScan,
   traySignature,
+  trayState,
+  type TrayState,
   trayTooltip,
   windowBoundsFit,
   wireWindowReveal,
@@ -442,27 +445,8 @@ async function createWindow(show = !smoke, initialPath = "/") {
   await window.loadURL(`versionstead://app${initialPath}`);
 }
 
-export function trayIcon() {
-  // A small native bitmap avoids an asset pipeline while keeping the tray icon visible on Windows.
-  const pixels = Buffer.alloc(32 * 32 * 4);
-  for (let y = 3; y < 29; y++) {
-    for (let x = 3; x < 29; x++) {
-      const index = (y * 32 + x) * 4;
-      const letter =
-        y >= 9 &&
-        y <= 23 &&
-        (Math.abs(x - (9 + (y - 9) * 0.5)) < 2 || Math.abs(x - (23 - (y - 9) * 0.5)) < 2);
-      const cornerX = x < 9 ? 9 - x : x > 22 ? x - 22 : 0;
-      const cornerY = y < 9 ? 9 - y : y > 22 ? y - 22 : 0;
-      if (cornerX * cornerX + cornerY * cornerY > 36) continue;
-      // Electron's native Windows bitmap uses BGRA byte order.
-      pixels[index] = letter ? 255 : 245;
-      pixels[index + 1] = letter ? 255 : 104;
-      pixels[index + 2] = letter ? 255 : 48;
-      pixels[index + 3] = 255;
-    }
-  }
-  return nativeImage.createFromBitmap(pixels, {
+export function trayIcon(state?: TrayState) {
+  return nativeImage.createFromBitmap(trayIconPixels(state), {
     width: 32,
     height: 32,
     // macOS shows the 32 px bitmap at 2x: the 16 pt menu-bar size.
@@ -488,6 +472,20 @@ function showStartupFailure(verb: "start" | "restart") {
   };
 }
 
+/**
+ * How many packages are to fix, on the app's own icon: the dock on macOS and launchers that take a
+ * count on Linux, and a dot on the Windows taskbar button, which takes a picture and its description
+ * instead of a number. Each is best effort: the tray and the window say the same.
+ */
+function showBadge(fixable: number) {
+  if (process.platform !== "win32") app.setBadgeCount(fixable);
+  else if (window && !window.isDestroyed())
+    window.setOverlayIcon(
+      fixable ? trayIcon("attention").crop({ x: 17, y: 17, width: 15, height: 15 }) : null,
+      fixable ? `${fixable} to fix` : "",
+    );
+}
+
 async function updateTray() {
   // Only a running project command needs the project actions, which take a snapshot read.
   const reconcile = projectActionRunner.active;
@@ -507,11 +505,15 @@ async function updateTray() {
   const release = connected?.appRelease?.version ?? null;
   const scan = trayScan(connected?.scan ?? null, connected?.lastScanAt ?? null);
   const signature = traySignature(runtime, paused, attention, release, scan);
+  // At every poll, so a window opened since the last one gets its dot. A monitor that cannot be
+  // reached leaves the last count: clearing it would read as nothing to fix.
+  if (connected) showBadge(attention?.fixable ?? 0);
   if (tray && signature !== lastTraySignature) {
     lastTraySignature = signature;
     tray.setToolTip(
       trayTooltip(Boolean(connected), paused, attention, Boolean(connected?.scan?.active)),
     );
+    tray.setImage(trayIcon(trayState(Boolean(connected), paused, attention)));
     tray.setContextMenu(
       Menu.buildFromTemplate([
         // Some Linux trays show no tooltip, so the menu says it too.
