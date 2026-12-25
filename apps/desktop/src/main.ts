@@ -868,6 +868,10 @@ if (!app.requestSingleInstanceLock()) {
         assertActionSender(event);
         return decodeAppUpdateState(await appUpdates.download());
       });
+      ipcMain.handle(desktopChannels.appUpdateCancel, (event) => {
+        assertActionSender(event);
+        return decodeAppUpdateState(appUpdates.cancel());
+      });
       ipcMain.handle(desktopChannels.appUpdateInstall, async (event) => {
         assertActionSender(event);
         return decodeAppUpdateInstallResult(await appUpdates.install());

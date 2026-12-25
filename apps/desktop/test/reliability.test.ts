@@ -190,6 +190,7 @@ test("the project command bridge is exposed on every desktop platform, and Updat
   // The page sees exactly these members: a channel added to the bridge has to be named here.
   assert.deepEqual(Object.keys(bridge("win32")).sort(), [
     "appUpdate",
+    "cancelAppUpdate",
     "commandItem",
     "downloadAppUpdate",
     "globalToolUpdateBatch",

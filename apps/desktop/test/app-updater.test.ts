@@ -96,6 +96,84 @@ test("a second click while downloading starts nothing", async () => {
   assert.deepEqual(updater.calls, ["checkForUpdates", "downloadUpdate"]);
 });
 
+/** A download that never ends by itself; the library's token ends it with a rejection, as a cancel does. */
+function hungDownload(updater: ReturnType<typeof fakeUpdater>, progress = false) {
+  const token = { cancelled: 0, cancel: () => {} };
+  updater.check = async () => ({ isUpdateAvailable: true, cancellationToken: token }) as any;
+  updater.download = () => {
+    updater.emit("update-available", { version: "0.5.0" });
+    if (progress) updater.emit("download-progress", { transferred: 50, total: 100 });
+    return new Promise((_resolve, reject) => {
+      token.cancel = () => {
+        token.cancelled++;
+        reject(new Error("cancelled"));
+      };
+    });
+  };
+  return token;
+}
+const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("Cancel ends a download, hands the library its own token, and leaves Download update on offer", async () => {
+  const updater = fakeUpdater();
+  const token = hungDownload(updater);
+  const given: unknown[] = [];
+  const downloadUpdate = updater.downloadUpdate;
+  updater.downloadUpdate = function (...args: unknown[]) {
+    given.push(args[0]);
+    return downloadUpdate.call(this);
+  } as any;
+  const { controller, published } = controllerFor(updater);
+  // Nothing to cancel yet.
+  assert.deepEqual(controller.cancel(), { status: "idle" });
+  const downloading = controller.download();
+  await tick();
+  assert.equal(controller.read().status, "downloading");
+  assert.equal(given[0], token, "The download runs under the token the check returned");
+  assert.deepEqual(controller.cancel(), { status: "idle" });
+  assert.equal(token.cancelled, 1);
+  // The rejected download is no error: the owner asked for it.
+  assert.deepEqual(await downloading, { status: "idle" });
+  assert.deepEqual(published.at(-1), { status: "idle" });
+  // A finished download, and an install, are not cancelled.
+  const done = fakeUpdater();
+  const finished = controllerFor(done).controller;
+  await finished.download();
+  assert.deepEqual(finished.cancel(), { status: "downloaded", version: "0.5.0" });
+});
+
+test("a check or a download that stops making progress ends with its own message, and can be tried again", async () => {
+  const stalled = "The update stopped making progress. Check the network and try again.";
+  // A download: progress resets the wait, silence ends it and cancels the transfer.
+  const updater = fakeUpdater();
+  const token = hungDownload(updater, true);
+  const { controller } = controllerFor(updater, { stallMs: 60 });
+  const downloading = controller.download();
+  await tick(40);
+  updater.emit("download-progress", { transferred: 60, total: 100 });
+  await tick(40);
+  assert.equal(controller.read().status, "downloading", "Progress came 40 ms ago");
+  assert.deepEqual(await downloading, { status: "error", message: stalled });
+  assert.equal(token.cancelled, 1);
+  // Try again starts a new check.
+  updater.check = async () => ({ isUpdateAvailable: false });
+  assert.deepEqual(await controller.download(), { status: "current" });
+
+  // A check that never answers cannot be cancelled, but it is no longer waited for.
+  const silent = fakeUpdater();
+  silent.check = () => new Promise(() => {});
+  const waiting = controllerFor(silent, { stallMs: 30 }).controller;
+  void waiting.download();
+  await tick(80);
+  assert.deepEqual(waiting.read(), { status: "error", message: stalled });
+  // A downloaded update waits for the owner as long as it takes.
+  const done = fakeUpdater();
+  const finished = controllerFor(done, { stallMs: 20 }).controller;
+  await finished.download();
+  await tick(60);
+  assert.equal(finished.read().status, "downloaded");
+});
+
 test("nothing newer reads as current", async () => {
   for (const result of [{ isUpdateAvailable: false }, null]) {
     const updater = fakeUpdater();

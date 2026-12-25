@@ -57,6 +57,7 @@ const bridge = {
     ipcRenderer.invoke("versionstead:global-tool-update-back", input),
   appUpdate: (): Promise<unknown> => ipcRenderer.invoke("versionstead:app-update"),
   downloadAppUpdate: (): Promise<unknown> => ipcRenderer.invoke("versionstead:app-update-download"),
+  cancelAppUpdate: (): Promise<unknown> => ipcRenderer.invoke("versionstead:app-update-cancel"),
   installAppUpdate: (): Promise<unknown> => ipcRenderer.invoke("versionstead:app-update-install"),
   onAppUpdate: (listener: (state: unknown) => void): (() => void) => {
     const receive = (_event: Electron.IpcRendererEvent, state: unknown) => listener(state);

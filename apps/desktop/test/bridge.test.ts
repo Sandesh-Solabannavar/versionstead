@@ -96,6 +96,7 @@ test("preload.cjs executes inside a sandboxed VM using only electron and exposes
     "restoreGlobalTool",
     "appUpdate",
     "downloadAppUpdate",
+    "cancelAppUpdate",
     "installAppUpdate",
     "onAppUpdate",
     "loginItem",

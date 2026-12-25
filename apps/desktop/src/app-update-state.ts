@@ -12,6 +12,7 @@ export type UpdaterEvent =
   | { type: "progress"; transferred: number; total: number }
   | { type: "downloaded"; version: string }
   | { type: "error"; message?: string }
+  | { type: "cancelled" }
   | { type: "installing" };
 
 const bytes = (n: number) => (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
@@ -51,6 +52,10 @@ export function nextAppUpdateState(state: AppUpdateState, event: UpdaterEvent): 
       return { status: "downloaded", version: event.version };
     case "error":
       return { status: "error", message: event.message ?? APP_UPDATE_ERROR };
+    case "cancelled":
+      return state.status === "checking" || state.status === "downloading"
+        ? { status: "idle" }
+        : state;
     case "installing":
       return state.status === "downloaded"
         ? { status: "installing", version: state.version }

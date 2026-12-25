@@ -35,6 +35,8 @@ export const decodeCommandItemChange = Schema.decodeUnknownSync(Schema.Boolean);
 /** Copy shared by the desktop updater and the update drawer. */
 export const APP_UPDATE_ERROR =
   "The update could not be downloaded. Try again, or download it from the release page.";
+export const APP_UPDATE_STALLED =
+  "The update stopped making progress. Check the network and try again.";
 export const NO_INSTALLER =
   "No installer for this PC was found in the latest release. Download it from the release page.";
 export const WAIT_FOR_TOOL_UPDATE =
@@ -100,6 +102,7 @@ export const desktopChannels = {
   globalToolUpdateBack: "versionstead:global-tool-update-back",
   appUpdate: "versionstead:app-update",
   appUpdateDownload: "versionstead:app-update-download",
+  appUpdateCancel: "versionstead:app-update-cancel",
   appUpdateInstall: "versionstead:app-update-install",
   appUpdateState: "versionstead:app-update-state",
 } as const;
@@ -143,6 +146,7 @@ export interface DesktopBridge {
   // Only the installed Windows app updates itself; elsewhere these report `unsupported`.
   appUpdate?: () => Promise<unknown>;
   downloadAppUpdate?: () => Promise<unknown>;
+  cancelAppUpdate?: () => Promise<unknown>;
   installAppUpdate?: () => Promise<unknown>;
   onAppUpdate?: (listener: (state: unknown) => void) => () => void;
 }

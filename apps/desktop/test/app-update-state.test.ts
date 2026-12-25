@@ -58,6 +58,14 @@ test("progress outside a download changes nothing", () => {
   }
 });
 
+test("a cancel ends a check or a download and nothing else", () => {
+  const idle = { status: "idle" };
+  assert.deepEqual(nextAppUpdateState(downloading, { type: "cancelled" }), idle);
+  assert.deepEqual(nextAppUpdateState({ status: "checking" }, { type: "cancelled" }), idle);
+  for (const s of [downloaded, { status: "installing", version: "0.5.0" }, { status: "current" }])
+    assert.equal(nextAppUpdateState(s as any, { type: "cancelled" }), s);
+});
+
 test("an error from any state is the fixed message", () => {
   const error = { status: "error", message: APP_UPDATE_ERROR };
   assert.deepEqual(nextAppUpdateState(downloading, { type: "error" }), error);

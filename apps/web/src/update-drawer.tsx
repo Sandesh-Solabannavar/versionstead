@@ -198,6 +198,8 @@ function AppUpdateAction({
         state={state}
         busy={busy || locked}
         download={() => start(api?.downloadAppUpdate, false)}
+        // A cancel that fails leaves the download in view, which says so by itself.
+        cancel={() => void api?.cancelAppUpdate?.().catch(() => {})}
         install={() => start(api?.installAppUpdate, true)}
       />
       {refusal && (
@@ -213,11 +215,13 @@ function AppUpdateStep({
   state,
   busy,
   download,
+  cancel,
   install,
 }: {
   state: AppUpdateState;
   busy: boolean;
   download: () => void;
+  cancel: () => void;
   install: () => void;
 }) {
   switch (state.status) {
@@ -237,6 +241,7 @@ function AppUpdateStep({
             aria-valuetext={progress}
           />
           <p className="muted">You can keep working or close this panel.</p>
+          <Button onClick={cancel}>Cancel download</Button>
         </>
       );
     }
