@@ -860,4 +860,20 @@ test("an advisory's evidence shows its CVE number, CVSS and dates when the recor
   await expect.element(page.getByText(/^9\.8 · /)).toBeVisible();
   await expect.element(page.getByText("Advisory published")).toBeVisible();
   await expect.element(page.getByText("Advisory last changed")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Known exploited")).not.toBeInTheDocument();
+});
+
+test("a package with an advisory on CISA's exploited list says so on its row and in the advisory", async () => {
+  const data = snapshot();
+  open("/", () => ({
+    ...data,
+    findings: data.findings.map((item) =>
+      item.name === "ws" ? { ...item, knownExploitedSince: "2021-12-10" } : item,
+    ),
+  }));
+  await expect.element(page.getByText("Known exploited")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "ws", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: "problem c" }));
+  // The day CISA listed it, in the advisory's evidence.
+  await expect.element(page.getByText("2021-12-10")).toBeVisible();
 });

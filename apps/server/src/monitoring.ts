@@ -70,6 +70,7 @@ import {
   type LifecycleProduct,
 } from "./adapters/lifecycle.ts";
 import { lookupReleaseFacts } from "./adapters/release-facts.ts";
+import { isCve, loadExploited } from "./adapters/exploited.ts";
 import { pcRuntimes } from "./adapters/runtimes.ts";
 import { StartupFailure } from "./runtime.ts";
 export { InputError } from "./adapters/projects.ts";
@@ -187,6 +188,8 @@ export class MonitoringCoordinator {
   private readonly sourceFetch: typeof fetch | null;
   // When each endoflife.date product last failed; a failed product waits an hour.
   private readonly lifecycleAttempts = new Map<LifecycleProduct, number>();
+  // When CISA's list last failed to load; it waits an hour too.
+  private readonly exploitedAttempt: { failedAt?: number } = {};
   private readonly shutdown = new AbortController();
   private progress: Mutable<ActiveScan> | null = null;
   // A random boot id keeps revisions of different instances on one database distinct.
@@ -1311,6 +1314,7 @@ export class MonitoringCoordinator {
           }
         }
         findings = await this.withReleaseFacts(findings, publicUpdates, attempt, signal);
+        findings = await this.withExploited(findings, attempt, signal);
         const lifecycle = await this.lifecycleFindings(
           project.id,
           project.name,
@@ -1719,6 +1723,52 @@ export class MonitoringCoordinator {
       );
     }
     return { findings, notes, complete };
+  }
+
+  /**
+   * Marks the advisory findings whose CVE number is on CISA's list of vulnerabilities known to be
+   * exploited. The list is loaded only when a finding has a CVE number. Without a list nothing is
+   * marked and a note says so: an unmarked finding is not known to be unexploited.
+   */
+  private async withExploited(
+    findings: Finding[],
+    attempt: Mutable<ScanRecord>,
+    signal: AbortSignal,
+  ): Promise<Finding[]> {
+    // The ID the advisory is filed under, then its other IDs.
+    const cves = (finding: Finding) =>
+      finding.kind === "advisory"
+        ? [
+            decodeURIComponent(finding.advisoryUrl?.split("/").pop() ?? ""),
+            ...(finding.aliases ?? []),
+          ].filter(isCve)
+        : [];
+    const asked = new Set(findings.flatMap(cves));
+    if (!asked.size) return findings;
+    const { listed, released, note } = await loadExploited(
+      this.storage,
+      this.sourceFetch,
+      this.exploitedAttempt,
+      Date.now(),
+      signal,
+    );
+    attempt.coverage = [
+      ...attempt.coverage,
+      ...(note ? [note] : []),
+      ...(listed
+        ? [
+            `Known exploitation checked against CISA's list of ${released} (${asked.size} CVE number${asked.size === 1 ? "" : "s"}).`,
+          ]
+        : []),
+    ];
+    if (!listed) return findings;
+    return findings.map((finding) => {
+      // The earliest day, where an advisory covers several listed CVE numbers.
+      const since = cves(finding)
+        .flatMap((cve) => listed.get(cve) ?? [])
+        .sort()[0];
+      return since ? { ...finding, knownExploitedSince: since } : finding;
+    });
   }
 
   /**

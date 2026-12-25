@@ -222,6 +222,11 @@ export const Finding = Schema.Struct({
     }),
   ),
   /**
+   * Advisory findings: the day CISA added one of the advisory's CVE numbers to its list of
+   * vulnerabilities known to be exploited. Absent when it is not listed or the list was not read.
+   */
+  knownExploitedSince: Schema.optional(Schema.String.check(Schema.isMaxLength(10))),
+  /**
    * Project advisory findings: true when every declaration that leads to this copy, its own
    * included, is a development dependency; false when one is shipped. Absent when not traced.
    */

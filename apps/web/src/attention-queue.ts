@@ -128,6 +128,10 @@ export function packageItems(
 const developmentOnly = (item: PackageItem) =>
   item.advisories.every((finding) => finding.developmentOnly === true);
 
+/** One of the package's advisories is on CISA's list of vulnerabilities known to be exploited. */
+export const knownExploited = (item: PackageItem) =>
+  item.advisories.some((finding) => finding.knownExploitedSince !== undefined);
+
 const roleLabels = {
   production: "Dependency",
   development: "Dev dependency",
@@ -148,9 +152,13 @@ export function packageRole(item: PackageItem): string {
   }`;
 }
 
-/** Most severe first; at the same severity, what ships before what only development uses. */
+/**
+ * Most severe first; at the same severity, what is known to be exploited, then what ships before
+ * what only development uses.
+ */
 export const comparePackages = (a: PackageItem, b: PackageItem) =>
   compareFindings({ ...a.advisories[0]!, name: "" }, { ...b.advisories[0]!, name: "" }) ||
+  Number(knownExploited(b)) - Number(knownExploited(a)) ||
   Number(developmentOnly(a)) - Number(developmentOnly(b)) ||
   b.advisories.length - a.advisories.length ||
   a.name.localeCompare(b.name, "en") ||

@@ -23,7 +23,7 @@ export type DeclaredRuntime = {
 };
 
 // A real calendar day: the shape alone would pass 2026-02-31, which Date.UTC rolls into March.
-const Day = Schema.String.check(
+export const Day = Schema.String.check(
   Schema.makeFilter(
     (value: string) =>
       /^\d{4}-\d{2}-\d{2}$/.test(value) &&
@@ -35,7 +35,7 @@ const Day = Schema.String.check(
 );
 // An ISO time exactly as toISOString writes it: it can be aged, and its first ten characters are
 // a real day.
-const Instant = Schema.String.check(
+export const Instant = Schema.String.check(
   Schema.makeFilter(
     (value: string) => {
       const time = Date.parse(value);

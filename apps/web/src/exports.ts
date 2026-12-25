@@ -351,6 +351,7 @@ const findingFields = [
   "advisoryPublishedAt",
   "advisoryModifiedAt",
   "cvss",
+  "knownExploitedSince",
   "developmentOnly",
   "broughtInBy",
   "refreshReachesFix",

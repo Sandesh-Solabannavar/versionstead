@@ -10,6 +10,7 @@ import {
 import {
   attentionQueue,
   gapSummary,
+  knownExploited,
   majorUpdates,
   onlyStale,
   type FindingSection,
@@ -464,6 +465,7 @@ export function Attention() {
         detail={item.subjectLabel}
         trailing={
           <>
+            {knownExploited(item) && <Badge tone="error">Known exploited</Badge>}
             <Severity severity={item.advisories[0]!.severity} />
             <span className="split-row-detail">
               {plural(item.advisories.length, "advisory", "advisories")}

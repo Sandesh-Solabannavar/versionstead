@@ -319,6 +319,7 @@ export function PackageDetail({
                   <span className="table-subtext mono">{finding.installedVersion}</span>
                 )}
               </div>
+              {finding.knownExploitedSince && <Badge tone="error">Known exploited</Badge>}
               {url && (
                 <a href={url} target="_blank" rel="noreferrer">
                   {advisoryName(url)}

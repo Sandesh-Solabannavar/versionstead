@@ -11,7 +11,7 @@ The intended checkout is `D:\production_code\versionstead`. Commands below run f
 
 Two optional files help with this setup. `.tool-versions` lets mise or asdf pick Node 24 and the pinned pnpm; keep its pnpm version equal to `packageManager`. `t3.json` offers Setup worktree, Dev and Check as T3 Code project actions; import them once per machine in T3 Code under Settings → Projects → Actions. Its Dev action keeps its data in the checkout's ignored `.versionstead/dev`, apart from an installed Versionstead, and uses POSIX shell syntax, so it does not run in PowerShell.
 
-No GitHub/GitLab token or Tailscale setup is needed for local monitoring; those are optional settings integrations. No database service or external scanner installation is needed. SQLite is built into Node 24. Public npm, OSV, endoflife.date, and deps.dev checks need internet access; offline failures retain evidence and remain explicit. Do not add credentials to the repository.
+No GitHub/GitLab token or Tailscale setup is needed for local monitoring; those are optional settings integrations. No database service or external scanner installation is needed. SQLite is built into Node 24. Public npm, OSV, endoflife.date, deps.dev, and CISA checks need internet access; offline failures retain evidence and remain explicit. Do not add credentials to the repository.
 
 ## Commands
 

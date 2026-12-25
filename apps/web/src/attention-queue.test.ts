@@ -249,6 +249,23 @@ test("at the same severity a development-only package comes after shipped ones, 
   );
 });
 
+test("at the same severity a package with a known exploited advisory comes first", () => {
+  const owner = project([
+    dependency("a-quiet"),
+    dependency("b-exploited"),
+    dependency("c-critical"),
+  ]);
+  const listed = items(owner, [
+    advisory("a-quiet", "A"),
+    advisory("b-exploited", "B", { knownExploitedSince: "2021-12-10" }),
+    advisory("c-critical", "C", { severity: "critical" }),
+  ]).sort(comparePackages);
+  assert.deepEqual(
+    listed.map((item) => item.name),
+    ["c-critical", "b-exploited", "a-quiet"],
+  );
+});
+
 test("the tray's counts are the lengths of Fix now and Not checked", () => {
   const partial = { ...evidence, status: "partial" as const };
   const gap = (subjectId: string, changes: Partial<Finding> = {}) =>

@@ -89,6 +89,15 @@ export function FindingDetails({ finding, close }: { finding: Finding; close: ()
             </dd>
           </>
         )}
+        {finding.knownExploitedSince && (
+          <>
+            <dt>Known exploited</dt>
+            <dd>
+              On CISA's list since{" "}
+              <time dateTime={finding.knownExploitedSince}>{finding.knownExploitedSince}</time>
+            </dd>
+          </>
+        )}
         {finding.advisoryPublishedAt && (
           <>
             <dt>Advisory published</dt>
