@@ -20,6 +20,8 @@ import {
   secondInstanceAction,
   titleBarOptions,
   traySignature,
+  staleMonitoringAdvice,
+  trayCanRestart,
   trayTooltip,
   windowBoundsFit,
   wireWindowReveal,
@@ -362,4 +364,16 @@ test("wireWindowReveal reveals once on ready-to-show, did-finish-load fallback, 
   assert.deepEqual(hidden.calls, ["ready"]);
   hidden.win.emit("show");
   assert.deepEqual(hidden.calls, ["ready", "maximize"]);
+});
+
+test("the advice for monitoring left on the previous version names the tray item only where it is enabled", () => {
+  const session = { host: "session", mode: "interactive" };
+  const service = { host: "boot-task", mode: "background" };
+  assert.equal(trayCanRestart(session), true);
+  assert.equal(trayCanRestart(service), false);
+  assert.equal(trayCanRestart(null), false);
+  assert.equal(staleMonitoringAdvice(session), "Choose Restart monitoring in the tray menu.");
+  assert.equal(staleMonitoringAdvice(service), "Run versionstead service restart.");
+  // Monitoring that is not running does not run the previous version: nothing to say.
+  assert.equal(staleMonitoringAdvice(null), null);
 });

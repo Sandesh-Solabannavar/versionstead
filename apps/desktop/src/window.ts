@@ -273,6 +273,23 @@ export function traySignature(
   return `connected:${paused ? "paused" : "active"}:${runtime.host}:${runtime.mode}${counts ? `:${counts}` : ""}`;
 }
 
+type RunningAs = { host: string; mode: string } | null;
+
+/** Whether the tray's Restart monitoring can act: only on a coordinator this desktop session runs. */
+export const trayCanRestart = (runtime: RunningAs): boolean =>
+  runtime?.host === "session" && runtime.mode === "interactive";
+
+/**
+ * What to do when monitoring still runs the version before an app update. The tray item is named
+ * only where it is enabled; null when monitoring is not running, so there is nothing stale.
+ */
+export const staleMonitoringAdvice = (runtime: RunningAs): string | null =>
+  !runtime
+    ? null
+    : trayCanRestart(runtime)
+      ? "Choose Restart monitoring in the tray menu."
+      : "Run versionstead service restart.";
+
 /** "3 to fix · 1 not checked", or null when there is neither: that is not a claim that all is well. */
 export function trayAttention(attention: AttentionCounts | null): string | null {
   return (

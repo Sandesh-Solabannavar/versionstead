@@ -106,6 +106,8 @@ import {
   titleBarHeight,
   titleBarOptions,
   trayAttention,
+  staleMonitoringAdvice,
+  trayCanRestart,
   traySignature,
   trayTooltip,
   windowBoundsFit,
@@ -528,7 +530,7 @@ async function updateTray() {
         },
         {
           label: "Restart monitoring",
-          enabled: runtime?.host === "session" && runtime.mode === "interactive",
+          enabled: trayCanRestart(runtime),
           click: () => {
             monitoringStopped = false;
             void restartCoordinator()
@@ -959,12 +961,14 @@ if (!app.requestSingleInstanceLock()) {
         });
       const appImage = ownAppImage();
       if (updated && appImage)
-        await restartUpdatedCoordinator(appImage).catch(() =>
-          new Notification({
-            title: "Background monitoring still runs the previous version",
-            body: "Choose Restart monitoring in the tray menu, or run versionstead service restart.",
-          }).show(),
-        );
+        await restartUpdatedCoordinator(appImage).catch(async () => {
+          const body = staleMonitoringAdvice((await readyCoordinator())?.runtime ?? null);
+          if (body)
+            new Notification({
+              title: "Background monitoring still runs the previous version",
+              body,
+            }).show();
+        });
       // Monitoring that cannot be reached must not close the app: the window opens and says why, the
       // tray offers Start monitoring, and the next poll connects once the coordinator answers.
       try {
