@@ -95,7 +95,7 @@ Use an explicit scanner version and report format coverage. Validate npm, Bun, N
 
 Before claiming a new boundary is supported, add focused checks for unauthorized or malformed input and the applicable failure cases. High-value cases include traversal/symlink escape, oversized inputs, subprocess timeout, offline lookup, revoked collector credentials, duplicate uploads, and interruption before a scan commits.
 
-Before a public release, establish a license, a private vulnerability-reporting channel, dependency update policy, release signing, and a supported-platform matrix. This document is an implementation guide and capability limit, not a claim that a security audit has been completed.
+The license is MIT (`LICENSE`). Before a public release, establish a private vulnerability-reporting channel, dependency update policy, release signing, and a supported-platform matrix. This document is an implementation guide and capability limit, not a claim that a security audit has been completed.
 
 ## Implemented provider and paired-PC boundaries
 

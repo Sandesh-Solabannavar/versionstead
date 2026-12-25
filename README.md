@@ -193,3 +193,7 @@ docs/            Architecture, delivery plan, design, and security decisions
 - [Design](docs/design.md): themes, interaction, and information presentation.
 - [Security](docs/security.md): trust boundaries, limitations, and implementation requirements.
 - [Agent instructions](AGENTS.md): repository working conventions.
+
+## License
+
+Versionstead is released under the [MIT License](LICENSE). Code and icons adapted from other projects keep their own licenses, listed in the [third-party notices](THIRD_PARTY_NOTICES.md).

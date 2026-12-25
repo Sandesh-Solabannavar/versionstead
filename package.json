@@ -2,7 +2,7 @@
   "name": "versionstead",
   "version": "0.4.21",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "pnpm --filter @versionstead/contracts build && pnpm --parallel --filter @versionstead/server --filter @versionstead/web dev",
