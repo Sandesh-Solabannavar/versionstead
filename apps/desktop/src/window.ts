@@ -89,17 +89,36 @@ export function roundWindowBounds(bounds: WindowBounds): WindowBounds {
 }
 // Windows 10/11 snapped windows extend ~7px past workArea for their invisible DWM resize frame.
 const SNAP_EDGE_TOLERANCE = 16;
+// shortcut: the displays are work areas, so a taskbar or dock on the edge between two monitors is a
+// gap and a window across it still resets; pass full display bounds for that edge if owners ask.
 export function windowBoundsFit(
   bounds: WindowBounds | null,
   displays: readonly WindowBounds[],
 ): boolean {
   if (!bounds) return false;
-  return displays.some(
-    (d) =>
-      bounds.x >= d.x - SNAP_EDGE_TOLERANCE &&
-      bounds.y >= d.y - SNAP_EDGE_TOLERANCE &&
-      bounds.x + bounds.width <= d.x + d.width + SNAP_EDGE_TOLERANCE &&
-      bounds.y + bounds.height <= d.y + d.height + SNAP_EDGE_TOLERANCE,
+  // The window without the edge that may hang over must show in full, on one display or across
+  // several: every cell of the grid that the displays' edges cut it into lies on one of them.
+  const cuts = (from: number, to: number, edges: number[]) => [
+    from,
+    ...edges.filter((edge) => edge > from && edge < to).sort((a, b) => a - b),
+    to,
+  ];
+  const xs = cuts(
+    bounds.x + SNAP_EDGE_TOLERANCE,
+    bounds.x + bounds.width - SNAP_EDGE_TOLERANCE,
+    displays.flatMap((d) => [d.x, d.x + d.width]),
+  );
+  const ys = cuts(
+    bounds.y + SNAP_EDGE_TOLERANCE,
+    bounds.y + bounds.height - SNAP_EDGE_TOLERANCE,
+    displays.flatMap((d) => [d.y, d.y + d.height]),
+  );
+  return xs.slice(1).every((right, i) =>
+    ys.slice(1).every((bottom, j) => {
+      const x = (xs[i]! + right) / 2;
+      const y = (ys[j]! + bottom) / 2;
+      return displays.some((d) => x >= d.x && x < d.x + d.width && y >= d.y && y < d.y + d.height);
+    }),
   );
 }
 export function initialWindowBounds(

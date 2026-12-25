@@ -116,7 +116,7 @@ test("the application menu keeps editing, zoom and close shortcuts without reloa
   }
 });
 
-test("restore saved windows only when the entire normal bounds fit a connected display", () => {
+test("restore saved windows only when the entire normal bounds show on the connected displays", () => {
   const displays = [
     { x: 0, y: 0, width: 1920, height: 1040 },
     { x: -1920, y: 0, width: 1920, height: 1040 },
@@ -141,6 +141,29 @@ test("restore saved windows only when the entire normal bounds fit a connected d
     decodeWindowPreferences({ ...defaultWindowPreferences, bounds: rounded }).bounds,
     rounded,
   );
+});
+
+test("a window that spans two monitors keeps its place, and one hanging off every monitor does not", () => {
+  const left = { x: 0, y: 0, width: 1920, height: 1040 };
+  const right = { x: 1920, y: 0, width: 1920, height: 1040 };
+  const spanning = { x: 1200, y: 100, width: 1400, height: 800 };
+  assert.equal(windowBoundsFit(spanning, [left, right]), true);
+  assert.deepEqual(
+    initialWindowBounds({ ...defaultWindowPreferences, bounds: spanning }, [left, right]),
+    spanning,
+  );
+  // With the second monitor unplugged, part of it would be off screen.
+  assert.equal(windowBoundsFit(spanning, [left]), false);
+  // A shorter monitor beside a tall one: the part below the short one's edge shows nowhere.
+  const short = { x: 1920, y: 0, width: 1920, height: 600 };
+  assert.equal(windowBoundsFit(spanning, [left, short]), false);
+  assert.equal(windowBoundsFit({ ...spanning, height: 400 }, [left, short]), true);
+  // A gap between the monitors' areas (a taskbar on the inner edge) is not a place to show.
+  const apart = { x: 2000, y: 0, width: 1840, height: 1040 };
+  assert.equal(windowBoundsFit(spanning, [left, apart]), false);
+  // Two mirrored monitors do not count twice for a window that hangs off both.
+  assert.equal(windowBoundsFit({ ...spanning, x: 1000 }, [left, left]), false);
+  assert.equal(windowBoundsFit(null, [left]), false);
 });
 
 test("a window that starts hidden is maximized by its first show, never at creation", () => {
