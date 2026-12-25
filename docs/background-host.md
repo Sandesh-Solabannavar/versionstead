@@ -22,6 +22,7 @@ First time, from the repository root after `pnpm build`:
 | `versionstead restore FILE`                                                                              | Replace this PC's database with a backup, with Versionstead stopped; see below.                                    |
 | `versionstead findings [TARGET] [--kind advisory\|update\|lifecycle\|coverage] [--json]`                 | Print open findings, most severe first, with each target's check status; see the exit codes below.                 |
 | `versionstead scan [TARGET] [--wait [--kind …] [--json]]`                                                | Scan again. With `--wait`, wait up to ten minutes, then print the findings and exit like `findings`.               |
+| `versionstead export [TARGET] [--format markdown\|csv\|json] [--output FILE]`                            | Print the report the window's Export saves, for one target or all; with `--output`, write it to a new file.        |
 | `versionstead mcp`                                                                                       | Serve findings and rescans to a [coding agent](coding-agents.md) over MCP (standard input and output).             |
 | `versionstead access`                                                                                    | Print the browser access code, the same as `pnpm run access`.                                                      |
 

@@ -12,7 +12,6 @@ import {
   type ActiveScan,
   type Dependency,
   type Finding,
-  type FindingRule,
   type GlobalToolSource,
   type Installation,
   type MonitoringSnapshot,
@@ -20,10 +19,27 @@ import {
   type ScanEvidence,
   type ScanRecord,
 } from "@versionstead/contracts/monitoring";
+import {
+  compareFindings,
+  findingsRetained,
+  isEffectiveDay,
+  severities,
+} from "@versionstead/contracts/exports";
 import { dependencyUpgradeCommand, globalUpgradeCommand } from "./upgrade-commands.ts";
 import { parseSemver, versionAtLeast } from "./versions.ts";
 
 export { dependencyFindings, evidenceStale };
+// These word a finding the same way in the window and in an export, so they live with the exports.
+export {
+  compareFindings,
+  findingSummary,
+  findingsRetained,
+  isEffectiveDay,
+  patternText,
+  ruleLabel,
+  supportStateLabel,
+  uniqueRowLabels,
+} from "@versionstead/contracts/exports";
 
 export type InventoryFilter = "updates" | "all" | "current" | "unverified";
 export type AttentionFilter =
@@ -58,19 +74,6 @@ export function relativeTime(value: string, now: number): string {
   return relativeFormat.format(-Math.sign(elapsed) * Math.max(1, Math.floor(age / size)), unit);
 }
 
-const severities = {
-  critical: { rank: 0, label: "Critical advisory", tone: "error" },
-  high: { rank: 1, label: "High advisory", tone: "error" },
-  moderate: { rank: 2, label: "Moderate advisory", tone: "warning" },
-  // Unassessed risk ranks above low, so an unknown severity is never buried under it.
-  unknown: { rank: 3, label: "Unknown severity", tone: "neutral" },
-  low: { rank: 4, label: "Low advisory", tone: "neutral" },
-  info: { rank: 5, label: "Info advisory", tone: "neutral" },
-} as const satisfies Record<
-  Finding["severity"],
-  { rank: number; label: string; tone: "error" | "warning" | "neutral" }
->;
-
 export function severityPresentation(severity: Finding["severity"]) {
   const { label, tone } = severities[severity];
   return { label, tone };
@@ -94,23 +97,6 @@ export function severitySegments(
     });
 }
 
-/** Most severe first, then by name. */
-export const compareFindings = (
-  a: Pick<Finding, "severity" | "name">,
-  b: Pick<Finding, "severity" | "name">,
-) => severities[a.severity].rank - severities[b.severity].rank || a.name.localeCompare(b.name);
-
-/**
- * Whether a lifecycle finding's date is a real YYYY-MM-DD day. A paired PC's value is not trusted,
- * so anything else reads as undated: neither shown nor compared.
- */
-export function isEffectiveDay(value: string | undefined): value is string {
-  if (value === undefined || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const time = Date.parse(value);
-  // Date.parse rolls 2026-02-31 over into March, so a real day must come back unchanged.
-  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value);
-}
-
 const dayFormat = (year: boolean) =>
   new Intl.DateTimeFormat("en", {
     month: "short",
@@ -126,59 +112,6 @@ const dayFormat = (year: boolean) =>
 export function dayLabel(value: string, now = Date.now()): string {
   if (!isEffectiveDay(value)) return value;
   return dayFormat(!value.startsWith(`${new Date(now).getFullYear()}-`)).format(Date.parse(value));
-}
-
-/** A lifecycle finding's support state: a deprecated package, or where a runtime line stands. */
-export function supportStateLabel(
-  finding: Pick<Finding, "severity" | "packageName" | "lastSeenAt" | "effectiveDate">,
-): string {
-  if (finding.packageName !== null) return "Deprecated";
-  if (finding.severity === "high") return "End of life";
-  if (finding.severity === "moderate") return "End of life soon";
-  // Low is out of active support, or leaving it on a later day than the scan that saw it. A date
-  // that cannot be read does not say which, so it reads as already out.
-  return isEffectiveDay(finding.effectiveDate) &&
-    Date.parse(finding.effectiveDate) > Date.parse(finding.lastSeenAt)
-    ? "Leaving active support"
-    : "Out of active support";
-}
-
-/** What a finding says in a few words: severity for an advisory, support state for a lifecycle finding, a generic name for a kind this build does not know, else its kind. */
-export function findingSummary(
-  finding: Pick<Finding, "kind" | "severity" | "packageName" | "lastSeenAt" | "effectiveDate">,
-): string {
-  return finding.kind === "advisory"
-    ? severities[finding.severity].label
-    : finding.kind === "coverage"
-      ? "Incomplete check"
-      : finding.kind === "lifecycle"
-        ? supportStateLabel(finding)
-        : finding.kind === "other"
-          ? "Other finding"
-          : "Update available";
-}
-
-/**
- * A name for each item that is unique within the list, for a control that repeats on every row:
- * the base name, numbered ("(2 of 3)") only where it repeats. Keyed by the item's id.
- */
-export function uniqueRowLabels<T>(
-  items: readonly T[],
-  label: (item: T) => string,
-  id: (item: T) => string,
-): Map<string, string> {
-  const totals = new Map<string, number>();
-  for (const item of items) totals.set(label(item), (totals.get(label(item)) ?? 0) + 1);
-  const seen = new Map<string, number>();
-  return new Map(
-    items.map((item) => {
-      const base = label(item);
-      const total = totals.get(base) ?? 1;
-      const position = (seen.get(base) ?? 0) + 1;
-      seen.set(base, position);
-      return [id(item), total > 1 ? `${base} (${position} of ${total})` : base];
-    }),
-  );
 }
 
 /** The tone of a group of advisories: its most severe member decides. */
@@ -881,14 +814,6 @@ export function findingUpgradeCommands(
   return [...options.values()];
 }
 
-/**
- * Whether a target's findings were kept from earlier scans rather than confirmed by its last one:
- * a failed or unsupported scan keeps them, so they read "previous, unverified".
- */
-export function findingsRetained(status: ScanEvidence["status"]): boolean {
-  return status === "failed" || status === "unsupported";
-}
-
 /** What a dialog built from earlier evidence adds when the latest scan did not confirm it; null when it did. */
 export function latestScanNotice(status: ScanEvidence["status"]): string | null {
   return findingsRetained(status)
@@ -1083,42 +1008,6 @@ export function attentionSearch(search: Record<string, unknown>): {
       ? { finding }
       : {}),
   };
-}
-
-const ruleDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
-const ruleDateAndYear = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
-
-/** What a rule by pattern covers, in words. */
-export function patternText(pattern: NonNullable<FindingRule["pattern"]>): string {
-  return `${pattern.level ? `${pattern.level} updates` : "every update"} of ${pattern.packages}${
-    pattern.everywhere ? ", in every project and on This PC" : ""
-  }`;
-}
-
-/**
- * What a rule says about its finding: until when it is snoozed, or why it is ignored, and for a
- * rule by pattern what it covers.
- */
-export function ruleLabel(
-  rule: Pick<FindingRule, "mode" | "until" | "untilVersion" | "reason" | "pattern">,
-  now = Date.now(),
-): string {
-  const base = ruleEnd(rule, now);
-  return rule.pattern ? `${base} — rule for ${patternText(rule.pattern)}` : base;
-}
-
-function ruleEnd(
-  rule: Pick<FindingRule, "mode" | "until" | "untilVersion" | "reason">,
-  now: number,
-): string {
-  if (rule.mode === "ignore") return rule.reason ? `Ignored: ${rule.reason}` : "Ignored";
-  if (rule.untilVersion !== undefined)
-    return `Snoozed until a version newer than ${rule.untilVersion}`;
-  // A date that cannot be read says only that the finding is snoozed; it never fails the page.
-  const until = Date.parse(rule.until ?? "");
-  if (Number.isNaN(until)) return "Snoozed";
-  const sameYear = new Date(until).getFullYear() === new Date(now).getFullYear();
-  return `Snoozed until ${(sameYear ? ruleDate : ruleDateAndYear).format(until)}`;
 }
 
 /** How many findings a snooze or ignore rule hides now. */

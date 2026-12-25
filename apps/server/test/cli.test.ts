@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:net";
 import test from "node:test";
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { HostError, ServiceUnavailable } from "../dist/adapters/background-host.js";
@@ -10,6 +10,7 @@ import {
   USAGE,
   backupCommand,
   doctorCommand,
+  exportCommand,
   findingsCommand,
   pairCommand,
   parseCommand,
@@ -63,6 +64,19 @@ test("parseCommand knows every command and rejects bad input", () => {
   assert.deepEqual(parseCommand(["restore", "/b.sqlite"]), { kind: "restore", file: "/b.sqlite" });
   for (const bad of [["backup"], ["restore"], ["backup", "a", "b"], ["restore", "--force"]])
     assert.equal(parseCommand(bad).kind, "usage");
+  assert.deepEqual(parseCommand(["export"]), { kind: "export", format: "markdown" });
+  assert.deepEqual(
+    parseCommand(["export", "this-pc", "--format", "csv", "--output", "report.csv"]),
+    { kind: "export", target: "this-pc", format: "csv", output: "report.csv" },
+  );
+  for (const words of [
+    ["export", "--format", "pdf"],
+    ["export", "--format"],
+    ["export", "--output"],
+    ["export", "a", "b"],
+    ["export", "--json"],
+  ])
+    assert.equal(parseCommand(words).kind, "usage", words.join(" "));
   assert.deepEqual(parseCommand(["scan"]), { kind: "scan", json: false, wait: false });
   assert.deepEqual(parseCommand(["scan", "/p", "--wait", "--kind", "update"]), {
     kind: "scan",
@@ -540,6 +554,46 @@ snapshots:
     [[project.id, projectRoot, "complete", ["example"]]],
   );
 
+  // The files the window saves, from a terminal: printed, or written to a new file.
+  const exported = async (options: Parameters<typeof exportCommand>[1]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await exportCommand(
+      { dataDir, out: (l) => void out.push(l), err: (l) => void err.push(l) },
+      options,
+    );
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  };
+  const printed = await exported({ target: projectRoot, format: "markdown" });
+  assert.equal(printed.code, 0);
+  assert.match(printed.out, /^# /);
+  assert.match(printed.out, /example/);
+  assert.match(printed.out, /GHSA-fixture/);
+  assert.ok(!printed.out.includes(projectRoot), "An export never carries a local folder path");
+  assert.ok(!printed.out.includes("\u001b"));
+  const sheet = await exported({ format: "csv" });
+  assert.equal(sheet.code, 0);
+  // The mark a spreadsheet needs at the start of a file is a stray character in a terminal.
+  assert.ok(!sheet.out.startsWith("\ufeff"));
+  assert.match(sheet.out, /example/);
+  const report = join(root, "report.json");
+  const written = await exported({ target: project.id, format: "json", output: report });
+  assert.equal(written.code, 0);
+  assert.equal(written.out, `Export written to ${report}`);
+  assert.equal(
+    JSON.parse(await readFile(report, "utf8")).targets[0].findings[0].packageName,
+    "example",
+  );
+  const again = await exported({ format: "json", output: report });
+  assert.equal(again.code, 1);
+  assert.match(again.err, /already exists/);
+  const nowhere = await exported({ format: "csv", output: join(root, "missing", "x.csv") });
+  assert.equal(nowhere.code, 1);
+  assert.match(nowhere.err, /could not be written/);
+  const stranger = await exported({ target: "nope", format: "markdown" });
+  assert.equal(stranger.code, 1);
+  assert.match(stranger.err, /Unknown target/);
+
   // What the owner hid is counted, not listed, and does not fail the command.
   const advisory = coordinator.snapshot().findings.find((f) => f.kind === "advisory");
   coordinator.addFindingRule({ findingId: advisory.id, mode: "ignore", reason: "Not reachable" });
@@ -572,6 +626,9 @@ snapshots:
   const offline = await run(findingsCommand, { json: true });
   assert.equal(offline.code, 3);
   assert.match(JSON.parse(offline.out).error, /not running/);
+  const unreachable = await exported({ format: "markdown" });
+  assert.equal(unreachable.code, 1);
+  assert.match(unreachable.err, /not running/);
 });
 
 test("backup copies the data while monitoring runs, and restore replaces it only when stopped and readable", async (t) => {

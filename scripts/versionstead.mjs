@@ -201,6 +201,8 @@ try {
       else if (command.kind === "findings")
         process.exitCode = await cli.findingsCommand(context, command);
       else if (command.kind === "scan") process.exitCode = await cli.scanCommand(context, command);
+      else if (command.kind === "export")
+        process.exitCode = await cli.exportCommand(context, command);
       else if (command.kind === "backup")
         process.exitCode = await cli.backupCommand(context, command);
       else if (command.kind === "restore")

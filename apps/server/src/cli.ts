@@ -1,8 +1,14 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { decodeApplicationSnapshot, decodeInvitation } from "@versionstead/contracts/application";
+import {
+  copyableText,
+  exportFindings,
+  type ExportFormat,
+  type ExportScope,
+} from "@versionstead/contracts/exports";
 import {
   decodeMonitoringProgress,
   decodeMonitoringSnapshot,
@@ -31,6 +37,7 @@ import {
 import { compare, select, THIS_PC } from "./targets.ts";
 
 const findingKinds = ["advisory", "update", "lifecycle", "coverage"] as const;
+const exportFormats = ["markdown", "csv", "json"] as const satisfies readonly ExportFormat[];
 
 export const USAGE = `Usage: versionstead <command>
 
@@ -50,6 +57,10 @@ export const USAGE = `Usage: versionstead <command>
                                   that could not be confirmed
   scan [TARGET] [--wait [--kind ...] [--json]]
                                   Scan again; with --wait, print the findings and exit like findings
+  export [TARGET] [--format ${exportFormats.join("|")}] [--output FILE]
+                                  Print the report the window's Export saves: findings with each
+                                  target's scan times and coverage. With --output, write it to a
+                                  new FILE
   mcp                             Serve findings and rescans to a coding agent over MCP (stdio)
   access                          Print the browser access code (development)
   service <${hostActions.join("|")}> [--linger] [--data-dir ABSOLUTE]
@@ -68,6 +79,7 @@ export type Command =
       json: boolean;
       wait: boolean;
     }
+  | { kind: "export"; target?: string; format: ExportFormat; output?: string }
   | { kind: "service"; action: HostAction; linger: boolean; dataDir?: string }
   | { kind: "installer"; action: "before" | "after" | "uninstall"; stateFile?: string }
   | { kind: "usage"; message: string };
@@ -123,6 +135,31 @@ export function parseCommand(argv: string[]): Command {
       ...(only && { only }),
       json,
       wait,
+    };
+  }
+  if (name === "export") {
+    let target: string | undefined;
+    let output: string | undefined;
+    let format: ExportFormat = "markdown";
+    for (let i = 0; i < rest.length; i++) {
+      const word = rest[i]!;
+      if (word === "--format") {
+        const value = rest[++i];
+        const known = exportFormats.find((item) => item === value);
+        if (!known) return usage(`--format needs one of: ${exportFormats.join(", ")}.`);
+        format = known;
+      } else if (word === "--output") {
+        output = rest[++i];
+        if (!output || output.startsWith("-")) return usage("--output needs a file.");
+      } else if (word.startsWith("-")) return usage(`Unknown option: ${word}`);
+      else if (target === undefined) target = word;
+      else return usage("export takes one target.");
+    }
+    return {
+      kind: "export",
+      ...(target === undefined ? {} : { target }),
+      format,
+      ...(output === undefined ? {} : { output }),
     };
   }
   // Hidden: the Windows installer runs these with the installed exe; USAGE leaves them out.
@@ -498,6 +535,52 @@ export interface DoctorReport {
 }
 
 const fileProblem = "Check disk space and file permissions.";
+
+/**
+ * The report the window's Export saves, for one target or all: printed, or written to a new file.
+ * It is built by the same code, so local folder paths and this PC's name stay out of it.
+ */
+export async function exportCommand(
+  context: CliContext,
+  options: { target?: string; format?: ExportFormat; output?: string } = {},
+): Promise<number> {
+  const file = options.output === undefined ? null : resolve(options.output);
+  if (file && existsSync(file)) {
+    context.err("A file with that name already exists. Choose a new name.");
+    return 1;
+  }
+  const found = await monitored(context, options.target);
+  if (typeof found === "string") {
+    context.err(found);
+    return 1;
+  }
+  const only = found.ids[0]!;
+  const scope: ExportScope =
+    options.target === undefined
+      ? { kind: "all" }
+      : only === THIS_PC
+        ? { kind: "pc" }
+        : { kind: "project", projectId: only };
+  const report = exportFindings(
+    found.snapshot,
+    scope,
+    options.format ?? "markdown",
+    new Date().toISOString(),
+  );
+  if (!file) {
+    context.out(copyableText(report).trimEnd());
+    return 0;
+  }
+  try {
+    // "wx": a file that appeared since the check above is not overwritten either.
+    writeFileSync(file, report.text, { flag: "wx" });
+  } catch {
+    context.err(`The export could not be written. ${fileProblem}`);
+    return 1;
+  }
+  context.out(`Export written to ${file}`);
+  return 0;
+}
 
 /** Copies the database to a new file. Sign-ins stay in the keychain, so they are not in it. */
 export async function backupCommand(
