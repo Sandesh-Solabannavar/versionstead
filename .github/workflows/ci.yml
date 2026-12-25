@@ -85,6 +85,26 @@ jobs:
             apps/web/.vitest/
           if-no-files-found: ignore
           retention-days: 7
+      # The real coordinator and web app, driven in Chromium. Tests judged by a model carry the "agent"
+      # tag and stay out: the runner has no model sign-in. The engine pins its own Chromium build.
+      - name: Linux end-to-end tests
+        id: e2e
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          pnpm exec e2e-web install chromium
+          pnpm test:e2e:ci
+      - name: End-to-end report after a failure
+        if: failure() && steps.e2e.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-failures
+          path: |
+            .e2e/report.json
+            .e2e/artifacts/
+            .e2e/logs/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Windows sign-in task smoke
         if: runner.os == 'Windows'
         timeout-minutes: 5

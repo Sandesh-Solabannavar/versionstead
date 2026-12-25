@@ -21,7 +21,8 @@
     "fmt": "vp fmt",
     "fmt:check": "vp fmt --check",
     "check": "pnpm fmt:check && pnpm lint && pnpm build && pnpm -r typecheck && pnpm run test:run",
-    "test:e2e": "e2e run"
+    "test:e2e": "e2e run",
+    "test:e2e:ci": "e2e run --exclude-tag agent"
   },
   "devDependencies": {
     "@ai-sdk/openai": "^4.0.141",

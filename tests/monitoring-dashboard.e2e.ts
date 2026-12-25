@@ -17,18 +17,13 @@ async function connect(
  * Most important user flow: the owner connects to the local coordinator and
  * reaches the monitoring dashboard.
  */
-test("owner connects and sees the monitoring dashboard", async ({
-  app,
-  agent,
-  screen,
-  browser,
-}) => {
+test("owner connects and sees the monitoring dashboard", async ({ app, screen, browser }) => {
   await connect(app, screen);
 
-  // Agent: confirm the main layout and navigation have loaded.
-  await agent.assert(
-    'the monitoring dashboard is showing with a sidebar containing "Needs attention", "This PC", and "Projects" navigation links',
-  );
+  const navigation = screen.getByRole("navigation", { name: "Main navigation" });
+  for (const name of ["Needs attention", "This PC", "Projects"])
+    await expect(navigation.getByRole("link", { name, exact: false })).toBeVisible();
+  await expect(screen.getByRole("heading", { name: "Needs attention", level: 1 })).toBeVisible();
 
   await expect(browser).toHaveURL("/");
 });
@@ -53,26 +48,26 @@ test("sidebar navigation links reach each section", async ({ app, screen, browse
   await expect(screen.getByRole("heading", { name: "Needs attention", level: 1 })).toBeVisible();
 });
 
-test("scanning this PC populates the installation list", async ({
-  app,
-  agent,
-  screen,
-  browser,
-}) => {
-  await connect(app, screen);
+// Judged by a model, so it needs the sign-in the config's agent names; CI leaves the "agent" tag out.
+test(
+  "scanning this PC populates the installation list",
+  { tags: ["agent"] },
+  async ({ app, agent, screen, browser }) => {
+    await connect(app, screen);
 
-  await screen.getByRole("link", { name: "This PC" }).click();
-  await expect(browser).toHaveURL("/pc");
+    await screen.getByRole("link", { name: "This PC" }).click();
+    await expect(browser).toHaveURL("/pc");
 
-  // Two "Scan now" buttons exist when the filter shows no results — click the first.
-  await screen.getByRole("button", { name: "Scan now" }).first().click();
+    // Two "Scan now" buttons exist when the filter shows no results — click the first.
+    await screen.getByRole("button", { name: "Scan now" }).first().click();
 
-  // Wait for the scan to finish and results to appear on screen.
-  await agent.waitFor(
-    "the scan has finished and the page shows either a list of installed global tools with version information or a message indicating there are no global tools found",
-  );
+    // Wait for the scan to finish and results to appear on screen.
+    await agent.waitFor(
+      "the scan has finished and the page shows either a list of installed global tools with version information or a message indicating there are no global tools found",
+    );
 
-  await agent.assert(
-    "the This PC page shows scan results — either a table of globally installed packages or a clear empty-state message",
-  );
-});
+    await agent.assert(
+      "the This PC page shows scan results — either a table of globally installed packages or a clear empty-state message",
+    );
+  },
+);

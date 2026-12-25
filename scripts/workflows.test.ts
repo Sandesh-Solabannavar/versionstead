@@ -185,6 +185,28 @@ test("the Linux packages are built from a commit whose tests passed on Linux", (
   assert.ok(tested >= 0 && packaged > tested, "test, then package");
 });
 
+test("the checks run the end-to-end tests that need no model", () => {
+  const { lines } = workflows.find(({ name }) => name === "ci.yml")!;
+  const run = lines.findIndex((line) => /^\s*pnpm test:e2e:ci\s*$/.test(line));
+  assert.ok(run >= 0, "ci.yml runs pnpm test:e2e:ci");
+  let start = run;
+  while (!/^\s*-\s/.test(lines[start])) start--;
+  assert.match(block(lines, start).join("\n"), /if: runner\.os == 'Linux'/);
+  const scripts = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
+    .scripts as Record<string, string>;
+  // A test judged by a model carries the "agent" tag; CI has no model sign-in.
+  assert.equal(scripts["test:e2e:ci"], "e2e run --exclude-tag agent");
+  const tests = new URL("../tests/", import.meta.url);
+  for (const file of readdirSync(tests)) {
+    const text = readFileSync(new URL(file, tests), "utf8");
+    for (const registration of text.split("\ntest(").slice(1)) {
+      const [head, rest = ""] = registration.split("async ({", 2);
+      if (/\bagent\b/.test(rest.split("}")[0]!))
+        assert.match(head!, /tags: \["agent"\]/, `${file}: a test with agent steps is tagged`);
+    }
+  }
+});
+
 for (const { name, lines } of workflows) {
   test(`${name}: every action is pinned to a full commit`, () => {
     for (const line of lines) {
