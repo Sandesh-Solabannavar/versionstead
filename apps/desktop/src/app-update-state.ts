@@ -1,6 +1,7 @@
 import {
   APP_UPDATE_ERROR,
   DOWNLOAD_FIRST,
+  WAIT_FOR_COMMAND,
   WAIT_FOR_TOOL_UPDATE,
   type AppUpdateState,
 } from "@versionstead/contracts/desktop";
@@ -64,7 +65,13 @@ export function nextAppUpdateState(state: AppUpdateState, event: UpdaterEvent): 
 }
 
 /** Why an install cannot start now, or null when it can. */
-export function installRefusal(state: AppUpdateState, toolUpdateActive: boolean): string | null {
+export function installRefusal(
+  state: AppUpdateState,
+  toolUpdateActive: boolean,
+  commandActive = false,
+): string | null {
   if (state.status !== "downloaded") return DOWNLOAD_FIRST;
-  return toolUpdateActive ? WAIT_FOR_TOOL_UPDATE : null;
+  if (toolUpdateActive) return WAIT_FOR_TOOL_UPDATE;
+  // The restart ends every command the app runs, and the owner may not be looking at it.
+  return commandActive ? WAIT_FOR_COMMAND : null;
 }

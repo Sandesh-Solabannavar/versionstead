@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   APP_UPDATE_ERROR,
   DOWNLOAD_FIRST,
+  WAIT_FOR_COMMAND,
   WAIT_FOR_TOOL_UPDATE,
   decodeAppUpdateState,
 } from "@versionstead/contracts/desktop";
@@ -106,6 +107,10 @@ test("install is refused before a download and while a This PC update runs", () 
   assert.equal(installRefusal({ status: "idle" }, false), DOWNLOAD_FIRST);
   assert.equal(installRefusal(downloaded, true), WAIT_FOR_TOOL_UPDATE);
   assert.equal(installRefusal(downloaded, false), null);
+  // The restart would stop a project command the owner started, so it waits for that too.
+  assert.equal(installRefusal(downloaded, false, true), WAIT_FOR_COMMAND);
+  assert.equal(installRefusal(downloaded, true, true), WAIT_FOR_TOOL_UPDATE);
+  assert.equal(installRefusal({ status: "idle" }, false, true), DOWNLOAD_FIRST);
 });
 
 test("the contract rejects a percent above 100", () => {

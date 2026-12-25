@@ -41,6 +41,8 @@ export const NO_INSTALLER =
   "No installer for this PC was found in the latest release. Download it from the release page.";
 export const WAIT_FOR_TOOL_UPDATE =
   "Wait for the This PC update to finish, then restart to install.";
+export const WAIT_FOR_COMMAND =
+  "A project command is running here. Wait for it to finish or stop it, then restart to install.";
 export const DOWNLOAD_FIRST = "Download the update first.";
 const byteCount = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),

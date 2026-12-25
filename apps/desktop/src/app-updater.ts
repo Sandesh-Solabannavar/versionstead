@@ -157,6 +157,8 @@ export function summarizeUpdaterLog(input: unknown): string | null {
 export interface AppUpdateDeps {
   updater: Updater | null;
   toolUpdateActive: () => boolean;
+  /** Whether a project command the owner started is running; the restart would stop it. */
+  commandActive?: () => boolean;
   closeActions: () => Promise<void>;
   publish: (state: AppUpdateState) => void;
   /** Starts the app afresh after an install that closed its work but did not take. */
@@ -298,7 +300,11 @@ export class AppUpdateController {
     const { updater } = this.#deps;
     if (!updater) return { state: this.#state, refusal: DOWNLOAD_FIRST };
     if (this.#state.status === "installing") return { state: this.#state, refusal: null };
-    const refusal = installRefusal(this.#state, this.#deps.toolUpdateActive());
+    const refusal = installRefusal(
+      this.#state,
+      this.#deps.toolUpdateActive(),
+      this.#deps.commandActive?.(),
+    );
     if (refusal !== null) return { state: this.#state, refusal };
     const fileExists = this.#deps.fileExists ?? existsSync;
     if (this.#downloadedFile !== null && !fileExists(this.#downloadedFile)) {

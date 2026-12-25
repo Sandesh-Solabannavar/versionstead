@@ -845,6 +845,7 @@ if (!app.requestSingleInstanceLock()) {
         userDataDir: app.getPath("userData"),
         currentVersion: app.getVersion(),
         toolUpdateActive: () => globalToolUpdateRunner.active,
+        commandActive: () => projectActionRunner.active,
         closeActions,
         // The closing work has already run, so this quit goes straight through before-quit.
         restart: () => {

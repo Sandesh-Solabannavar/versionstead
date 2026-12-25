@@ -9,6 +9,7 @@ import test from "node:test";
 import {
   APP_UPDATE_ERROR,
   DOWNLOAD_FIRST,
+  WAIT_FOR_COMMAND,
   WAIT_FOR_TOOL_UPDATE,
 } from "@versionstead/contracts/desktop";
 import {
@@ -246,6 +247,22 @@ test("install waits for a This PC update", async () => {
     refusal: WAIT_FOR_TOOL_UPDATE,
   });
   assert.deepEqual(updater.calls, ["checkForUpdates", "downloadUpdate"]);
+});
+
+test("install waits for a running project command, and goes ahead once it has ended", async () => {
+  const updater = fakeUpdater();
+  let running = true;
+  const { controller } = controllerFor(updater, { commandActive: () => running });
+  await controller.download();
+  assert.deepEqual(await controller.install(), {
+    state: { status: "downloaded", version: "0.5.0" },
+    refusal: WAIT_FOR_COMMAND,
+  });
+  // Nothing was closed: the command is still running.
+  assert.deepEqual(updater.calls, ["checkForUpdates", "downloadUpdate"]);
+  running = false;
+  assert.equal((await controller.install()).refusal, null);
+  assert.equal(updater.calls.at(-1), "quitAndInstall");
 });
 
 test("install closes the app's work first, then installs silently and relaunches", async () => {
