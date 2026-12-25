@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, ChevronRight, FolderPlus, FolderTree, Link2, Search } from "lucide-react";
 import type { ProviderKind } from "@versionstead/contracts/application";
@@ -6,28 +6,60 @@ import { decodeProject, type Project } from "@versionstead/contracts/monitoring"
 import { useApplication } from "./application";
 import { useMonitoring } from "./monitoring";
 import { actionKeys } from "./monitoring-actions";
-import { Button, Dialog, Input, useFailure } from "./ui";
+import { Button, Dialog, hasOpenModal, Input, useFailure } from "./ui";
 import { GitHubIcon, GitLabIcon } from "./components/source-control-icons";
 import { RepositorySelection } from "./repository-picker";
 import { FolderField, MaintenanceIntent, ParentFolderForm } from "./parent-folder";
 import { repositoryLocation } from "./project-sources";
 
 type Source = "sources" | "local" | "parent" | "url" | ProviderKind;
+
+/**
+ * Desktop only: calls `dropped` with the path of a folder dropped anywhere on the window. A browser
+ * cannot learn that path, so there the drop is left alone.
+ */
+export function useDroppedFolder(dropped: (path: string) => void) {
+  const handle = useEffectEvent((event: DragEvent) => {
+    const pathForFile = window.versionstead?.pathForFile;
+    if (!pathForFile || !event.dataTransfer?.types.includes("Files")) return;
+    // Taking the dragover is what makes the window a drop target; taking the drop keeps the
+    // window from trying to open the folder as a page.
+    event.preventDefault();
+    if (event.type !== "drop" || hasOpenModal()) return;
+    const file = event.dataTransfer.files[0];
+    const path = file ? pathForFile(file) : "";
+    if (path) dropped(path);
+  });
+  useEffect(() => {
+    window.addEventListener("dragover", handle);
+    window.addEventListener("drop", handle);
+    return () => {
+      window.removeEventListener("dragover", handle);
+      window.removeEventListener("drop", handle);
+    };
+  }, []);
+}
+
 export function AddProjectDialog({
   close,
   added,
   initialSource,
+  initialPath,
 }: {
   close: () => void;
   added: (id: string) => void;
   initialSource?: ProviderKind;
+  /** A folder the owner already pointed at: the dialog opens on the folder form with it filled in. */
+  initialPath?: string;
 }) {
   const { snapshot: app } = useApplication();
   const { connection, pending } = useMonitoring();
   const navigate = useNavigate();
   // Adding a project, from a folder or a repository, is one action with one key.
   const adding = pending.has(actionKeys.addProject);
-  const [source, setSource] = useState<Source>(initialSource ?? "sources");
+  const [source, setSource] = useState<Source>(
+    initialPath ? "local" : (initialSource ?? "sources"),
+  );
   const [query, setQuery] = useState("");
   const [url, setUrl] = useState("");
   const [repositoryName, setRepositoryName] = useState<string | undefined>();
@@ -192,7 +224,7 @@ export function AddProjectDialog({
           </div>
         </div>
       ) : source === "local" ? (
-        <LocalProjectForm close={close} added={added} back={back} />
+        <LocalProjectForm close={close} added={added} back={back} initialPath={initialPath ?? ""} />
       ) : source === "parent" ? (
         <ParentFolderForm close={close} added={added} back={back} />
       ) : source === "url" ? (
@@ -274,13 +306,15 @@ function LocalProjectForm({
   close,
   added,
   back,
+  initialPath,
 }: {
   close: () => void;
   added: (id: string) => void;
   back: () => void;
+  initialPath: string;
 }) {
   const { connection, pending, mutate } = useMonitoring();
-  const [path, setPath] = useState("");
+  const [path, setPath] = useState(initialPath);
   const [mode, setMode] = useState<Project["mode"]>("maintained");
   // Why the last attempt failed. It belongs to this form, so it never outlives it or leaks elsewhere.
   const [error, fail, clearError] = useFailure();

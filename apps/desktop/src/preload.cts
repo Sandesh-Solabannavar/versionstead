@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require("electron") as typeof import("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron") as typeof import("electron");
 
 // Channel strings stay literal: a sandboxed preload cannot load workspace modules (test/bridge.test.ts).
 const bridge = {
@@ -14,6 +14,8 @@ const bridge = {
     ipcRenderer.invoke("versionstead:window-theme", theme),
   selectProjectDirectory: (): Promise<string | null> =>
     ipcRenderer.invoke("versionstead:select-project-directory"),
+  // Electron 32 took File.path away; webUtils is its replacement, and it only works in a preload.
+  pathForFile: (file: unknown): string => webUtils.getPathForFile(file as File),
   // Windows PowerShell or the owner's login shell runs these; a browser has no bridge.
   runProjectAction: (
     projectId: string,

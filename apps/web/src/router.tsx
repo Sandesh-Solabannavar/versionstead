@@ -30,7 +30,7 @@ import {
   useNavigate,
   useRouter,
 } from "@tanstack/react-router";
-import { AddProjectDialog } from "./add-project";
+import { AddProjectDialog, useDroppedFolder } from "./add-project";
 import { SidebarResizer } from "./components/sidebar-resizer";
 import { CommandPalette } from "./command-palette";
 import { Attention } from "./pages/attention-page";
@@ -503,6 +503,11 @@ function Shortcuts() {
   const { history } = useRouter();
   // The command palette, or the dialog one of its actions opened.
   const [overlay, setOverlay] = useState<"palette" | "add-project" | "export" | null>(null);
+  const [droppedFolder, setDroppedFolder] = useState("");
+  useDroppedFolder((path) => {
+    setDroppedFolder(path);
+    setOverlay("add-project");
+  });
   const focusControllerRef = useRef<ReturnType<typeof createWorkspaceFocusController> | null>(null);
   useEffect(() => {
     const controller = createWorkspaceFocusController(document);
@@ -612,13 +617,17 @@ function Shortcuts() {
     navigate,
     focusSettingsSearch,
   ]);
-  const close = () => setOverlay(null);
+  const close = () => {
+    setOverlay(null);
+    setDroppedFolder("");
+  };
   if (overlay === "palette") return <CommandPalette close={close} open={setOverlay} />;
   if (overlay === "add-project")
     return (
       <AddProjectDialog
         close={close}
         added={(id) => void navigate({ to: "/projects", search: { project: id } })}
+        initialPath={droppedFolder}
       />
     );
   if (overlay === "export") return <ExportDialog initialScope={{ kind: "all" }} close={close} />;

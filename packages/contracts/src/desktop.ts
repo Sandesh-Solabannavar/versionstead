@@ -117,6 +117,8 @@ export interface DesktopBridge {
   onNotificationSummary: (listener: (summary: unknown) => void) => () => void;
   setWindowTheme: (theme: unknown) => Promise<void>;
   selectProjectDirectory: () => Promise<string | null>;
+  /** The path of a file or folder dropped on the window; empty when it is not one on this PC. */
+  pathForFile?: (file: unknown) => string;
   // Windows PowerShell or the owner's login shell runs project commands.
   runProjectAction?: (
     projectId: string,

@@ -204,6 +204,7 @@ test("the project command bridge is exposed on every desktop platform, and Updat
     "onNotificationSummary",
     "openLogsFolder",
     "openProject",
+    "pathForFile",
     "platform",
     "projectActionShell",
     "projectActionStatus",

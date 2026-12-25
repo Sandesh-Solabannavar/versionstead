@@ -3,6 +3,7 @@ import type {
   MonitoringProgress,
   MonitoringSnapshot,
 } from "@versionstead/contracts/monitoring";
+import { useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -14,6 +15,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
+import { AddProjectDialog, useDroppedFolder } from "./add-project";
 import { ApplicationProvider } from "./application";
 import { SharedTooltip, SharedTooltipProvider } from "./components/ui/shared-tooltip";
 import { Toaster, toast } from "./components/ui/toast";
@@ -1116,4 +1118,70 @@ test("the check mark after a copy goes back to the copy icon", async () => {
   await expect.poll(icon).toContain("lucide-check");
   // It says the copy happened, then offers the copy again.
   await expect.poll(icon, { timeout: 4000 }).toContain("lucide-copy");
+});
+
+test("a folder dropped on the desktop window opens Add project with its path filled in, and a browser's drop is left alone", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(
+    async () => new Response("down", { status: 503 }),
+  );
+  function Shell() {
+    const [path, setPath] = useState("");
+    useDroppedFolder(setPath);
+    return path ? (
+      <AddProjectDialog close={() => setPath("")} added={() => {}} initialPath={path} />
+    ) : (
+      <p>Nothing dropped</p>
+    );
+  }
+  const testRoot = createRootRoute({
+    component: () => (
+      <MonitoringProvider>
+        <ApplicationProvider>
+          <Shell />
+        </ApplicationProvider>
+      </MonitoringProvider>
+    ),
+  });
+  const testRouter = createRouter({
+    routeTree: testRoot.addChildren([createRoute({ getParentRoute: () => testRoot, path: "/" })]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  root.render(<RouterProvider router={testRouter} />);
+  await expect.element(page.getByText("Nothing dropped")).toBeVisible();
+  const send = (type: "dragover" | "drop") => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([""], "app"));
+    const event = new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true });
+    document.body.dispatchEvent(event);
+    return event;
+  };
+
+  // A browser cannot learn a dropped folder's path, so it keeps its own handling of the drop.
+  expect(send("dragover").defaultPrevented).toBe(false);
+  expect(send("drop").defaultPrevented).toBe(false);
+  await expect.element(page.getByText("Nothing dropped")).toBeVisible();
+
+  const seen: unknown[] = [];
+  window.versionstead = {
+    pathForFile: (file: unknown) => {
+      seen.push(file);
+      return "/home/me/app";
+    },
+  } as unknown as NonNullable<typeof window.versionstead>;
+  try {
+    // Without this the window never gets the drop.
+    expect(send("dragover").defaultPrevented).toBe(true);
+    expect(send("drop").defaultPrevented).toBe(true);
+    await expect
+      .element(page.getByRole("textbox", { name: "Local folder path" }))
+      .toHaveValue("/home/me/app");
+    expect(seen[0]).toBeInstanceOf(File);
+    // The owner still confirms: nothing was added by the drop alone.
+    await expect.element(page.getByRole("button", { name: "Add project" })).toBeVisible();
+    // A second drop while the dialog is open changes nothing.
+    send("drop");
+    expect(seen).toHaveLength(1);
+  } finally {
+    delete window.versionstead;
+  }
 });

@@ -61,6 +61,7 @@ test("preload.cjs executes inside a sandboxed VM using only electron and exposes
           listeners.get(channel)?.delete(listener);
         },
       },
+      webUtils: { getPathForFile: (file: { dropped: string }) => file.dropped },
     };
   };
   const exportsObj = {};
@@ -75,6 +76,11 @@ test("preload.cjs executes inside a sandboxed VM using only electron and exposes
   assert.ok(bridge && typeof bridge === "object", "preload must expose window.versionstead");
   assert.equal(bridge.platform, process.platform);
   assert.equal("ipcRenderer" in bridge, false, "preload must never leak raw ipcRenderer");
+  // A dropped folder's path comes from Electron's own webUtils, the only way since File.path went.
+  assert.equal(
+    (bridge.pathForFile as (file: unknown) => string)({ dropped: "/home/me/app" }),
+    "/home/me/app",
+  );
   for (const method of [
     "selectProjectDirectory",
     "setWindowTheme",
