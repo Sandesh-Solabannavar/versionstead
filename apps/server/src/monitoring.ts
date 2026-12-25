@@ -626,6 +626,8 @@ export class MonitoringCoordinator {
       else project.schedule = changes.schedule;
       this.due[id] = this.nextDue(project.evidence, this.projectInterval(project));
     }
+    if (changes.pinned) project.pinned = true;
+    else if (changes.pinned === false) delete project.pinned;
     if (changes.name !== undefined) {
       project.name = changes.name.trim();
       for (const finding of this.state.findings)

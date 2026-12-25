@@ -118,15 +118,16 @@ export function dependencyRows(
   });
 }
 
-/** The project with the worst open advisory first; among equals, the one with most findings. */
+/** Pinned projects first; then the project with the worst open advisory, and among equals the one with most findings. */
 export function compareProjects(
-  a: { project: Pick<Project, "name">; open: readonly Finding[] },
-  b: { project: Pick<Project, "name">; open: readonly Finding[] },
+  a: { project: Pick<Project, "name" | "pinned">; open: readonly Finding[] },
+  b: { project: Pick<Project, "name" | "pinned">; open: readonly Finding[] },
 ): number {
   const worst = (findings: readonly Finding[]) =>
     findings.filter((finding) => finding.kind === "advisory").sort(compareFindings)[0];
   const [left, right] = [worst(a.open), worst(b.open)];
   return (
+    Number(b.project.pinned === true) - Number(a.project.pinned === true) ||
     (left && right
       ? compareFindings({ ...left, name: "" }, { ...right, name: "" })
       : Number(right !== undefined) - Number(left !== undefined)) ||

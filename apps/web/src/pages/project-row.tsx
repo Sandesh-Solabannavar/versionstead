@@ -45,6 +45,7 @@ export function ProjectRow({
             lastSuccess={project.evidence.lastSuccess}
             intervalMinutes={projectScanInterval(project, snapshot.settings)}
           />
+          {project.pinned && <Badge>Pinned</Badge>}
           {project.schedule === "paused" && <Badge>No automatic scans</Badge>}
           {snapshot.scanProgress?.queued.some((target) => target.targetId === project.id) && (
             <Badge tone="info">Queued</Badge>

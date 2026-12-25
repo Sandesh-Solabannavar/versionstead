@@ -836,6 +836,31 @@ test("a dialog opened from a row's menu returns focus to that row", async () => 
   await expect.element(row("vite")).toHaveFocus();
 });
 
+test("a project is pinned from its menu, and a pinned one is first in the list and says so", async () => {
+  // api has nothing open, so without the pin it sits below shop.
+  open("/projects", () => ({
+    ...snapshot(),
+    projects: snapshot().projects.map((item) =>
+      item.id === "api" ? { ...item, pinned: true as const } : item,
+    ),
+  }));
+  await expect.element(heading("api")).toBeVisible();
+  const rows = [...document.querySelectorAll('[data-testid="project-row"]')];
+  expect(rows.map((item) => item.getAttribute("data-project-id"))).toEqual(["api", "shop"]);
+  expect(rows[0]!.textContent).toContain("Pinned");
+  expect(rows[1]!.textContent).not.toContain("Pinned");
+
+  await page.getByRole("button", { name: "More actions for api" }).click();
+  await page.getByRole("menuitem", { name: "Unpin" }).click();
+  await vi.waitFor(() => {
+    const sent = vi
+      .mocked(fetch)
+      .mock.calls.find(([input]) => String(input).endsWith("/api/projects/api"));
+    expect(sent?.[1]?.method).toBe("PATCH");
+    expect(JSON.parse(String(sent?.[1]?.body))).toEqual({ pinned: false });
+  });
+});
+
 test("the commands for a selection are copied together, one per line", async () => {
   const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
   open("/", () => ({

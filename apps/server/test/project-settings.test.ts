@@ -170,3 +170,14 @@ test("authenticated project updates accept partial settings and reject malformed
     404,
   );
 });
+
+test("a project is pinned and unpinned, survives a restart pinned, and takes nothing but true or false", async (t) => {
+  const f = await fixture(t);
+  assert.equal(f.core.snapshot().projects[0].pinned, undefined);
+  assert.equal(f.core.changeProject(f.project.id, { pinned: true }).pinned, true);
+  await f.restart();
+  assert.equal(f.core.snapshot().projects[0].pinned, true);
+  assert.throws(() => f.core.changeProject(f.project.id, { pinned: "yes" }));
+  // Unpinned leaves no field behind, as on a project that was never pinned.
+  assert.equal("pinned" in f.core.changeProject(f.project.id, { pinned: false }), false);
+});

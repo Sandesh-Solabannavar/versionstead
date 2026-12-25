@@ -172,6 +172,8 @@ export const Project = Schema.Struct({
   mode: Schema.Literals(["maintained", "watch"]),
   /** Its own automatic scans; absent follows the interval shared by all projects. */
   schedule: Schema.optional(ProjectSchedule),
+  /** Kept at the top of the Projects list by its owner; absent when not pinned. */
+  pinned: Schema.optional(Schema.Literal(true)),
   packageManager: Schema.Literals(["npm", "pnpm", "bun", "yarn", "unknown"]),
   /** pnpm only: the lockfile lists workspace packages besides the root, so a command at the root needs -w. */
   pnpmWorkspace: Schema.optional(Schema.Boolean),

@@ -707,10 +707,28 @@ export function ProjectMenuItems({
   project: Project;
   remove?: (() => void) | undefined;
 }) {
-  const { connection, pending } = useMonitoring();
+  const { connection, pending, mutate } = useMonitoring();
   return (
     <>
       <PackageMenuItems packageName={null} upgrades={[]} project={project} />
+      {/* Only this PC's own projects: a paired PC keeps its own list and order. */}
+      {remove && (
+        <MenuItem
+          disabled={connection !== "connected" || pending.has(actionKeys.projectMode(project.id))}
+          onClick={() =>
+            void mutate(
+              "/api/projects/" + encodeURIComponent(project.id),
+              { pinned: !project.pinned },
+              decodeProject,
+              project.pinned ? "Unpinned." : "Pinned to the top of Projects.",
+              "PATCH",
+              { key: actionKeys.projectMode(project.id) },
+            )
+          }
+        >
+          {project.pinned ? "Unpin" : "Pin to top"}
+        </MenuItem>
+      )}
       {remove && (
         <MenuItem
           disabled={connection !== "connected" || pending.has(actionKeys.removeProject(project.id))}

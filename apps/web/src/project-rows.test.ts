@@ -108,6 +108,23 @@ test("projects sort by their worst advisory, then by how much they have", () => 
   );
 });
 
+test("a pinned project stays above the others, whatever they have; pinned ones keep the usual order among themselves", () => {
+  const entry = (name: string, open: Finding[], pinned?: true) => ({
+    project: { name, ...(pinned ? { pinned } : {}) },
+    open,
+  });
+  const sorted = [
+    entry("critical", [finding("critical")]),
+    entry("pinned-clean", [], true),
+    entry("pinned-low", [finding("low")], true),
+    entry("clean", []),
+  ].sort(compareProjects);
+  assert.deepEqual(
+    sorted.map((item) => item.project.name),
+    ["pinned-low", "pinned-clean", "critical", "clean"],
+  );
+});
+
 test("a project without findings says whether a scan ever succeeded, never that nothing was found when none did", () => {
   const evidence = (status: "complete" | "failed" | "not-scanned", lastSuccess: string | null) => ({
     status,

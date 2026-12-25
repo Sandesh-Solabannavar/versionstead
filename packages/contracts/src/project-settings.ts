@@ -81,6 +81,8 @@ export const ProjectChanges = Schema.Struct({
   mode: Schema.optional(Schema.Literals(["maintained", "watch"])),
   /** Null follows the interval shared by all projects again. */
   schedule: Schema.optional(Schema.NullOr(ProjectSchedule)),
+  /** Whether the project stays at the top of the Projects list. */
+  pinned: Schema.optional(Schema.Boolean),
   name: Schema.optional(text(160)),
   icon: Schema.optional(Schema.NullOr(ProjectIcon)),
   actions: Schema.optional(ProjectActions),
