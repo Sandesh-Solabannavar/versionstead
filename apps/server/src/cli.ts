@@ -1,6 +1,6 @@
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   decodeApplicationSnapshot,
@@ -30,13 +30,21 @@ import {
 } from "./adapters/background-host.ts";
 import { plainMessage } from "./adapters/lookups.ts";
 import { coordinatorLogPath, coordinatorLogSize } from "./logger.ts";
-import { acquireCoordinatorLock, readRuntime, StartupFailure } from "./runtime.ts";
+import {
+  acquireCoordinatorLock,
+  DATABASE_FILE,
+  discardSecret,
+  readRuntime,
+  StartupFailure,
+} from "./runtime.ts";
+import type { CredentialOptions } from "./adapters/keychain.ts";
 import {
   backupDatabase,
   damagedFix,
   compactDatabase,
   inspectDatabase,
   isDamaged,
+  MonitoringStorage,
   restoreDatabase,
   type DatabaseHealth,
 } from "./storage.ts";
@@ -48,7 +56,8 @@ const exportFormats = ["markdown", "csv", "json"] as const satisfies readonly Ex
 export const USAGE = `Usage: versionstead <command>
 
   install                         Put the versionstead command on your PATH
-  uninstall                       Remove the command (and the background service, if installed)
+  uninstall [--credentials]       Remove the command (and the background service, if installed);
+                                  with --credentials, also this PC's saved sign-ins and keys
   pair                            Print a pairing link for another PC (needs Network access on)
   status [--json]                 Show network access, paired clients and the background service
   doctor [--compact] [--json]     Check database integrity, lock ownership, and log files
@@ -77,6 +86,7 @@ export const USAGE = `Usage: versionstead <command>
 
 export type Command =
   | { kind: "install" | "uninstall" | "pair" | "mcp" | "access" | "help" }
+  | { kind: "uninstall"; credentials: true }
   | { kind: "status"; json: boolean }
   | { kind: "doctor"; compact: boolean; json: boolean }
   | { kind: "backup" | "restore"; file: string }
@@ -99,6 +109,9 @@ const simple = ["install", "uninstall", "pair", "mcp", "access", "help"] as cons
 export function parseCommand(argv: string[]): Command {
   const [name, ...rest] = argv;
   const kind = simple.find((value) => value === name);
+  if (kind === "uninstall" && rest.length === 1 && rest[0] === "--credentials")
+    return { kind, credentials: true };
+  if (kind === "uninstall" && rest.length) return usage("uninstall accepts only --credentials.");
   if (kind) return rest.length === 0 ? { kind } : usage(`${kind} takes no arguments.`);
   if (name === "status") {
     if (rest.length === 0) return { kind: "status", json: false };
@@ -750,6 +763,76 @@ export async function restoreCommand(
         : typeof (error as NodeJS.ErrnoException).code === "string" && !isDamaged(error)
           ? `The backup could not be put in place. ${fileProblem}`
           : "This file is not a readable Versionstead backup. Nothing was changed.",
+    );
+    return 1;
+  } finally {
+    release();
+  }
+}
+
+/**
+ * Removes the saved credentials of this data folder: provider tokens, paired PCs' tokens, this PC's
+ * certificate key and the notification address. On macOS and Linux those are keychain items, which
+ * removing the app or the data folder leaves behind; on Windows they are protected values in the
+ * database. Evidence, settings and rules stay. One that cannot be removed now stays on record.
+ */
+export async function forgetCredentialsCommand(
+  context: Pick<CliContext, "dataDir" | "out" | "err"> & { credentials?: CredentialOptions },
+): Promise<number> {
+  // Opening the database would create it; with none there is nothing saved to remove.
+  if (!existsSync(join(context.dataDir, DATABASE_FILE))) {
+    context.out("No saved credentials: this data folder has no database.");
+    return 0;
+  }
+  let release: () => void;
+  try {
+    release = acquireCoordinatorLock(context.dataDir);
+  } catch (error) {
+    context.err(
+      error instanceof StartupFailure && error.message.startsWith("A coordinator already")
+        ? "Stop Versionstead before removing its credentials: quit the app and run versionstead service stop. Nothing was removed."
+        : error instanceof StartupFailure
+          ? error.message
+          : "The coordinator lock file could not be locked.",
+    );
+    return 1;
+  }
+  try {
+    const storage = new MonitoringStorage(context.dataDir);
+    try {
+      const saved = storage.readApplication();
+      if (saved === null) {
+        context.out("No saved credentials.");
+        return 0;
+      }
+      // Loaded here so the other commands start without the application service.
+      const { storedCredentials } = await import("./application.ts");
+      const { references, without } = storedCredentials(saved);
+      const kept = new Set<string>();
+      for (const reference of references)
+        await discardSecret(reference, context.credentials).catch(() => kept.add(reference));
+      storage.writeApplication(without(kept));
+      const count = (n: number) => `${n} saved credential${n === 1 ? "" : "s"}`;
+      if (references.length > kept.size)
+        context.out(
+          `Removed ${count(references.length - kept.size)} from this PC. A token stays valid at GitHub or GitLab until you revoke it there, and a PC paired with this one keeps its own record of it until you remove this PC there.`,
+        );
+      else if (!kept.size) context.out("No saved credentials.");
+      if (kept.size) {
+        context.err(
+          `${count(kept.size)} could not be removed: the keychain is locked or its tool is missing. Unlock it (log in to the desktop session) and run this again.`,
+        );
+        return 1;
+      }
+      return 0;
+    } finally {
+      storage.close();
+    }
+  } catch (error) {
+    context.err(
+      error instanceof StartupFailure && error.message.includes("newer Versionstead")
+        ? "This data was written by a newer Versionstead. Update Versionstead, then run this again. Nothing was removed."
+        : "The saved credentials could not be read. Nothing was removed.",
     );
     return 1;
   } finally {

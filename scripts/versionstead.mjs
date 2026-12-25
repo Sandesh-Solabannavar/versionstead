@@ -200,6 +200,13 @@ try {
         launcher: () => launcher.uninstallCommand(launcherContext()),
         err: (line) => console.error(line),
       });
+      // After the service is gone, so the background host is not holding the data folder.
+      if (command.credentials)
+        process.exitCode ||= await cli.forgetCredentialsCommand({
+          dataDir: resolveData(),
+          out,
+          err: (line) => console.error(line),
+        });
       break;
     default: {
       const context = {

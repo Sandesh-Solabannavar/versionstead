@@ -117,6 +117,20 @@ export function restoredApplication(backup: unknown, current: unknown): unknown 
     sharing: now?.sharing ?? { ...saved.sharing, enabled: false, clients: [] },
   };
 }
+/**
+ * A stored application state split for removal: each saved credential's reference, and the state
+ * that keeps only the ones `kept` names (those that could not be removed, for another try).
+ */
+export function storedCredentials(saved: unknown) {
+  const stored = decodeStoredApplication(saved);
+  return {
+    references: stored.secrets.map((secret) => secret.encrypted),
+    without: (kept: ReadonlySet<string>) => ({
+      ...stored,
+      secrets: stored.secrets.filter((secret) => kept.has(secret.encrypted)),
+    }),
+  };
+}
 const decodeStoredApplication = (saved: unknown) => {
   try {
     return Schema.decodeUnknownSync(StoredApplication)(saved);

@@ -10,6 +10,7 @@ import {
   USAGE,
   backupCommand,
   doctorCommand,
+  forgetCredentialsCommand,
   exportCommand,
   findingsCommand,
   openCommand,
@@ -34,6 +35,11 @@ const token = "T".repeat(43);
 test("parseCommand knows every command and rejects bad input", () => {
   for (const kind of ["install", "uninstall", "pair", "mcp", "access", "help"])
     assert.deepEqual(parseCommand([kind]), { kind });
+  assert.deepEqual(parseCommand(["uninstall", "--credentials"]), {
+    kind: "uninstall",
+    credentials: true,
+  });
+  assert.equal(parseCommand(["uninstall", "--everything"]).kind, "usage");
   assert.deepEqual(parseCommand(["status"]), { kind: "status", json: false });
   assert.deepEqual(parseCommand(["status", "--json"]), { kind: "status", json: true });
   assert.deepEqual(parseCommand(["doctor"]), { kind: "doctor", compact: false, json: false });
@@ -940,4 +946,72 @@ test("a restore never brings back a paired client or Network access that this PC
   t.after(() => moved.close());
   assert.equal(moved.service.snapshot().sharing.enabled, false);
   assert.deepEqual(moved.service.snapshot().sharing.clients, []);
+});
+
+test("uninstall --credentials removes this data folder's saved credentials from the keychain, and only while Versionstead is stopped", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "versionstead-forget-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dataDir = join(root, "state");
+  const keyring = fakeKeyring();
+  const lines: string[] = [];
+  const context = {
+    dataDir,
+    out: (line: string) => void lines.push(line),
+    err: (line: string) => void lines.push(line),
+    credentials: keyring.options,
+  };
+  const saved = () => {
+    const storage = new MonitoringStorage(dataDir);
+    try {
+      return (storage.readApplication() as { secrets: { key: string }[] }).secrets;
+    } finally {
+      storage.close();
+    }
+  };
+  // Nothing was ever saved here: nothing to remove, and no database is made to find that out.
+  assert.equal(await forgetCredentialsCommand(context), 0);
+  assert.equal(existsSync(dataDir), false);
+
+  const core = new MonitoringCoordinator({ dataDir, lookup: false });
+  core.changeSettings({ paused: true });
+  const service = await ApplicationService.create(
+    core,
+    undefined,
+    undefined,
+    undefined,
+    keyring.options,
+  );
+  const listener = createServer();
+  await new Promise((resolve) => listener.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const { port } = listener.address() as import("node:net").AddressInfo;
+  await new Promise((resolve) => listener.close(resolve));
+  // Network access keeps this PC's certificate and private key as a credential.
+  await service.changeSharing(true, "127.0.0.1", port);
+  assert.equal(keyring.items.size, 1);
+  const release = acquireCoordinatorLock(dataDir);
+  lines.length = 0;
+  assert.equal(await forgetCredentialsCommand(context), 1);
+  assert.match(lines.join("\n"), /Stop Versionstead/);
+  assert.equal(keyring.items.size, 1, "A running Versionstead keeps what it is using");
+  release();
+  await service.close();
+  await core.close();
+
+  // A locked keyring removes nothing, and the record keeps the reference for the next try.
+  keyring.lock();
+  lines.length = 0;
+  assert.equal(await forgetCredentialsCommand(context), 1);
+  assert.match(lines.join("\n"), /1 saved credential could not be removed/);
+  assert.equal(saved().length, 1);
+  keyring.unlock();
+  lines.length = 0;
+  assert.equal(await forgetCredentialsCommand(context), 0);
+  assert.match(lines.join("\n"), /^Removed 1 saved credential/);
+  assert.equal(keyring.items.size, 0);
+  assert.deepEqual(saved(), []);
+  assert.doesNotMatch(lines.join("\n"), /keychain:v1|BEGIN/);
+  // The evidence and settings are untouched, and the app starts without the credentials.
+  const again = new MonitoringCoordinator({ dataDir, lookup: false });
+  assert.equal(again.snapshot().settings.paused, true);
+  await again.close();
 });
