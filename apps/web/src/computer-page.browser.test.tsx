@@ -220,17 +220,24 @@ const refreshed: string[] = [];
 /** Each request this PC sent to another PC's rules, or to its own permission route. */
 const sent: { url: string; body: unknown }[] = [];
 let refusal: string | null = null;
+/** The version of typescript the connected PCs report; this PC's stays 5.9.2. */
+let remoteTypescript = "5.9.2";
 const client = { id: "c1", label: "Laptop", deviceId: "d1", createdAt: at };
 const mock = () =>
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
-    if (url.endsWith("/snapshot"))
+    if (url.endsWith("/snapshot")) {
+      const evidence = snap("work", "Work-laptop");
+      const installations = evidence.inventory.installations.map((item) =>
+        item.name === "typescript" ? { ...item, version: remoteTypescript } : item,
+      );
       return Response.json({
         snapshotDigest: "d",
         checkedAt: at,
         error: null,
-        snapshot: snap("work", "Work-laptop"),
+        snapshot: { ...evidence, inventory: { ...evidence.inventory, installations } },
       });
+    }
     if (url.endsWith("/api/monitoring")) {
       const own = snap("pc", "My PC");
       // The same IDs on both PCs: a folder is offered only where the one shown is this PC's.
@@ -261,6 +268,7 @@ afterEach(() => {
   document.body.replaceChildren();
   sent.length = 0;
   refusal = null;
+  remoteTypescript = "5.9.2";
   vi.restoreAllMocks();
 });
 function render(path: string) {
@@ -464,4 +472,64 @@ test("a package's menu takes its name to Find everywhere", async () => {
   await userEvent.click(page.getByRole("menuitem", { name: "Find everywhere" }));
   await expect.element(page.getByRole("heading", { name: "hono", exact: true })).toBeVisible();
   expect(history.location.href).toBe("/find?q=hono");
+});
+
+test("a connected PC's page is titled with that PC's name", async () => {
+  await page.viewport(1280, 1000);
+  render("/computers/work");
+  await expect.element(page.getByText("2 updates available", { exact: true })).toBeVisible();
+  await expect.poll(() => document.title).toBe("Work-laptop · Versionstead");
+  expect(document.querySelector(".breadcrumb-current")?.textContent).toBe("Work-laptop");
+});
+
+test("Export offers each connected PC that sent evidence, and exports that PC's findings without its name", async () => {
+  await page.viewport(1280, 1000);
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  render("/pc");
+  await userEvent.click(page.getByRole("button", { name: "Export" }));
+  await userEvent.click(page.getByRole("combobox", { name: "Include" }));
+  await page.getByRole("option", { name: "Work-laptop and its projects" }).click();
+  await userEvent.click(page.getByRole("button", { name: "Copy export" }));
+  await expect.poll(() => write.mock.calls.length).toBe(1);
+  const text = String(write.mock.calls[0]![0]);
+  expect(text).toContain("# Versionstead findings: A connected PC and its projects");
+  expect(text).toContain("hono");
+  expect(text).not.toContain("Work-laptop");
+  // New-PC has sent nothing yet, so there is nothing of it to export.
+  await userEvent.click(page.getByRole("combobox", { name: "Include" }));
+  await expect.element(page.getByRole("option", { name: "This PC", exact: true })).toBeVisible();
+  expect(page.getByRole("option", { name: /^New-PC/ }).elements()).toHaveLength(0);
+});
+
+test("Version drift with the same tools on every PC says so, and names a PC that sent nothing", async () => {
+  await page.viewport(1280, 1000);
+  render("/projects");
+  await userEvent.click(page.getByRole("button", { name: /^Version drift/ }));
+  await expect
+    .element(page.getByRole("heading", { name: "No version drift in compared packages" }))
+    .toBeVisible();
+  // New-PC has sent no evidence, so "no drift" is not said of it.
+  await expect
+    .element(page.getByText(/Not compared, no successful scan yet: .*New-PC/))
+    .toBeVisible();
+});
+
+test("Version drift compares a global tool on this PC with the connected PCs", async () => {
+  await page.viewport(1280, 1000);
+  remoteTypescript = "5.8.0";
+  render("/projects");
+  await userEvent.click(page.getByRole("button", { name: /^Version drift/ }));
+  const table = page.getByRole("table", { name: "Version drift" });
+  await expect.element(table.getByRole("columnheader", { name: "Work-laptop" })).toBeVisible();
+  await expect.element(table.getByRole("columnheader", { name: "This PC" })).toBeVisible();
+  // New-PC has sent no evidence, so it has no column.
+  expect(table.getByRole("columnheader", { name: "New-PC" }).elements()).toHaveLength(0);
+
+  await userEvent.click(table.getByRole("button", { name: "typescript", exact: true }));
+  const copies = page.getByRole("list", { name: "typescript copies" });
+  await expect.element(copies.getByText("Work-laptop", { exact: true })).toBeVisible();
+  await expect.element(copies.getByText("5.8.0", { exact: true }).first()).toBeVisible();
+  // The copy behind is on another PC, so no command is offered for it here.
+  await expect.element(copies.getByText(/update it on that PC/).first()).toBeVisible();
+  expect(copies.getByRole("button", { name: /^Copy align command/ }).elements()).toHaveLength(0);
 });

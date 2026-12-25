@@ -48,6 +48,7 @@ export function VersionDriftTable({
   coverage,
   projects,
   deviceId,
+  computers,
   search,
   select,
 }: {
@@ -55,6 +56,8 @@ export function VersionDriftTable({
   coverage: ReturnType<typeof driftCoverage>;
   projects: readonly Project[];
   deviceId: string;
+  /** The connected PCs, each a column when one of its global tools is in a row. */
+  computers: readonly { id: string; label: string }[];
   search: string;
   select: (key: string) => void;
 }) {
@@ -112,6 +115,7 @@ export function VersionDriftTable({
   const columns = [
     ...projects.map((project) => ({ id: project.id, label: labels.get(project.id) })),
     { id: deviceId, label: "This PC" },
+    ...computers.map((computer) => ({ id: computer.id, label: computer.label })),
   ].filter((column) => inUse.has(column.id));
   return (
     <PagedTable
@@ -223,6 +227,10 @@ export function VersionDriftDetails({ row, close }: { row: DriftRow; close: () =
               </div>
               {action === "unchanged" ? (
                 <span className="muted small">No change needed</span>
+              ) : action === "elsewhere" ? (
+                <span className="small">
+                  No command here: update it on that PC, or from its page in Versionstead.
+                </span>
               ) : action === "none" ? (
                 <span className="small">
                   No safe command (an alias, a source that is not the registry, or a workspace path

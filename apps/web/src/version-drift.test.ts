@@ -513,3 +513,53 @@ test("drift coverage counts only packages with copies to compare, and names targ
     { compared: 2, unchecked: ["never"], earlier: ["earlier"] },
   );
 });
+
+test("a global tool at different versions on this PC and a connected PC is drift, with no command for the other PC", () => {
+  const work = (version: string) => ({
+    id: "work",
+    label: "Work-laptop",
+    snapshot: { inventory: { evidence, installations: [tool("npm", version)] } },
+  });
+  const own = snapshotOf([], [tool("npm", "4.0.0")]);
+  // One copy on one PC is nothing to compare.
+  assert.deepEqual(versionDrift(own), []);
+  const [row, ...rest] = versionDrift(own, [work("4.1.0")]);
+  assert.deepEqual(rest, []);
+  assert.deepEqual(
+    [row!.key, row!.scope, row!.target, row!.versions],
+    ["global:tsx", "global", "4.1.0", ["4.1.0", "4.0.0"]],
+  );
+  assert.deepEqual(
+    row!.usages.map((usage) => [usage.subjectId, usage.subjectLabel, usage.version, usage.behind]),
+    [
+      ["pc", "This PC", "4.0.0", true],
+      ["work", "Work-laptop", "4.1.0", false],
+    ],
+  );
+  assert.equal(row!.usages[0]!.command, "npm install --global tsx@4.1.0");
+  assert.equal(usageAction(row!, row!.usages[0]!, null), "copy");
+
+  // The other PC is the one behind: there is no command to copy for it here.
+  const behind = versionDrift(own, [work("3.9.0")])[0]!.usages[1]!;
+  assert.deepEqual([behind.subjectId, behind.behind, behind.command], ["work", true, null]);
+  assert.equal(usageAction({ scope: "global" }, behind, null), "elsewhere");
+
+  // The same version on both PCs is compared and is no drift.
+  assert.deepEqual(versionDrift(own, [work("4.0.0")]), []);
+  assert.equal(driftCoverage(own, [work("4.0.0")]).compared, 1);
+});
+
+test("drift coverage names a connected PC that sent nothing, or only earlier evidence", () => {
+  const failed = { ...evidence, status: "failed" as const };
+  assert.deepEqual(
+    driftCoverage(snapshotOf([]), [
+      { id: "new", label: "New-PC", snapshot: null },
+      {
+        id: "den",
+        label: "Den-PC",
+        snapshot: { inventory: { evidence: failed, installations: [] } },
+      },
+    ]),
+    { compared: 0, unchecked: ["New-PC"], earlier: ["Den-PC"] },
+  );
+});

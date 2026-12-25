@@ -175,3 +175,18 @@ test("a Needs attention tab opens with its filter, and Check for updates asks th
   await expect.poll(() => window.location.hash).toBe("#updates");
   history.replaceState(history.state, "", window.location.pathname + window.location.search);
 });
+
+test("a connected PC is found by its name and opens its page", async () => {
+  root.render(
+    <CommandPalette
+      close={() => {}}
+      open={() => {}}
+      computers={[{ id: "work", label: "Work-laptop" }]}
+    />,
+  );
+  await userEvent.fill(page.getByRole("combobox"), "laptop");
+  await page.getByRole("option", { name: /^Work-laptop/ }).click();
+  await expect
+    .poll(() => spies.navigate)
+    .toHaveBeenCalledWith({ to: "/computers/$computerId", params: { computerId: "work" } });
+});

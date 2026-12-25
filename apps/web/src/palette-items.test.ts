@@ -570,3 +570,25 @@ test("an indirect package is listed only when it has a known advisory", () => {
     ],
   );
 });
+
+test("a connected PC is found by its name and opens its own page", () => {
+  const computers = [
+    { id: "work", label: "Work-laptop" },
+    { id: "den", label: "Den-PC" },
+  ];
+  const found = (query: string) =>
+    paletteItems(snapshot, query, true, [], undefined, computers).filter(
+      (item) => item.action.kind === "computer",
+    );
+  assert.deepEqual(
+    found("laptop").map((item) => [item.group, item.label, item.detail, item.action]),
+    [["Pages", "Work-laptop", "Connected PC", { kind: "computer", computerId: "work" }]],
+  );
+  assert.equal(found("connected pc").length, 2);
+  // The empty palette stays the short list of pages and actions.
+  assert.equal(found("").length, 0);
+  assert.equal(
+    paletteItems(snapshot, "laptop", true).some((item) => item.label === "Work-laptop"),
+    false,
+  );
+});

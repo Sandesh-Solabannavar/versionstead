@@ -14,19 +14,30 @@ import {
 
 // Exports are built in the window from the snapshot it already holds; nothing is sent anywhere.
 
-export type ExportScope = { kind: "all" } | { kind: "pc" } | { kind: "project"; projectId: string };
+export type ExportScope =
+  | { kind: "all" }
+  | { kind: "pc" }
+  | { kind: "project"; projectId: string }
+  // Everything a connected PC sent. The snapshot exported is then that PC's own evidence.
+  | { kind: "computer"; computerId: string };
 export type ExportFormat = "markdown" | "csv" | "json";
 export type ExportFile = { filename: string; mime: string; text: string };
 
-/** The export dialog's scope menu values: "all", "pc", or "project:<id>". */
+/** The export dialog's scope menu values: "all", "pc", "project:<id>", or "computer:<id>". */
 export const scopeChoice = (scope: ExportScope): string =>
-  scope.kind === "project" ? `project:${scope.projectId}` : scope.kind;
+  scope.kind === "project"
+    ? `project:${scope.projectId}`
+    : scope.kind === "computer"
+      ? `computer:${scope.computerId}`
+      : scope.kind;
 export const choiceScope = (choice: string): ExportScope =>
   choice.startsWith("project:")
     ? { kind: "project", projectId: choice.slice("project:".length) }
-    : choice === "pc"
-      ? { kind: "pc" }
-      : { kind: "all" };
+    : choice.startsWith("computer:")
+      ? { kind: "computer", computerId: choice.slice("computer:".length) }
+      : choice === "pc"
+        ? { kind: "pc" }
+        : { kind: "all" };
 
 const byteOrderMark = String.fromCodePoint(0xfeff);
 /** What a copy puts on the clipboard: only a saved CSV file needs its byte order mark; pasted, it is a stray character. */
@@ -127,9 +138,11 @@ function exportTargets(snapshot: ExportSnapshot, scope: ExportScope): Target[] {
     snapshot.findings
       .filter((finding) => finding.subjectId === subjectId)
       .toSorted(compareFindings);
+  const everything = scope.kind === "all" || scope.kind === "computer";
   const pc: Target = {
     kind: "pc",
-    label: "This PC",
+    // A PC's name never leaves in an export, so a connected one is not named either.
+    label: scope.kind === "computer" ? "Connected PC" : "This PC",
     repository: null,
     packageManager: "Global tools",
     evidence: snapshot.inventory.evidence,
@@ -137,10 +150,7 @@ function exportTargets(snapshot: ExportSnapshot, scope: ExportScope): Target[] {
     findings: findings(snapshot.device.id),
   };
   const projects = snapshot.projects
-    .filter(
-      (project) =>
-        scope.kind === "all" || (scope.kind === "project" && project.id === scope.projectId),
-    )
+    .filter((project) => everything || (scope.kind === "project" && project.id === scope.projectId))
     .map((project): Target => ({
       kind: "project",
       label: project.name,
@@ -150,7 +160,7 @@ function exportTargets(snapshot: ExportSnapshot, scope: ExportScope): Target[] {
       updateEvidence: null,
       findings: findings(project.id),
     }));
-  return scope.kind === "pc" ? [pc] : scope.kind === "all" ? [pc, ...projects] : projects;
+  return scope.kind === "pc" ? [pc] : everything ? [pc, ...projects] : projects;
 }
 
 /**
@@ -173,11 +183,13 @@ const scopeTitle = (snapshot: Pick<MonitoringSnapshot, "projects">, scope: Expor
     ? "This PC and all projects"
     : scope.kind === "pc"
       ? "This PC"
-      : (uniqueRowLabels(
-          snapshot.projects,
-          (project) => project.name,
-          (project) => project.id,
-        ).get(scope.projectId) ?? "Project");
+      : scope.kind === "computer"
+        ? "A connected PC and its projects"
+        : (uniqueRowLabels(
+            snapshot.projects,
+            (project) => project.name,
+            (project) => project.id,
+          ).get(scope.projectId) ?? "Project");
 
 function markdown(
   title: string,
@@ -429,11 +441,13 @@ export function exportFilename(
       ? "this-pc-and-projects"
       : scope.kind === "pc"
         ? "this-pc"
-        : scopeTitle(snapshot, scope)
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, "-")
-            .slice(0, 40)
-            .replace(/^-+|-+$/g, "") || "project";
+        : scope.kind === "computer"
+          ? "connected-pc"
+          : scopeTitle(snapshot, scope)
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, "-")
+              .slice(0, 40)
+              .replace(/^-+|-+$/g, "") || "project";
   return `versionstead-${slug}-${generatedAt.slice(0, 10)}.${format === "markdown" ? "md" : format}`;
 }
 

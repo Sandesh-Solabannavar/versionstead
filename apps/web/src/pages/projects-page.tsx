@@ -11,6 +11,7 @@ import { useLiveMonitoringSnapshot, useMonitoring } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import { AddProjectDialog } from "../add-project";
 import { compareProjects } from "../project-rows";
+import { useApplication } from "../application";
 import { driftCoverage, versionDrift } from "../version-drift";
 import { driftView, plural } from "../monitoring-view";
 import { Button, Dialog, EmptyState, Input, PageHeading, ScanProgress, useFailure } from "../ui";
@@ -121,8 +122,22 @@ export function Projects() {
       matchesProject(project, search) ||
       project.dependencies.some((item) => matchesDependency(item, search)),
   );
-  const drift = useMemo(() => (snapshot ? versionDrift(snapshot) : []), [snapshot]);
-  const coverage = useMemo(() => (snapshot ? driftCoverage(snapshot) : null), [snapshot]);
+  const { snapshot: application, computerEvidence } = useApplication();
+  // Each connected PC with what it sent; one that sent nothing is named as not compared.
+  const others = useMemo(
+    () =>
+      (application?.computers ?? []).map((computer) => ({
+        id: computer.id,
+        label: computer.label,
+        snapshot: computerEvidence.get(computer.id)?.snapshot ?? null,
+      })),
+    [application?.computers, computerEvidence],
+  );
+  const drift = useMemo(() => (snapshot ? versionDrift(snapshot, others) : []), [snapshot, others]);
+  const coverage = useMemo(
+    () => (snapshot ? driftCoverage(snapshot, others) : null),
+    [snapshot, others],
+  );
   const driftRow = drift.find((row) => row.key === driftKey);
   const current =
     selection === driftView
@@ -305,8 +320,8 @@ export function Projects() {
                     <h2>Version drift</h2>
                     <p className="muted">
                       Packages your projects use at different versions, and npm, Bun and pnpm copies
-                      of the same global tool. Computed from collected evidence; it creates no
-                      notifications.
+                      of the same global tool on this PC and your connected PCs. Computed from
+                      collected evidence; it creates no notifications.
                     </p>
                   </div>
                 </div>
@@ -315,6 +330,7 @@ export function Projects() {
                   coverage={coverage}
                   projects={snapshot.projects}
                   deviceId={snapshot.device.id}
+                  computers={others}
                   search={search}
                   select={setDriftKey}
                 />

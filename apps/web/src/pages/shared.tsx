@@ -12,6 +12,7 @@ import {
 import type { DesktopBridge } from "@versionstead/contracts/desktop";
 import type { OpenProjectTarget } from "@versionstead/contracts/project-settings";
 import { usePlaceState } from "../lib/place-state";
+import { useApplication } from "../application";
 import { useLiveMonitoringSnapshot, useMonitoring, useMonitoringProgress } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import {
@@ -862,13 +863,17 @@ export function ExportDialog({
   close: () => void;
 }) {
   const { snapshot, connection } = useMonitoring();
+  const { snapshot: application, computerEvidence } = useApplication();
   const [scope, setScope] = useState<string>(scopeChoice(initialScope));
   const [format, setFormat] = useState<ExportFormat>("markdown");
   const [status, say] = useStatusLine();
-  const build = () =>
-    snapshot
-      ? exportFindings(snapshot, choiceScope(scope), format, new Date().toISOString())
-      : null;
+  const build = () => {
+    const chosen = choiceScope(scope);
+    // A connected PC is exported from the evidence it sent, which is a snapshot of its own.
+    const source =
+      chosen.kind === "computer" ? computerEvidence.get(chosen.computerId)?.snapshot : snapshot;
+    return source ? exportFindings(source, chosen, format, new Date().toISOString()) : null;
+  };
   // Folders can share a name; the list numbers the ones that do ("twin (1 of 2)").
   const projectLabels = uniqueRowLabels(
     snapshot?.projects ?? [],
@@ -895,6 +900,13 @@ export function ExportDialog({
                 value: `project:${project.id}`,
                 label: projectLabels.get(project.id) ?? project.name,
               })),
+              // Only a PC that has sent evidence: there is nothing to export of the others.
+              ...(application?.computers ?? [])
+                .filter((computer) => computerEvidence.has(computer.id))
+                .map((computer) => ({
+                  value: `computer:${computer.id}`,
+                  label: `${computer.label} and its projects`,
+                })),
             ]}
             onChange={(value) => {
               setScope(value);

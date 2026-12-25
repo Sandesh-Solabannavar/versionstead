@@ -21,13 +21,16 @@ export type DriftUsage = {
   behind: boolean;
   /** Moves this copy to the row's target; null unless it is behind and a safe command exists. */
   command: string | null;
+  /** On a connected PC: there is never a command for it here. */
+  elsewhere?: true;
 };
 export type DriftRow = {
   key: string;
   packageName: string;
   /**
-   * "global" rows hold only This PC's tool installations (`subjectId` is the device id), so their
-   * commands are built from PC results; "projects" rows hold only project dependencies.
+   * "global" rows hold tool installations: This PC's (`subjectId` is the device id), whose commands
+   * are built from PC results, and connected PCs' (`subjectId` is the connected PC's id), which
+   * have none. "projects" rows hold only this PC's project dependencies.
    */
   scope: "projects" | "global";
   /**
@@ -70,10 +73,11 @@ export const behindFirst = (usages: readonly DriftUsage[]): DriftUsage[] =>
  */
 export function usageAction(
   row: Pick<DriftRow, "scope">,
-  usage: Pick<DriftUsage, "behind" | "command">,
+  usage: Pick<DriftUsage, "behind" | "command" | "elsewhere">,
   hold: string | null,
-): "unchanged" | "none" | "held" | "copy" {
+): "unchanged" | "elsewhere" | "none" | "held" | "copy" {
   if (!usage.behind) return "unchanged";
+  if (usage.elsewhere) return "elsewhere";
   if (!usage.command) return "none";
   return row.scope === "global" && hold !== null ? "held" : "copy";
 }
@@ -98,9 +102,27 @@ export function grouped<T>(items: readonly T[], key: (item: T) => string): Map<s
 }
 
 type Compared = Pick<MonitoringSnapshot, "device" | "projects" | "inventory">;
+/** A connected PC and the evidence it sent, if any. Only its global tools are compared. */
+export type OtherPc = {
+  id: string;
+  label: string;
+  snapshot: Pick<MonitoringSnapshot, "inventory"> | null;
+};
 
-/** Every copy that can be compared, by package: direct registry dependencies, and managed global tools. */
-function comparableCopies(snapshot: Compared) {
+/**
+ * Every copy that can be compared, by package: direct registry dependencies, and managed global
+ * tools, on this PC (`pc` is null) and on each connected PC.
+ */
+function comparableCopies(snapshot: Compared, others: readonly OtherPc[]) {
+  const tools = (inventory: MonitoringSnapshot["inventory"], pc: OtherPc | null) =>
+    inventory.installations
+      .filter(
+        (installation: Installation) =>
+          installation.origin === "registry" &&
+          installation.manager !== undefined &&
+          parseSemver(installation.version) !== null,
+      )
+      .map((copy) => ({ copy, pc }));
   return {
     projects: grouped(
       snapshot.projects.flatMap((project) =>
@@ -119,13 +141,11 @@ function comparableCopies(snapshot: Compared) {
       ({ dependency }) => dependency.packageName,
     ),
     global: grouped(
-      snapshot.inventory.installations.filter(
-        (installation: Installation) =>
-          installation.origin === "registry" &&
-          installation.manager !== undefined &&
-          parseSemver(installation.version) !== null,
-      ),
-      (installation) => installation.packageId ?? installation.name,
+      [
+        ...tools(snapshot.inventory, null),
+        ...others.flatMap((pc) => (pc.snapshot ? tools(pc.snapshot.inventory, pc) : [])),
+      ],
+      ({ copy }) => copy.packageId ?? copy.name,
     ),
   };
 }
@@ -134,36 +154,43 @@ function comparableCopies(snapshot: Compared) {
  * What a drift result rests on, so "none" is never said of nothing: how many packages had more than
  * one copy to compare, which targets have no evidence at all, and which only have earlier evidence.
  */
-export function driftCoverage(snapshot: Compared): {
+export function driftCoverage(
+  snapshot: Compared,
+  others: readonly OtherPc[] = [],
+): {
   compared: number;
   unchecked: string[];
   earlier: string[];
 } {
-  const { projects, global } = comparableCopies(snapshot);
+  const { projects, global } = comparableCopies(snapshot, others);
   const targets = [
     ...snapshot.projects.map(({ name, evidence }) => ({ name, evidence })),
     { name: "This PC", evidence: snapshot.inventory.evidence },
+    // A connected PC that has sent nothing has no evidence to compare.
+    ...others.map((pc) => ({ name: pc.label, evidence: pc.snapshot?.inventory.evidence ?? null })),
   ];
-  const named = (matches: (evidence: Project["evidence"]) => boolean) =>
+  const named = (matches: (evidence: Project["evidence"] | null) => boolean) =>
     targets.filter(({ evidence }) => matches(evidence)).map(({ name }) => name);
   return {
     compared: [...projects.values(), ...global.values()].filter((copies) => copies.length > 1)
       .length,
-    unchecked: named((evidence) => evidence.lastSuccess === null),
+    unchecked: named((evidence) => !evidence || evidence.lastSuccess === null),
     earlier: named(
-      (evidence) => evidence.lastSuccess !== null && findingsRetained(evidence.status),
+      (evidence) =>
+        !!evidence && evidence.lastSuccess !== null && findingsRetained(evidence.status),
     ),
   };
 }
 
 /**
  * Packages in use at more than one version: direct registry dependencies across the selected
- * projects and their workspaces, and npm and Bun copies of the same global tool. Only SemVer
- * versions from collected evidence are compared; this is a view, never a notification.
+ * projects and their workspaces, and copies of the same global tool, on this PC and on the
+ * connected PCs. Only SemVer versions from collected evidence are compared; this is a view, never a
+ * notification.
  */
-export function versionDrift(snapshot: Compared): DriftRow[] {
+export function versionDrift(snapshot: Compared, others: readonly OtherPc[] = []): DriftRow[] {
   const rows: DriftRow[] = [];
-  const { projects: uses, global: tools } = comparableCopies(snapshot);
+  const { projects: uses, global: tools } = comparableCopies(snapshot, others);
   for (const [packageName, copies] of uses) {
     const { versions, target } = alignment(copies.map(({ dependency }) => dependency.resolved!));
     if (versions.length < 2) continue;
@@ -190,7 +217,7 @@ export function versionDrift(snapshot: Compared): DriftRow[] {
     });
   }
   for (const [packageName, copies] of tools) {
-    const { versions, target } = alignment(copies.map((copy) => copy.version));
+    const { versions, target } = alignment(copies.map(({ copy }) => copy.version));
     if (versions.length < 2) continue;
     rows.push({
       key: `global:${packageName}`,
@@ -199,18 +226,20 @@ export function versionDrift(snapshot: Compared): DriftRow[] {
       target,
       versions,
       usages: copies
-        .map((copy) => {
+        .map(({ copy, pc }): DriftUsage => {
           const behind = !versionAtLeast(copy.version, target);
           return {
-            subjectId: snapshot.device.id,
-            subjectLabel: "This PC",
+            subjectId: pc ? pc.id : snapshot.device.id,
+            subjectLabel: pc ? pc.label : "This PC",
             // ponytail: two global locations of one manager read alike here and share one generic
             // command, which installs where that manager installs; name the locations if that misleads.
             where: globalManagerNames[copy.manager ?? "npm"],
             name: copy.name,
             version: copy.version,
             behind,
-            command: behind ? globalUpgradeCommand(copy, target) : null,
+            // This PC's update results back its command; another PC's copy is updated there.
+            command: behind && !pc ? globalUpgradeCommand(copy, target) : null,
+            ...(pc ? { elsewhere: true as const } : {}),
           };
         })
         .sort(byPlace),

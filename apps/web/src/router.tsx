@@ -243,7 +243,9 @@ function ShellContent() {
   const title = settings
     ? (settingsSections.find((section) => section.path === path)?.label ?? "Settings")
     : path.startsWith("/computers/")
-      ? "Connected PC"
+      ? // The PC's own name, so two connected PCs are told apart in the title and the breadcrumb.
+        (application?.computers.find((computer) => path === `/computers/${computer.id}`)?.label ??
+        "Connected PC")
       : path === "/pc"
         ? "This PC"
         : path === "/projects"
@@ -498,7 +500,7 @@ function Shortcuts() {
   const { focusSettingsSearch } = useWorkspaceChrome();
   const { bindings } = useAppearance();
   const { snapshot, connection, pending, refresh, mutate } = useMonitoring();
-  const { refresh: refreshApplication } = useApplication();
+  const { refresh: refreshApplication, snapshot: application } = useApplication();
   const navigate = useNavigate();
   const { history } = useRouter();
   // The command palette, or the dialog one of its actions opened.
@@ -621,7 +623,8 @@ function Shortcuts() {
     setOverlay(null);
     setDroppedFolder("");
   };
-  if (overlay === "palette") return <CommandPalette close={close} open={setOverlay} />;
+  if (overlay === "palette")
+    return <CommandPalette close={close} open={setOverlay} computers={application?.computers} />;
   if (overlay === "add-project")
     return (
       <AddProjectDialog

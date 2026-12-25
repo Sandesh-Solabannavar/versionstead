@@ -56,9 +56,12 @@ const groupIcons: Record<PaletteGroup, LucideIcon> = {
 export function CommandPalette({
   close,
   open,
+  computers,
 }: {
   close: () => void;
   open: (dialog: "add-project" | "export") => void;
+  /** The connected PCs, each found by its name. */
+  computers?: readonly { id: string; label: string }[] | undefined;
 }) {
   const { snapshot: baseSnapshot, connection, mutate } = useMonitoring();
   const progress = useMonitoringProgress();
@@ -80,8 +83,9 @@ export function CommandPalette({
         connection === "connected",
         desktopSettingRows(),
         themes,
+        computers,
       ),
-    [snapshot, deferredQuery, connection, themes],
+    [snapshot, deferredQuery, connection, themes, computers],
   );
   const selected = activeIndex(items, activeId);
   // The list follows a deferred value, so for a moment it shows the previous query's options.
@@ -116,6 +120,8 @@ export function CommandPalette({
         });
       else if (action.kind === "installation")
         void navigate({ to: "/pc", search: { item: action.installationId } });
+      else if (action.kind === "computer")
+        void navigate({ to: "/computers/$computerId", params: { computerId: action.computerId } });
       else if (action.kind === "find")
         void navigate({ to: "/find", search: action.query ? { q: action.query } : {} });
       else if (action.kind === "theme-mode") {

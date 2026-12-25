@@ -29,6 +29,8 @@ export type PaletteAction =
   /** A project, or Version drift when `projectId` is `driftView`. */
   | { kind: "project"; projectId: string; dependencyId?: string }
   | { kind: "installation"; installationId: string }
+  /** A connected PC's own page. */
+  | { kind: "computer"; computerId: string }
   /** Opens Find everywhere on the text, which also searches indirect packages and paired PCs. */
   | { kind: "find"; query: string }
   | { kind: "scan"; target: "pc" | "projects" | "all" | "failed"; projectId?: string }
@@ -222,6 +224,7 @@ export function paletteItems(
   connected: boolean,
   desktop: readonly string[] = [],
   themes: readonly { id: string; label: string }[] = builtInThemes,
+  computers: readonly { id: string; label: string }[] = [],
 ): PaletteItem[] {
   const text = query.trim().toLowerCase();
   const words = text.split(/\s+/).filter(Boolean);
@@ -252,6 +255,16 @@ export function paletteItems(
   };
   if (matches(find)) items.push(find);
   if (words.length) {
+    for (const computer of computers) {
+      const item: PaletteItem = {
+        id: `computer:${computer.id}`,
+        group: "Pages",
+        label: computer.label,
+        detail: "Connected PC",
+        action: { kind: "computer", computerId: computer.id },
+      };
+      if (matches(item)) items.push(item);
+    }
     // The tabs and Version drift only for a query, so the empty palette stays short.
     for (const [filter, label] of attentionTabs) {
       const tab: PaletteItem = {

@@ -1143,3 +1143,20 @@ test("the export names what it holds: not everything, and twin projects stay apa
     "twin (1 of 2)",
   );
 });
+
+test("a connected PC exports from its own evidence and is not named", () => {
+  const scope: ExportScope = { kind: "computer", computerId: "work" };
+  assert.deepEqual(choiceScope(scopeChoice(scope)), scope);
+  // The snapshot handed over is the connected PC's own; its "This PC" is that PC.
+  const file = exportFindings(snapshot, scope, "json", generatedAt);
+  const parsed = JSON.parse(file.text);
+  assert.deepEqual(parsed.scope, { kind: "computer" });
+  assert.deepEqual(
+    parsed.targets.map((target: { label: string }) => target.label),
+    ["Connected PC", ...snapshot.projects.map((item) => item.name)],
+  );
+  assert.equal(file.filename, "versionstead-connected-pc-2026-10-08.json");
+  const text = exportFindings(snapshot, scope, "markdown", generatedAt).text;
+  assert.ok(text.startsWith("# Versionstead findings: A connected PC and its projects\n"));
+  assert.ok(!text.includes("This PC"));
+});
