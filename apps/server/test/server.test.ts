@@ -381,18 +381,22 @@ test(
       authToken: token,
       application,
     });
-    const call = (path: string, method = "GET", body?: unknown) =>
+    const call = (path: string, method = "GET", body?: unknown, app?: string) =>
       fetch(`${server.origin}${path}`, {
         method,
         headers: {
           Authorization: `Bearer ${token}`,
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+          ...(app === undefined ? {} : { "X-Versionstead-App": app }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
+    const items = [
+      { installationId: "a".repeat(32), expectedVersion: "5.6.0", targetVersion: "5.7.2" },
+    ];
     try {
       assert.equal((await fetch(`${server.origin}/api/remote-updates/next`)).status, 401);
-      const poll = call("/api/remote-updates/next");
+      const poll = call("/api/remote-updates/next", "GET", undefined, "1".repeat(36));
       await new Promise((resolve) => setTimeout(resolve, 100));
       const started = application.remoteUpdates.start({ id: "c", label: "Laptop" }, "Desk", [
         { installationId: "a".repeat(32), expectedVersion: "5.6.0", targetVersion: "5.7.2" },
@@ -426,7 +430,20 @@ test(
       const missing = await call(unknown, "POST", {});
       assert.equal(missing.status, 400);
       assert.match(await missing.text(), /This PC is no longer connected\./);
-      assert.equal((await call("/api/remote-updates/next")).status, 204);
+      // The accepted start keeps this PC busy while the same app polls; a name that is not an id is none.
+      const same = call("/api/remote-updates/next", "GET", undefined, "not an id");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await assert.rejects(
+        application.remoteUpdates.start({ id: "d", label: "Other" }, "Desk", items),
+        /already running on Desk/,
+      );
+      // The app relaunched: it polls under another id, its batch went with it, and the PC is free.
+      const relaunched = call("/api/remote-updates/next", "GET", undefined, "2".repeat(36));
+      assert.equal((await same).status, 204);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      // Never answered here; closing the server settles it.
+      application.remoteUpdates.start({ id: "e", label: "Third" }, "Desk", items).catch(() => {});
+      assert.equal((await relaunched).status, 200);
     } finally {
       await server.close();
       await coordinator.close();

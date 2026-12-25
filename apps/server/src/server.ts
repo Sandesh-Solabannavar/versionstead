@@ -636,7 +636,12 @@ export async function startServer(
           const abort = () => controller.abort();
           request.once("close", abort);
           try {
-            const delivery = await application.remoteUpdates.next(controller.signal);
+            // The desktop app names itself, so one that relaunched is told from the one before.
+            const named = request.headers["x-versionstead-app"];
+            const delivery = await application.remoteUpdates.next(
+              controller.signal,
+              typeof named === "string" && /^[0-9a-f-]{36}$/.test(named) ? named : undefined,
+            );
             if (delivery === null) response.writeHead(204).end();
             else json(decodeRemoteUpdateDelivery(delivery));
           } finally {

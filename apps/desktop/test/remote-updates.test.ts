@@ -273,6 +273,30 @@ test("a stop stops only the batch this PC's remote request started", async () =>
   assert.equal(io.results[0]?.ok, true);
 });
 
+test("every poll of one app carries the id it gave itself, and another app gives another", async () => {
+  const runner = { readBatch: () => null } as any;
+  const names = async () => {
+    const seen: (string | undefined)[] = [];
+    const io = harness([new Response(null, { status: 204 }), new Response(null, { status: 204 })]);
+    await runRemoteUpdates({
+      ...io,
+      runner,
+      snapshot,
+      request: (path, init) => {
+        if (path === "/api/remote-updates/next")
+          seen.push((init?.headers as Record<string, string> | undefined)?.["X-Versionstead-App"]);
+        return io.request(path, init);
+      },
+    });
+    return seen;
+  };
+  const first = await names();
+  assert.equal(first.length, 3);
+  assert.match(first[0]!, /^[0-9a-f-]{36}$/);
+  assert.equal(new Set(first).size, 1);
+  assert.notEqual((await names())[0], first[0]);
+});
+
 test("a failing coordinator is retried with growing waits up to 10 s", async () => {
   const failed = () => Promise.reject(new Error("connection refused"));
   const unavailable = () => new Response("unavailable", { status: 503 });
