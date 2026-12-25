@@ -1225,6 +1225,8 @@ export function SettingsPage() {
   // This page's own route: the address changes first, and a section's route hooks would then throw.
   const path = useMatch({ strict: false, select: (match) => match.pathname });
   const { snapshot, error, refresh } = useApplication();
+  // Every coordinator page reads monitoring's settings too, and shows nothing without them.
+  const monitoring = useMonitoring();
   const section = settingsSections.find((s) => s.path === path) ?? settingsSections[0];
   // Appearance and Keybindings live in this device's storage, so they need no coordinator.
   const deviceOnly = path.endsWith("appearance") || path.endsWith("keybindings");
@@ -1251,10 +1253,21 @@ export function SettingsPage() {
           <AppearanceSettings />
         ) : path.endsWith("keybindings") ? (
           <KeybindingsSettings />
-        ) : !snapshot ? (
-          <EmptyState title="Loading settings">
-            Connect to your local coordinator to read its preferences.
-          </EmptyState>
+        ) : !snapshot || !monitoring.snapshot ? (
+          // The application's settings are read only once monitoring answers, so either can be missing.
+          monitoring.connection === "disconnected" ? (
+            <EmptyState
+              title="These settings are not available right now"
+              action={<Button onClick={() => void monitoring.refresh()}>Try again</Button>}
+            >
+              Versionstead's monitoring could not be reached, so these settings cannot be read or
+              changed. Appearance and Keybindings are kept on this device and still work.
+            </EmptyState>
+          ) : (
+            <EmptyState title="Loading settings">
+              Connect to your local coordinator to read its preferences.
+            </EmptyState>
+          )
         ) : path.endsWith("source-control") ? (
           <SourceControlSettings />
         ) : path.endsWith("connections") ? (

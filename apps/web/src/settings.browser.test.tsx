@@ -148,6 +148,21 @@ test("Project settings also holds the maintenance intent and the scan schedule",
   await expect.poll(() => sent).toEqual([{ mode: "watch" }, { schedule: "paused" }]);
 });
 
+test("a settings page says monitoring cannot be reached instead of showing nothing", async () => {
+  await page.viewport(1280, 900);
+  // The application answers; monitoring does not.
+  render("/settings/scanning", application, (url) =>
+    url.endsWith("/api/monitoring") || url.endsWith("/api/monitoring/progress")
+      ? Response.json({ error: "Monitoring is restarting." }, { status: 503 })
+      : undefined,
+  );
+  await expect.element(page.getByRole("heading", { name: "Scanning", level: 1 })).toBeVisible();
+  await expect
+    .element(page.getByText(/monitoring could not be reached, so these settings cannot be read/))
+    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Try again" })).toBeVisible();
+});
+
 test("the notices for code Versionstead includes are readable in the app", async () => {
   await page.viewport(1280, 900);
   render("/settings/general");
