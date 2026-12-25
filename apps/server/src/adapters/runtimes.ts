@@ -1,6 +1,11 @@
 import semver from "semver";
 import type { Dependency, GlobalToolSource } from "@versionstead/contracts/monitoring";
-import { isFloor, type DeclaredRuntime, type LifecycleProduct } from "./lifecycle.ts";
+import {
+  isFloor,
+  lifecycleLabels,
+  type DeclaredRuntime,
+  type LifecycleProduct,
+} from "./lifecycle.ts";
 
 const versionLine = /^v?(\d{1,4})(?:\.\d{1,6}){0,2}$/;
 // A version-manager alias that is safe to repeat in a note; anything else is not echoed.
@@ -42,78 +47,128 @@ export function nodeConflict(range: string, runtimes: readonly DeclaredRuntime[]
   return null;
 }
 
-/** Reads one version file; true when it has a line, numeric or not: a version manager picks the Node.js. */
-function versionFile(
-  name: ".nvmrc" | ".node-version",
-  text: string | null,
+// The lines of a version file, without comments and blanks.
+const lines = (text: string | null | undefined) =>
+  (text ?? "")
+    .split(/\r?\n/)
+    .map((entry) => entry.replace(/#.*$/, "").trim())
+    .filter((entry) => entry.length > 0);
+
+/** Records the version a file or field names; true when it names anything, numeric or not. */
+function named(
+  name: string,
+  product: "nodejs" | "bun" | "pnpm",
+  value: string | undefined,
   found: Found,
   notes: string[],
 ): boolean {
-  const line = text
-    ?.split(/\r?\n/)
-    .map((entry) => entry.replace(/#.*$/, "").trim())
-    .find((entry) => entry.length > 0);
-  if (line === undefined) return false;
-  const match = versionLine.exec(line);
-  if (match) add(found, "nodejs", String(Number(match[1])), line.replace(/^v/, ""), name);
+  if (value === undefined) return false;
+  const match = versionLine.exec(value);
+  const label = lifecycleLabels[product];
+  if (match) add(found, product, String(Number(match[1])), value.replace(/^v/, ""), name);
   else
     notes.push(
-      safeAlias.test(line)
-        ? `${name} names "${line}"; only numeric Node.js versions are checked for end of life.`
-        : `${name} has an unsupported value; its Node.js end of life was not checked.`,
+      safeAlias.test(value)
+        ? `${name} names "${value}"; only numeric ${label} versions are checked for end of life.`
+        : `${name} has an unsupported value; its ${label} end of life was not checked.`,
     );
   return true;
 }
 
+const field = (value: unknown, key: string): unknown =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)[key]
+    : undefined;
+
 /**
- * The runtime lines a project declares: numeric `.nvmrc` and `.node-version` versions, the lowest
- * major `engines.node` allows, a pnpm `packageManager`, and each locked public `electron` version.
- * One entry per product and major lists every place that declared it; what cannot be read is a note.
- * A version file names the Node.js in use, so an `engines.node` floor on another major beside one is
- * a note: the floor says what is allowed, not what runs. A version file outside `engines.node` is a
- * note too. `nodeRange` is the `engines.node` range when no version file has a line, for the caller
- * to hold This PC's Node.js to.
+ * The lowest major an `engines` range allows: checked, unless something names the version in use on
+ * another major, which makes the floor a note (it says what is allowed, not what runs). Returns the
+ * range when it is a valid one.
+ */
+function floor(
+  product: "nodejs" | "bun",
+  key: "engines.node" | "engines.bun",
+  range: unknown,
+  found: Found,
+  notes: string[],
+): string | null {
+  if (typeof range !== "string" || !range.trim()) return null;
+  const label = lifecycleLabels[product];
+  const minimum =
+    range.length <= 200 && semver.validRange(range) !== null ? semver.minVersion(range) : null;
+  const inUse = [
+    ...new Set(
+      [...found.values()]
+        .filter((runtime) => runtime.product === product)
+        .flatMap((runtime) => runtime.sources),
+    ),
+  ];
+  if (!minimum)
+    notes.push(`${key} is not a valid SemVer range; its ${label} end of life was not checked.`);
+  else if (minimum.major === 0)
+    notes.push(
+      `${key} does not set a minimum ${label} major version; its end of life was not checked.`,
+    );
+  else if (!inUse.length || found.has(`${product}@${minimum.major}`))
+    add(found, product, String(minimum.major), range.trim(), key);
+  else
+    notes.push(
+      `${key} allows ${label} ${minimum.major} and later; ${inUse.join(" and ")} name${inUse.length === 1 ? "s" : ""} the version in use, so only that is checked for end of life.`,
+    );
+  return minimum ? range.trim() : null;
+}
+
+// The tools of a `.tool-versions` file (asdf, mise) that have a support timeline here.
+const tools = { nodejs: "nodejs", node: "nodejs", bun: "bun", pnpm: "pnpm" } as const;
+// npm package to endoflife.date product. Electron counts wherever it is locked; a framework only as
+// the project's own dependency, since another package's copy says nothing about the project's.
+const packages: Record<string, LifecycleProduct> = {
+  electron: "electron",
+  next: "nextjs",
+  nuxt: "nuxt",
+  "@angular/core": "angular",
+  react: "react",
+  vue: "vue",
+};
+
+/**
+ * The runtime and framework lines a project declares: numeric Node.js versions in `.nvmrc`,
+ * `.node-version` and `volta.node`; Node.js, Bun and pnpm in `.tool-versions`; the lowest major
+ * `engines.node` and `engines.bun` allow; a pnpm `packageManager`; each locked public `electron`;
+ * and the project's own locked Next.js, Nuxt, Angular, React and Vue. One entry per product and
+ * line lists every place that declared it; what cannot be read is a note. A version file names the
+ * Node.js in use, so an `engines.node` floor on another major beside one is a note, and so is a
+ * version file outside `engines.node`. `nodeRange` is the `engines.node` range when nothing names
+ * the Node.js in use, for the caller to hold This PC's Node.js to.
  */
 export function declaredRuntimes(
   manifest: Record<string, unknown>,
-  files: { nvmrc: string | null; nodeVersion: string | null },
+  files: { nvmrc: string | null; nodeVersion: string | null; toolVersions?: string | null },
   dependencies: readonly Dependency[],
 ): { runtimes: DeclaredRuntime[]; notes: string[]; nodeRange?: string } {
   const found: Found = new Map();
   const notes: string[] = [];
-  const nvmrc = versionFile(".nvmrc", files.nvmrc, found, notes);
-  const managed = versionFile(".node-version", files.nodeVersion, found, notes) || nvmrc;
-  let nodeRange: string | undefined;
-  const inUse = [...new Set([...found.values()].flatMap((runtime) => runtime.sources))];
-  const engines = manifest.engines;
-  const range =
-    engines && typeof engines === "object" && !Array.isArray(engines)
-      ? (engines as Record<string, unknown>).node
-      : undefined;
-  if (typeof range === "string" && range.trim()) {
-    const minimum =
-      range.length <= 200 && semver.validRange(range) !== null ? semver.minVersion(range) : null;
-    if (minimum) {
-      const outside = nodeConflict(range.trim(), [...found.values()]);
-      if (outside)
-        notes.push(`engines.node (${range.trim()}) does not include Node.js ${outside}.`);
-      if (!managed) nodeRange = range.trim();
-    }
-    if (!minimum)
-      notes.push(
-        "engines.node is not a valid SemVer range; its Node.js end of life was not checked.",
-      );
-    else if (minimum.major === 0)
-      notes.push(
-        "engines.node does not set a minimum Node.js major version; its end of life was not checked.",
-      );
-    else if (!inUse.length || found.has(`nodejs@${minimum.major}`))
-      add(found, "nodejs", String(minimum.major), range.trim(), "engines.node");
-    else
-      notes.push(
-        `engines.node allows Node.js ${minimum.major} and later; ${inUse.join(" and ")} name${inUse.length === 1 ? "s" : ""} the version in use, so only that is checked for end of life.`,
-      );
+  const node = (name: string, value: string | undefined) =>
+    named(name, "nodejs", value, found, notes);
+  const volta = field(manifest.volta, "node");
+  // Every source is read, so none of these short-circuits.
+  let managed = [
+    node(".nvmrc", lines(files.nvmrc)[0]),
+    node(".node-version", lines(files.nodeVersion)[0]),
+    node("volta.node", typeof volta === "string" && volta.trim() ? volta.trim() : undefined),
+  ].includes(true);
+  for (const line of lines(files.toolVersions)) {
+    // The first version is the one in use; any others are fallbacks.
+    const [tool, version] = line.split(/\s+/);
+    const product = Object.hasOwn(tools, tool!) ? tools[tool as keyof typeof tools] : undefined;
+    if (product && named(".tool-versions", product, version, found, notes))
+      managed ||= product === "nodejs";
   }
+  const range = floor("nodejs", "engines.node", field(manifest.engines, "node"), found, notes);
+  const outside = range ? nodeConflict(range, [...found.values()]) : null;
+  if (outside) notes.push(`engines.node (${range}) does not include Node.js ${outside}.`);
+  const nodeRange = range && !managed ? range : undefined;
+  floor("bun", "engines.bun", field(manifest.engines, "bun"), found, notes);
   const manager = manifest.packageManager;
   if (typeof manager === "string" && manager.length <= 300) {
     const pnpm = pnpmManager.exec(manager);
@@ -130,20 +185,24 @@ export function declaredRuntimes(
       if (other) notes.push(`packageManager names ${other}; only pnpm's end of life is checked.`);
     }
   }
-  for (const dependency of dependencies)
-    if (
-      dependency.packageName === "electron" &&
-      dependency.origin === "registry" &&
-      dependency.resolved &&
-      semver.valid(dependency.resolved)
-    )
+  for (const dependency of dependencies) {
+    const product = Object.hasOwn(packages, dependency.packageName)
+      ? packages[dependency.packageName]
+      : undefined;
+    const version =
+      product && dependency.origin === "registry" && dependency.resolved
+        ? semver.parse(dependency.resolved)
+        : null;
+    if (product && version && (product === "electron" || dependency.role !== "transitive"))
       add(
         found,
-        "electron",
-        String(semver.major(dependency.resolved)),
-        dependency.resolved,
-        "electron in the lockfile",
+        product,
+        // endoflife.date lists Vue by minor line.
+        product === "vue" ? `${version.major}.${version.minor}` : String(version.major),
+        dependency.resolved!,
+        `${dependency.packageName} in the lockfile`,
       );
+  }
   return { runtimes: [...found.values()], notes, ...(nodeRange ? { nodeRange } : {}) };
 }
 

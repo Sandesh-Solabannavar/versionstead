@@ -474,6 +474,7 @@ async function repositoryInputs(
             ".npmrc",
             ".nvmrc",
             ".node-version",
+            ".tool-versions",
           ].includes(name)
         )
       )

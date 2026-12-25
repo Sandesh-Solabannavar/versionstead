@@ -369,6 +369,16 @@ test("lifecycle verdicts follow end of life, the 90-day window, and active suppo
     description:
       "Node.js 20, the lowest version engines.node allows, reached end of life on 2026-04-30 (endoflife.date, checked 2026-10-08). Source: engines.node. Name the version in use in .nvmrc or .node-version to check that one instead.",
   });
+  assert.equal(
+    (
+      lifecycleVerdict(
+        { product: "bun", cycle: "20", version: ">=20", sources: ["engines.bun"] },
+        data,
+        fixedNow,
+      ) as typeof floor
+    ).description,
+    "Bun 20, the lowest version engines.bun allows, reached end of life on 2026-04-30 (endoflife.date, checked 2026-10-08). Source: engines.bun. Name the version in use in .tool-versions to check that one instead.",
+  );
   assert.deepEqual(verdict("24"), {
     kind: "finding",
     severity: "low",
@@ -393,6 +403,35 @@ test("lifecycle verdicts follow end of life, the 90-day window, and active suppo
     kind: "note",
     text: "Node.js 27 is not listed by endoflife.date (checked 2026-10-08); its lifecycle is unknown.",
   });
+});
+
+test("a framework's lifecycle is fetched, cached and judged like a runtime's", async () => {
+  const cache = memoryCache();
+  const calls = [];
+  const fetcher = async (url) => {
+    calls.push(url);
+    return Response.json({
+      result: {
+        name: "vue",
+        releases: [{ name: "3.4", isEol: true, eolFrom: "2024-09-03", latest: { name: "3.4.38" } }],
+      },
+    });
+  };
+  const attempts = new Map();
+  await loadLifecycle(["vue"], cache, fetcher, attempts, fixedNow);
+  const again = await loadLifecycle(["vue"], cache, fetcher, attempts, fixedNow + 1000);
+  assert.deepEqual(calls, ["https://endoflife.date/api/v1/products/vue/"], "The copy is reused");
+  const vue = {
+    product: "vue" as const,
+    cycle: "3.4",
+    version: "3.4.21",
+    sources: ["vue in the lockfile"],
+  };
+  assert.match(
+    (lifecycleVerdict(vue, again.data.get("vue"), fixedNow) as { description: string }).description,
+    /^Vue 3\.4 reached end of life on 2024-09-03/,
+  );
+  assert.match(patchNote(vue, again.data.get("vue")), /^Vue 3\.4\.21 is behind its line: 3\.4\.38/);
 });
 
 test("a runtime behind the latest release of its line gets a note, only when its exact version is known", () => {

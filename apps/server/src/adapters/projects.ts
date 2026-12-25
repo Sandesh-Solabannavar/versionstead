@@ -402,7 +402,7 @@ export type ProjectInputs = {
   inputFingerprint: string;
   /** Runtime lines the project declares, for lifecycle checks. */
   runtimes?: DeclaredRuntime[];
-  /** A .nvmrc or .node-version could not be read, so `runtimes` may lack a line it declares. */
+  /** A .nvmrc, .node-version or .tool-versions could not be read, so `runtimes` may lack a line it declares. */
   runtimeFileUnreadable?: boolean;
   /** The engines.node range, when no version file names the Node.js in use. */
   nodeRange?: string;
@@ -1186,20 +1186,25 @@ export async function inspectProjectFiles(
     return dep;
   });
   // Runtime declarations are optional inputs: an unreadable one is a note, never a failed scan.
-  const runtimeFile = async (name: ".nvmrc" | ".node-version") => {
+  const runtimeFile = async (name: ".nvmrc" | ".node-version" | ".tool-versions") => {
     try {
       return await read(name, 4 * 1024);
     } catch {
       inputs.runtimeFileUnreadable = true;
       inputs.coverage.push(
-        `${name} could not be read safely; its Node.js end of life was not checked.`,
+        `${name} could not be read safely; the versions it names were not checked for end of life.`,
       );
       return null;
     }
   };
   const nvmrc = await runtimeFile(".nvmrc");
   const nodeVersion = await runtimeFile(".node-version");
-  const declared = declaredRuntimes(manifest, { nvmrc, nodeVersion }, inputs.dependencies);
+  const toolVersions = await runtimeFile(".tool-versions");
+  const declared = declaredRuntimes(
+    manifest,
+    { nvmrc, nodeVersion, toolVersions },
+    inputs.dependencies,
+  );
   inputs.runtimes = declared.runtimes;
   // An unread version file may name the Node.js in use, so This PC's is not held to the range.
   if (declared.nodeRange && !inputs.runtimeFileUnreadable) inputs.nodeRange = declared.nodeRange;
@@ -1242,6 +1247,7 @@ export async function inspectProjectFiles(
         npmrc,
         nvmrc,
         nodeVersion,
+        toolVersions,
         inputs.inputFingerprint,
         inputs.dependencies.map((dep) => [
           dep.id,

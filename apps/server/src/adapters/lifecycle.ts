@@ -3,7 +3,17 @@ import semver from "semver";
 import type { SourceStore } from "../storage.ts";
 import { json, pause } from "./lookups.ts";
 
-const Product = Schema.Literals(["nodejs", "bun", "electron", "pnpm"]);
+const Product = Schema.Literals([
+  "nodejs",
+  "bun",
+  "electron",
+  "pnpm",
+  "nextjs",
+  "nuxt",
+  "angular",
+  "react",
+  "vue",
+]);
 /** The endoflife.date products checked; fixed names, never taken from scanned input. */
 export type LifecycleProduct = typeof Product.Type;
 export const lifecycleLabels: Record<LifecycleProduct, string> = {
@@ -11,6 +21,11 @@ export const lifecycleLabels: Record<LifecycleProduct, string> = {
   bun: "Bun",
   electron: "Electron",
   pnpm: "pnpm",
+  nextjs: "Next.js",
+  nuxt: "Nuxt",
+  angular: "Angular",
+  react: "React",
+  vue: "Vue",
 };
 
 /** A runtime line a PC runs or a project declares, with where it was found. */
@@ -182,9 +197,9 @@ export async function loadLifecycle(
   return load;
 }
 
-// Declared by engines.node alone: the lowest version allowed, which nothing says is the one in use.
+// Declared by an engines range alone: the lowest version allowed, which nothing says is the one in use.
 export const isFloor = (runtime: DeclaredRuntime) =>
-  runtime.sources.length === 1 && runtime.sources[0] === "engines.node";
+  runtime.sources.length === 1 && runtime.sources[0]!.startsWith("engines.");
 
 /**
  * A note that a runtime is behind the newest release of its own line ("Node.js 24.11.0 ... 24.13.1").
@@ -220,7 +235,7 @@ export function lifecycleVerdict(
 ): LifecycleVerdict | null {
   const name = `${lifecycleLabels[runtime.product]} ${runtime.cycle}`;
   const floor = isFloor(runtime);
-  const label = floor ? `${name}, the lowest version engines.node allows,` : name;
+  const label = floor ? `${name}, the lowest version ${runtime.sources[0]} allows,` : name;
   const checkedOn = data.fetchedAt.slice(0, 10);
   const release = data.releases.find((item) => item.cycle === runtime.cycle);
   if (!release)
@@ -230,7 +245,7 @@ export function lifecycleVerdict(
     };
   const today = new Date(now).toISOString().slice(0, 10);
   const daysUntil = (date: string) => Math.round((Date.parse(date) - Date.parse(today)) / day);
-  const evidence = `(endoflife.date, checked ${checkedOn}). Source: ${runtime.sources.join(", ")}.${floor ? " Name the version in use in .nvmrc or .node-version to check that one instead." : ""}`;
+  const evidence = `(endoflife.date, checked ${checkedOn}). Source: ${runtime.sources.join(", ")}.${floor ? ` Name the version in use in ${runtime.product === "nodejs" ? ".nvmrc or .node-version" : ".tool-versions"} to check that one instead.` : ""}`;
   const ended = release.eolFrom !== null ? release.eolFrom <= today : release.isEol;
   if (ended)
     return {
