@@ -1073,3 +1073,30 @@ test("MonitoringProvider resets sseConnected to false and keeps 5 s polling afte
   await expect.element(page.getByTestId("conn-state")).toHaveTextContent("disconnected");
   expect(intervals.at(-1)).toBe(5_000);
 });
+
+test("when an action removes its own row, focus moves to the row after it, the one before the last, and the page for the only one", async () => {
+  const show = (names: string[]) =>
+    root.render(
+      <main id="content" tabIndex={-1}>
+        <ul>
+          {names.map((name) => (
+            <li key={name}>
+              {name}
+              <RowActions label={`Actions for ${name}`}>{null}</RowActions>
+            </li>
+          ))}
+        </ul>
+      </main>,
+    );
+  const menu = (name: string) => page.getByRole("button", { name: `Actions for ${name}` });
+  show(["alpha", "beta", "gamma"]);
+  await expect.element(menu("alpha")).toBeVisible();
+  menu("alpha").element().focus();
+  show(["beta", "gamma"]);
+  await expect.element(menu("beta")).toHaveFocus();
+  menu("gamma").element().focus();
+  show(["beta"]);
+  await expect.element(menu("beta")).toHaveFocus();
+  show([]);
+  await expect.poll(() => document.activeElement?.id).toBe("content");
+});

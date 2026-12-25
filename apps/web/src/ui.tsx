@@ -547,19 +547,25 @@ export function CommandBlock({
 
 /**
  * A control that is removed while it has focus (an action removes its row; a scan ends) hands focus to
- * the page, not to the document.
- * ponytail: the content region, not the neighbouring row; focus that row's menu if keyboard triage needs it.
+ * the same control in the row after it, else the row before it, else the page: never to the document.
  */
 export function useFocusPageOnUnmount(control: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
     const element = control.current;
     return () => {
-      if (element?.contains(document.activeElement))
-        queueMicrotask(() => {
-          // The page may already have chosen where focus goes next.
-          if (document.activeElement === document.body)
-            document.getElementById("content")?.focus({ preventScroll: true });
-        });
+      if (!element?.contains(document.activeElement)) return;
+      // Read before the row leaves the page: its neighbours are still beside it.
+      const row = element.closest("tr, li");
+      const beside = [row?.nextElementSibling, row?.previousElementSibling].flatMap(
+        (item) => item?.querySelector<HTMLElement>('[aria-haspopup="menu"]') ?? [],
+      );
+      queueMicrotask(() => {
+        // The page may already have chosen where focus goes next.
+        if (document.activeElement !== document.body) return;
+        // A control that left a row which stays (a scan's Cancel) has no neighbour to move to.
+        const next = row?.isConnected ? undefined : beside.find((item) => item.isConnected);
+        (next ?? document.getElementById("content"))?.focus({ preventScroll: true });
+      });
     };
   }, [control]);
 }
