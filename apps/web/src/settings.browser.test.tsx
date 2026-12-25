@@ -4,7 +4,7 @@ import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 import "./index.css";
 import { router } from "./router";
 
@@ -730,4 +730,217 @@ test("the notification address is saved only once a test message arrives, and ca
     { address: "https://ntfy.example/topic" },
     { address: null },
   ]);
+});
+
+// No screen reader runs here, so this reads what Chromium would hand one: the accessibility tree.
+// `whole` is a page; a dialog or menu over it leaves the page inert, so only its controls are judged.
+async function unspoken(whole = true) {
+  const session = cdp();
+  const { frameTree } = await session.send("Page.getFrameTree");
+  const frame = frameTree.childFrames?.find((child) => child.frame.name === "vitest-iframe");
+  const { nodes } = await session.send("Accessibility.getFullAXTree", {
+    ...(frame ? { frameId: frame.frame.id } : {}),
+  });
+  const exposed = nodes.filter((node) => !node.ignored);
+  const named = new Set([
+    ...["button", "link", "textbox", "searchbox", "combobox", "listbox", "checkbox", "switch"],
+    ...["radio", "slider", "spinbutton", "tab", "menuitem", "image", "table", "grid", "dialog"],
+    ...["progressbar", "meter", "navigation", "menu", "option"],
+  ]);
+  const problems: string[] = [];
+  for (const node of exposed) {
+    const role = String(node.role?.value);
+    if (!named.has(role) || String(node.name?.value ?? "").trim()) continue;
+    const html = node.backendDOMNodeId
+      ? (await session.send("DOM.getOuterHTML", { backendNodeId: node.backendDOMNodeId })).outerHTML
+      : "";
+    problems.push(`${role} without a name: ${html.slice(0, 160)}`);
+  }
+  // Tab must never stop on something that says nothing: a plain element given a tab stop.
+  for (const element of document.querySelectorAll<HTMLElement>("[tabindex]"))
+    if (
+      element.tabIndex >= 0 &&
+      // Base UI's focus guards hand focus straight on; they are hidden from the tree on purpose.
+      !element.matches(
+        "a[href],button,input,select,textarea,summary,[role],[data-base-ui-focus-guard]",
+      ) &&
+      element.checkVisibility()
+    )
+      problems.push(`a tab stop with no role: ${element.outerHTML.slice(0, 160)}`);
+  if (!whole) return problems;
+  const levels = exposed
+    .filter((node) => node.role?.value === "heading")
+    .map((node) => Number(node.properties?.find((item) => item.name === "level")?.value.value));
+  if (levels.filter((level) => level === 1).length !== 1)
+    problems.push(`headings ${levels.join(" ")}: a page has exactly one level 1`);
+  levels.forEach((level, index) => {
+    if (index && level > levels[index - 1]! + 1)
+      problems.push(`headings ${levels.join(" ")}: level ${level} follows ${levels[index - 1]}`);
+  });
+  const count = (role: string) => exposed.filter((node) => node.role?.value === role).length;
+  if (count("main") !== 1) problems.push(`${count("main")} main regions`);
+  return problems;
+}
+
+test("every page gives a screen reader a name for each control, one main heading, and one main region", async () => {
+  await page.viewport(1280, 900);
+  const dependency = {
+    id: "shop-vite",
+    name: "vite",
+    packageName: "vite",
+    requested: "^1.0.0",
+    resolved: "1.0.0",
+    origin: "registry" as const,
+    role: "production" as const,
+    importer: ".",
+    availableVersion: "1.0.5",
+    latestVersion: "2.0.0",
+    versionStatus: "checked" as const,
+    advisoryStatus: "checked" as const,
+    advisoryIds: ["GHSA-aaaa-bbbb-cccc"],
+  };
+  const busy: MonitoringSnapshot = {
+    ...monitoring,
+    inventory: {
+      ...monitoring.inventory,
+      installations: [
+        {
+          id: "npm:typescript",
+          name: "typescript",
+          packageId: "typescript",
+          version: "5.8.0",
+          availableVersion: "5.9.0",
+          updateStatus: "available",
+          manager: "npm",
+          origin: "registry",
+          source: "npm global",
+          scope: "user",
+          channel: "latest",
+        },
+      ],
+    },
+    projects: [{ ...monitoring.projects[0]!, dependencies: [dependency] }],
+    findings: [
+      {
+        id: "a",
+        kind: "advisory",
+        severity: "high",
+        subjectId: "shop",
+        subjectLabel: "shop",
+        name: "vite",
+        packageName: "vite",
+        installedVersion: "1.0.0",
+        availableVersion: "1.0.5",
+        source: "OSV",
+        description: "vite: a problem",
+        detectedAt: at,
+        lastSeenAt: at,
+        advisoryUrl: "https://example.test/a",
+      },
+    ],
+    history: [
+      {
+        id: "scan-1",
+        kind: "project",
+        targetId: "shop",
+        targetLabel: "shop",
+        startedAt: at,
+        finishedAt: at,
+        status: "partial",
+        coverage: ["Lockfile"],
+        errors: ["One lookup failed."],
+      },
+    ],
+  };
+  const connected: ApplicationSnapshot = {
+    ...application,
+    providers: [{ kind: "github", checkedAt: null, error: null, enabled: true, account: "owner" }],
+    tools: {
+      ...application.tools,
+      github: { available: true, version: "gh version 2.108.0", signedIn: true, account: "owner" },
+    },
+  };
+  render("/", connected, (url) =>
+    url.endsWith("/api/monitoring") ? Response.json(busy) : undefined,
+  );
+  await router.load();
+  const problems: string[] = [];
+  const titles = new Set<string>();
+  for (const path of [
+    "/",
+    "/pc",
+    "/projects",
+    "/service",
+    "/welcome",
+    "/find",
+    "/settings/general",
+    "/settings/scanning",
+    "/settings/notifications",
+    "/settings/appearance",
+    "/settings/keybindings",
+    "/settings/source-control",
+    "/settings/connections",
+    "/settings/project",
+  ] as const) {
+    await router.navigate({ to: path });
+    await expect.element(page.getByRole("heading", { level: 1 })).toBeVisible();
+    // Past the loading state: the page's own content has replaced its skeleton.
+    await expect.poll(() => document.querySelector("[aria-busy=true]")).toBeNull();
+    problems.push(...(await unspoken()).map((problem) => `${path}: ${problem}`));
+    // The title is what is read out when the page changes, so no two pages share one.
+    if (titles.has(document.title)) problems.push(`${path}: its title is also another page's`);
+    titles.add(document.title);
+  }
+  // What opens over a page: the command palette, a dialog it starts, and a row's menu.
+  await router.navigate({ to: "/" });
+  await userEvent.click(page.getByRole("button", { name: "More actions for vite" }));
+  await expect.element(page.getByRole("menu")).toBeVisible();
+  problems.push(...(await unspoken(false)).map((problem) => `row menu: ${problem}`));
+  await userEvent.keyboard("{Escape}");
+  await userEvent.keyboard("{Control>}k{/Control}");
+  const palette = page.getByRole("combobox", { name: /^Search or run a command/ });
+  await expect.element(palette).toBeVisible();
+  problems.push(...(await unspoken(false)).map((problem) => `palette: ${problem}`));
+  await userEvent.fill(palette, "Add project");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByRole("dialog", { name: "Add project" })).toBeVisible();
+  problems.push(...(await unspoken(false)).map((problem) => `Add project: ${problem}`));
+  expect(problems).toEqual([]);
+});
+
+test("a high-contrast mode still shows which switch is on and which page and tab are chosen", async () => {
+  await page.viewport(1280, 900);
+  // The mode drops every background colour, which is how these states are shown otherwise.
+  await cdp().send("Emulation.setEmulatedMedia", {
+    features: [{ name: "forced-colors", value: "active" }],
+  });
+  try {
+    render("/settings/scanning");
+    await router.load();
+    const style = (locator: { element(): Element }) => getComputedStyle(locator.element());
+    const on = page.getByRole("switch", { name: "Scan selected repositories automatically" });
+    const off = page.getByRole("switch", { name: "Scheduled scans" });
+    await expect.element(on).toBeChecked();
+    await expect.element(off).not.toBeChecked();
+    expect(style(on).backgroundColor).not.toBe(style(off).backgroundColor);
+    const thumb = on.element().firstElementChild!;
+    expect(getComputedStyle(thumb).backgroundColor).not.toBe(style(on).backgroundColor);
+    const marked = (locator: { element(): Element }) => style(locator).outlineStyle;
+    expect(marked(page.getByRole("link", { name: "Scanning", exact: true }))).toBe("solid");
+    expect(marked(page.getByRole("link", { name: "General", exact: true }))).toBe("none");
+
+    await router.navigate({ to: "/" });
+    await expect.element(page.getByRole("button", { name: /^Open/ })).toBeVisible();
+    expect(marked(page.getByRole("button", { name: /^Open/ }))).toBe("solid");
+    expect(marked(page.getByRole("button", { name: /^Resolved/ }))).toBe("none");
+
+    await router.navigate({ to: "/settings/appearance" });
+    await expect.element(page.getByRole("button", { name: "System theme" })).toBeVisible();
+    const modes = ["System", "Light", "Dark"].map((name) =>
+      marked(page.getByRole("button", { name: `${name} theme`, exact: true })),
+    );
+    expect(modes.toSorted()).toEqual(["none", "none", "solid"]);
+  } finally {
+    await cdp().send("Emulation.setEmulatedMedia", { features: [] });
+  }
 });

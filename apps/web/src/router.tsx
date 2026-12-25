@@ -259,8 +259,9 @@ function ShellContent() {
   // first load is not a change, and a link to one setting (a hash) focuses that setting itself.
   const previousPath = useRef(path);
   useEffect(() => {
-    document.title = `${title} · Versionstead`;
-  }, [title]);
+    // Settings › Projects would otherwise be read out under the Projects page's title.
+    document.title = `${settings && title === "Projects" ? "Project settings" : title} · Versionstead`;
+  }, [title, settings]);
   useEffect(() => {
     if (previousPath.current === path) return;
     previousPath.current = path;

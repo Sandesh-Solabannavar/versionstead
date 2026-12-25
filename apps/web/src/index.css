@@ -447,6 +447,33 @@
 .settings-switch-thumb[data-checked] {
   transform: translateX(12px);
 }
+/* A high-contrast mode drops every background colour except the system's own, and these states are
+   shown by a background: without this an on switch looks like an off one, and the chosen page, tab,
+   mode, and theme look like the rest. */
+@media (forced-colors: active) {
+  .settings-switch-thumb {
+    background: ButtonText;
+  }
+  .settings-switch[data-checked] {
+    background: Highlight;
+    border-color: Highlight;
+  }
+  .settings-switch[data-checked] > .settings-switch-thumb {
+    background: HighlightText;
+  }
+  nav a[aria-current="page"],
+  .tab[aria-pressed="true"],
+  .tabs [data-slot="button"][aria-pressed="true"],
+  .appearance-mode-card[aria-pressed="true"],
+  .theme-orb-button[aria-pressed="true"],
+  .settings-search-results button[aria-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .appearance-range input::-webkit-slider-runnable-track {
+    border: 1px solid ButtonText;
+  }
+}
 .row-actions,
 .sidebar-utilities {
   display: flex;

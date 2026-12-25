@@ -1,8 +1,9 @@
 import type { FC, SVGProps } from "react";
 type Icon = FC<SVGProps<SVGSVGElement>>;
 
+// Each sits beside its provider's name, so a screen reader skips it unless a caller names it.
 export const GitIcon: Icon = (props) => (
-  <svg {...props} viewBox="0 0 256 256">
+  <svg aria-hidden="true" {...props} viewBox="0 0 256 256">
     <path
       d="M251.17 116.6 139.4 4.82a16.49 16.49 0 0 0-23.31 0l-23.21 23.2 29.44 29.45a19.57 19.57 0 0 1 24.8 24.96l28.37 28.38a19.61 19.61 0 1 1-11.75 11.06L137.28 95.4v69.64a19.62 19.62 0 1 1-16.13-.57V94.2a19.61 19.61 0 0 1-10.65-25.73L81.46 39.44 4.83 116.08a16.49 16.49 0 0 0 0 23.32L116.6 251.17a16.49 16.49 0 0 0 23.32 0l111.25-111.25a16.5 16.5 0 0 0 0-23.33"
       fill="#DE4C36"
@@ -11,7 +12,7 @@ export const GitIcon: Icon = (props) => (
 );
 
 export const GitHubIcon: Icon = (props) => (
-  <svg {...props} viewBox="0 0 1024 1024" fill="none">
+  <svg aria-hidden="true" {...props} viewBox="0 0 1024 1024" fill="none">
     <path
       fillRule="evenodd"
       clipRule="evenodd"
@@ -26,7 +27,7 @@ export const GitLabIcon = ({
   monochrome = false,
   ...props
 }: SVGProps<SVGSVGElement> & { readonly monochrome?: boolean }) => (
-  <svg {...props} viewBox="0 0 32 32" fill="none">
+  <svg aria-hidden="true" {...props} viewBox="0 0 32 32" fill="none">
     <path
       d="m31.46 12.78-.04-.12-4.35-11.35A1.14 1.14 0 0 0 25.94.6c-.24 0-.47.1-.66.24-.19.15-.33.36-.39.6l-2.94 9h-11.9l-2.94-9A1.14 1.14 0 0 0 6.07.58a1.15 1.15 0 0 0-1.14.72L.58 12.68l-.05.11a8.1 8.1 0 0 0 2.68 9.34l.02.01.04.03 6.63 4.97 3.28 2.48 2 1.52a1.35 1.35 0 0 0 1.62 0l2-1.52 3.28-2.48 6.67-5h.02a8.09 8.09 0 0 0 2.7-9.36Z"
       fill={monochrome ? "currentColor" : "#E24329"}
