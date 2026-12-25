@@ -10,6 +10,7 @@ import {
   type WindowBounds,
   type WindowPreferences,
 } from "@versionstead/contracts/desktop";
+import { versionAtLeast } from "@versionstead/contracts/attention";
 import type { AttentionCounts } from "@versionstead/contracts/monitoring";
 import { writeFileAtomically } from "@versionstead/server/atomic-write";
 import { externalApplicationUrl } from "./navigation.js";
@@ -278,6 +279,13 @@ type RunningAs = { host: string; mode: string } | null;
 /** Whether the tray's Restart monitoring can act: only on a coordinator this desktop session runs. */
 export const trayCanRestart = (runtime: RunningAs): boolean =>
   runtime?.host === "session" && runtime.mode === "interactive";
+
+/**
+ * Whether the running monitor is an older Versionstead than this app, as after a package upgrade:
+ * the old monitor keeps running under the new window. False when either version cannot be read.
+ */
+export const monitorIsOlder = (monitor: string, app: string): boolean =>
+  versionAtLeast(app, monitor) && !versionAtLeast(monitor, app);
 
 /**
  * What to do when monitoring still runs the version before an app update. The tray item is named

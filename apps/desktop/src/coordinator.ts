@@ -168,9 +168,9 @@ export async function readyCoordinator() {
       coordinatorRequest(runtime, "/api/monitoring"),
     ]);
     if (!status.ok || !response.ok) return null;
-    decodeStatus(await status.json());
+    const version = decodeStatus(await status.json()).appVersion;
     const snapshot = decodeMonitoringSnapshot(await response.json());
-    return { runtime, snapshot };
+    return { runtime, snapshot, version };
   } catch {
     return null;
   }
@@ -345,9 +345,9 @@ export function restartCoordinator() {
   return connectOnce(true);
 }
 
-/** After an AppImage update: the coordinator still runs from the old file, so its service, or the one the
- * old app started, starts again from the new one. */
-export async function restartUpdatedCoordinator(appImage: string) {
+/** After an update: the coordinator still runs the old version (for an AppImage, from the old file), so
+ * its service, or the one the old app started, starts again from this app. */
+export async function restartUpdatedCoordinator(appImage: string | null) {
   const host = (await readRuntime(dataDir))?.host;
   if (host === "session") await restartCoordinator();
   else if (host === "boot-task")
@@ -356,10 +356,10 @@ export async function restartUpdatedCoordinator(appImage: string) {
       home: homedir(),
       uid: process.getuid?.() ?? -1,
       user: userInfo().username,
-      node: appImage,
+      node: appImage ?? process.execPath,
       workspace: fileURLToPath(new URL("../../..", import.meta.url)),
       electron: true,
-      appImage: true,
+      appImage: appImage !== null,
       linger: false,
       run: runCommand,
       out: () => {},
@@ -415,10 +415,7 @@ async function syncOwnerSources(
       body: JSON.stringify({ sources }),
     });
     if (response.ok)
-      return {
-        runtime: connected.runtime,
-        snapshot: decodeMonitoringSnapshot(await response.json()),
-      };
+      return { ...connected, snapshot: decodeMonitoringSnapshot(await response.json()) };
   } catch {
     // Retain the boot host's saved owner locations when discovery or access is unavailable.
   }

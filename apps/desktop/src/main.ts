@@ -110,6 +110,7 @@ import {
   titleBarHeight,
   titleBarOptions,
   trayAttention,
+  monitorIsOlder,
   staleMonitoringAdvice,
   trayCanRestart,
   traySignature,
@@ -995,7 +996,11 @@ if (!app.requestSingleInstanceLock()) {
           );
         });
       const appImage = ownAppImage();
-      if (updated && appImage)
+      // A package upgrade (a new .deb, or an installer run by hand) leaves the old monitor running too.
+      const older =
+        app.isPackaged &&
+        monitorIsOlder((await readyCoordinator())?.version ?? "", app.getVersion());
+      if ((updated && appImage) || older)
         await restartUpdatedCoordinator(appImage).catch(async () => {
           const body = staleMonitoringAdvice((await readyCoordinator())?.runtime ?? null);
           if (body)

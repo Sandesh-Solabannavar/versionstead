@@ -20,6 +20,7 @@ import {
   secondInstanceAction,
   titleBarOptions,
   traySignature,
+  monitorIsOlder,
   staleMonitoringAdvice,
   trayCanRestart,
   trayTooltip,
@@ -376,4 +377,16 @@ test("the advice for monitoring left on the previous version names the tray item
   assert.equal(staleMonitoringAdvice(service), "Run versionstead service restart.");
   // Monitoring that is not running does not run the previous version: nothing to say.
   assert.equal(staleMonitoringAdvice(null), null);
+});
+
+test("a monitor is older only when both versions are read and the app's is the newer", () => {
+  // After a package upgrade the old monitor keeps running under the new window.
+  assert.equal(monitorIsOlder("0.4.21", "0.4.22"), true);
+  assert.equal(monitorIsOlder("0.4.9", "0.4.10"), true);
+  assert.equal(monitorIsOlder("0.4.22", "0.4.22"), false);
+  // An app older than its monitor is left alone: restarting would not make them match.
+  assert.equal(monitorIsOlder("0.5.0", "0.4.22"), false);
+  // A version that cannot be read is no reason to restart monitoring.
+  assert.equal(monitorIsOlder("", "0.4.22"), false);
+  assert.equal(monitorIsOlder("0.4.21", "dev"), false);
 });

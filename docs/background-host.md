@@ -44,7 +44,7 @@ Names, versions and descriptions are printed as plain single lines, with termina
 
 While Versionstead runs, Settings › General › Diagnostics makes `doctor`'s database and log checks without a terminal. Compacting stays in the terminal, because it needs Versionstead stopped.
 
-To update the installed Windows app, use the app's update drawer (Download update, then Restart to install), or run a newer Windows installer. The Linux AppImage updates from the same drawer, and the updated app restarts the service on its first start. After replacing the AppImage by hand or installing a new `.deb`, run `versionstead service restart`. From a source checkout, rebuild and run `service restart`.
+To update the installed Windows app, use the app's update drawer (Download update, then Restart to install), or run a newer Windows installer. The Linux AppImage updates from the same drawer, and the updated app restarts the service on its first start. After replacing the AppImage by hand or installing a new `.deb`, the old monitor keeps running until it is restarted: the installed app does that at its next start when the monitor reports an older version than the app (it restarts the service, or the monitor an earlier app session started), and shows a notification with what to run if that fails. Without opening the app, run `versionstead service restart`. This start-up check is unit-tested; it has not been tried with a real `.deb` upgrade. From a source checkout, rebuild and run `service restart`.
 
 `versionstead uninstall` keeps the data directory. Without the launcher, use `node scripts/versionstead.mjs` in place of `versionstead` everywhere below.
 
