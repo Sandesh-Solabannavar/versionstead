@@ -96,7 +96,10 @@ const entries: readonly [SettingsPath, readonly string[]][] = [
       "Word wrap",
     ],
   ],
-  ["/settings/project", ["Name", "Project icon", "Actions"]],
+  [
+    "/settings/project",
+    ["Name", "Project icon", "Maintenance intent", "Automatic scans", "Actions"],
+  ],
   ["/settings/connections", ["Network access", "Tailscale network", "Background monitoring"]],
 ];
 // Rows only the desktop app renders; a browser search must not land on a row that is not there.

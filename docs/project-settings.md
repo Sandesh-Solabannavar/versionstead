@@ -1,6 +1,6 @@
 # Project settings
 
-Settings → Projects lists projects by PC (paired PCs are read-only) beside the selected project's Identity (name/icon) rows, Actions editor, and confirmed removal. Project settings links in Projects open the matching entry; its Actions menu opens a command panel.
+Settings → Projects lists projects by PC (paired PCs are read-only) beside the selected project's Identity (name/icon) rows, Monitoring rows (Maintenance intent and Automatic scans, the same two settings as on the project's own Projects page), Actions editor, and confirmed removal. Project settings links in Projects open the matching entry; its Actions menu opens a command panel.
 
 ## Identity and scope
 

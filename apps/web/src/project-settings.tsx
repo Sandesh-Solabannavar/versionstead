@@ -38,7 +38,9 @@ import { commandModifiers, formatShortcut, isMac, keyChord } from "./keybindings
 import { Button, Dialog, Input, EmptyState, hasOpenModal, useFailure } from "./ui";
 import { cn } from "./lib/utils";
 import { Choice, SettingGroup, SettingRow } from "./components/settings-controls";
+import { maintenanceItems } from "./pages/shared";
 import { SplitGroup, SplitRow, SplitView, useSplitView } from "./pages/split-view";
+import { scheduleChange, scheduleChoices, scheduleValue } from "./project-rows";
 import { ProjectBadge, projectIdentity, iconComponents, readProjectIcon } from "./project-icons";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./components/ui/menu";
 import {
@@ -595,7 +597,7 @@ function ActionEditor({
 
 function ProjectDetail({ members }: { members: Member[] }) {
   const project = members[0]!.project;
-  const { mutate, pending, connection } = useMonitoring();
+  const { snapshot, mutate, pending, connection } = useMonitoring();
   // Why the last change failed. If this page is gone when the answer arrives, a toast says it.
   const [error, fail, clearError] = useFailure();
   const [iconOpen, setIconOpen] = useState(false);
@@ -761,6 +763,36 @@ function ProjectDetail({ members }: { members: Member[] }) {
               e.target.value = "";
               if (file) void chooseFile(file);
             }}
+          />
+        </SettingRow>
+      </SettingGroup>
+      {/* The same two settings as on the project's own page, so a project is set up in one place. */}
+      <SettingGroup title="Monitoring">
+        <SettingRow
+          label="Maintenance intent"
+          description="Watch only keeps the evidence; its findings notify only when notifications for watch-only projects are on."
+        >
+          <Choice
+            label="Maintenance intent"
+            value={project.mode}
+            items={maintenanceItems}
+            disabled={disabled}
+            onChange={(mode) => void change({ mode })}
+          />
+        </SettingRow>
+        <SettingRow
+          label="Automatic scans"
+          description="Follow the interval shared by all projects, its own interval, or none."
+        >
+          <Choice
+            label="Automatic scans"
+            value={scheduleValue(project.schedule)}
+            items={scheduleChoices(
+              project.schedule,
+              snapshot?.settings.projectIntervalMinutes ?? 60,
+            )}
+            disabled={disabled}
+            onChange={(value) => void change({ schedule: scheduleChange(value) })}
           />
         </SettingRow>
       </SettingGroup>

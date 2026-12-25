@@ -131,6 +131,23 @@ test("Project settings opens from another settings page", async () => {
   await expect.element(page.getByText("Something went wrong")).not.toBeInTheDocument();
 });
 
+test("Project settings also holds the maintenance intent and the scan schedule", async () => {
+  await page.viewport(1280, 900);
+  const sent: unknown[] = [];
+  render("/settings/project", application, (url, init) => {
+    if (!url.includes("/api/projects/") || init?.method !== "PATCH") return undefined;
+    sent.push(JSON.parse(String(init.body)));
+    return Response.json({ ...monitoring.projects[0], ...(sent.at(-1) as object) });
+  });
+  await expect.element(page.getByRole("textbox", { name: "Project name" })).toHaveValue("shop");
+  await page.getByRole("combobox", { name: "Maintenance intent" }).click();
+  await page.getByRole("option", { name: "Watch only" }).click();
+  await expect.poll(() => sent).toEqual([{ mode: "watch" }]);
+  await page.getByRole("combobox", { name: "Automatic scans" }).click();
+  await page.getByRole("option", { name: "No automatic scans" }).click();
+  await expect.poll(() => sent).toEqual([{ mode: "watch" }, { schedule: "paused" }]);
+});
+
 test("the notices for code Versionstead includes are readable in the app", async () => {
   await page.viewport(1280, 900);
   render("/settings/general");
