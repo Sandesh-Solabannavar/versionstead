@@ -48,10 +48,8 @@ export async function projectActionShell(platform: NodeJS.Platform = process.pla
 /**
  * The inherited environment without Node/Electron overrides. On macOS and Linux PATH also gains the
  * tool directories that a Finder, Dock or desktop-menu launch lacks; the login shell starts from that
- * PATH, and the owner's profile has the last word on it.
+ * PATH, and the owner's profile has the last word on it (see commandLine for a profile that resets it).
  */
-// ponytail: a login profile that resets PATH (Debian /etc/profile) drops these directories; resolve
-// the owner's shell environment ($SHELL -ilc env) if owners report missing tools.
 export function actionEnvironment(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
@@ -63,6 +61,19 @@ export function actionEnvironment(
   );
   if (platform !== "win32") result.PATH = toolDirectories(result, platform).join(":");
   return result;
+}
+
+/**
+ * What the login shell is given to run. A profile that sets PATH afresh (Debian's and Ubuntu's
+ * /etc/profile do) drops the tool directories, so an sh-family shell puts them back after the
+ * profile's own folders. It stays on the command's first line, so the shell's line numbers hold.
+ */
+// shortcut: a tool that is also in a system folder runs from there, read the owner's interactive
+// shell environment ($SHELL -ilc env) if owners report the wrong version running.
+export function commandLine(shell: string, command: string) {
+  return /^(?:sh|bash|dash|zsh|ksh|mksh|ash)$/.test(basename(shell))
+    ? `PATH="\${PATH:+$PATH:}$VERSIONSTEAD_TOOL_PATH"; export PATH; unset VERSIONSTEAD_TOOL_PATH; ${command}`
+    : command;
 }
 
 /** A selected project's own folder on this PC; refuses one that moved, or that is not on this PC. */
@@ -166,6 +177,8 @@ export class ProjectActionRunner {
       if (windows && (!systemRoot || !isAbsolute(systemRoot)))
         throw new Error("Windows command execution is unavailable.");
       const shell = windows ? null : await loginShell();
+      const env = actionEnvironment();
+      const line = shell && env.PATH ? commandLine(shell, action.command) : action.command;
       if (this.closing) throw new Error("The desktop is shutting down.");
       const id = randomUUID();
       const state: Running["state"] = {
@@ -200,16 +213,16 @@ export class ProjectActionRunner {
                 windowsHide: true,
                 shell: false,
                 stdio: ["ignore", "pipe", "pipe"],
-                env: actionEnvironment(),
+                env,
               },
             )
           : // A process group of its own, so Stop reaches everything the shell starts.
-            spawn(shell, ["-l", "-c", action.command], {
+            spawn(shell, ["-l", "-c", line], {
               cwd: path,
               detached: true,
               shell: false,
               stdio: ["ignore", "pipe", "pipe"],
-              env: actionEnvironment(),
+              env: line === action.command ? env : { ...env, VERSIONSTEAD_TOOL_PATH: env.PATH },
             });
       let stopped: Promise<void> | undefined;
       let finished = false;

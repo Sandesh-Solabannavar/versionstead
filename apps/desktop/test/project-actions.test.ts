@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import {
   chmod,
+  mkdir,
   mkdtemp,
   rm,
   readFile,
@@ -12,7 +13,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { ProjectActionRunner, actionEnvironment, loginShell } from "../dist/project-actions.js";
+import {
+  ProjectActionRunner,
+  actionEnvironment,
+  commandLine,
+  loginShell,
+} from "../dist/project-actions.js";
 
 async function fixture(t: TestContext, timeout?: number, grace?: number) {
   const root = await mkdtemp(join(tmpdir(), "versionstead-manual-action-"));
@@ -224,6 +230,48 @@ test(
     assert.match(done.output, /^node-options=unset$/m);
   },
 );
+
+test(
+  "a login profile that resets PATH, as Debian's does, does not lose the tool directories",
+  { skip: !bash },
+  async (t) => {
+    const { runner, project, path } = await fixture(t);
+    const saved = { HOME: process.env.HOME, PATH: process.env.PATH };
+    t.after(() => {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    });
+    const tools = join(path, "tools");
+    await mkdir(tools);
+    await writeFile(join(tools, "versionstead-fixture-tool"), "#!/bin/sh\necho tool-ran\n");
+    await chmod(join(tools, "versionstead-fixture-tool"), 0o755);
+    await writeFile(join(path, ".bash_profile"), "PATH=/usr/local/bin:/usr/bin:/bin\n");
+    process.env.SHELL = "/bin/bash";
+    process.env.HOME = path;
+    process.env.PATH = `${tools}:${saved.PATH}`;
+    project.actions[0].command =
+      'versionstead-fixture-tool; echo "first=${PATH%%:*}"; echo "left=${VERSIONSTEAD_TOOL_PATH-unset}"';
+    const done = await waitRun(runner, (await runner.start(project, "test")).id);
+    assert.equal(done.status, "completed", done.output);
+    assert.match(done.output, /^tool-ran$/m);
+    // The profile's own folders stay first, and the helper variable does not reach the command.
+    assert.match(done.output, /^first=\/usr\/local\/bin$/m);
+    assert.match(done.output, /^left=unset$/m);
+    assert.equal(done.command, project.actions[0].command);
+  },
+);
+
+test("only sh-family shells get the line that restores the tool directories", () => {
+  for (const shell of ["/bin/sh", "/usr/bin/bash", "/bin/zsh", "/bin/dash", "/usr/bin/ksh"])
+    assert.match(
+      commandLine(shell, "pnpm test"),
+      /^PATH="\$\{PATH:\+\$PATH:\}\$VERSIONSTEAD_TOOL_PATH"; .*; pnpm test$/,
+    );
+  for (const shell of ["/usr/bin/fish", "/usr/bin/nu", "/usr/bin/xonsh"])
+    assert.equal(commandLine(shell, "pnpm test"), "pnpm test");
+});
 
 test(
   "POSIX action stop, deadline, output bounds, removal and shutdown terminate the process group",
