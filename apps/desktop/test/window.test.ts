@@ -19,6 +19,7 @@ import {
   saveWindowPreferences,
   secondInstanceAction,
   titleBarOptions,
+  trayScan,
   traySignature,
   monitorIsOlder,
   notificationShown,
@@ -320,6 +321,70 @@ test("traySignature changes only when tray-visible coordinator state changes", (
     { fixable: 1, incomplete: 1 },
   ];
   assert.equal(new Set(counts.map((item) => traySignature(session, false, item))).size, 4);
+});
+
+test("the tray says what is being scanned, how many wait, and when the last scan saved its results", () => {
+  const now = new Date(2026, 11, 27, 15, 0);
+  const active = {
+    scanId: "scan-1",
+    targetId: "p1",
+    targetLabel: "shop",
+    kind: "project",
+    stage: "advisories",
+    completed: 3,
+    total: 10,
+    startedAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+  } as const;
+  const waiting = { targetId: "p2", targetLabel: "site", kind: "project" } as const;
+  assert.deepEqual(trayScan({ active, queued: [] }, null, now), {
+    line: "Scanning shop",
+    cancel: "scan-1",
+  });
+  assert.equal(
+    trayScan({ active, queued: [waiting, waiting] }, null, now).line,
+    "Scanning shop · 2 waiting",
+  );
+  // Once the scan writes its evidence it cannot be stopped, so no Cancel is offered.
+  assert.equal(
+    trayScan({ active: { ...active, writing: true }, queued: [] }, null, now).cancel,
+    null,
+  );
+  // Idle: the time today, the date before today.
+  const time = (date: Date) => date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const earlier = new Date(2026, 11, 27, 9, 5);
+  assert.deepEqual(trayScan({ active: null, queued: [] }, earlier.toISOString(), now), {
+    line: `Last scan ${time(earlier)}`,
+    cancel: null,
+  });
+  const yesterday = new Date(2026, 11, 26, 23, 55);
+  assert.equal(
+    trayScan({ active: null, queued: [] }, yesterday.toISOString(), now).line,
+    `Last scan ${yesterday.toLocaleDateString([], { month: "short", day: "numeric" })}`,
+  );
+  // Nothing scanned yet, an older monitor that sends no time, or a time that is not one: no line.
+  for (const last of [null, "not a time"])
+    assert.deepEqual(trayScan({ active: null, queued: [] }, last, now), {
+      line: null,
+      cancel: null,
+    });
+  assert.deepEqual(trayScan(null, null, now), { line: null, cancel: null });
+
+  // The menu is rebuilt when the line or what Cancel would stop changes, and the tooltip says scanning.
+  const session = { host: "session", mode: "interactive" };
+  const signatures = [
+    null,
+    trayScan({ active, queued: [] }, null, now),
+    trayScan({ active, queued: [waiting] }, null, now),
+    trayScan({ active: { ...active, writing: true }, queued: [] }, null, now),
+    trayScan({ active: null, queued: [] }, earlier.toISOString(), now),
+  ].map((scan) => traySignature(session, false, null, null, scan));
+  assert.equal(new Set(signatures).size, 5);
+  assert.equal(signatures[0], traySignature(session, false));
+  assert.equal(
+    trayTooltip(true, false, { fixable: 3, incomplete: 0 }, true),
+    "Versionstead — scanning · 3 to fix",
+  );
 });
 
 test("the tray says what needs attention, and never that nothing does", () => {

@@ -119,6 +119,17 @@ test("a poll carries what needs attention, and an older coordinator sends none",
   assert.deepEqual(reads(), [status, progress, status, progress]);
 });
 
+test("a poll carries the scan that runs and when the last one saved, and an older coordinator sends no time", async (t) => {
+  const { core, replies } = await coordinator(t);
+  const first = await pollCoordinator(null);
+  assert.deepEqual(first.scan, core.progressSnapshot().scanProgress);
+  assert.equal(first.lastScanAt, null, "nothing was scanned yet");
+  replies[progress] = withField("lastScanAt", "2026-12-27T09:05:00.000Z");
+  assert.equal((await pollCoordinator(first)).lastScanAt, "2026-12-27T09:05:00.000Z");
+  replies[progress] = withField("lastScanAt", undefined);
+  assert.equal((await pollCoordinator(first)).lastScanAt, null);
+});
+
 test("while a project command runs, the snapshot is read for its actions when the revision changes", async (t) => {
   const { core, reads } = await coordinator(t);
   const idle = await pollCoordinator(null);

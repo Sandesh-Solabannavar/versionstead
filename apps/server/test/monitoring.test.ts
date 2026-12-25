@@ -308,6 +308,25 @@ test("a scan the owner asked for runs before the ones the schedule queued", asyn
   );
 });
 
+test("progress names when the last scan saved its results, which a failed scan does not move", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  coordinator = new MonitoringCoordinator({ dataDir: join(root, "state"), lookup: false });
+  coordinator.changeSettings({ paused: true });
+  assert.equal(coordinator.progressSnapshot().lastScanAt, null);
+  await npmFixture(join(root, "project"));
+  const project = await coordinator.addProject({ path: join(root, "project"), mode: "maintained" });
+  await scan(coordinator, project.id);
+  const saved = coordinator.snapshot().history[0];
+  assert.ok(["complete", "partial"].includes(saved.status), saved.status);
+  assert.equal(coordinator.progressSnapshot().lastScanAt, saved.finishedAt);
+  await rm(join(root, "project"), { recursive: true });
+  await scan(coordinator, project.id);
+  assert.equal(coordinator.snapshot().history[0].status, "failed");
+  assert.equal(coordinator.progressSnapshot().lastScanAt, saved.finishedAt);
+});
+
 test("a scan whose lookups all failed is tried again soon, three times, then at the usual interval", async (t) => {
   let coordinator;
   t.after(() => coordinator?.close());
@@ -4915,6 +4934,8 @@ test("live progress carries only progress fields, never inventory or findings", 
   // Polled every few seconds, so it must not grow with projects, inventory or findings.
   assert.deepEqual(Object.keys(coordinator.progressSnapshot()).sort(), [
     "attention",
+    // One time, however many scans ran.
+    "lastScanAt",
     "notificationNextAt",
     "notificationSummary",
     "revision",

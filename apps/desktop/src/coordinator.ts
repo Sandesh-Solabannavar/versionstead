@@ -199,6 +199,10 @@ export type CoordinatorPoll = TrayCache & {
   attention: AttentionCounts | null;
   /** The newer Versionstead release on offer; null when none, or from a coordinator that names none. */
   appRelease: { version: string; quiet: boolean } | null;
+  /** The scan that runs and those waiting; null from a coordinator without the progress read. */
+  scan: MonitoringProgress["scanProgress"] | null;
+  /** When a scan last saved its results; null before the first, or from a coordinator that names none. */
+  lastScanAt: string | null;
 };
 
 /**
@@ -269,6 +273,8 @@ export async function pollCoordinator(
       notificationSummary,
       attention: progress?.attention ?? null,
       appRelease: progress?.appRelease ?? null,
+      scan: progress?.scanProgress ?? null,
+      lastScanAt: progress?.lastScanAt ?? null,
     };
   } catch {
     return null;

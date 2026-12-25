@@ -554,6 +554,9 @@ export class MonitoringCoordinator {
         this.now(),
       ),
       scanProgress,
+      lastScanAt:
+        this.state.history.find((scan) => scan.status === "complete" || scan.status === "partial")
+          ?.finishedAt ?? null,
       notificationSummary: this.prepareNotificationSummary(),
       notificationNextAt: this.state.notificationNextAt ?? null,
     });

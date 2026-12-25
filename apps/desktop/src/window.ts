@@ -12,7 +12,7 @@ import {
   type WindowPreferences,
 } from "@versionstead/contracts/desktop";
 import { versionAtLeast } from "@versionstead/contracts/attention";
-import type { AttentionCounts } from "@versionstead/contracts/monitoring";
+import type { AttentionCounts, ScanProgress } from "@versionstead/contracts/monitoring";
 import { writeFileAtomically } from "@versionstead/server/atomic-write";
 import { externalApplicationUrl } from "./navigation.js";
 
@@ -273,10 +273,40 @@ export function traySignature(
   paused: boolean,
   attention: AttentionCounts | null = null,
   release: string | null = null,
+  scan: ReturnType<typeof trayScan> | null = null,
 ): string {
   if (!runtime) return "disconnected";
   const counts = trayAttention(attention);
-  return `connected:${paused ? "paused" : "active"}:${runtime.host}:${runtime.mode}${counts ? `:${counts}` : ""}${release ? `:release ${release}` : ""}`;
+  return `connected:${paused ? "paused" : "active"}:${runtime.host}:${runtime.mode}${counts ? `:${counts}` : ""}${release ? `:release ${release}` : ""}${scan?.line ? `:${scan.line}:${scan.cancel ?? ""}` : ""}`;
+}
+
+/**
+ * The tray's line about scanning: the scan that runs and how many wait, else when a scan last saved
+ * its results (the time today, the date before). `cancel` is the scan Cancel would stop, null once
+ * it writes its evidence and cannot be stopped. No line when nothing is known: it never says "idle"
+ * about a monitor that told it nothing.
+ */
+export function trayScan(
+  progress: ScanProgress | null,
+  lastScanAt: string | null,
+  now = new Date(),
+): { line: string | null; cancel: string | null } {
+  const active = progress?.active;
+  if (active)
+    return {
+      line: `Scanning ${active.targetLabel}${progress.queued.length ? ` · ${progress.queued.length} waiting` : ""}`,
+      cancel: active.writing ? null : active.scanId,
+    };
+  const last = new Date(lastScanAt ?? Number.NaN);
+  if (Number.isNaN(last.getTime())) return { line: null, cancel: null };
+  return {
+    line: `Last scan ${
+      last.toDateString() === now.toDateString()
+        ? last.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+        : last.toLocaleDateString([], { month: "short", day: "numeric" })
+    }`,
+    cancel: null,
+  };
 }
 
 type RunningAs = { host: string; mode: string } | null;
@@ -341,9 +371,12 @@ export function trayTooltip(
   connected: boolean,
   paused: boolean,
   attention: AttentionCounts | null,
+  scanning = false,
 ): string {
   if (!connected) return "Versionstead — coordinator disconnected";
-  const state = [paused && "scans paused", trayAttention(attention)].filter(Boolean).join(" · ");
+  const state = [scanning && "scanning", paused && "scans paused", trayAttention(attention)]
+    .filter(Boolean)
+    .join(" · ");
   return `Versionstead — ${state || "monitoring"}`;
 }
 

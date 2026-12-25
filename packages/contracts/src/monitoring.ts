@@ -595,6 +595,8 @@ export const MonitoringProgress = Schema.Struct({
   settings: Schema.optional(MonitoringSettings),
   attention: Schema.optional(AttentionCounts),
   scanProgress: ScanProgress,
+  /** When a scan last saved its results (complete or partial); null before the first. Absent from older coordinators. */
+  lastScanAt: Schema.optional(NullableString),
   notificationSummary: Schema.NullOr(NotificationSummary),
   notificationNextAt: NullableString,
   /**

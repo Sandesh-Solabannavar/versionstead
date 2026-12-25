@@ -118,6 +118,7 @@ import {
   notificationShown,
   staleMonitoringAdvice,
   trayCanRestart,
+  trayScan,
   traySignature,
   trayTooltip,
   windowBoundsFit,
@@ -504,10 +505,13 @@ async function updateTray() {
   const attention = connected?.attention ?? null;
   const counts = trayAttention(attention);
   const release = connected?.appRelease?.version ?? null;
-  const signature = traySignature(runtime, paused, attention, release);
+  const scan = trayScan(connected?.scan ?? null, connected?.lastScanAt ?? null);
+  const signature = traySignature(runtime, paused, attention, release, scan);
   if (tray && signature !== lastTraySignature) {
     lastTraySignature = signature;
-    tray.setToolTip(trayTooltip(Boolean(connected), paused, attention));
+    tray.setToolTip(
+      trayTooltip(Boolean(connected), paused, attention, Boolean(connected?.scan?.active)),
+    );
     tray.setContextMenu(
       Menu.buildFromTemplate([
         // Some Linux trays show no tooltip, so the menu says it too.
@@ -515,6 +519,7 @@ async function updateTray() {
           ? [{ label: counts, click: () => void showWindow("/?filter=all").catch(reopenFailed) }]
           : []),
         ...(release ? [{ label: `Versionstead ${release} is available`, click: showUpdates }] : []),
+        ...(scan.line ? [{ label: scan.line, enabled: false }] : []),
         {
           label: "Open Versionstead",
           click: () => {
@@ -528,6 +533,18 @@ async function updateTray() {
             void action("/api/scans", "POST", { target: "all" });
           },
         },
+        // Shown only while a scan runs; greyed once it writes its evidence and cannot be stopped.
+        ...(connected?.scan?.active
+          ? [
+              {
+                label: "Cancel scan",
+                enabled: scan.cancel !== null,
+                click: () => {
+                  void action("/api/scans/cancel", "POST", { scanId: scan.cancel });
+                },
+              },
+            ]
+          : []),
         {
           label: paused ? "Resume scans" : "Pause scans",
           enabled: Boolean(runtime),
