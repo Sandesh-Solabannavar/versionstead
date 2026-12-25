@@ -880,6 +880,17 @@ test("environment endpoints require local authentication and validate fields", a
   );
   assert.equal(
     (
+      await call(
+        "/api/application/computers/address",
+        { id: randomUUID(), address: "" },
+        true,
+        "PATCH",
+      )
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
       await call("/api/application/computers", {
         invitation: "invalid",
         ssh: { host: "pc", port: "22" },

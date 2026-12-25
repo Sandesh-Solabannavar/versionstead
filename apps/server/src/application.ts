@@ -1364,6 +1364,51 @@ export class ApplicationService {
     else await this.refreshComputer(id);
     return this.snapshot();
   }
+  /**
+   * Moves a paired PC to another address without pairing again. The certificate pin and the saved
+   * credential stay as they are, so the address is kept only once the same PC has answered there.
+   */
+  async changeComputerAddress(id: string, address: string) {
+    const computer = this.state.computers.find((c) => c.id === id);
+    if (!computer) throw new InputError("This PC is no longer connected.");
+    if (computer.enabled === false)
+      throw new InputError("Enable this environment before changing its address.");
+    if (computer.ssh)
+      throw new InputError(
+        "This PC is reached over SSH, which finds it by its SSH host. Pair again to change that.",
+      );
+    const origin = peerOrigin(address);
+    const refused = (why: string) =>
+      new InputError(
+        `${computer.label} did not answer at ${new URL(origin).host}, so its address was not changed. ${why}`,
+      );
+    const token = await this.secret(`computer:${id}`);
+    const nonce = randomBytes(32).toString("base64url");
+    let evidence;
+    try {
+      evidence = decodeRemoteEvidence(
+        await this.peer(origin, computer.fingerprint, "/evidence", {
+          token,
+          nonce,
+          features,
+          signal: this.shutdown.signal,
+        }),
+      );
+    } catch (error) {
+      throw refused(
+        error instanceof PeerRequestError
+          ? peerFailure(error.kind, { ...computer, origin }).message
+          : "Check the address, and that Network access is on there.",
+      );
+    }
+    if (evidence.nonce !== nonce || evidence.snapshot.device.id !== computer.deviceId)
+      throw refused("Another PC answered there.");
+    this.bumpPeerGeneration(id);
+    this.state.computers = this.state.computers.map((c) => (c.id === id ? { ...c, origin } : c));
+    this.peerSupervisor.reset(id);
+    this.save();
+    return this.refreshComputer(id);
+  }
   async pairComputer(invitation: string, ssh?: SshTarget) {
     let data;
     try {

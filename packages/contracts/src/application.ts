@@ -191,6 +191,11 @@ export const PairComputer = Schema.Struct({
 });
 export const ChangeClientUpdates = Schema.Struct({ id: Schema.String, allowed: Schema.Boolean });
 export const ChangeComputer = Schema.Struct({ id: Schema.String, enabled: Schema.Boolean });
+/** A connected PC's new address, as typed: an HTTPS origin, or an address and port. */
+export const ChangeComputerAddress = Schema.Struct({
+  id: Schema.String,
+  address: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
+});
 export const Invitation = Schema.Struct({ invitation: Schema.String, expiresAt: Schema.String });
 export const decodeInvitation = Schema.decodeUnknownSync(Invitation);
 export const ComputerAction = Schema.Struct({ id: Schema.String });

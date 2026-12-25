@@ -355,6 +355,9 @@ function SavedEnvironment({
   const status = computerStatus(computer);
   const [removing, setRemoving] = useState(false);
   const [removeError, failRemove, clearRemoveError] = useFailure(removing);
+  // The address being typed, or null while its dialog is closed.
+  const [address, setAddress] = useState<string | null>(null);
+  const [addressError, failAddress, clearAddressError] = useFailure(address !== null);
   return (
     <div className="saved-environment">
       <div className="saved-environment-main">
@@ -425,6 +428,17 @@ function SavedEnvironment({
             >
               Scan selected sources
             </MenuItem>
+            {!computer.ssh && (
+              <MenuItem
+                disabled={disabled || !enabled}
+                onClick={() => {
+                  clearAddressError();
+                  setAddress(computer.origin);
+                }}
+              >
+                Change address…
+              </MenuItem>
+            )}
             <MenuItem
               disabled={disabled || removing}
               className="error-text"
@@ -441,6 +455,54 @@ function SavedEnvironment({
       {enabled && computer.error && <ConnectionFailure computer={computer} />}
       {computer.checkedAt && (
         <p className="saved-environment-received">Last received {timestamp(computer.checkedAt)}</p>
+      )}
+      {address !== null && (
+        <Dialog
+          title="Change address"
+          description={`Where ${computer.label} answers now, for example after its router gave it a new address. The pairing and what this PC may do there are kept.`}
+          dismissible={!pending.has(key)}
+          onClose={() => setAddress(null)}
+        >
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              clearAddressError();
+              void change(
+                "computers/address",
+                { id: computer.id, address: address.trim() },
+                "Address changed.",
+                "PATCH",
+                { key, onError: failAddress },
+              ).then((result) => {
+                if (result) setAddress(null);
+              });
+            }}
+          >
+            <Input
+              aria-label={`Address of ${computer.label}`}
+              value={address}
+              onChange={(event) => setAddress(event.target.value)}
+              placeholder="192.168.1.20:4389"
+              autoComplete="off"
+              maxLength={300}
+              spellCheck={false}
+              disabled={pending.has(key)}
+            />
+            {addressError && (
+              <p className="error-text mt-3" role="alert">
+                {addressError}
+              </p>
+            )}
+            <div className="row-actions mt-3">
+              <Button onClick={() => setAddress(null)} disabled={pending.has(key)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" disabled={disabled || !address.trim()}>
+                Change address
+              </Button>
+            </div>
+          </form>
+        </Dialog>
       )}
       {removing && (
         <Dialog

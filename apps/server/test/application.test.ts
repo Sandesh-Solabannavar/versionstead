@@ -1630,6 +1630,10 @@ async function pairedApplication(t) {
     offline: false,
     /** What each evidence request said the reader holds. */
     asked: [] as unknown[],
+    /** Where each request went, with the certificate pin and credential it carried. */
+    reached: [] as unknown[][],
+    /** Addresses nothing answers at. */
+    gone: new Set<string>(),
     answer: null as null | ((options: { nonce?: string }) => unknown),
   };
   const opened = [];
@@ -1643,9 +1647,10 @@ async function pairedApplication(t) {
     const app = await ApplicationService.create(
       core,
       undefined,
-      async (_origin, _fingerprint, path, options = {}) => {
+      async (origin, fingerprint, path, options = {}) => {
         assert.equal(path, "/evidence");
-        if (peer.offline) throw new Error("offline");
+        peer.reached.push([origin, fingerprint, options.token]);
+        if (peer.offline || peer.gone.has(origin)) throw new Error("offline");
         peer.asked.push(options.have);
         if (peer.answer) return peer.answer(options);
         // As the listener does: a reader that names the evidence it holds is told when that is current.
@@ -1733,6 +1738,58 @@ test("a PC that says nothing changed to a reader holding nothing is not believed
   const read = app.snapshot().computers[0];
   assert.match(read.error, /retained/);
   assert.equal(read.snapshotDigest, null);
+});
+
+test("a connected PC's address is changed only once the same PC answers there, with the pairing kept", async (t) => {
+  const { app, core, computer, peer } = await pairedApplication(t);
+  await app.refreshComputer(computer.id);
+  const before = app.snapshot().computers[0];
+  const moved = "https://192.168.1.77:4389";
+
+  // Nothing answers at the new address yet: the old one stays.
+  peer.gone.add(moved);
+  await assert.rejects(app.changeComputerAddress(computer.id, moved), (error: Error) => {
+    assert.match(
+      error.message,
+      /remote did not answer at 192\.168\.1\.77:4389, so its address was not changed/,
+    );
+    return true;
+  });
+  assert.equal(app.snapshot().computers[0].origin, before.origin);
+  await assert.rejects(app.changeComputerAddress(computer.id, "http://example.com"), {
+    message: "Use an HTTPS address on your LAN or Tailscale network.",
+  });
+  await assert.rejects(app.changeComputerAddress(randomUUID(), moved), {
+    message: "This PC is no longer connected.",
+  });
+
+  peer.gone.clear();
+  peer.reached.length = 0;
+  const changed = (await app.changeComputerAddress(computer.id, moved)).computers[0];
+  assert.equal(changed.origin, moved);
+  assert.equal(changed.id, before.id, "The same connection, not a new pairing");
+  assert.equal(changed.error, null);
+  // The new address was asked with the certificate pin and credential of the existing pairing.
+  assert.deepEqual(peer.reached[0], [moved, computer.fingerprint, "fixture-token"]);
+  assert.equal((core.readApplication() as StoredApplication).computers[0].origin, moved);
+  // Later refreshes go to the new address.
+  peer.reached.length = 0;
+  await app.refreshComputer(computer.id);
+  assert.equal(peer.reached[0][0], moved);
+});
+
+test("an address where another PC answers is refused", async (t) => {
+  const { app, computer, peer } = await pairedApplication(t);
+  await app.refreshComputer(computer.id);
+  const before = app.snapshot().computers[0].origin;
+  const other = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  t.after(() => other.close());
+  peer.answer = (options) => ({ nonce: options.nonce, snapshot: sharedEvidence(other.snapshot()) });
+  await assert.rejects(
+    app.changeComputerAddress(computer.id, "https://192.168.1.78:4389"),
+    /so its address was not changed/,
+  );
+  assert.equal(app.snapshot().computers[0].origin, before);
 });
 
 test("a failure that repeats is saved once, and so is the recovery that follows it", async (t) => {

@@ -908,6 +908,58 @@ test("every page gives a screen reader a name for each control, one main heading
   expect(problems).toEqual([]);
 });
 
+test("a connected PC's address is changed from its menu, and a refusal stays in the dialog", async () => {
+  await page.viewport(1280, 900);
+  const den = {
+    id: "den",
+    label: "Den",
+    origin: "https://192.168.1.20:4389",
+    fingerprint: "a".repeat(64),
+    deviceId: "den-device",
+    checkedAt: null,
+    error: "This PC is offline or asleep.",
+    snapshotDigest: null,
+  };
+  const asked: unknown[] = [];
+  render("/settings/connections", { ...application, computers: [den] }, (url, init) => {
+    if (!url.endsWith("/api/application/computers/address")) return undefined;
+    const body = JSON.parse(String(init?.body)) as { address: string };
+    asked.push([init?.method, body]);
+    return body.address.includes("77")
+      ? Response.json({
+          ...application,
+          computers: [{ ...den, origin: "https://192.168.1.77:4389", error: null }],
+        })
+      : Response.json(
+          { error: "Den did not answer at 192.168.1.50:4389, so its address was not changed." },
+          { status: 400 },
+        );
+  });
+  await userEvent.click(page.getByRole("button", { name: "More actions for Den" }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Change address…" }));
+  const address = page.getByRole("textbox", { name: "Address of Den" });
+  await expect.element(address).toHaveValue("https://192.168.1.20:4389");
+  await expect
+    .element(page.getByRole("dialog", { name: "Change address" }))
+    .toHaveAccessibleDescription(/The pairing and what this PC may do there are kept\./);
+
+  await userEvent.fill(address, "192.168.1.50:4389");
+  await userEvent.click(page.getByRole("button", { name: "Change address" }));
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("Den did not answer at 192.168.1.50:4389, so its address was not changed.");
+  await expect.element(address).toBeVisible();
+
+  await userEvent.fill(address, "192.168.1.77:4389");
+  await userEvent.click(page.getByRole("button", { name: "Change address" }));
+  await expect.element(page.getByText("https://192.168.1.77:4389", { exact: false })).toBeVisible();
+  await expect.element(address).not.toBeInTheDocument();
+  expect(asked).toEqual([
+    ["PATCH", { id: "den", address: "192.168.1.50:4389" }],
+    ["PATCH", { id: "den", address: "192.168.1.77:4389" }],
+  ]);
+});
+
 test("a high-contrast mode still shows which switch is on and which page and tab are chosen", async () => {
   await page.viewport(1280, 900);
   // The mode drops every background colour, which is how these states are shown otherwise.

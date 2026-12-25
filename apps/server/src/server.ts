@@ -39,6 +39,7 @@ import {
   PairComputer,
   ChangeClientUpdates,
   ChangeComputer,
+  ChangeComputerAddress,
   decodeSshHostList,
   ComputerAction,
   ProviderKind,
@@ -463,6 +464,15 @@ export async function startServer(
             const input = decode(ChangeComputer, await readJson(request));
             json(
               decodeApplicationSnapshot(await application.changeComputer(input.id, input.enabled)),
+            );
+            return;
+          }
+          if (path === "/api/application/computers/address" && request.method === "PATCH") {
+            const input = decode(ChangeComputerAddress, await readJson(request));
+            json(
+              decodeApplicationSnapshot(
+                await application.changeComputerAddress(input.id, input.address),
+              ),
             );
             return;
           }
