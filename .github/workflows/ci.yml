@@ -42,7 +42,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,6 +90,13 @@ jobs:
         timeout-minutes: 5
         shell: bash
         run: VERSIONSTEAD_SCHTASKS_SMOKE=1 node --test apps/server/test/background-host.test.ts apps/server/test/command-launcher.test.ts
+      # shortcut: not required yet, because it has never run on a Windows runner; drop continue-on-error
+      # once it has passed there.
+      - name: Windows desktop smoke
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        timeout-minutes: 8
+        run: pnpm desktop:smoke
       # Credential tests that need an unlocked Secret Service skip inside pnpm check; run them under a
       # throwaway GNOME Keyring. macOS needs no step: its tests create and delete their own keychain.
       - name: Linux keyring credential tests

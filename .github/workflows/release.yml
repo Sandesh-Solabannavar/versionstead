@@ -18,6 +18,7 @@ on:
       - scripts/run-as-node.cmd
       - scripts/set-version.mjs
       - scripts/update-smoke.mjs
+      - scripts/window-page.mjs
       - scripts/versionstead.mjs
       - apps/server/src/installer-hooks.ts
       - apps/server/src/adapters/background-host.ts

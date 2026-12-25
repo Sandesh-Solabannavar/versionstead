@@ -15,6 +15,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { startMockUpdateServer } from "./mock-update-server.mjs";
+import { debugPort, inPage, windowShowsApp } from "./window-page.mjs";
 
 const repo = resolve(import.meta.dirname, "..");
 const redact = (text) =>
@@ -61,45 +62,6 @@ export function feedRelease(yml) {
   return { version, path };
 }
 
-/** Runs one expression in the window's page over the DevTools protocol and resolves what it returns. */
-async function inPage(port, expression) {
-  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-  const page = targets.find((target) => String(target.url).startsWith("versionstead://app"));
-  check(page, "the app's page is not open.");
-  const socket = new WebSocket(page.webSocketDebuggerUrl);
-  try {
-    await new Promise((opened, refused) => {
-      socket.addEventListener("open", opened, { once: true });
-      socket.addEventListener(
-        "error",
-        () => refused(new Error("the page refused the connection.")),
-        {
-          once: true,
-        },
-      );
-    });
-    const answer = new Promise((done, lost) => {
-      socket.addEventListener("message", (event) => {
-        const message = JSON.parse(String(event.data));
-        if (message.id === 1) done(message);
-      });
-      socket.addEventListener("close", () => lost(new Error("the page went away.")));
-    });
-    socket.send(
-      JSON.stringify({
-        id: 1,
-        method: "Runtime.evaluate",
-        params: { expression, awaitPromise: true, returnByValue: true },
-      }),
-    );
-    const { result, error } = await answer;
-    check(!error && !result?.exceptionDetails, "the page could not run the request.");
-    return result.result.value;
-  } finally {
-    socket.close();
-  }
-}
-
 if (process.argv[1] === import.meta.filename) {
   if (process.platform !== "linux") fail("runs only on Linux.");
   if (process.env.CI !== "true" && process.env.VERSIONSTEAD_PACKAGE_SMOKE !== "1")
@@ -122,7 +84,6 @@ if (process.argv[1] === import.meta.filename) {
   const root = await mkdtemp(join(tmpdir(), "versionstead update smoke-"));
   const program = join(root, "app", "Versionstead-x86_64.AppImage");
   const dataDir = join(root, "data");
-  const debugPort = 9300 + (process.pid % 500);
   // A home of its own: the command, the login entry and the settings the app makes stay in it.
   const env = {
     ...process.env,
@@ -168,13 +129,8 @@ if (process.argv[1] === import.meta.filename) {
       check(version, "no coordinator answered within 90 s.");
       check(version !== release.version, `the old AppImage is already ${release.version}.`);
       check(
-        await waitFor(60_000, () =>
-          inPage(debugPort, "typeof window.versionstead?.downloadAppUpdate").then(
-            (kind) => kind === "function",
-            () => false,
-          ),
-        ),
-        "the window's page did not load within 60 s.",
+        await waitFor(60_000, () => windowShowsApp(debugPort)),
+        "the window did not show the app within 60 s.",
       );
       return version;
     });

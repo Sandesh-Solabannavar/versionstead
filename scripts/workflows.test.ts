@@ -136,6 +136,26 @@ test("the Linux job updates an older build to a newer one, after the release's o
     );
 });
 
+test("the desktop smoke runs on Windows as well as Linux, and the package smokes read the window", () => {
+  const { lines } = workflows.find(({ name }) => name === "ci.yml")!;
+  const systems = lines.flatMap((line, index) => {
+    if (!/pnpm desktop:smoke/.test(line)) return [];
+    let start = index;
+    while (!/^\s*-\s/.test(lines[start])) start--;
+    const step = block(lines, start).join("\n");
+    return [/if: runner\.os == '(\w+)'/.exec(step)?.[1]];
+  });
+  assert.deepEqual(systems.sort(), ["Linux", "Windows"]);
+  const release = workflows.find(({ name }) => name === "release.yml")!.lines;
+  assert.ok(release.includes("      - scripts/window-page.mjs"));
+  for (const script of ["installer-smoke", "linux-smoke"])
+    assert.match(
+      readFileSync(new URL(`${script}.mjs`, import.meta.url), "utf8"),
+      /await step\("window page"[\s\S]{0,200}windowShowsApp\(debugPort\)/,
+      `${script} checks the packaged window's page`,
+    );
+});
+
 for (const { name, lines } of workflows) {
   test(`${name}: every action is pinned to a full commit`, () => {
     for (const line of lines) {
