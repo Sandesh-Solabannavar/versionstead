@@ -461,6 +461,26 @@ export function ToolCoverage({ snapshot }: { snapshot: MonitoringSnapshot }) {
             </p>
           ),
       )}
+      {(snapshot.inventory.managers ?? []).map(
+        (manager) =>
+          (manager.nodeVersion !== undefined || manager.blockedScopes.length > 0) && (
+            <p className="tool-location small" key={`facts-${manager.manager}`}>
+              {manager.nodeVersion !== undefined && (
+                <span>
+                  Node.js on the search path:{" "}
+                  <span className="mono">{manager.nodeVersion ?? "not found"}</span>
+                </span>
+              )}
+              {manager.blockedScopes.length > 0 && (
+                // These scopes point at a registry that is not the public one, so nothing is asked about them.
+                <span>
+                  {groupNames[manager.manager]} scopes not checked:{" "}
+                  <span className="mono">{manager.blockedScopes.join(", ")}</span>
+                </span>
+              )}
+            </p>
+          ),
+      )}
       <Evidence evidence={snapshot.inventory.evidence} title="Inventory collection" />
       {snapshot.inventory.updateEvidence && (
         <Evidence evidence={snapshot.inventory.updateEvidence} title="Global tool upgrade checks" />

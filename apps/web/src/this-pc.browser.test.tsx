@@ -262,6 +262,24 @@ test("This PC opens on every tool, grouped with updates first, and a click anywh
   await expect.element(page.getByText("Installation evidence")).toBeVisible();
 });
 
+test("the coverage notes name this PC's Node.js version and the scopes left unchecked", async () => {
+  show({
+    ...snapshot,
+    inventory: {
+      ...snapshot.inventory,
+      managers: snapshot.inventory.managers!.map((item) =>
+        item.manager === "npm"
+          ? { ...item, nodeVersion: "24.1.0", blockedScopes: ["@acme", "@corp"] }
+          : item,
+      ),
+    },
+  });
+  await expect.element(page.getByRole("button", { name: "Claude Code" })).toBeVisible();
+  const coverage = document.querySelector(".inventory-coverage")!.textContent;
+  expect(coverage).toContain("Node.js on the search path: 24.1.0");
+  expect(coverage).toContain("npm scopes not checked: @acme, @corp");
+});
+
 test("a tool row has a menu: its package's links, and snoozing its update without leaving This PC", async () => {
   show({
     ...snapshot,

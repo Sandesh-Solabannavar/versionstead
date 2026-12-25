@@ -832,6 +832,34 @@ test("a dialog opened from a row's menu returns focus to that row", async () => 
   await expect.element(row("vite")).toHaveFocus();
 });
 
+test("a dependency says where its version check came from, and a project whether its inputs changed", async () => {
+  const data = snapshot();
+  const record = { ...data.history[0]!, status: "complete" as const, errors: [] };
+  open("/projects", () => ({
+    ...data,
+    projects: data.projects.map((item) =>
+      item.id === "shop"
+        ? {
+            ...item,
+            inputFingerprint: "b".repeat(64),
+            dependencies: item.dependencies.map((dep) =>
+              dep.name === "vite" ? { ...dep, versionSource: "pnpm outdated 10.4.0" } : dep,
+            ),
+          }
+        : item,
+    ),
+    history: [
+      { ...record, id: "new", inputFingerprint: "b".repeat(64) },
+      { ...record, id: "old", inputFingerprint: "a".repeat(64) },
+    ],
+  }));
+  await expect.element(heading("shop")).toBeVisible();
+  expect(document.body.textContent).toContain("The inputs changed since the scan before it.");
+  await userEvent.click(page.getByRole("button", { name: "vite", exact: true }));
+  await expect.element(page.getByText("Dependency evidence")).toBeVisible();
+  await expect.element(page.getByText("pnpm outdated 10.4.0")).toBeVisible();
+});
+
 test("a dependency's advisory identifiers are links to their advisories", async () => {
   open("/projects");
   await userEvent.click(page.getByRole("button", { name: "vite", exact: true }));

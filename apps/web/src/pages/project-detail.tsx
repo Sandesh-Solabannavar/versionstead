@@ -23,6 +23,7 @@ import {
   dependencyUpgradeOption,
   findingsRetained,
   findingSummary,
+  inputsNote,
   latestScanNotice,
   plural,
   ruleLabel,
@@ -138,6 +139,12 @@ export function DependencyDetails({
                 ? "No registry version coverage"
                 : "Not checked"}
         </dd>
+        {dependency.versionSource !== undefined && (
+          <>
+            <dt>Version source</dt>
+            <dd>{dependency.versionSource}</dd>
+          </>
+        )}
         <dt>Origin</dt>
         <dd>{dependency.origin}</dd>
         {dependency.deprecated !== undefined && (
@@ -231,6 +238,7 @@ export function DependencyDetails({
         level={3}
         evidence={project.evidence}
         inputFingerprint={project.inputFingerprint ?? null}
+        inputs={inputsNote(snapshot?.history ?? [], project.id)}
       />
       <p className="notice">
         Requested ranges and resolved versions are separate evidence. Git, workspace, local, and
@@ -1021,6 +1029,7 @@ export function ProjectDetail({
           level={3}
           evidence={project.evidence}
           inputFingerprint={project.inputFingerprint ?? null}
+          inputs={inputsNote(snapshot?.history ?? [], project.id)}
         />
       </details>
       {upgrading && (

@@ -36,6 +36,7 @@ import {
   advisoryPage,
   evidenceStale,
   evidenceStatusNote,
+  inputsNote,
   failedTargetCount,
   filterInstallations,
   groupInstallations,
@@ -2647,6 +2648,27 @@ test("each status that is not a clean result says what it means and whether a re
 test("an advisory identifier links to its OSV page, whatever characters it holds", () => {
   assert.equal(advisoryPage("GHSA-abcd-1234"), "https://osv.dev/vulnerability/GHSA-abcd-1234");
   assert.equal(advisoryPage("a/b c"), "https://osv.dev/vulnerability/a%2Fb%20c");
+});
+
+test("a project says whether its inputs changed between its last two scans that read them", () => {
+  const attempt = (targetId: string, inputFingerprint?: string | null) => ({
+    targetId,
+    ...(inputFingerprint === undefined ? {} : { inputFingerprint }),
+  });
+  // Newest first, as the coordinator keeps them; another target and an attempt that read nothing are skipped.
+  assert.match(
+    inputsNote(
+      [attempt("shop", "b"), attempt("api", "z"), attempt("shop", null), attempt("shop", "a")],
+      "shop",
+    ) ?? "",
+    /changed since the scan before/,
+  );
+  assert.match(
+    inputsNote([attempt("shop", "a"), attempt("shop"), attempt("shop", "a")], "shop") ?? "",
+    /same as at the scan before/,
+  );
+  // One reading has nothing to compare with: unknown is not "unchanged".
+  assert.equal(inputsNote([attempt("shop", "a"), attempt("api", "a")], "shop"), null);
 });
 
 test("a background host that nobody hears from is said, and only then", () => {

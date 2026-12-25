@@ -18,6 +18,7 @@ import {
   type MonitoringSnapshot,
   type Project,
   type ScanEvidence,
+  type ScanRecord,
 } from "@versionstead/contracts/monitoring";
 import { dependencyUpgradeCommand, globalUpgradeCommand } from "./upgrade-commands.ts";
 import { parseSemver, versionAtLeast } from "./versions.ts";
@@ -876,6 +877,23 @@ export function latestScanNotice(status: ScanEvidence["status"]): string | null 
   return findingsRetained(status)
     ? `The latest scan ${status === "failed" ? "failed" : "is unsupported"}.`
     : null;
+}
+
+/**
+ * Whether a project's inputs (its manifests and lockfile) differ between its last two scans that
+ * read them; `history` is newest first. Null with fewer than two readings: unknown, not "unchanged".
+ */
+export function inputsNote(
+  history: readonly Pick<ScanRecord, "targetId" | "inputFingerprint">[],
+  targetId: string,
+): string | null {
+  const [latest, before] = history.flatMap((item) =>
+    item.targetId === targetId && item.inputFingerprint ? [item.inputFingerprint] : [],
+  );
+  if (latest === undefined || before === undefined) return null;
+  return latest === before
+    ? "The inputs are the same as at the scan before it."
+    : "The inputs changed since the scan before it.";
 }
 
 /** What a status badge means and whether scanning again can help; null for a clean result or a running scan. */

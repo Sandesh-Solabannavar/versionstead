@@ -659,11 +659,14 @@ function Heading({
 export function Evidence({
   evidence,
   inputFingerprint,
+  inputs,
   title = "Evidence & coverage",
   level = 2,
 }: {
   evidence: ScanEvidence;
   inputFingerprint?: string | null;
+  /** Whether the inputs changed since the scan before; shown with the fingerprint. */
+  inputs?: string | null;
   title?: string;
   /** The heading level; its incomplete-checks note sits one level below. */
   level?: 2 | 3;
@@ -689,6 +692,7 @@ export function Evidence({
               Collected input fingerprint <code>{inputFingerprint.slice(0, 12)}…</code>
             </summary>
             <p>SHA-256 identity of the inputs behind the retained project evidence.</p>
+            {inputs && <p>{inputs}</p>}
             <input
               aria-label="Full collected input fingerprint"
               readOnly
