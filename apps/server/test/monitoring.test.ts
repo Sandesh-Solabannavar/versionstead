@@ -12,7 +12,7 @@ import type {
   Installation,
   Project,
 } from "@versionstead/contracts/monitoring";
-import { MonitoringCoordinator } from "../dist/monitoring.js";
+import { MonitoringCoordinator, keepHistory } from "../dist/monitoring.js";
 import { MonitoringStorage } from "../dist/storage.js";
 import { StartupFailure } from "../dist/runtime.js";
 import {
@@ -3276,6 +3276,77 @@ test("a project follows its own schedule: its interval sets the next scan, and p
   // Null follows the shared setting again.
   assert.equal(coordinator.changeProject(project.id, { schedule: null }).schedule, undefined);
   assert.equal(next(), attempted() + minutes(30));
+});
+
+test("scan history keeps the newest 200 attempts, and each target's newest 20 beyond that", () => {
+  const attempts = (target: string, count: number, from = 0) =>
+    Array.from({ length: count }, (_, index) => ({
+      targetId: target,
+      id: `${target}-${from + index}`,
+    }));
+  // A busy target fills the shared list; a quiet one still keeps its own 20, however old.
+  const kept = keepHistory([...attempts("busy", 300), ...attempts("quiet", 25)]);
+  assert.equal(kept.filter((attempt) => attempt.targetId === "busy").length, 200);
+  assert.deepEqual(
+    kept.filter((attempt) => attempt.targetId === "quiet").map((attempt) => attempt.id),
+    attempts("quiet", 20).map((attempt) => attempt.id),
+    "its newest twenty, in the same order",
+  );
+  // A small setup keeps what it kept before.
+  const few = [...attempts("a", 90), ...attempts("b", 90)];
+  assert.deepEqual(keepHistory(few), few);
+});
+
+test("each attempt records how it started and what it left open, opened and resolved", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  const dataDir = join(root, "state");
+  const projectRoot = join(root, "project");
+  await npmFixture(projectRoot);
+  let available: string | null = "1.5.0";
+  const lookup = async (dependencies) => ({
+    dependencies: dependencies.map((d) => ({
+      ...d,
+      availableVersion: d.name === "alias" ? available : null,
+      versionStatus: d.role === "transitive" ? "unsupported" : "checked",
+      advisoryStatus: "checked",
+    })),
+    advisories: new Map(),
+    coverage: [],
+    errors: [],
+  });
+  coordinator = new MonitoringCoordinator({ dataDir, dependencyLookup: lookup });
+  coordinator.changeSettings({ paused: true });
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  const latest = () => {
+    const { trigger, findings } = coordinator.snapshot().history[0];
+    return { trigger, findings };
+  };
+  await scan(coordinator, project.id);
+  assert.deepEqual(latest(), { trigger: "manual", findings: { open: 1, opened: 1, resolved: 0 } });
+  await scan(coordinator, project.id);
+  assert.deepEqual(latest().findings, { open: 1, opened: 0, resolved: 0 }, "still open, not new");
+  available = null;
+  await scan(coordinator, project.id);
+  assert.deepEqual(latest().findings, { open: 0, opened: 0, resolved: 1 });
+
+  // The schedule's own scan says so.
+  await coordinator.close();
+  const storage = new MonitoringStorage(dataDir);
+  const stored = storage.read();
+  stored.due[project.id] = 1;
+  storage.write({
+    ...stored,
+    snapshot: { ...stored.snapshot, settings: { ...stored.snapshot.settings, paused: false } },
+  });
+  storage.close();
+  coordinator = new MonitoringCoordinator({ dataDir, dependencyLookup: lookup });
+  await waitFor(() => {
+    const [newest] = coordinator.snapshot().history;
+    return coordinator.snapshot().history.length === 4 && newest.status !== "scanning";
+  });
+  assert.equal(latest().trigger, "automatic");
 });
 
 test("due entries of removed projects or projects without automatic scans are ignored", async (t) => {

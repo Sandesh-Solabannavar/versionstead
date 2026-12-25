@@ -398,6 +398,16 @@ export const ScanRecord = Schema.Struct({
   errors: Schema.Array(Schema.String),
   /** True when the owner cancelled this attempt; its errors then read "Cancelled by you". */
   cancelled: Schema.optional(Schema.Boolean),
+  /** Who started it: the owner, or the schedule (also after a lockfile change). Absent on older records. */
+  trigger: Schema.optional(Schema.Literals(["manual", "automatic"])),
+  /**
+   * The target's findings once this attempt saved its results, coverage gaps left out: how many
+   * are open, how many of those are new, and how many it found resolved. Absent on older records
+   * and on an attempt that saved none.
+   */
+  findings: Schema.optional(
+    Schema.Struct({ open: Schema.Number, opened: Schema.Number, resolved: Schema.Number }),
+  ),
 });
 export type ScanRecord = typeof ScanRecord.Type;
 

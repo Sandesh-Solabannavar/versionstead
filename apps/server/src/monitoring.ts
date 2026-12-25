@@ -170,6 +170,19 @@ export type MonitoringOptions = {
   now?: () => number;
 };
 
+/**
+ * The attempts scan history keeps, newest first: the newest 200 of all targets, and beyond those
+ * each target's newest 20, so a busy target cannot push out when a quiet one started failing.
+ */
+export function keepHistory<T extends { targetId: string }>(history: readonly T[]): T[] {
+  const seen = new Map<string, number>();
+  return history.filter((scan, index) => {
+    const count = (seen.get(scan.targetId) ?? 0) + 1;
+    seen.set(scan.targetId, count);
+    return index < 200 || count <= 20;
+  });
+}
+
 export class MonitoringCoordinator {
   private projectInspection = (
     project: Project,
@@ -1061,7 +1074,7 @@ export class MonitoringCoordinator {
         )
           continue;
         this.active = id;
-        await this.scan(id);
+        await this.scan(id, manual === true);
         this.active = null;
       }
     })()
@@ -1079,7 +1092,7 @@ export class MonitoringCoordinator {
       });
   }
 
-  private async scan(id: string) {
+  private async scan(id: string, manual: boolean) {
     const project = id === "pc" ? null : this.state.projects.find((p) => p.id === id);
     if (id !== "pc" && !project) return;
     const evidence = project?.evidence ?? this.state.inventory.evidence;
@@ -1101,6 +1114,7 @@ export class MonitoringCoordinator {
       status: "scanning",
       coverage: [],
       errors: [],
+      trigger: manual ? "manual" : "automatic",
     };
     this.progress = {
       scanId: attempt.id,
@@ -1119,8 +1133,7 @@ export class MonitoringCoordinator {
       this.state.inventory.updateEvidence!.status = "scanning";
       this.state.inventory.updateEvidence!.lastAttempt = attempt.startedAt;
     }
-    this.state.history.unshift(attempt);
-    this.state.history.length = Math.min(this.state.history.length, 200);
+    this.state.history = keepHistory([attempt, ...this.state.history]);
     // Advance on start to prevent a schedule tick from queuing the same active scan.
     this.due[id] =
       Date.now() +
@@ -1689,7 +1702,12 @@ export class MonitoringCoordinator {
                 )
                 .map((i) => i.packageId ?? i.name),
         );
-        this.mergeFindings(subjectId, [...retained, ...findings], unresolved, switched);
+        attempt.findings = this.mergeFindings(
+          subjectId,
+          [...retained, ...findings],
+          unresolved,
+          switched,
+        );
         const checkable = project?.dependencies.filter((d) => d.origin === "registry") ?? [];
         const offline = project
           ? checkable.length > 0 && checkable.every((d) => d.advisoryStatus === "failed")
@@ -2158,6 +2176,15 @@ export class MonitoringCoordinator {
       });
     }
     this.pruneNotifications();
+    // What the attempt's history row says; coverage gaps are not findings to fix.
+    const counted = deduped.filter((f) => f.kind !== "coverage");
+    return {
+      open: counted.length,
+      opened: switched
+        ? 0
+        : counted.filter((f) => !previous.has(f.id) && !replaced(f).length).length,
+      resolved: resolved.length,
+    };
   }
 
   private reportProgress(progress: Pick<ActiveScan, "stage" | "completed" | "total">) {

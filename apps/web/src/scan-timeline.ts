@@ -123,3 +123,36 @@ export function scanTimeline(
     ],
   };
 }
+
+/** Scan history narrowed to one target ("all" for every target) and one outcome ("any" for every outcome). */
+export function filterScans<T extends Pick<ScanRecord, "targetId" | "status" | "cancelled">>(
+  history: readonly T[],
+  target: string,
+  result: string,
+): T[] {
+  return history.filter(
+    (scan) =>
+      (target === "all" || scan.targetId === target) &&
+      (result === "any" || outcome(scan) === result),
+  );
+}
+
+/** The targets scan history holds, each once, under the name of its newest attempt. */
+export function scanTargets(
+  history: readonly Pick<ScanRecord, "targetId" | "targetLabel">[],
+): { value: string; label: string }[] {
+  const targets = new Map<string, string>();
+  for (const scan of history)
+    if (!targets.has(scan.targetId)) targets.set(scan.targetId, scan.targetLabel);
+  return [...targets].map(([value, label]) => ({ value, label }));
+}
+
+/** What an attempt left for its target, in words; null when the attempt recorded no counts. */
+export function scanFindings(
+  scan: Pick<ScanRecord, "findings">,
+): { open: string; change: string | null } | null {
+  if (!scan.findings) return null;
+  const { open, opened, resolved } = scan.findings;
+  const change = [opened && `${opened} new`, resolved && `${resolved} resolved`].filter(Boolean);
+  return { open: open ? `${open} open` : "None open", change: change.join(" · ") || null };
+}

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { LogIn } from "lucide-react";
 import { decodeMonitoringSettings } from "@versionstead/contracts/monitoring";
 import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
@@ -33,6 +34,7 @@ import {
   useTableSort,
   WorkspaceSkeleton,
 } from "./shared";
+import { filterScans, scanFindings, scanTargets } from "../scan-timeline";
 import { ScanTimeline } from "./scan-timeline-view";
 
 export function Service() {
@@ -307,14 +309,55 @@ const scanSorts = {
   Outcome: byText((scan: Scan) => (scan.cancelled ? "cancelled" : scan.status)),
 };
 
+const anyOutcome = [
+  { value: "any", label: "Any outcome" },
+  { value: "complete", label: "Complete" },
+  { value: "partial", label: "Partial" },
+  { value: "failed", label: "Failed" },
+  { value: "cancelled", label: "Cancelled" },
+];
+
 function ScanHistory({ history }: { history: readonly Scan[] }) {
-  const sort = useTableSort("history", history, scanSorts);
+  const [target, setTarget] = useState("all");
+  const [result, setResult] = useState("any");
+  const targets = scanTargets(history);
+  // A target whose attempts have all left the history shows every target again.
+  const chosen = targets.some((item) => item.value === target) ? target : "all";
+  const shown = filterScans(history, chosen, result);
+  const sort = useTableSort("history", shown, scanSorts);
+  return (
+    <>
+      <div className="action-row">
+        <SelectControl
+          label="Target shown in scan history"
+          value={chosen}
+          items={[{ value: "all", label: "All targets" }, ...targets]}
+          onChange={setTarget}
+        />
+        <SelectControl
+          label="Outcome shown in scan history"
+          value={result}
+          items={anyOutcome}
+          onChange={setResult}
+        />
+      </div>
+      {shown.length === 0 ? (
+        <p className="muted">No attempt matches.</p>
+      ) : (
+        <ScanTable sort={sort} />
+      )}
+    </>
+  );
+}
+
+function ScanTable({ sort }: { sort: ReturnType<typeof useTableSort<Scan>> }) {
   return (
     <PagedTable
       label="Scan history"
       head={
         <tr>
           {Object.keys(scanSorts).map(sort.th)}
+          <th scope="col">Findings</th>
           <th scope="col">Coverage and errors</th>
         </tr>
       }
@@ -325,7 +368,14 @@ function ScanHistory({ history }: { history: readonly Scan[] }) {
             {scan.targetLabel}
             <span className="table-subtext">{scan.kind === "pc" ? "This PC" : "Project"}</span>
           </td>
-          <td>{timestamp(scan.startedAt)}</td>
+          <td>
+            {timestamp(scan.startedAt)}
+            {scan.trigger && (
+              <span className="table-subtext">
+                {scan.trigger === "manual" ? "By you" : "Automatic"}
+              </span>
+            )}
+          </td>
           <td>
             {scan.finishedAt
               ? scanDuration(scan.startedAt, scan.finishedAt).replace(" elapsed", "")
@@ -333,6 +383,9 @@ function ScanHistory({ history }: { history: readonly Scan[] }) {
           </td>
           <td>
             {scan.cancelled ? <Badge>Cancelled</Badge> : <EvidenceBadge status={scan.status} />}
+          </td>
+          <td>
+            <ScanFindings scan={scan} />
           </td>
           <td className="wrap-cell">
             {scan.errors.map((error, index) => (
@@ -357,5 +410,16 @@ function ScanHistory({ history }: { history: readonly Scan[] }) {
         </tr>
       )}
     />
+  );
+}
+
+function ScanFindings({ scan }: { scan: Scan }) {
+  const findings = scanFindings(scan);
+  if (!findings) return <span className="muted">Not recorded</span>;
+  return (
+    <>
+      {findings.open}
+      {findings.change && <span className="table-subtext">{findings.change}</span>}
+    </>
   );
 }

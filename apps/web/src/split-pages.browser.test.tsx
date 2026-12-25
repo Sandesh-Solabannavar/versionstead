@@ -891,6 +891,51 @@ test("a column heading sorts its table: ascending, descending, then the order it
   expect(targets()).toEqual(["api", "shop"]);
 });
 
+test("scan history narrows to one target or outcome, and says how an attempt started and what it found", async () => {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  open("/service", () => ({
+    ...snapshot(),
+    history: [
+      ...snapshot().history,
+      {
+        id: "scan-2",
+        kind: "project" as const,
+        targetId: "api",
+        targetLabel: "api",
+        startedAt: minutesAgo(90),
+        finishedAt: minutesAgo(80),
+        status: "failed" as const,
+        coverage: [],
+        errors: ["The lockfile could not be read."],
+        trigger: "automatic" as const,
+        findings: { open: 2, opened: 1, resolved: 0 },
+      },
+    ],
+  }));
+  const region = page.getByRole("region", { name: "Scan history" });
+  const rows = () =>
+    [...region.element().querySelectorAll("tbody tr")].map((line) => line.textContent ?? "");
+  await expect.poll(() => rows().length).toBe(2);
+  const api = rows().find((line) => line.startsWith("api"))!;
+  for (const part of ["Automatic", "2 open", "1 new"]) expect(api).toContain(part);
+  // An attempt from before these were recorded says so, not "none".
+  expect(rows().find((line) => line.startsWith("shop"))).toContain("Not recorded");
+
+  const choose = async (label: string, option: string) => {
+    await page.getByRole("combobox", { name: label }).click();
+    await page.getByRole("option", { name: option, exact: true }).click();
+  };
+  await choose("Target shown in scan history", "api");
+  await expect.poll(rows).toHaveLength(1);
+  expect(rows()[0]).toContain("The lockfile could not be read.");
+  await choose("Outcome shown in scan history", "Partial");
+  await expect.element(page.getByText("No attempt matches.")).toBeVisible();
+  await choose("Target shown in scan history", "All targets");
+  await expect.element(region).toBeVisible();
+  await expect.poll(rows).toHaveLength(1);
+  expect(rows()[0]).toContain("shop");
+});
+
 test("an indirect package whose dependents refuse the fix offers the override, not a refresh", async () => {
   const data = snapshot();
   open("/", () => ({
