@@ -612,7 +612,7 @@ test("snapshot revisions drive ETag/304 responses while live progress has its ow
     assert.match(tag, /^"[^"]+"$/, "The revision is one quoted entity tag");
     const body =
       (await initial.json()) as import("@versionstead/contracts/monitoring").MonitoringSnapshot;
-    assert.equal(body.features, "settings-repositories-connections-v10");
+    assert.equal(body.features, "settings-repositories-connections-v11");
     assert.deepEqual(body, first.coordinator.snapshot(), "Cached and live parts form the snapshot");
     for (const [method, headers, status] of [
       ["GET", { "If-None-Match": tag }, 304],

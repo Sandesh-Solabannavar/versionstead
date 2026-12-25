@@ -226,7 +226,7 @@ test("desktop upgrades a legacy session without losing evidence and preserves ba
         fixture.runtime.pid,
         "Previous settings builds must load the current connections flow",
       );
-      assert.equal(refreshedBuild.snapshot.features, "settings-repositories-connections-v10");
+      assert.equal(refreshedBuild.snapshot.features, "settings-repositories-connections-v11");
       assert.deepEqual(refreshedBuild.snapshot.projects, before.projects);
       assert.deepEqual(refreshedBuild.snapshot.settings, before.settings);
       assert.equal(fixture.shutdowns(), 1);

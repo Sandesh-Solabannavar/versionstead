@@ -24,6 +24,7 @@ test("a parent folder lists the projects directly inside it, and names those it 
   await folder(root, "web", "package.json", "pnpm-lock.yaml");
   await folder(root, "api", "package.json", "package-lock.json");
   await folder(root, "bot", "package.json", "bun.lock");
+  await folder(root, "site", "package.json", "yarn.lock");
   await folder(root, "no-lock", "package.json");
   await folder(root, "old-bun", "package.json", "bun.lockb");
   await folder(root, "two-locks", "package.json", "package-lock.json", "bun.lock");
@@ -41,6 +42,7 @@ test("a parent folder lists the projects directly inside it, and names those it 
     projects: [
       { path: join(root, "api"), name: "api", packageManager: "npm" },
       { path: join(root, "bot"), name: "bot", packageManager: "bun" },
+      { path: join(root, "site"), name: "site", packageManager: "yarn" },
       { path: join(root, "web"), name: "web", packageManager: "pnpm" },
     ],
     unsupported: ["lock-folder", "no-lock", "old-bun", "two-locks"],

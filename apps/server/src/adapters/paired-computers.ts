@@ -198,8 +198,12 @@ const olderScanSteps: ReadonlySet<ActiveScan["stage"]> = new Set([
  * their original fields, and live progress in which a scan step it does not know reads as no active
  * step. Everything else stays, including the rest of `scanProgress`.
  *
- * ponytail: one cut, at v10; when a later marker adds what v10 clients cannot decode (a new scan
- * step, say), cut there too.
+ * A client that declares no marker of v11 or later does not know a Yarn project or a pnpm global
+ * tool, and would refuse the whole snapshot over either: it gets the project with an unknown package
+ * manager, and the tool without its manager.
+ *
+ * ponytail: two cuts, at v10 and v11; when a later marker adds what v11 clients cannot decode (a new
+ * scan step, say), cut there too.
  */
 export function sharedEvidence(
   snapshot: MonitoringSnapshot,
@@ -226,6 +230,7 @@ export function sharedEvidence(
   // The declared value is request input: only an exact marker counts, anything else reads as none.
   const declared = /^settings-repositories-connections-v([1-9]\d{0,3})$/.exec(clientFeatures ?? "");
   const readsWave4 = declared !== null && Number(declared[1]) >= 10;
+  const readsYarn = declared !== null && Number(declared[1]) >= 11;
   const progress = snapshot.scanProgress;
   return decodeMonitoringSnapshot({
     ...evidence,
@@ -243,9 +248,13 @@ export function sharedEvidence(
     inventory: {
       ...snapshot.inventory,
       managers: (snapshot.inventory.managers ?? []).map((m) => ({ ...m, root: null })),
+      installations: snapshot.inventory.installations.map(({ manager, ...tool }) =>
+        manager === undefined || (manager === "pnpm" && !readsYarn) ? tool : { ...tool, manager },
+      ),
     },
     projects: snapshot.projects.map((p) => ({
       ...p,
+      packageManager: p.packageManager === "yarn" && !readsYarn ? "unknown" : p.packageManager,
       actions: [],
       path: p.repository?.url ?? "Selected on remote PC",
       manifestPath: p.manifestPath ? "package.json" : null,

@@ -13,7 +13,7 @@ import {
   upgradeEmptyText,
 } from "./upgrade-commands.ts";
 
-type Manager = "npm" | "pnpm" | "bun" | "unknown";
+type Manager = "npm" | "pnpm" | "bun" | "yarn" | "unknown";
 const dependency = (changes: Partial<Dependency> = {}) => ({
   name: "lodash",
   packageName: "lodash",
@@ -744,9 +744,23 @@ test("the command that explains an indirect package exists per manager and never
   assert.equal(why("npm"), "npm explain @scope/ws");
   assert.equal(why("pnpm"), "pnpm why -r @scope/ws");
   assert.equal(why("bun"), "bun why @scope/ws");
+  assert.equal(why("yarn"), "yarn why @scope/ws");
   assert.equal(why("unknown"), null);
   assert.equal(why("npm", null), null);
   assert.equal(why("npm", "ws; rm -rf ."), null);
+});
+
+test("a Yarn project gets add commands that Yarn 1 and Yarn 4 both accept", () => {
+  const project = { packageManager: "yarn" as const, dependencies: [] };
+  const yarnAdd = (changes: Partial<Dependency>, version = "4.17.21") =>
+    dependencyUpgradeCommand(project, dependency(changes), version);
+  assert.equal(yarnAdd({}), "yarn add lodash@4.17.21");
+  assert.equal(yarnAdd({ role: "development" }), "yarn add lodash@4.17.21 --dev");
+  assert.equal(
+    yarnAdd({ role: "optional", importer: "packages/a" }),
+    "yarn --cwd packages/a add lodash@4.17.21 --optional",
+  );
+  assert.equal(yarnAdd({ importer: "packages/a; rm -rf ." }), null);
 });
 
 test("an indirect package gets a refresh command and an override to its highest listed fix", () => {

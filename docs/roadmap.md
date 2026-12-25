@@ -40,7 +40,7 @@ This is the first useful end-to-end release. Validate it on the owner’s real m
 
 Bun text lockfile v0 to v3 scans, workspace resolution, and catalogs are implemented for local and selected provider projects.
 
-Scope: broader npm/pnpm/Bun workspace coverage, Yarn, binary Bun lockfiles, .NET/NuGet, Rust/Cargo, and other CLI tools. Claude Code, Codex and Antigravity installed by their vendors are already detected (see [Global tool updates](global-tool-updates.md#ai-coding-clis)); Homebrew, winget, pnpm, Volta and mise installs of them, and other tools such as OpenCode and Cursor, are not.
+Scope: broader npm/pnpm/Bun workspace coverage, Yarn 1 workspaces and running Yarn's own outdated check (Yarn lockfiles are read today), binary Bun lockfiles, .NET/NuGet, Rust/Cargo, and other CLI tools. Claude Code, Codex and Antigravity installed by their vendors are already detected (see [Global tool updates](global-tool-updates.md#ai-coding-clis)); Homebrew, winget, pnpm, Volta and mise installs of them, and other tools such as OpenCode and Cursor, are not.
 
 Acceptance:
 

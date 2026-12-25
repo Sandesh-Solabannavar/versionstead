@@ -28,7 +28,7 @@ async function temporary() {
   return path;
 }
 
-test("lifecycle findings with an effective date survive storage, and the coordinator reports v10", async (t) => {
+test("lifecycle findings with an effective date survive storage, and the coordinator reports v11", async (t) => {
   const dataDir = join(await temporary(), "state");
   let coordinator = new MonitoringCoordinator({ dataDir, lookup: false });
   const device = coordinator.snapshot().device;
@@ -61,7 +61,7 @@ test("lifecycle findings with an effective date survive storage, and the coordin
   coordinator = new MonitoringCoordinator({ dataDir, lookup: false });
   t.after(() => coordinator.close());
   const snapshot = coordinator.snapshot();
-  assert.equal(snapshot.features, "settings-repositories-connections-v10");
+  assert.equal(snapshot.features, "settings-repositories-connections-v11");
   const finding = snapshot.findings.find((item) => item.id === "lifecycle-fixture");
   assert.equal(finding.kind, "lifecycle");
   assert.equal(finding.effectiveDate, "2026-04-30");

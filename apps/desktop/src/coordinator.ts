@@ -436,7 +436,7 @@ async function connectCoordinator(restart: boolean) {
     const session = existing.runtime.host === "session" && existing.runtime.mode === "interactive";
     const current =
       existing.snapshot.scanProgress &&
-      existing.snapshot.features === "settings-repositories-connections-v10" &&
+      existing.snapshot.features === "settings-repositories-connections-v11" &&
       existing.snapshot.inventory.collector === "npm-bun-global-v1";
     if (!restart && (current || !session)) return existing;
     if (!session) throw new StartupError(backgroundRestartMessage());

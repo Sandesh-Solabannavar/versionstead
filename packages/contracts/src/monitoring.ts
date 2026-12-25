@@ -154,7 +154,7 @@ export const Project = Schema.Struct({
   actions: Schema.optional(ProjectActions),
   path: Schema.String,
   mode: Schema.Literals(["maintained", "watch"]),
-  packageManager: Schema.Literals(["npm", "pnpm", "bun", "unknown"]),
+  packageManager: Schema.Literals(["npm", "pnpm", "bun", "yarn", "unknown"]),
   /** pnpm only: the lockfile lists workspace packages besides the root, so a command at the root needs -w. */
   pnpmWorkspace: Schema.optional(Schema.Boolean),
   manifestPath: NullableString,
@@ -524,7 +524,7 @@ export const FoundProjects = Schema.Struct({
     Schema.Struct({
       path: Schema.String,
       name: Schema.String,
-      packageManager: Schema.Literals(["npm", "pnpm", "bun"]),
+      packageManager: Schema.Literals(["npm", "pnpm", "bun", "yarn"]),
     }),
   ),
   /** Folders with a package.json but not exactly one supported lockfile, or with links for either. */

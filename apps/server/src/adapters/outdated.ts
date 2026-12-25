@@ -9,7 +9,7 @@ import type { Dependency, Project } from "@versionstead/contracts/monitoring";
 import { object, packageName, readSelectedFile, selectDirectory, string } from "./projects.ts";
 import { inspectBun, localPath, noAutoInstall, ownNode, toolDirectories } from "./tool-paths.ts";
 
-type Manager = Exclude<Project["packageManager"], "unknown">;
+type Manager = Exclude<Project["packageManager"], "unknown" | "yarn">;
 export type NativeVersions = {
   checked: Map<string, { compatible: string | null; latest: string; source: string }>;
   coverage: string[];
@@ -248,6 +248,8 @@ export async function checkNativeVersions(
     return result;
   };
   if (manager === "unknown") return fallback("package manager is unknown");
+  // shortcut: `yarn outdated` differs between Yarn 1 and later, and neither was tried, add it with a live check.
+  if (manager === "yarn") return fallback("Yarn is not run");
   if ((await selectDirectory(root)) !== root) return fallback("selected folder identity changed");
   const eligible = dependencies.filter(
     (dep) =>

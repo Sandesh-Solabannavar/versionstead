@@ -87,7 +87,7 @@ type Mutable<T> = T extends readonly (infer U)[]
 // Findings carry a list (a candidate's advisory ids), which the contract types as read-only.
 type StoredResolved = NonNullable<Mutable<MonitoringSnapshot>["resolvedFindings"]>;
 const timestamp = () => new Date().toISOString();
-export const features = "settings-repositories-connections-v10" as const;
+export const features = "settings-repositories-connections-v11" as const;
 const evidenceNotSaved = "Evidence could not be saved; the previous saved evidence is retained.";
 const notSaved = (error: unknown) => (isDamaged(error) ? damagedWhileRunning : evidenceNotSaved);
 const cancelledByOwner = "Cancelled by you";

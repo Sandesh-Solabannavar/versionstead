@@ -7,6 +7,7 @@ const lockfiles = [
   ["package-lock.json", "npm"],
   ["pnpm-lock.yaml", "pnpm"],
   ["bun.lock", "bun"],
+  ["yarn.lock", "yarn"],
 ] as const;
 
 /** Whether a file is here. A link is reported, never followed: it can lead to another folder or a share. */
@@ -56,7 +57,7 @@ export async function findProjects(parent: string, limit = 1000): Promise<FoundP
   }
   const found = {
     path,
-    projects: [] as { path: string; name: string; packageManager: "npm" | "pnpm" | "bun" }[],
+    projects: [] as { path: string; name: string; packageManager: (typeof lockfiles)[number][1] }[],
     unsupported: [] as string[],
     unreadable: [] as string[],
     truncated: names.length > limit,

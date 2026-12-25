@@ -1106,6 +1106,308 @@ async function bunInputs(
   };
 }
 
+// registry.yarnpkg.com is npm's own host under Yarn's name (it resolves to yarn.npmjs.org) and the
+// default of Yarn 1 and Yarn 4, so a package from it is a public npm package.
+const yarnRegistry = "https://registry.yarnpkg.com";
+const publicRegistry = (address: string) =>
+  ["https://registry.npmjs.org", yarnRegistry].includes(address.replace(/\/$/, ""));
+
+type YarnEntry = {
+  keys: string[];
+  fields: Map<string, string>;
+  blocks: Map<string, Map<string, string>>;
+};
+
+/**
+ * The entries of a yarn.lock, in Yarn 1's own format or the YAML that later versions write: both
+ * are a descriptor line, then `name value` or `name: value` fields, some opening a block of the
+ * same. Read line by line, in linear time; anything nested deeper than a block is not needed.
+ */
+function parseYarnLock(text: string): YarnEntry[] {
+  const malformed = () => new InputError("The Yarn lockfile is malformed.");
+  const bare = (value: string) =>
+    value.length > 1 && value.startsWith('"') && value.endsWith('"') ? value.slice(1, -1) : value;
+  const pair = (content: string): [string, string] => {
+    let end = content.startsWith('"') ? content.indexOf('"', 1) : content.indexOf(" ");
+    if (content.startsWith('"') && end < 0) throw malformed();
+    if (end < 0) end = content.length;
+    const key = content.startsWith('"')
+      ? content.slice(1, end++)
+      : content.slice(0, end).replace(/:$/, "");
+    return [key, bare(content.slice(end).replace(/^:/, "").trim())];
+  };
+  const entries: YarnEntry[] = [];
+  let entry: YarnEntry | undefined;
+  let block: Map<string, string> | undefined;
+  for (const raw of text.split(/\r?\n/)) {
+    const content = raw.trim();
+    if (!content || content.startsWith("#")) continue;
+    const indent = raw.length - raw.trimStart().length;
+    if (raw.slice(0, indent).includes("\t")) throw malformed();
+    if (indent === 0) {
+      const keys = content
+        .slice(0, -1)
+        .replaceAll('"', "")
+        .split(",")
+        .map((key) => key.trim())
+        .filter(Boolean);
+      if (!content.endsWith(":") || !keys.length) throw malformed();
+      if (entries.length > 10000)
+        throw new InputError("The lockfile exceeds 10,000 packages.", "unsupported");
+      entry = { keys, fields: new Map(), blocks: new Map() };
+      entries.push(entry);
+      block = undefined;
+    } else if (!entry) throw malformed();
+    else if (indent === 2) {
+      const [key, value] = pair(content);
+      block = value ? undefined : new Map();
+      if (block) entry.blocks.set(key, block);
+      else entry.fields.set(key, value);
+    } else if (indent === 4 && block) {
+      const [key, value] = pair(content);
+      if (value) block.set(key, value);
+    }
+  }
+  return entries;
+}
+
+/** The registries a project's own Yarn settings name: everything private, or the private scopes. */
+function yarnRegistries(text: string | null, modern: boolean) {
+  const blocked = new Set<string>();
+  let everything = false;
+  let scopes = false;
+  for (const line of (text ?? "").split(/\r?\n/)) {
+    if (!modern) {
+      // Yarn 1: `registry "https://…"` and `"@scope:registry" "https://…"`.
+      const match = /^\s*"?(@[^:"\s]+:)?registry"?\s+"?([^"\s]+)/.exec(line);
+      if (match?.[1] && !publicRegistry(match[2]!))
+        blocked.add(match[1].slice(0, -1).toLowerCase());
+      else if (match && !match[1]) everything ||= !publicRegistry(match[2]!);
+    } else if (/^\S/.test(line)) {
+      const server = /^npmRegistryServer:\s*["']?([^"'\s#]+)/.exec(line);
+      if (server) everything ||= !publicRegistry(server[1]!);
+      const inline = /^npmScopes:(.*)$/.exec(line)?.[1]?.trim();
+      scopes = inline === "" || inline?.startsWith("#") === true;
+      // Scopes written on one line are not read here, so no package is taken for a public one.
+      if (inline !== undefined && !scopes) everything = true;
+    } else if (scopes) {
+      // A scope is named without its @; any scope with settings of its own is left alone.
+      const scope = /^\s+["']?@?([^"':\s]+)["']?:\s*(?:#.*)?$/.exec(line)?.[1];
+      if (scope) blocked.add(`@${scope.toLowerCase()}`);
+    }
+  }
+  return { everything, blocked };
+}
+
+async function yarnInputs(
+  read: ProjectReader,
+  manifest: Record<string, unknown>,
+  text: string,
+): Promise<ProjectInputs> {
+  const entries = parseYarnLock(text);
+  const metadata = entries.find((entry) => entry.keys[0] === "__metadata");
+  const modern = metadata !== undefined;
+  if (!modern && !/^# yarn lockfile v1\s*$/m.test(text))
+    throw new InputError("The Yarn lockfile is malformed.");
+  const split = (descriptor: string) => {
+    const at = descriptor.indexOf("@", 1);
+    const name = descriptor.slice(0, at);
+    if (at < 0 || !packageName(name)) throw new InputError("A Yarn package identity is malformed.");
+    return { name, rest: descriptor.slice(at + 1) };
+  };
+  type Locked = {
+    key: string;
+    alias: string;
+    name: string;
+    version: string | null;
+    resolved: string | null;
+    // Not a public-registry package, whatever its version looks like.
+    outside: Dependency["origin"] | null;
+    workspace: string | null;
+    entry: YarnEntry;
+  };
+  const locked = new Map<string, Locked>();
+  const byAlias = new Map<string, Locked[]>();
+  for (const entry of entries) {
+    if (entry === metadata) continue;
+    const key = entry.keys[0]!;
+    const { name: aliasName, rest: range } = split(key);
+    const resolution = modern ? split(entry.fields.get("resolution") ?? "") : null;
+    const address = entry.fields.get("resolved") ?? null;
+    const item: Locked = {
+      key,
+      alias: aliasName,
+      name: resolution?.name ?? alias(range, aliasName).packageName,
+      version: entry.fields.get("version") ?? null,
+      resolved:
+        address?.startsWith(`${yarnRegistry}/`) === true
+          ? `https://registry.npmjs.org/${address.slice(yarnRegistry.length + 1)}`
+          : address,
+      outside: resolution
+        ? resolution.rest.startsWith("npm:")
+          ? null
+          : resolution.rest.startsWith("workspace:")
+            ? "workspace"
+            : origin(null, null, resolution.rest)
+        : address
+          ? null
+          : origin(null, null, range),
+      workspace: resolution?.rest.startsWith("workspace:")
+        ? resolution.rest.slice("workspace:".length)
+        : null,
+      entry,
+    };
+    if (!packageName(item.name)) throw new InputError("A Yarn package identity is malformed.");
+    for (const descriptor of entry.keys) locked.set(descriptor, item);
+    byAlias.set(aliasName, [...(byAlias.get(aliasName) ?? []), item]);
+  }
+  // A range as the lockfile keys it: Yarn 2 and later write the npm protocol out.
+  const find = (name: string, range: string | null | undefined) =>
+    locked.get(`${name}@${range}`) ?? locked.get(`${name}@npm:${range}`);
+  const dependencies: Dependency[] = [];
+  const errors: string[] = [];
+  const direct = new Set<Locked>();
+  const at: Nodes = new Map();
+  const add = (
+    location: string,
+    name: string,
+    item: Locked | undefined,
+    declaration?: Declaration,
+  ) => {
+    if (dependencies.length >= 10000)
+      throw new InputError("The project exceeds 10,000 dependency records.", "unsupported");
+    const record = dependency(
+      location,
+      name,
+      item?.version ?? null,
+      item?.resolved ?? null,
+      declaration,
+      item?.name ?? alias(declaration?.requested ?? null, name).packageName,
+      item?.outside === "workspace",
+    );
+    const placed: Dependency = item?.outside
+      ? {
+          ...record,
+          origin: item.outside,
+          versionStatus: "unsupported",
+          advisoryStatus: "unsupported",
+        }
+      : record;
+    dependencies.push(placed);
+    if (item) place(at, item.key, placed);
+  };
+  // Yarn 2 and later lock each workspace; Yarn 1 locks none, so only the root's manifest is known.
+  // shortcut: a Yarn 1 workspace's own dependencies read as indirect, read the workspace manifests
+  // when the project reader can list the folders its `workspaces` globs name.
+  const importers = modern
+    ? [...new Set(locked.values())].filter((item) => item.workspace !== null)
+    : [null];
+  if (modern && !importers.some((item) => item?.workspace === "."))
+    throw new InputError("The Yarn lockfile has no root workspace.");
+  if (importers.length > 100)
+    throw new InputError("The lockfile exceeds 100 importers.", "unsupported");
+  for (const workspace of importers) {
+    const path = workspace?.workspace ?? ".";
+    if (
+      path !== "." &&
+      (isAbsolute(path) ||
+        path.includes("\\") ||
+        path.split("/").some((part) => !part || part === "." || part === ".."))
+    )
+      throw new InputError("A Yarn workspace path escapes the selected project.");
+    const input = path === "." ? null : await read(`${path}/package.json`, 1024 * 1024);
+    if (path !== "." && input === null) {
+      errors.push("A workspace importer has no readable package.json.");
+      continue;
+    }
+    const ranges = workspace?.entry.blocks.get("dependencies");
+    for (const declaration of declarations(input === null ? manifest : parseJson(input), path)) {
+      const written = ranges?.get(declaration.name);
+      if (ranges && written !== declaration.requested && written !== `npm:${declaration.requested}`)
+        errors.push("A manifest dependency differs from the Yarn lockfile.");
+      const named = byAlias.get(declaration.name) ?? [];
+      // A `resolutions` entry rekeys what it replaces, so the only locked copy of a name is the one.
+      const item =
+        find(declaration.name, written) ??
+        find(declaration.name, declaration.requested) ??
+        (named.length === 1 ? named[0] : undefined);
+      if (!item) errors.push("A requested dependency is missing from the Yarn lockfile.");
+      else direct.add(item);
+      add(`yarn:${path}/${item?.key ?? declaration.name}`, declaration.name, item, declaration);
+    }
+  }
+  for (const item of new Set(locked.values()))
+    if (!direct.has(item) && item.workspace === null) add(`yarn:${item.key}`, item.alias, item);
+  const dependents: Dependents = new Map();
+  for (const item of new Set(locked.values())) {
+    const parents = item.workspace === null ? at.get(item.key) : undefined;
+    if (!parents) continue;
+    // Without the npm protocol a range reads as the range it is.
+    const section = (name: string) =>
+      Object.fromEntries(
+        [...(item.entry.blocks.get(name) ?? [])].map(([dependencyName, range]) => [
+          dependencyName,
+          range.replace(/^npm:(?=[^@]*$)/, ""),
+        ]),
+      );
+    noteDependents(
+      dependents,
+      parents,
+      {
+        dependencies: section("dependencies"),
+        optionalDependencies: section("optionalDependencies"),
+      },
+      (name, range) => {
+        const child = find(name, string(range));
+        return child && at.get(child.key);
+      },
+    );
+  }
+  const settings = await read(modern ? ".yarnrc.yml" : ".yarnrc", 100 * 1024);
+  const registries = yarnRegistries(settings, modern);
+  for (let index = 0; index < dependencies.length; index++) {
+    const dep = dependencies[index]!;
+    if (
+      dep.origin === "registry" &&
+      (registries.everything ||
+        registries.blocked.has(dep.packageName.split("/")[0]!.toLowerCase()))
+    )
+      dependencies[index] = {
+        ...dep,
+        origin: "unknown",
+        advisoryStatus: "unsupported",
+        versionStatus: "unsupported",
+      };
+  }
+  return {
+    packageManager: "yarn",
+    dependents: joinSiblings(dependents, at),
+    manifestPath: "package.json",
+    lockfilePath: "yarn.lock",
+    dependencies,
+    errors,
+    // Configuration content stays out of persisted evidence; its digest affects freshness.
+    inputFingerprint: createHash("sha256")
+      .update(settings ?? "")
+      .digest("hex"),
+    coverage: [
+      modern
+        ? `Yarn lockfile (format ${(metadata.fields.get("version") ?? "unknown").slice(0, 10)}): workspace and resolved package evidence`
+        : "Yarn 1 lockfile: resolved package evidence",
+      `${importers.length} selected workspace importer(s)`,
+      ...(!modern && manifest.workspaces !== undefined
+        ? [
+            "A Yarn 1 lockfile lists no workspaces: only the root package.json's dependencies are checked for updates, and the workspaces' own are read as indirect packages.",
+          ]
+        : []),
+      "Lockfile evidence only; node_modules is not inspected, and Yarn is not run",
+      `Yarn registry classification uses lockfile resolutions and the selected root's ${modern ? ".yarnrc.yml" : ".yarnrc"}; a default registry set outside the project is not inspected`,
+      "Yarn's lockfile records no deprecation, install script or license for its packages; those are unknown here.",
+      ...outsideRegistry([...new Set(locked.values())].map((item) => item.resolved)),
+    ],
+  };
+}
+
 /** `ownerScopes`: scopes the owner's own npm and Bun settings route away from the public registry. */
 export async function inspectProject(
   root: string,
@@ -1137,14 +1439,15 @@ export async function inspectProjectFiles(
   const npm = await read("package-lock.json");
   const pnpm = await read("pnpm-lock.yaml");
   const bun = await read("bun.lock");
-  if ([npm, pnpm, bun].filter((text) => text !== null).length > 1)
+  const yarn = await read("yarn.lock");
+  if ([npm, pnpm, bun, yarn].filter((text) => text !== null).length > 1)
     throw new InputError(
       "Multiple package-manager lockfiles exist; select one package manager.",
       "unsupported",
     );
-  if (npm === null && pnpm === null && bun === null)
+  if (npm === null && pnpm === null && bun === null && yarn === null)
     throw new InputError(
-      "No supported lockfile (package-lock.json, pnpm-lock.yaml, or bun.lock) was found. Binary bun.lockb is not supported. A manifest alone cannot establish resolved dependencies.",
+      "No supported lockfile (package-lock.json, pnpm-lock.yaml, yarn.lock, or bun.lock) was found. Binary bun.lockb is not supported. A manifest alone cannot establish resolved dependencies.",
       "unsupported",
     );
   const inputs =
@@ -1152,7 +1455,9 @@ export async function inspectProjectFiles(
       ? await npmInputs(read, manifest, npm)
       : pnpm !== null
         ? await pnpmInputs(read, pnpm, signal)
-        : await bunInputs(read, manifest, bun!);
+        : yarn !== null
+          ? await yarnInputs(read, manifest, yarn)
+          : await bunInputs(read, manifest, bun!);
   const npmrc = await read(".npmrc", 100 * 1024);
   // A lockfile need not record a registry address (pnpm omits it for the standard layout), so a scope
   // the owner routes elsewhere is private here too, unless the project's own .npmrc names it, which
@@ -1243,7 +1548,7 @@ export async function inspectProjectFiles(
     .update(
       JSON.stringify([
         manifestText,
-        npm ?? pnpm ?? bun,
+        npm ?? pnpm ?? bun ?? yarn,
         npmrc,
         nvmrc,
         nodeVersion,

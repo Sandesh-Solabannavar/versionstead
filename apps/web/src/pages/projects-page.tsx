@@ -230,7 +230,7 @@ export function Projects() {
           }
         >
           <p>
-            Start with an npm, pnpm, or Bun project. Supported manifests and lockfiles provide
+            Start with an npm, pnpm, Yarn, or Bun project. Supported manifests and lockfiles provide
             requested ranges, resolved versions, and source identities. No folder is scanned until
             you select it.
           </p>

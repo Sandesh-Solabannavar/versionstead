@@ -623,7 +623,7 @@ test("two HTTPS coordinators pair once, retain remote evidence offline, and revo
   await client.refreshComputer(remote.id);
   assert.deepEqual(
     [...new Set(declared)],
-    ["settings-repositories-connections-v10"],
+    ["settings-repositories-connections-v11"],
     "A current client declares its marker on every evidence request, so the host sends it the full evidence",
   );
   const received = evidence();
@@ -832,7 +832,7 @@ test("shared evidence leaves out the feature marker, so a PC on the previous bui
     }),
   );
   const local = core.snapshot();
-  assert.equal(local.features, "settings-repositories-connections-v10");
+  assert.equal(local.features, "settings-repositories-connections-v11");
   assert.throws(() => previousBuild(local), "The marker alone would make that PC refuse it");
   const shared = sharedEvidence(local);
   assert(!("features" in shared), "No receiving PC reads a remote's marker");

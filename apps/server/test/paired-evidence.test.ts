@@ -400,6 +400,61 @@ test("evidence with a vendor row decodes, and an older build keeps the row witho
   assert.deepEqual(older(shared.snapshot.inventory.installations), [rest]);
 });
 
+test("a client older than v11 gets a Yarn project and a pnpm global tool in the form it can read", async () => {
+  assert.equal(features, "settings-repositories-connections-v11");
+  const base = await wave4Snapshot();
+  const evidence = {
+    status: "not-scanned",
+    lastAttempt: null,
+    lastSuccess: null,
+    coverage: [],
+    errors: [],
+  };
+  const snapshot = {
+    ...base,
+    projects: [
+      {
+        id: "project",
+        name: "site",
+        path: "/home/owner/site",
+        mode: "maintained",
+        packageManager: "yarn",
+        manifestPath: "/home/owner/site/package.json",
+        lockfilePath: "/home/owner/site/yarn.lock",
+        evidence,
+        dependencies: [],
+        createdAt: "2026-10-08T00:00:00.000Z",
+      },
+    ],
+    inventory: {
+      ...base.inventory,
+      installations: [
+        {
+          id: "tool",
+          name: "tool",
+          version: "1.0.0",
+          source: "pnpm global",
+          scope: "user",
+          channel: "Stable",
+          availableVersion: null,
+          updateStatus: "unknown",
+          manager: "pnpm",
+        },
+      ],
+    },
+  };
+  const seen = (declared?: string) => {
+    const shared = sharedEvidence(snapshot, declared);
+    return [shared.projects[0].packageManager, shared.inventory.installations[0].manager];
+  };
+  assert.deepEqual(seen(features), ["yarn", "pnpm"]);
+  assert.deepEqual(seen("settings-repositories-connections-v12"), ["yarn", "pnpm"]);
+  // A build that knows neither value refuses the whole snapshot over one of them.
+  assert.deepEqual(seen(v10), ["unknown", undefined]);
+  assert.deepEqual(seen(), ["unknown", undefined]);
+  assert.equal(sharedEvidence(snapshot, v10).projects[0].lockfilePath, "yarn.lock");
+});
+
 test("MonitoringSnapshot accepts future versioned feature markers and rejects arbitrary strings", async () => {
   const snapshot = await wave4Snapshot();
   const decode = Schema.decodeUnknownSync(MonitoringSnapshot);

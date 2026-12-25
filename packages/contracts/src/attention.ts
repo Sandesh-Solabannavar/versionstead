@@ -90,6 +90,7 @@ const roleFlags = {
   npm: { production: "", development: "--save-dev", optional: "--save-optional" },
   pnpm: { production: "", development: "-D", optional: "-O" },
   bun: { production: "", development: "--dev", optional: "--optional" },
+  yarn: { production: "", development: "--dev", optional: "--optional" },
 } as const;
 
 /**
@@ -133,19 +134,24 @@ export function addCommand(
       ? ["npm install", ...specs, flag, root ? "" : `--workspace ${path}`]
       : manager === "bun"
         ? ["bun add", ...specs, flag, root ? "" : `--cwd ${path}`]
-        : root
-          ? [
-              "pnpm add",
-              ...specs,
-              flag,
-              // pnpm refuses to add to a workspace root without -w. Evidence from a coordinator before
-              // pnpmWorkspace knows a workspace only from its packages' dependency records.
-              project.pnpmWorkspace === true ||
-              project.dependencies.some((d) => d.role !== "transitive" && d.importer !== ".")
-                ? "-w"
-                : "",
-            ]
-          : ["pnpm --filter", path, "add", ...specs, flag];
+        : manager === "yarn"
+          ? // Tried on Yarn 1.22 and Yarn 4.9. shortcut: Yarn 1 refuses the root of a workspace
+            // project without -W, which Yarn 4 does not know, and says so; record which Yarn
+            // wrote the lockfile if that root needs a command that runs as copied.
+            [root ? "yarn add" : `yarn --cwd ${path} add`, ...specs, flag]
+          : root
+            ? [
+                "pnpm add",
+                ...specs,
+                flag,
+                // pnpm refuses to add to a workspace root without -w. Evidence from a coordinator before
+                // pnpmWorkspace knows a workspace only from its packages' dependency records.
+                project.pnpmWorkspace === true ||
+                project.dependencies.some((d) => d.role !== "transitive" && d.importer !== ".")
+                  ? "-w"
+                  : "",
+              ]
+            : ["pnpm --filter", path, "add", ...specs, flag];
   return words.filter(Boolean).join(" ");
 }
 

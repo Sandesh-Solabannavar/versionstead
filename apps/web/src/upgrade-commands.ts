@@ -27,7 +27,8 @@ export const npmPackageUrl = (name: string) =>
 
 /**
  * The command that shows which packages bring a dependency in, or null for a name or package manager
- * it is not known for. Read-only: it prints the installed tree. bun why needs Bun 1.2.19 or newer.
+ * it is not known for. Read-only: it prints the installed tree. bun why needs Bun 1.2.19 or newer;
+ * yarn why was tried on Yarn 1.22 and Yarn 4.9.
  */
 export function dependencyWhyCommand(
   project: Pick<Project, "packageManager">,
@@ -41,6 +42,8 @@ export function dependencyWhyCommand(
       return `pnpm why -r ${packageName}`;
     case "bun":
       return `bun why ${packageName}`;
+    case "yarn":
+      return `yarn why ${packageName}`;
     default:
       return null;
   }
