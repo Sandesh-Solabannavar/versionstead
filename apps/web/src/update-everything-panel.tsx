@@ -218,6 +218,7 @@ export function useUpdateEverything({
         snapshot: monitoring,
         status: localStatus(version, bridge.state ?? { status: "unsupported" }, null),
         latestVersion,
+        skippedVersion: application?.preferences.skippedAppVersion ?? null,
         now,
       }),
       ...computers.map((computer) => {

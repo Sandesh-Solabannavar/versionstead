@@ -647,7 +647,7 @@ function GeneralSettings() {
     app.update.status === "current"
       ? "Up to date"
       : app.update.status === "available"
-        ? `v${app.update.latestVersion} available`
+        ? `v${app.update.latestVersion} ${app.update.skipped ? "skipped" : "available"}`
         : app.update.status === "checking"
           ? "Checking…"
           : app.update.status === "unpublished"

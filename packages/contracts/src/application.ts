@@ -8,6 +8,8 @@ export const ApplicationPreferences = Schema.Struct({
   gitEnabled: Schema.Boolean,
   automaticRepositoryScans: Schema.Boolean,
   automaticAppUpdateChecks: Schema.Boolean,
+  /** A Versionstead release the owner chose not to be offered; a newer one is offered again. */
+  skippedAppVersion: Schema.optional(NullableString),
 });
 export type ApplicationPreferences = typeof ApplicationPreferences.Type;
 export const ToolStatus = Schema.Struct({
@@ -112,6 +114,8 @@ export const AppUpdate = Schema.Struct({
   notes: NullableString,
   checkedAt: NullableString,
   error: NullableString,
+  /** The release on offer is the one the owner skipped. Absent from older coordinators. */
+  skipped: Schema.optional(Schema.Boolean),
 });
 export type AppUpdate = typeof AppUpdate.Type;
 export const ApplicationSnapshot = Schema.Struct({
@@ -173,6 +177,8 @@ export const ChangeApplicationPreferences = Schema.Struct({
   gitEnabled: Schema.optional(Schema.Boolean),
   automaticRepositoryScans: Schema.optional(Schema.Boolean),
   automaticAppUpdateChecks: Schema.optional(Schema.Boolean),
+  /** A release version to skip, or null to be offered it again. */
+  skippedAppVersion: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(100)))),
 });
 export const ChangeSharing = Schema.Struct({
   enabled: Schema.Boolean,

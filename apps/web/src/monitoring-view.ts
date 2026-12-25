@@ -1306,6 +1306,10 @@ export function scanDuration(startedAt: string, endedAt: string): string {
 }
 
 /** Whether the sidebar shows the in-app updater: the bridge must be supported, and either the coordinator reports a release or the updater has moved past idle. */
+/** Whether a newer Versionstead is on offer: a release the owner skipped is not. */
+export const offersAppUpdate = (update: AppUpdate | undefined): boolean =>
+  update?.status === "available" && !update.skipped;
+
 export function showsAppUpdater(
   bridgeStatus: AppUpdateState["status"] | null,
   available: boolean,

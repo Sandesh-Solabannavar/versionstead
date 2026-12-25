@@ -72,6 +72,7 @@ export function UpdateDrawer({
   onClose,
   bridge: externalBridge,
   locked = false,
+  onSkip,
   children,
 }: {
   update: AppUpdate | undefined;
@@ -84,6 +85,8 @@ export function UpdateDrawer({
   bridge?: ReturnType<typeof useAppUpdateState>;
   /** Update everything is running and has this PC's update in hand. */
   locked?: boolean;
+  /** Skips the named release, or with null offers the skipped one again. */
+  onSkip?: (version: string | null) => void;
   /** Update everything, for an owner with paired PCs. */
   children?: ReactNode;
 }) {
@@ -136,6 +139,22 @@ export function UpdateDrawer({
           refusal={bridge.refusal}
           onRefusal={bridge.setRefusal}
         />
+      )}
+      {available && update.latestVersion && onSkip && (!app || app.status === "idle") && (
+        <div className="update-action">
+          {update.skipped ? (
+            <>
+              <p className="muted">{`You skipped ${update.latestVersion}. A newer release is offered again.`}</p>
+              <Button variant="ghost" onClick={() => onSkip(null)}>
+                Offer it again
+              </Button>
+            </>
+          ) : (
+            <Button variant="ghost" onClick={() => onSkip(update.latestVersion)}>
+              Skip this version
+            </Button>
+          )}
+        </div>
       )}
       {manual && update.latestVersion && (
         <div className="update-action">

@@ -70,6 +70,8 @@ export function planPc(input: {
   snapshot: MonitoringSnapshot | null;
   status: RemoteUpdateStatus | null;
   latestVersion: string | null;
+  /** The release this PC's owner skipped, where that is known (this PC). */
+  skippedVersion?: string | null;
   now: number;
 }): PcPlan {
   const { id, label, local, hold, snapshot, status, latestVersion, now } = input;
@@ -88,7 +90,9 @@ export function planPc(input: {
     ? `Update Versionstead on ${label} once to update it from here.`
     : newer && status.app.update?.state.status === "unsupported"
       ? `Versionstead on ${label} is updated by hand.`
-      : null;
+      : newer && latestVersion === input.skippedVersion
+        ? `Versionstead ${latestVersion} is skipped on ${label}.`
+        : null;
   const to = newer && note === null ? latestVersion : null;
   // Only a PC whose tools and Versionstead were both checked is called up to date.
   const idle =

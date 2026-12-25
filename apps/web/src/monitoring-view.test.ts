@@ -15,6 +15,7 @@ import type {
 import {
   appUpdateProgress,
   appUpdateReadyNote,
+  offersAppUpdate,
   showsAppUpdater,
   updateHeadline,
   updateInstructions,
@@ -2785,6 +2786,14 @@ test("the update drawer's download and ready text", () => {
     appUpdateReadyNote("0.5.0"),
     "Versionstead closes, installs 0.5.0 and opens again. Your settings, data and background service are kept.",
   );
+});
+
+test("a skipped release is not offered; any other newer release is", () => {
+  const release = { status: "available", latestVersion: "0.5.0" } as AppUpdate;
+  assert.equal(offersAppUpdate(release), true);
+  assert.equal(offersAppUpdate({ ...release, skipped: true }), false);
+  assert.equal(offersAppUpdate({ ...release, status: "current", skipped: false }), false);
+  assert.equal(offersAppUpdate(undefined), false);
 });
 
 test("showsAppUpdater gates the drawer on a supported bridge and a release or non-idle state", () => {

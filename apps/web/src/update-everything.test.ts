@@ -167,6 +167,17 @@ test("a PC whose Versionstead cannot be updated from here says why and keeps its
   });
 });
 
+test("a release skipped on this PC is left out, with the reason, and a newer one is planned", () => {
+  const skipped = plan({ skippedVersion: "0.4.15" });
+  assert.deepEqual(skipped.app, {
+    from: "0.4.14",
+    to: null,
+    note: "Versionstead 0.4.15 is skipped on Studio PC.",
+  });
+  assert.equal(skipped.skipped, "Versionstead 0.4.15 is skipped on Studio PC.");
+  assert.equal(plan({ skippedVersion: "0.4.15", latestVersion: "0.4.16" }).app.to, "0.4.16");
+});
+
 test("a PC with nothing to do is skipped, and only a checked one is called up to date", () => {
   const latest = status({ app: app("0.4.15") });
   assert.equal(plan({ status: latest }).skipped, "Up to date");

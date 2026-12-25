@@ -31,8 +31,13 @@ let shown = 0;
 function show({
   app,
   packaged = true,
+  onSkip,
   ...update
-}: Partial<AppUpdate> & { app?: AppUpdateState; packaged?: boolean } = {}) {
+}: Partial<AppUpdate> & {
+  app?: AppUpdateState;
+  packaged?: boolean;
+  onSkip?: (version: string | null) => void;
+} = {}) {
   if (app) window.versionstead = { appUpdate: async () => app } as unknown as DesktopBridge;
   root.render(
     <UpdateDrawer
@@ -52,6 +57,7 @@ function show({
       checkDisabled={false}
       onCheck={() => {}}
       onClose={() => {}}
+      {...(onSkip ? { onSkip } : {})}
     />,
   );
 }
@@ -120,6 +126,24 @@ test("Cancel stops a download, and a download that stalled says so with Try agai
   push({ status: "error", message: APP_UPDATE_STALLED });
   await expect.element(page.getByRole("alert")).toHaveTextContent(APP_UPDATE_STALLED);
   await expect.element(button("Try again")).toBeVisible();
+});
+
+test("a release can be skipped, and a skipped one says so and can be offered again", async () => {
+  const asked: (string | null)[] = [];
+  show({ app: { status: "idle" }, onSkip: (version) => asked.push(version) });
+  await button("Skip this version").click();
+  expect(asked).toEqual(["0.4.1"]);
+  show({ app: { status: "idle" }, skipped: true, onSkip: (version) => asked.push(version) });
+  await expect.element(text("You skipped 0.4.1. A newer release is offered again.")).toBeVisible();
+  await expect.element(button("Skip this version")).not.toBeInTheDocument();
+  // The skipped release can still be installed from here.
+  await expect.element(button("Download update")).toBeVisible();
+  await button("Offer it again").click();
+  expect(asked).toEqual(["0.4.1", null]);
+  // Nothing to skip when no release is on offer.
+  show({ app: { status: "idle" }, status: "current", onSkip: () => {} });
+  await expect.element(text("Versionstead is up to date")).toBeVisible();
+  await expect.element(button("Skip this version")).not.toBeInTheDocument();
 });
 
 test("a failed release check says so, and Check for updates stays in view", async () => {

@@ -351,6 +351,25 @@ test("application settings routes require local authentication and validate muta
     body: "Fixture release",
   });
   assert.equal((await app.checkUpdate()).update.status, "available");
+  // A skipped release is still reported, and marked, until a newer one is published.
+  assert.equal(app.snapshot().update.skipped, false);
+  const skipped = await app.changePreferences({ skippedAppVersion: "99.0.0" });
+  assert.equal(skipped.update.status, "available");
+  assert.equal(skipped.update.skipped, true);
+  assert.equal(skipped.preferences.skippedAppVersion, "99.0.0");
+  await assert.rejects(app.changePreferences({ skippedAppVersion: "v99 please" }), /version/);
+  assert.equal(app.snapshot().preferences.skippedAppVersion, "99.0.0");
+  fixture.setRelease({
+    tag_name: "v99.1.0",
+    html_url: "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v99.1.0",
+  });
+  const newer = (await app.checkUpdate()).update;
+  assert.deepEqual(
+    [newer.status, newer.latestVersion, newer.skipped],
+    ["available", "99.1.0", false],
+  );
+  const kept = await app.changePreferences({ skippedAppVersion: null });
+  assert.equal(kept.preferences.skippedAppVersion, null);
   fixture.setRelease({ tag_name: "v99.0.0", html_url: "https://attacker.invalid/installer" });
   assert.equal((await app.checkUpdate()).update.status, "failed");
 });
@@ -691,7 +710,18 @@ test("a paired client's update request reaches the host's desktop app only while
   if (!available) return t.skip(keyringSkip);
   const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
   core.changeSettings({ paused: true });
-  const host = await ApplicationService.create(core, undefined, undefined, undefined, credentials);
+  const fixture = providerFixture();
+  fixture.setRelease({
+    tag_name: "v99.0.0",
+    html_url: "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v99.0.0",
+  });
+  const host = await ApplicationService.create(
+    core,
+    fixture.fetcher,
+    undefined,
+    undefined,
+    credentials,
+  );
   t.after(async () => {
     await host.close();
     await core.close();
@@ -734,6 +764,18 @@ test("a paired client's update request reaches the host's desktop app only while
     appRunning: false,
     batch: null,
     app: { version: host.snapshot().update.currentVersion, update: null },
+  });
+  // A release the owner skipped here is not installed from another PC either.
+  const updateApp = () =>
+    peerRequest(invitation.origin, invitation.fingerprint, "/updates/app", { token, body: {} });
+  await host.checkUpdate();
+  await host.changePreferences({ skippedAppVersion: "99.0.0" });
+  await assert.rejects(updateApp(), {
+    message: `Versionstead 99.0.0 is skipped on ${label}. Update it there.`,
+  });
+  await host.changePreferences({ skippedAppVersion: null });
+  await assert.rejects(updateApp(), {
+    message: `Versionstead's desktop app isn't running on ${label}, or nobody is signed in.`,
   });
   host.changeClientUpdates(id, false);
   await assert.rejects(start(), refused);

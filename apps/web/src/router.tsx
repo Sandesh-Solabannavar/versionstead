@@ -59,6 +59,7 @@ import {
   platformLabel,
   plural,
   restartAdvice,
+  offersAppUpdate,
   showsAppUpdater,
 } from "./monitoring-view";
 import { Toaster, toast } from "./components/ui/toast";
@@ -818,7 +819,7 @@ function UtilityControls() {
     });
   };
   const update = snapshot?.update;
-  const available = update?.status === "available";
+  const available = offersAppUpdate(update);
   const bridge = useAppUpdateState();
   // The coordinator's own release check still drives idle; a supported updater replaces the manual steps.
   const appUpdate =
@@ -847,7 +848,7 @@ function UtilityControls() {
       : downloading
         ? appUpdateProgress(appUpdate)
         : available
-          ? `Versionstead ${update.latestVersion} available`
+          ? `Versionstead ${update?.latestVersion} available`
           : "Versionstead updates";
   return (
     <>
@@ -902,6 +903,17 @@ function UtilityControls() {
           }}
           bridge={bridge}
           locked={everything.active}
+          onSkip={(skippedAppVersion) =>
+            void change(
+              "preferences",
+              { skippedAppVersion },
+              skippedAppVersion
+                ? `Versionstead ${skippedAppVersion} skipped.`
+                : "The skipped release is offered again.",
+              "PATCH",
+              { key: actionKeys.preference("skippedAppVersion") },
+            )
+          }
         >
           <UpdateEverythingPanel run={everything} />
         </UpdateDrawer>

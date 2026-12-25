@@ -719,7 +719,7 @@ export class ApplicationService {
           },
         };
       }),
-      update: this.update,
+      update: this.release,
       outbound: {
         configured: this.state.secrets.some((secret) => secret.key === outboundKey),
         lastSentAt: this.outbound.lastSentAt,
@@ -874,6 +874,9 @@ export class ApplicationService {
   }
   async changePreferences(patch: typeof ChangeApplicationPreferences.Type) {
     const { gitEnabled } = this.state.preferences;
+    const skip = patch.skippedAppVersion;
+    if (typeof skip === "string" && semver.valid(skip) !== skip)
+      throw new InputError("Name the release to skip by its version, such as 1.2.3.");
     const defined = Object.fromEntries(
       Object.entries(patch).filter(([, value]) => value !== undefined),
     );
@@ -989,6 +992,15 @@ export class ApplicationService {
       result.git = git ?? project.git;
     }
     return result;
+  }
+  /** The release check, marked when what it offers is the release the owner skipped. */
+  private get release(): AppUpdate {
+    return {
+      ...this.update,
+      skipped:
+        this.update.status === "available" &&
+        this.update.latestVersion === this.state.preferences.skippedAppVersion,
+    };
   }
   async checkUpdate() {
     if (this.update.status === "checking") return this.snapshot();
@@ -1116,8 +1128,20 @@ export class ApplicationService {
         checkAllowed: (id) => void this.updatingClient(id),
         start: (id, items) =>
           this.remoteUpdates.start(this.updatingClient(id), this.coordinator.device.label, items),
-        startApp: (id) =>
-          this.remoteUpdates.startApp(this.updatingClient(id), this.coordinator.device.label),
+        startApp: async (id) => {
+          const client = this.updatingClient(id);
+          const { label } = this.coordinator.device;
+          const skipped = this.state.preferences.skippedAppVersion;
+          // The desktop app installs whatever its feed offers, so the release is looked up first.
+          // shortcut: a release check that fails lets the request through, refuse it if a skipped release is ever installed this way.
+          if (skipped && this.update.status !== "available") await this.checkUpdate();
+          if (this.release.skipped)
+            throw new RemoteUpdateRefused(
+              409,
+              `Versionstead ${skipped} is skipped on ${label}. Update it there.`,
+            );
+          return this.remoteUpdates.startApp(client, label);
+        },
         read: (id) => ({
           allowed: this.state.sharing.clients.find((c) => c.id === id)?.canUpdate === true,
           ...this.remoteUpdates.read(id, this.coordinator.device.label),
