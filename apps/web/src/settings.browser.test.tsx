@@ -976,6 +976,71 @@ test("this PC is renamed from its menu in Connections, and a refused name stays 
   ]);
 });
 
+test("a public repository outside the account's own list is found by its address and offered as watch only", async () => {
+  await page.viewport(1280, 900);
+  const connected = {
+    ...application,
+    providers: [{ kind: "github", checkedAt: null, error: null, enabled: true, account: "owner" }],
+  } as ApplicationSnapshot;
+  const asked: unknown[] = [];
+  render("/projects", connected, (url, init) => {
+    if (url.endsWith("/api/application/repositories/github"))
+      return Response.json([
+        {
+          id: "1",
+          name: "owner/mine",
+          defaultBranch: "main",
+          url: "https://github.com/owner/mine",
+          private: true,
+        },
+      ]);
+    if (!url.endsWith("/api/application/repositories/find")) return undefined;
+    const body = JSON.parse(String(init?.body)) as { name: string };
+    asked.push(body);
+    return Response.json(
+      body.name === "public/tool"
+        ? {
+            id: "77",
+            name: "public/tool",
+            defaultBranch: "trunk",
+            url: "https://github.com/public/tool",
+            private: false,
+          }
+        : null,
+    );
+  });
+  const from = async (address: string) => {
+    await userEvent.click(page.getByRole("button", { name: "Add project", exact: true }));
+    await userEvent.click(page.getByRole("button", { name: /^Git URL/ }));
+    await userEvent.fill(page.getByRole("textbox", { name: "Repository URL" }), address);
+    await userEvent.click(page.getByRole("button", { name: "Continue" }));
+  };
+  await from("https://github.com/public/tool");
+  await expect
+    .element(page.getByRole("textbox", { name: "Branch or ref for public/tool" }))
+    .toHaveValue("trunk");
+  await expect.element(page.getByText("Public · GitHub")).toBeVisible();
+  // Not a repository of this account, so nothing here can be changed in it.
+  await expect
+    .element(page.getByRole("combobox", { name: "Repository maintenance intent" }))
+    .toHaveTextContent("Watch only");
+  await expect
+    .element(page.getByText(/^Your account is not a member of this repository\./))
+    .toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Close dialog", exact: true }));
+
+  await from("https://github.com/hidden/tool");
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent(
+      "GitHub shows no repository hidden/tool to this account. Check the address; a private repository needs an account that can read it.",
+    );
+  expect(asked).toEqual([
+    { kind: "github", name: "public/tool" },
+    { kind: "github", name: "hidden/tool" },
+  ]);
+});
+
 test("removing a connected PC says when the other PC could not be told", async () => {
   await page.viewport(1280, 900);
   const den = {

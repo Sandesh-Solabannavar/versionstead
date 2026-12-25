@@ -879,6 +879,12 @@ test("environment endpoints require local authentication and validate fields", a
     400,
   );
   assert.equal((await call("/api/application/invitation", { mutual: "yes" })).status, 400);
+  for (const body of [{ kind: "bitbucket", name: "a/b" }, { kind: "github" }, { name: "a/b" }])
+    assert.equal(
+      (await call("/api/application/repositories/find", body)).status,
+      400,
+      JSON.stringify(body),
+    );
   assert.equal(
     (await call("/api/application/computers/scan", { id: randomUUID(), projectId: 5 })).status,
     400,

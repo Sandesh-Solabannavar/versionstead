@@ -145,6 +145,54 @@ export async function providerAccount(
   return account;
 }
 
+/** One repository as either provider describes it; null for an empty one, which has no commit to scan. */
+function repositoryRow(kind: ProviderKind, raw: unknown): Repository | null {
+  const row = object(raw);
+  const id = String(row.id ?? "");
+  const name = string(kind === "github" ? row.full_name : row.path_with_namespace);
+  const branch = string(row.default_branch);
+  if (!/^\d+$/.test(id) || !name || !repositoryName(name, kind)) {
+    throw new InputError("The provider returned an invalid repository identity.");
+  }
+  if (!branch) return null;
+  return {
+    id,
+    name,
+    defaultBranch: branch,
+    url: `https://${kind === "github" ? "github.com" : "gitlab.com"}/${name}`,
+    private: kind === "github" ? row.private === true : row.visibility !== "public",
+  };
+}
+
+/**
+ * One repository by its owner/name, for a public repository the account is not a member of and so
+ * never sees in its own list. Null when the provider shows no such repository to this account.
+ */
+export async function findRepository(
+  kind: ProviderKind,
+  token: string,
+  name: string,
+  fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
+) {
+  if (name.length > 255 || !repositoryName(name, kind))
+    throw new InputError("Enter the repository as owner/name.");
+  // The name is letters, digits, dots, dashes and underscores between slashes, so it is safe in a path.
+  const raw = await json(
+    kind,
+    token,
+    kind === "github" ? `/repos/${name}` : `/projects/${encodeURIComponent(name)}`,
+    fetcher,
+    signal ? AbortSignal.any([AbortSignal.timeout(25000), signal]) : AbortSignal.timeout(25000),
+    true,
+  );
+  if (raw === null) return null;
+  const repository = repositoryRow(kind, raw);
+  if (!repository)
+    throw new InputError("This repository has no commits yet, so there is nothing to scan.");
+  return repository;
+}
+
 export async function listRepositories(
   kind: ProviderKind,
   token: string,
@@ -178,21 +226,8 @@ export async function listRepositories(
     if (!Array.isArray(value))
       throw new InputError("The provider returned an invalid repository list.");
     for (const raw of value) {
-      const row = object(raw);
-      const id = String(row.id ?? "");
-      const name = string(kind === "github" ? row.full_name : row.path_with_namespace);
-      const branch = string(row.default_branch);
-      if (!/^\d+$/.test(id) || !name || !repositoryName(name, kind)) {
-        throw new InputError("The provider returned an invalid repository identity.");
-      }
-      if (!branch) continue; // Empty repositories have no commit to scan.
-      repositories.push({
-        id,
-        name,
-        defaultBranch: branch,
-        url: `https://${kind === "github" ? "github.com" : "gitlab.com"}/${name}`,
-        private: kind === "github" ? row.private === true : row.visibility !== "public",
-      });
+      const repository = repositoryRow(kind, raw);
+      if (repository) repositories.push(repository);
     }
     const linkNext = parseNextLink(res.link, hosts[kind]);
     if (linkNext.kind === "invalid") {

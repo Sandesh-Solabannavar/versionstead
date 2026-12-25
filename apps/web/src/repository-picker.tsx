@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, LockKeyhole, Search } from "lucide-react";
 import {
+  decodeFoundRepository,
   decodeRepositoryList,
   type ProviderKind,
   type Repository,
@@ -39,6 +40,8 @@ export function RepositorySelection({
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [mode, setMode] = useState<Project["mode"]>("maintained");
+  // The id of a repository found by its address that the account is not a member of.
+  const [outside, setOutside] = useState<string | null>(null);
   const [generation, setGeneration] = useState(0);
   const name = kind === "github" ? "GitHub" : "GitLab";
   const provider = app?.providers.find((p) => p.kind === kind);
@@ -61,10 +64,30 @@ export function RepositorySelection({
           if (target) {
             setSelected({ [target.id]: target.defaultBranch });
             setConfirming(true);
-          } else
-            setError(
-              "This repository was not found among the account's accessible repositories. Check its URL and token access.",
+          } else {
+            // The account's own list holds only what it is a member of; a public repository is asked for by name.
+            const found = await request(
+              "/api/application/repositories/find",
+              decodeFoundRepository,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ kind, name: repositoryName }),
+                signal: AbortSignal.any([current.signal, AbortSignal.timeout(30000)]),
+              },
             );
+            if (current.signal.aborted) return;
+            if (found) {
+              setRepositories([...rows, found]);
+              setSelected({ [found.id]: found.defaultBranch });
+              setOutside(found.id);
+              setMode("watch");
+              setConfirming(true);
+            } else
+              setError(
+                `${kind === "github" ? "GitHub" : "GitLab"} shows no repository ${repositoryName} to this account. Check the address; a private repository needs an account that can read it.`,
+              );
+          }
         }
       } catch (failure) {
         if (!current.signal.aborted)
@@ -231,6 +254,12 @@ export function RepositorySelection({
               onChange={(value) => setMode(value as Project["mode"])}
             />
           </label>
+          {outside !== null && outside in selected && (
+            <p className="muted small">
+              Your account is not a member of this repository. Watch only reports what changes
+              without listing work for you; its provider alerts stay unread without access to them.
+            </p>
+          )}
           <p className="muted small">
             {app?.preferences.automaticRepositoryScans
               ? "A read-only scan follows your automatic-scanning and scheduling preferences."

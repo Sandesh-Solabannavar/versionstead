@@ -37,6 +37,7 @@ import { InputError, inspectProject, object } from "./adapters/projects.ts";
 import { discoverTools, inspectGit, runTool } from "./adapters/development-tools.ts";
 import {
   providerAccount,
+  findRepository,
   listRepositories,
   inspectRepository,
   repositoryDirectory,
@@ -172,6 +173,8 @@ export class ApplicationService {
   private state: State;
   private readonly plainSecrets = new Map<string, Redacted.Redacted<string>>();
   private readonly repositoryLists = new Map<ProviderKind, readonly Repository[]>();
+  // Repositories found by name that the account's own list does not hold; a new listing keeps them.
+  private readonly foundRepositories = new Map<ProviderKind, readonly Repository[]>();
   private readonly peerSupervisor = new PeerSupervisor();
   private readonly peerGeneration = new Map<string, number>();
   private readonly cliRefreshInFlight = new Map<ProviderKind, Promise<string | null>>();
@@ -924,6 +927,7 @@ export class ApplicationService {
       this.setCliProvider(kind, false);
       const forgetting = this.forgetSecret(`provider:${kind}`);
       this.repositoryLists.delete(kind);
+      this.foundRepositories.delete(kind);
       this.updateProvider(kind, { account: null, enabled: false, error: null });
       this.save();
       await forgetting;
@@ -957,6 +961,30 @@ export class ApplicationService {
       throw new InputError(this.provider(kind).error!);
     }
   }
+  /**
+   * Looks up one repository by owner/name, for a public repository the account is not a member of.
+   * Null when the provider shows none; what it finds can then be selected like a listed one.
+   */
+  async findRepository(kind: ProviderKind, name: string) {
+    if (!this.provider(kind).enabled)
+      throw new InputError("Connect and enable this provider first.");
+    let found;
+    try {
+      found = await this.withProviderToken(kind, (token) =>
+        findRepository(kind, token, name.trim(), this.fetcher, this.shutdown.signal),
+      );
+    } catch (cause) {
+      if (cause instanceof InputError) throw cause;
+      throw new InputError(
+        "The repository could not be looked up. Check authentication and the provider rate limit.",
+      );
+    }
+    if (found) {
+      const others = (this.foundRepositories.get(kind) ?? []).filter((r) => r.id !== found.id);
+      this.foundRepositories.set(kind, [...others, found].slice(-50));
+    }
+    return found;
+  }
   async selectRepository(
     kind: ProviderKind,
     repositoryId: string,
@@ -965,7 +993,9 @@ export class ApplicationService {
     folder?: string,
   ) {
     const repos = this.repositoryLists.get(kind) ?? (await this.repositories(kind));
-    const repo = repos.find((r) => r.id === repositoryId);
+    const repo =
+      repos.find((r) => r.id === repositoryId) ??
+      this.foundRepositories.get(kind)?.find((r) => r.id === repositoryId);
     if (!repo || !this.provider(kind).enabled)
       throw new InputError("Choose a repository from this connected provider.");
     const branch = ref?.trim() || repo.defaultBranch;

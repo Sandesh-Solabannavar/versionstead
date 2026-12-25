@@ -51,6 +51,8 @@ import {
   decodeRemovedComputer,
   decodeComputerSnapshot,
   decodeRepositoryList,
+  decodeFoundRepository,
+  FindRepository,
   decodeInvitation,
 } from "@versionstead/contracts/application";
 import {
@@ -406,6 +408,11 @@ export async function startServer(
             json(
               decodeRepositoryList(await application.repositories(decode(ProviderKind, provider))),
             );
+            return;
+          }
+          if (path === "/api/application/repositories/find" && request.method === "POST") {
+            const input = decode(FindRepository, await readJson(request));
+            json(decodeFoundRepository(await application.findRepository(input.kind, input.name)));
             return;
           }
           if (path === "/api/application/repositories" && request.method === "POST") {

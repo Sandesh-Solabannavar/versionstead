@@ -106,6 +106,27 @@ function providerFixture() {
           visibility: "private",
         },
       ]);
+    // One repository by name: public ones the account is not a member of, and one that is hidden.
+    const named =
+      kind === "github"
+        ? /^\/repos\/([^/]+\/[^/]+)$/.exec(url.pathname)?.[1]
+        : /^\/api\/v4\/projects\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (named) {
+      // The provider matches names without regard to case and answers with the one it keeps.
+      const name = decodeURIComponent(named).toLowerCase();
+      if (name === "public/empty")
+        return response(
+          kind === "github"
+            ? { id: 78, full_name: name, default_branch: null, private: false }
+            : { id: 78, path_with_namespace: name, default_branch: null, visibility: "public" },
+        );
+      if (!name.startsWith("public/")) return new Response("", { status: 404 });
+      return response(
+        kind === "github"
+          ? { id: 77, full_name: name, default_branch: "trunk", private: false }
+          : { id: 77, path_with_namespace: name, default_branch: "trunk", visibility: "public" },
+      );
+    }
     if (url.pathname.endsWith("/releases/latest"))
       return release ? response(release) : new Response("", { status: 404 });
     if (url.pathname.includes("/commits/")) {
@@ -466,6 +487,58 @@ test("reconnecting deletes the previous keychain item and disconnecting deletes 
   await app.changeProvider("github", false, true);
   assert.equal(keyring.items.size, 0, "Disconnect deletes the keychain item");
   assert.equal((core.readApplication() as StoredApplication).secrets.length, 0);
+});
+
+test("a public repository the account is not a member of is found by its name and can be watched", async (t) => {
+  const credentials = fakeKeyring().options;
+  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  core.changeSettings({ paused: true });
+  const fixture = providerFixture();
+  const app = await ApplicationService.create(
+    core,
+    fixture.fetcher,
+    undefined,
+    undefined,
+    credentials,
+  );
+  t.after(async () => {
+    await app.close();
+    await core.close();
+    await cleanupTemporary(t);
+  });
+  for (const kind of ["github", "gitlab"] as const) {
+    await app.connectProvider(kind, "fixture-token");
+    const listed = await app.repositories(kind);
+    assert(!listed.some((repo) => repo.name === "public/tool"));
+
+    const found = await app.findRepository(kind, "Public/Tool");
+    assert.deepEqual(found, {
+      id: "77",
+      name: "public/tool",
+      defaultBranch: "trunk",
+      url: `https://${kind}.com/public/tool`,
+      private: false,
+    });
+    const asked = new URL(fixture.requests.at(-1).url);
+    assert.equal(
+      asked.pathname,
+      kind === "github" ? "/repos/Public/Tool" : "/api/v4/projects/Public%2FTool",
+    );
+    // A later listing does not forget it, so it can still be selected.
+    await app.repositories(kind);
+    const added = await app.selectRepository(kind, "77", undefined, "watch");
+    assert.equal(added.repository?.name, "public/tool");
+    assert.equal(added.mode, "watch");
+
+    assert.equal(await app.findRepository(kind, "hidden/tool"), null);
+    await assert.rejects(app.findRepository(kind, "public/empty"), {
+      message: "This repository has no commits yet, so there is nothing to scan.",
+    });
+    for (const name of ["../x", "one", "a/b?c=d", "a/b c", "x".repeat(300) + "/y"])
+      await assert.rejects(app.findRepository(kind, name), {
+        message: "Enter the repository as owner/name.",
+      });
+  }
 });
 
 test("selected repositories scan automatically; protected credentials and retained evidence survive restart", async (t) => {

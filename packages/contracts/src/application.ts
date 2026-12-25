@@ -174,6 +174,12 @@ export const RemovedComputer = Schema.Struct({
 });
 export const decodeRemovedComputer = Schema.decodeUnknownSync(RemovedComputer);
 export const decodeRepositoryList = Schema.decodeUnknownSync(Schema.Array(Repository));
+export const FindRepository = Schema.Struct({
+  kind: ProviderKind,
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
+});
+/** One repository looked up by name, or null when the provider shows none to this account. */
+export const decodeFoundRepository = Schema.decodeUnknownSync(Schema.NullOr(Repository));
 export const ConnectProvider = Schema.Struct({
   kind: ProviderKind,
   token: Schema.optional(Schema.String),
