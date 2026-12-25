@@ -108,6 +108,9 @@ test("project changes reject invalid names, icons, actions and shortcuts and nev
     { actions: [action, action] },
     { actions: [{ ...action, command: "\0" }] },
     { actions: [{ ...action, shortcut: "i" }] },
+    { actions: [{ ...action, timeoutMinutes: 0 }] },
+    { actions: [{ ...action, timeoutMinutes: 1441 }] },
+    { actions: [{ ...action, timeoutMinutes: 1.5 }] },
     {
       actions: Array.from({ length: 21 }, (_, i) => ({
         ...action,
@@ -130,6 +133,8 @@ test("project changes reject invalid names, icons, actions and shortcuts and nev
   assert(!JSON.stringify(shared).includes("secret-do-not-share"));
   assert(!JSON.stringify(shared).includes(f.path));
   assert.deepEqual(shared.projects[0].icon, { kind: "emoji", emoji: "🚀" });
+  f.core.changeProject(f.project.id, { actions: [{ ...action, timeoutMinutes: 90 }] });
+  assert.equal(f.core.snapshot().projects[0].actions[0].timeoutMinutes, 90);
 });
 test("authenticated project updates accept partial settings and reject malformed or oversized commands", async (t) => {
   const f = await fixture(t);

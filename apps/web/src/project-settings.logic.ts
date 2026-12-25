@@ -73,6 +73,23 @@ export function commandRunnerNote(platform: string | undefined, shell: string | 
     ? ` ${shell} runs it as a login shell as your user.`
     : " Your login shell runs it as your user.";
 }
+/** The editor's time limit field: empty keeps ten minutes, else whole minutes up to a day. */
+export function commandTimeLimit(field: string) {
+  const text = field.trim();
+  if (!text) return undefined;
+  const minutes = /^\d+$/.test(text) ? Number(text) : 0;
+  if (minutes < 1 || minutes > 1440)
+    throw new Error(
+      "Enter a time limit from 1 to 1440 minutes, or leave it empty for ten minutes.",
+    );
+  return minutes;
+}
+/** What stands in for a command's output when there is none to show. */
+export function commandOutputNote(status: "running" | "completed" | "failed" | "stopped") {
+  return status === "running"
+    ? "Waiting for output…"
+    : "No output to show. Output is kept only until Versionstead UI quits.";
+}
 /** The command editor's syntax hint for the platform that will run the command. */
 export function commandSyntaxNote(platform: string | undefined) {
   if (platform === "win32") return "Windows PowerShell syntax. Saving does not run this command.";

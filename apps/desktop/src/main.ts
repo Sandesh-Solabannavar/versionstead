@@ -831,6 +831,7 @@ if (!app.requestSingleInstanceLock()) {
       const firstLaunch = !existsSync(join(app.getPath("userData"), "window-settings.json"));
       windowPreferences = await loadWindowPreferences(app.getPath("userData"));
       windowPreferencesLoaded = true;
+      await projectActionRunner.keep(app.getPath("userData"));
       if (commandAvailable())
         void (async () => {
           const directory = app.getPath("userData");

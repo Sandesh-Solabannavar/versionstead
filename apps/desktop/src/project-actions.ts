@@ -1,12 +1,17 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, readFile, realpath, stat } from "node:fs/promises";
+import { access, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, normalize } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Project } from "@versionstead/contracts/monitoring";
-import { validateProjectChanges, type ActionRun } from "@versionstead/contracts/project-settings";
+import {
+  decodeActionRunHistory,
+  validateProjectChanges,
+  type ActionRun,
+} from "@versionstead/contracts/project-settings";
+import { writeFileAtomically } from "@versionstead/server/atomic-write";
 import { stopProcessTree } from "@versionstead/server/adapters/process-tree";
 import { toolDirectories } from "@versionstead/server/adapters/tool-paths";
 
@@ -80,9 +85,17 @@ export async function projectDirectory({ path: selected, repository }: Project):
   return path;
 }
 
+// Output is kept in memory only, and only this much of its end (ActionRun allows 65536 characters).
+const OUTPUT_KEPT = 60_000;
+const OUTPUT_CUT = "[Earlier output is not kept.]\n";
+const historyFile = (directory: string) => join(directory, "project-command-history.json");
+
 /** Owner-triggered desktop commands. Never imported by the monitoring coordinator. */
 export class ProjectActionRunner {
   private runs = new Map<string, Running>();
+  // Each command's last result without its output, and the folder it is saved in.
+  private history: { directory: string; past: ActionRun[] } | null = null;
+  private saving: Promise<void> = Promise.resolve();
   private starting = new Set<string>();
   private closing = false;
   private readonly timeoutMs: number;
@@ -96,6 +109,32 @@ export class ProjectActionRunner {
       this.starting.size > 0 ||
       [...this.runs.values()].some((run) => run.state.status === "running")
     );
+  }
+  /** Saves each command's last result in this folder and reads back what an earlier session left. */
+  async keep(directory: string) {
+    let past: ActionRun[] = [];
+    try {
+      const file = historyFile(directory);
+      if ((await stat(file)).size <= 512 * 1024)
+        past = [...decodeActionRunHistory(JSON.parse(await readFile(file, "utf8")))];
+    } catch {
+      // A missing or unreadable file is no history; the next result replaces it.
+    }
+    this.history = { directory, past };
+  }
+  private remember(change: (past: ActionRun[]) => ActionRun[]) {
+    const history = this.history;
+    if (!history) return;
+    const past = change(history.past).slice(-200);
+    history.past = past;
+    this.saving = this.saving
+      .catch(() => {})
+      .then(async () => {
+        await mkdir(history.directory, { recursive: true });
+        await writeFileAtomically(historyFile(history.directory), JSON.stringify(past), {
+          mode: 0o600,
+        });
+      });
   }
 
   async start(project: Project, actionId: string): Promise<ActionRun> {
@@ -174,7 +213,6 @@ export class ProjectActionRunner {
             });
       let stopped: Promise<void> | undefined;
       let finished = false;
-      let bytes = 0;
       let resolveDone!: () => void;
       const done = new Promise<void>((resolve) => {
         resolveDone = resolve;
@@ -187,19 +225,27 @@ export class ProjectActionRunner {
         return stopped;
       };
       const decoders = [new StringDecoder("utf8"), new StringDecoder("utf8")];
-      const output = (chunk: Buffer, decoder: StringDecoder) => {
-        bytes += chunk.length;
-        if (bytes > 65536) {
-          void stop("Output exceeded 64 KiB; the command was stopped.");
-          return;
+      let text = "";
+      let cut = false;
+      const output = (more: string) => {
+        text += more;
+        if (text.length > OUTPUT_KEPT) {
+          cut = true;
+          text = text.slice(-OUTPUT_KEPT);
+          // Never start on the second half of a character that takes two code units.
+          if (text.charCodeAt(0) >= 0xdc00 && text.charCodeAt(0) <= 0xdfff) text = text.slice(1);
         }
-        state.output += decoder.write(chunk);
+        state.output = cut ? OUTPUT_CUT + text : text;
       };
-      child.stdout!.on("data", (chunk: Buffer) => output(chunk, decoders[0]!));
-      child.stderr!.on("data", (chunk: Buffer) => output(chunk, decoders[1]!));
-      const timer = setTimeout(() => {
-        void stop("The command exceeded its ten-minute runtime limit.");
-      }, this.timeoutMs);
+      child.stdout!.on("data", (chunk: Buffer) => output(decoders[0]!.write(chunk)));
+      child.stderr!.on("data", (chunk: Buffer) => output(decoders[1]!.write(chunk)));
+      const minutes = action.timeoutMinutes;
+      const timer = setTimeout(
+        () => {
+          void stop(`The command ran longer than its limit of ${minutes ?? 10} minutes.`);
+        },
+        minutes ? minutes * 60_000 : this.timeoutMs,
+      );
       child.once("error", () => {
         state.status = "failed";
         state.error = "The command shell could not start.";
@@ -207,10 +253,15 @@ export class ProjectActionRunner {
       child.once("close", (code) => {
         finished = true;
         clearTimeout(timer);
-        state.output += decoders.map((d) => d.end()).join("");
+        output(decoders.map((d) => d.end()).join(""));
         state.exitCode = code;
         if (state.status === "running")
           state.status = stopped ? "stopped" : code === 0 ? "completed" : "failed";
+        state.finishedAt = new Date().toISOString();
+        this.remember((past) => [
+          ...past.filter((r) => r.projectId !== state.projectId || r.actionId !== state.actionId),
+          { ...state, output: "" },
+        ]);
         resolveDone();
       });
       for (const [oldId, run] of this.runs)
@@ -232,7 +283,10 @@ export class ProjectActionRunner {
     const run = [...this.runs.values()].findLast(
       (r) => r.state.projectId === projectId && r.state.actionId === actionId,
     );
-    return run ? { ...run.state } : null;
+    if (run) return { ...run.state };
+    return (
+      this.history?.past.find((r) => r.projectId === projectId && r.actionId === actionId) ?? null
+    );
   }
   async stop(id: string): Promise<ActionRun> {
     const run = this.runs.get(id);
@@ -248,6 +302,7 @@ export class ProjectActionRunner {
         .filter((run) => run.state.status === "running")
         .map((run) => run.stop("Versionstead UI is quitting.")),
     );
+    await this.saving.catch(() => {});
   }
   async stopProject(projectId: string) {
     await Promise.all(
@@ -255,6 +310,8 @@ export class ProjectActionRunner {
         .filter((run) => run.state.projectId === projectId && run.state.status === "running")
         .map((run) => run.stop("The project is being removed.")),
     );
+    this.remember((past) => past.filter((r) => r.projectId !== projectId));
+    await this.saving.catch(() => {});
   }
   async reconcile(projects: readonly Pick<Project, "id" | "actions">[]) {
     const actions = new Map(

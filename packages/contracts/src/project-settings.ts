@@ -69,6 +69,10 @@ export const ProjectAction = Schema.Struct({
   command: text(4096),
   icon: Schema.Literals(["play", "terminal", "test", "build", "server", "package"]),
   shortcut: Schema.NullOr(text(80)),
+  /** How long the command may run before it is stopped. Absent is ten minutes. */
+  timeoutMinutes: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1440 })),
+  ),
 });
 export type ProjectAction = typeof ProjectAction.Type;
 export const ProjectActions = Schema.Array(ProjectAction).check(Schema.isMaxLength(20));
@@ -106,9 +110,15 @@ export const ActionRun = Schema.Struct({
   output: Schema.String.check(Schema.isMaxLength(65536)),
   exitCode: Schema.NullOr(Schema.Number),
   error: Schema.NullOr(Schema.String),
+  /** When the command ended; absent while it runs. */
+  finishedAt: Schema.optional(Schema.String),
 });
 export type ActionRun = typeof ActionRun.Type;
 export const decodeActionRun = Schema.decodeUnknownSync(ActionRun);
+/** The last result of each command, as the desktop app keeps it between sessions: no output. */
+export const decodeActionRunHistory = Schema.decodeUnknownSync(
+  Schema.Array(ActionRun).check(Schema.isMaxLength(200)),
+);
 /** What the desktop app opens in a project's folder; it looks the folder up by the project's ID. */
 export const OpenProjectRequest = Schema.Struct({
   projectId: text(100),
