@@ -2,6 +2,7 @@ import type {
   Finding,
   FindingRule,
   MonitoringSnapshot,
+  Project,
   ScanEvidence,
 } from "@versionstead/contracts/monitoring";
 import {
@@ -128,6 +129,65 @@ const shorten = (value: string, limit: number) => {
     ? `${characters.slice(0, limit - 1).join("")}…`
     : characters.join("");
 };
+const issueTitles: Record<Finding["kind"], string> = {
+  update: "Update available",
+  advisory: "advisory",
+  lifecycle: "Support change",
+  coverage: "Incomplete check",
+  other: "Finding",
+};
+// What a finding quotes from elsewhere goes in a code span, where a mention, a reference or markup stays text.
+const codeSpan = (value: string, limit = 100) =>
+  `\`${shorten(value, limit).replaceAll("`", "'")}\``;
+
+/**
+ * The address of a new issue in a finding's GitHub or GitLab repository with its title and body
+ * filled in. Nothing is created until the owner submits it there, so it needs no write access.
+ * Local paths and this PC's name are left out. Null when the repository name is not owner/name, or
+ * the address would be longer than a server takes.
+ */
+export function newIssueUrl(
+  repository: Pick<NonNullable<Project["repository"]>, "provider" | "name">,
+  finding: Finding,
+): string | null {
+  const github = repository.provider === "github";
+  if (
+    !/^[A-Za-z0-9][\w.-]*(?:\/[A-Za-z0-9][\w.-]*)+$/.test(repository.name) ||
+    (github && repository.name.split("/").length !== 2)
+  )
+    return null;
+  const what =
+    finding.kind === "advisory"
+      ? `${finding.severity[0]!.toUpperCase()}${finding.severity.slice(1)} severity advisory`
+      : issueTitles[finding.kind];
+  const title = shorten(
+    `${what}: ${finding.name}${finding.installedVersion ? ` ${finding.installedVersion}` : ""}`,
+    120,
+  );
+  const advisory = httpsUrl(finding.advisoryUrl);
+  const day = /^\d{4}-\d{2}-\d{2}/.exec(finding.detectedAt)?.[0];
+  const body = [
+    finding.packageName ? `- Package: ${codeSpan(finding.packageName)}` : null,
+    finding.installedVersion ? `- Installed version: ${codeSpan(finding.installedVersion)}` : null,
+    finding.availableVersion ? `- Available version: ${codeSpan(finding.availableVersion)}` : null,
+    finding.kind === "advisory" ? `- Severity: ${finding.severity}` : null,
+    `- Source: ${codeSpan(finding.source)}`,
+    advisory && advisory.length <= 300 ? `- Advisory: <${advisory}>` : null,
+    `- Details: ${codeSpan(finding.description, 500)}`,
+    day ? `- First detected: ${day}` : null,
+    "",
+    "Found by Versionstead, which only reads. Check the source and the affected versions before acting.",
+  ]
+    .filter((line) => line !== null)
+    .join("\n");
+  const [titleKey, bodyKey] = github ? ["title", "body"] : ["issue[title]", "issue[description]"];
+  const url = `https://${github ? "github.com" : "gitlab.com"}/${repository.name}/${
+    github ? "" : "-/"
+  }issues/new?${titleKey}=${encodeURIComponent(title)}&${bodyKey}=${encodeURIComponent(body)}`;
+  // shortcut: an address past 6,000 characters is not offered, shorten the details further if that ever shows.
+  return url.length <= 6000 ? url : null;
+}
+
 const packageLabel = (finding: Finding) =>
   finding.packageName && finding.packageName !== finding.name
     ? `${finding.name} (${finding.packageName})`

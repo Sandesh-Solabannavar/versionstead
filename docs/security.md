@@ -8,14 +8,14 @@ The administrative coordinator stays on loopback. A separate opt-in HTTPS eviden
 
 ## Trust boundaries
 
-| Boundary                        | Required controls before the feature ships                                                                                                                        |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Browser/Electron → coordinator  | Validated request/response schemas, strict routes and methods, body limits, origin/host policy for browser requests, and authentication for sensitive operations. |
-| Collector → coordinator         | Explicit pairing, authenticated TLS, per-device credentials, revocation, bounded payloads, replay/idempotency handling, and rate limits.                          |
-| Repository/filesystem → scanner | Explicitly selected roots, validated paths, symlink/traversal handling, bounded file sizes and parse work, format validation, and no script execution.            |
-| Coordinator → executable        | Allowlisted tool identity, argument arrays without shell interpolation, timeouts, bounded output, cancellation, and a controlled environment.                     |
-| Coordinator → remote source     | Fixed/validated destinations, HTTPS, redirect policy, response limits, timeouts/backoff, and careful token scoping.                                               |
-| Electron renderer → host        | Sandboxing, context isolation, Node integration disabled, narrow IPC if needed, navigation restrictions, and controlled external-link opening.                    |
+| Boundary                        | Required controls before the feature ships                                                                                                                                                                                                              |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Browser/Electron → coordinator  | Validated request/response schemas, strict routes and methods, body limits, origin/host policy for browser requests, and authentication for sensitive operations.                                                                                       |
+| Collector → coordinator         | Explicit pairing, authenticated TLS, per-device credentials, revocation, bounded payloads, replay/idempotency handling, and rate limits.                                                                                                                |
+| Repository/filesystem → scanner | Explicitly selected roots, validated paths, symlink/traversal handling, bounded file sizes and parse work, format validation, and no script execution.                                                                                                  |
+| Coordinator → executable        | Allowlisted tool identity, argument arrays without shell interpolation, timeouts, bounded output, cancellation, and a controlled environment.                                                                                                           |
+| Coordinator → remote source     | Fixed/validated destinations, HTTPS, redirect policy, response limits, timeouts/backoff, and careful token scoping.                                                                                                                                     |
+| Electron renderer → host        | Sandboxing, context isolation, Node integration disabled, narrow IPC if needed, navigation restrictions, and controlled external-link opening (advisory, package and repository pages, and a repository's new-issue page with only a title and a body). |
 
 LAN membership and Tailscale reachability are transport facts, not authorization. Hostnames and IP addresses are not device identities. Repository metadata, scanner output, and registry responses remain untrusted even when fetched over HTTPS.
 

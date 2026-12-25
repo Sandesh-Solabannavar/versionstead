@@ -15,6 +15,7 @@ import {
   exportFindings,
   exportNotice,
   markdownText,
+  newIssueUrl,
   plainText,
   scopeChoice,
   type ExportFormat,
@@ -1159,4 +1160,70 @@ test("a connected PC exports from its own evidence and is not named", () => {
   const text = exportFindings(snapshot, scope, "markdown", generatedAt).text;
   assert.ok(text.startsWith("# Versionstead findings: A connected PC and its projects\n"));
   assert.ok(!text.includes("This PC"));
+});
+
+test("a finding becomes a prefilled new-issue address of its GitHub or GitLab repository", () => {
+  const advisory = finding({
+    kind: "advisory",
+    name: "lodash",
+    packageName: "lodash",
+    installedVersion: "4.17.20",
+    availableVersion: "4.17.21",
+    severity: "high",
+    source: "OSV",
+    // What an advisory says is not ours: a mention, a reference and markup must stay text.
+    description: "lodash: Prototype pollution in `merge` @octocat #12 <b>bold</b>\nsecond line",
+    advisoryUrl: "https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm",
+    detectedAt: "2026-12-01T10:00:00.000Z",
+    subjectLabel: "OWNER-LAPTOP",
+  });
+  const body = [
+    "- Package: `lodash`",
+    "- Installed version: `4.17.20`",
+    "- Available version: `4.17.21`",
+    "- Severity: high",
+    "- Source: `OSV`",
+    "- Advisory: <https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm>",
+    "- Details: `lodash: Prototype pollution in 'merge' @octocat #12 <b>bold</b> second line`",
+    "- First detected: 2026-12-01",
+    "",
+    "Found by Versionstead, which only reads. Check the source and the affected versions before acting.",
+  ].join("\n");
+
+  const github = new URL(newIssueUrl({ provider: "github", name: "owner/repo.js" }, advisory)!);
+  assert.equal(github.origin + github.pathname, "https://github.com/owner/repo.js/issues/new");
+  assert.deepEqual([...github.searchParams.keys()], ["title", "body"]);
+  assert.equal(github.searchParams.get("title"), "High severity advisory: lodash 4.17.20");
+  assert.equal(github.searchParams.get("body"), body);
+  assert.equal(github.hash, "");
+  // This PC's name stays out, as it does in every export.
+  assert(!github.href.includes("OWNER-LAPTOP"));
+
+  const gitlab = new URL(newIssueUrl({ provider: "gitlab", name: "group/sub/project" }, advisory)!);
+  assert.equal(
+    gitlab.origin + gitlab.pathname,
+    "https://gitlab.com/group/sub/project/-/issues/new",
+  );
+  assert.deepEqual([...gitlab.searchParams.keys()], ["issue[title]", "issue[description]"]);
+  assert.equal(gitlab.searchParams.get("issue[description]"), body);
+
+  // Other kinds are titled by what they are, and absent facts leave no empty line.
+  const update = new URL(
+    newIssueUrl({ provider: "github", name: "owner/repo" }, finding({ installedVersion: null }))!,
+  );
+  assert.equal(update.searchParams.get("title"), "Update available: typescript");
+  assert(!update.searchParams.get("body")!.includes("Installed version"));
+  assert(!update.searchParams.get("body")!.includes("Advisory:"));
+
+  // A long description cannot grow the address past what a server takes.
+  const long = newIssueUrl(
+    { provider: "github", name: "owner/repo" },
+    finding({ name: "n".repeat(900), description: "%".repeat(5000) }),
+  )!;
+  assert(long.length < 6000, String(long.length));
+
+  // A repository name that is not owner/name leads nowhere.
+  for (const name of ["owner", "owner/../admin", "owner/repo?x=1", "owner/repo#x", "-/profile", ""])
+    assert.equal(newIssueUrl({ provider: "github", name }, advisory), null, name);
+  assert.equal(newIssueUrl({ provider: "github", name: "a/b/c" }, advisory), null);
 });

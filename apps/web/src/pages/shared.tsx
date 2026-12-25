@@ -19,6 +19,7 @@ import {
   choiceScope,
   copyableText,
   exportFindings,
+  newIssueUrl,
   plainText,
   scopeChoice,
   type ExportFile,
@@ -259,15 +260,19 @@ export function PackageMenuItems({
   upgrades,
   advisoryUrl = null,
   project,
+  issueFor,
 }: {
   packageName: string | null;
   upgrades: readonly UpgradeOption[];
   advisoryUrl?: string | null;
   project: Project | null;
+  /** The finding a new issue in the project's repository would describe. */
+  issueFor?: Finding | undefined;
 }) {
   const npm = packageName ? npmPackageUrl(packageName) : null;
   const advisory = safeExternalUrl(advisoryUrl);
   const repository = safeExternalUrl(project?.repository?.url ?? null);
+  const issue = project?.repository && issueFor ? newIssueUrl(project.repository, issueFor) : null;
   const openProject = useOpenProject(project);
   const navigate = useNavigate();
   return (
@@ -293,6 +298,8 @@ export function PackageMenuItems({
       {npm && <LinkMenuItem label="Open on npm" href={npm} />}
       {advisory && <LinkMenuItem label="Open advisory" href={advisory} />}
       {repository && <LinkMenuItem label="Open repository" href={repository} />}
+      {/* A draft in the repository's own tracker: the owner reads and submits it there. */}
+      {issue && <LinkMenuItem label="Open an issue for this finding" href={issue} />}
       {project && !project.repository && (
         <CopyMenuItem label="Copy path" text={project.path} done="Path copied." />
       )}
@@ -345,6 +352,7 @@ export function FindingMenuItems({
         upgrades={snapshot ? findingUpgradeCommands(finding, project, snapshot) : []}
         advisoryUrl={finding.advisoryUrl}
         project={project}
+        issueFor={finding}
       />
       <RuleMenuItems
         finding={finding}

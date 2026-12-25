@@ -98,6 +98,8 @@ export function PackageRowMenu({ item, busy, snooze, snoozeUntil, ignore }: Pack
         packageName={item.packageName}
         upgrades={item.fix?.commands ?? []}
         project={item.project}
+        // shortcut: the issue describes the package's most severe advisory, list the others in it when asked for.
+        issueFor={item.advisories[0]}
       />
       {([7, 30, 90] as const).map((days) => (
         <MenuItem key={days} disabled={held} onClick={() => snooze(item.ruleTargets, days)}>
@@ -188,7 +190,12 @@ export function PackageDetail({
             Ignore…
           </Button>
           <RowActions label={`More actions for ${item.name}`}>
-            <PackageMenuItems packageName={item.packageName} upgrades={[]} project={item.project} />
+            <PackageMenuItems
+              packageName={item.packageName}
+              upgrades={[]}
+              project={item.project}
+              issueFor={item.advisories[0]}
+            />
           </RowActions>
         </div>
       </div>

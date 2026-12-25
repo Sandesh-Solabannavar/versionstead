@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   externalApplicationUrl,
+  externalIssueUrl,
   externalPackageUrl,
   externalRepositoryUrl,
 } from "../dist/navigation.js";
@@ -97,4 +98,42 @@ test("the window-open allowlist combines advisories, packages, repositories and 
     "https://osv.dev/vulnerability/CVE-2026-1?next=elsewhere",
   ])
     assert.equal(externalApplicationUrl(url), null, url);
+});
+
+test("a new-issue page opens only with a title and a body, on a repository of GitHub or GitLab", () => {
+  for (const url of [
+    "https://github.com/owner/repo.js/issues/new?title=High%20severity%20advisory%3A%20lodash&body=-%20Package%3A%20%60lodash%60%0A",
+    "https://gitlab.com/group/sub/project/-/issues/new?issue[title]=Update%20available&issue[description]=text",
+  ]) {
+    assert.equal(externalIssueUrl(url), url);
+    assert.equal(externalApplicationUrl(url), url);
+  }
+  for (const url of [
+    "http://github.com/owner/repo/issues/new?title=a&body=b",
+    "https://github.com.evil.example/owner/repo/issues/new?title=a&body=b",
+    "https://token@github.com/owner/repo/issues/new?title=a&body=b",
+    "https://github.com:444/owner/repo/issues/new?title=a&body=b",
+    "https://github.com/owner/repo/issues/new?title=a&body=b#x",
+    // Anything beyond a title and a body would act for the owner: labels, people, a template.
+    "https://github.com/owner/repo/issues/new?title=a&body=b&labels=bug",
+    "https://github.com/owner/repo/issues/new?title=a&body=b&assignees=octocat",
+    "https://github.com/owner/repo/issues/new?title=a&template=x.md",
+    "https://github.com/owner/repo/issues/new?title=a&title=b&body=c",
+    "https://github.com/owner/repo/issues/new",
+    "https://github.com/owner/repo/issues/new?body=b&title=a",
+    "https://github.com/owner/repo/issues/1?title=a&body=b",
+    "https://github.com/owner/repo/pulls/new?title=a&body=b",
+    "https://github.com/owner/issues/new?title=a&body=b",
+    "https://github.com/owner/repo/extra/issues/new?title=a&body=b",
+    "https://github.com/owner/../issues/new?title=a&body=b",
+    "https://gitlab.com/group/project/-/issues/new?title=a&body=b",
+    "https://gitlab.com/group/project/-/issues/new?issue[title]=a&issue[description]=b&issue[confidential]=true",
+    "https://gitlab.com/group/project/-/merge_requests/new?issue[title]=a&issue[description]=b",
+    "https://gitlab.com/project/-/issues/new?issue[title]=a&issue[description]=b",
+    "https://gitlab.com/group/project/issues/new?issue[title]=a&issue[description]=b",
+    `https://github.com/owner/repo/issues/new?title=a&body=${"b".repeat(8000)}`,
+  ]) {
+    assert.equal(externalIssueUrl(url), null, url);
+    assert.equal(externalApplicationUrl(url), null, url);
+  }
 });

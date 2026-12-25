@@ -1041,6 +1041,65 @@ test("a public repository outside the account's own list is found by its address
   ]);
 });
 
+test("a finding of a GitHub project offers a prefilled new issue, and one of a local folder does not", async () => {
+  await page.viewport(1280, 900);
+  const advisory = (id: string, subjectId: string, name: string) => ({
+    id,
+    kind: "advisory",
+    subjectId,
+    subjectLabel: subjectId,
+    name,
+    packageName: name,
+    installedVersion: "1.0.0",
+    availableVersion: "1.0.1",
+    severity: "high",
+    source: "OSV",
+    description: `${name}: a flaw`,
+    advisoryUrl: "https://osv.dev/vulnerability/GHSA-1",
+    detectedAt: at,
+    lastSeenAt: at,
+  });
+  render("/", application, (url) =>
+    url.endsWith("/api/monitoring")
+      ? Response.json({
+          ...monitoring,
+          projects: [
+            ...monitoring.projects,
+            {
+              ...monitoring.projects[0]!,
+              id: "api",
+              name: "owner/api",
+              path: "https://github.com/owner/api",
+              repository: {
+                provider: "github",
+                repositoryId: "7",
+                name: "owner/api",
+                ref: "main",
+                commit: null,
+                url: "https://github.com/owner/api",
+              },
+            },
+          ],
+          findings: [advisory("f1", "api", "lodash"), advisory("f2", "shop", "minimist")],
+        })
+      : undefined,
+  );
+  const issue = page.getByRole("menuitem", { name: "Open an issue for this finding" });
+  await userEvent.click(page.getByRole("button", { name: "More actions for lodash" }));
+  await expect.element(issue).toBeVisible();
+  const address = new URL(issue.element().getAttribute("href")!);
+  expect(address.origin + address.pathname).toBe("https://github.com/owner/api/issues/new");
+  expect(address.searchParams.get("title")).toBe("High severity advisory: lodash 1.0.0");
+  expect(issue.element().getAttribute("target")).toBe("_blank");
+  await userEvent.keyboard("{Escape}");
+
+  // A local folder has no repository this app knows of, so there is nowhere to open one.
+  await userEvent.click(page.getByRole("button", { name: /^minimist/ }));
+  await userEvent.click(page.getByRole("button", { name: "More actions for minimist" }));
+  await expect.element(page.getByRole("menuitem", { name: "Open on npm" })).toBeVisible();
+  expect(issue.elements().length).toBe(0);
+});
+
 test("an address still opens its repository when the account's own list cannot be read", async () => {
   await page.viewport(1280, 900);
   const connected = {
