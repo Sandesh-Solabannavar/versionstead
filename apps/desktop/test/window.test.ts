@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
+  windowRoute,
   applicationMenu,
   buildContextMenuTemplate,
   defaultWindowPreferences,
@@ -561,4 +562,16 @@ test("a test notification is confirmed only when the system shows it", async () 
   await assert.rejects(notificationShown(notice(), 10), {
     message: "The system did not confirm the notification.",
   });
+});
+
+test("an open window is told where to go, and its page is loaded again only when its app is not running", () => {
+  // A plain show keeps the page that is open.
+  assert.equal(windowRoute("/", false, true), "keep");
+  assert.equal(windowRoute("/", false, false), "keep");
+  // A notification, a tray count or a link: the running app changes its page and keeps its state.
+  assert.equal(windowRoute("/?filter=all", false, true), "send");
+  assert.equal(windowRoute("/", true, true), "send");
+  // A page still loading, or one that is not the app (an error page), hears nothing: load it.
+  assert.equal(windowRoute("/?filter=all", false, false), "load");
+  assert.equal(windowRoute("/", true, false), "load");
 });

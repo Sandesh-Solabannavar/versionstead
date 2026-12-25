@@ -201,6 +201,7 @@ test("the project command bridge is exposed on every desktop platform, and Updat
     "installAppUpdate",
     "loginItem",
     "onAppUpdate",
+    "onNavigate",
     "onNotificationSummary",
     "openLogsFolder",
     "openProject",

@@ -8,6 +8,8 @@ import { useMonitoring, useMonitoringProgress } from "./monitoring";
 import { useApplication } from "./application";
 import { NotificationHistory } from "./notification-history";
 import { toast } from "./components/ui/toast";
+import { desktopPath } from "./desktop-path";
+import { hasOpenModal } from "./ui";
 
 const historyKey = "versionstead.in-app-notifications";
 function readHistory() {
@@ -39,6 +41,32 @@ export function InAppNotifications() {
         timeout: 8000,
       });
   }, [applicationError]);
+  // A notification, tray entry or link of the desktop app: go there in place, never by a reload.
+  useEffect(
+    () =>
+      window.versionstead?.onNavigate?.((input) => {
+        const path = desktopPath(input);
+        if (!path) return;
+        const go = () => void navigate({ href: path });
+        if (!hasOpenModal()) return go();
+        toast.add({
+          id: "desktop-navigate",
+          title: "A dialog is open, so this page was kept.",
+          description: "Close it, then choose Go there for the page you asked for.",
+          type: "info",
+          // Long enough to finish with the dialog first: it can cover this message.
+          timeout: 60_000,
+          actionProps: {
+            children: "Go there",
+            onClick: () => {
+              toast.close("desktop-navigate");
+              go();
+            },
+          },
+        });
+      }),
+    [navigate],
+  );
   useEffect(() => {
     const show = (summary: NotificationSummary) => {
       if (snapshot?.settings.notifyNewFindings === false || !history.current!.remember(summary.id))

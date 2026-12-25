@@ -10,6 +10,13 @@ const bridge = {
       ipcRenderer.removeListener("versionstead:notification-summary", receive);
     };
   },
+  onNavigate: (listener: (path: unknown) => void): (() => void) => {
+    const receive = (_event: Electron.IpcRendererEvent, path: unknown) => listener(path);
+    ipcRenderer.on("versionstead:navigate", receive);
+    return () => {
+      ipcRenderer.removeListener("versionstead:navigate", receive);
+    };
+  },
   setWindowTheme: (theme: unknown): Promise<void> =>
     ipcRenderer.invoke("versionstead:window-theme", theme),
   selectProjectDirectory: (): Promise<string | null> =>

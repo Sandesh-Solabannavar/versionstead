@@ -104,6 +104,7 @@ import {
   initialWindowBounds,
   keypadZoomAction,
   loadWindowPreferences,
+  windowRoute,
   makeAltMenuTap,
   maximizedToSave,
   rendererRecovery,
@@ -318,7 +319,13 @@ export async function showWindow(path = "/", always = false) {
   if (created) await createWindow(!smoke, path);
   if (!window) return;
   // A plain "show" keeps the page that is open; an address names its page, the first one included.
-  if (!created && (always || path !== "/")) await window.loadURL(`versionstead://app${path}`);
+  // The running app is told to go there, so a reload does not throw away what the owner was doing.
+  const contents = window.webContents;
+  const route = created
+    ? "keep"
+    : windowRoute(path, always, !contents.isLoading() && trustedLocation(contents.getURL()));
+  if (route === "send") contents.send(desktopChannels.navigate, path);
+  else if (route === "load") await window.loadURL(`versionstead://app${path}`);
   if (window.isMinimized()) window.restore();
   window.show();
   if (process.platform === "darwin") app.focus({ steal: true });

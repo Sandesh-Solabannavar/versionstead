@@ -721,6 +721,45 @@ test("Open at login says when a background host scans and nothing would announce
   }
 });
 
+test("a notification click in the desktop app changes the page in place, and an open dialog is kept", async () => {
+  await page.viewport(1280, 900);
+  let go: (path: unknown) => void = () => {};
+  window.versionstead = {
+    onNavigate: (listener: (path: unknown) => void) => {
+      go = listener;
+      return () => {};
+    },
+    setWindowTheme: async () => {},
+  } as unknown as DesktopBridge;
+  try {
+    render("/settings/general");
+    const notices = page.getByRole("button", { name: "View notices" });
+    await expect.element(notices).toBeVisible();
+    // Never a place outside the app.
+    go("https://example.com/");
+    go("//example.com/");
+    go("/settings/notifications");
+    await expect.element(page.getByText("Notify about new findings")).toBeVisible();
+    await expect.element(notices).not.toBeInTheDocument();
+
+    // A dialog holds what the owner was doing: it stays, and the way there is offered instead.
+    go("/settings/general");
+    await userEvent.click(notices);
+    const dialog = page.getByRole("dialog", { name: "Open source notices" });
+    await expect.element(dialog).toBeVisible();
+    go("/settings/notifications");
+    await expect.element(page.getByText("A dialog is open, so this page was kept.")).toBeVisible();
+    await expect.element(dialog).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(notices).toBeVisible();
+    await page.getByRole("button", { name: "Go there" }).click();
+    await expect.element(page.getByText("Notify about new findings")).toBeVisible();
+  } finally {
+    delete window.versionstead;
+  }
+});
+
 test("the desktop app's Settings choose the editor and terminal that projects open in", async () => {
   await page.viewport(1280, 900);
   window.versionstead = {

@@ -412,6 +412,15 @@ export function trayScan(
 
 type RunningAs = { host: string; mode: string } | null;
 
+/**
+ * How an open window reaches a page: kept as it is, told to go there (`ready`: its app is loaded and
+ * can hear), or loaded afresh. Telling it keeps an open dialog or a half-typed form.
+ */
+export function windowRoute(path: string, always: boolean, ready: boolean) {
+  if (!always && path === "/") return "keep";
+  return ready ? "send" : "load";
+}
+
 /** Whether the tray's Restart monitoring can act: only on a coordinator this desktop session runs. */
 export const trayCanRestart = (runtime: RunningAs): boolean =>
   runtime?.host === "session" && runtime.mode === "interactive";

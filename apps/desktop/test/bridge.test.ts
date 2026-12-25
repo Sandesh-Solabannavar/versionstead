@@ -127,4 +127,12 @@ test("preload.cjs executes inside a sandboxed VM using only electron and exposes
   assert.deepEqual(received, [{ id: "s1" }]);
   offSummary();
   assert.equal(listeners.get(desktopChannels.notificationSummary)?.size, 0);
+  const paths: unknown[] = [];
+  const offNavigate = (bridge.onNavigate as (fn: (v: unknown) => void) => () => void)((v) =>
+    paths.push(v),
+  );
+  for (const fn of listeners.get(desktopChannels.navigate) ?? []) fn({}, "/?filter=all");
+  assert.deepEqual(paths, ["/?filter=all"]);
+  offNavigate();
+  assert.equal(listeners.get(desktopChannels.navigate)?.size, 0);
 });

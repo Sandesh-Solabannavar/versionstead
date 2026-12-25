@@ -108,6 +108,7 @@ export const desktopChannels = {
   appUpdateCancel: "versionstead:app-update-cancel",
   appUpdateInstall: "versionstead:app-update-install",
   appUpdateState: "versionstead:app-update-state",
+  navigate: "versionstead:navigate",
 } as const;
 
 /** What the desktop preload exposes as `window.versionstead`; a browser has no bridge. Replies stay
@@ -115,6 +116,8 @@ export const desktopChannels = {
 export interface DesktopBridge {
   platform: string;
   onNotificationSummary: (listener: (summary: unknown) => void) => () => void;
+  /** A notification, tray entry or link asks the open page to go to a path, without a reload. */
+  onNavigate?: (listener: (path: unknown) => void) => () => void;
   setWindowTheme: (theme: unknown) => Promise<void>;
   selectProjectDirectory: () => Promise<string | null>;
   /** The path of a file or folder dropped on the window; empty when it is not one on this PC. */
