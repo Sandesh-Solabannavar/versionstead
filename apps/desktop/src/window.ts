@@ -43,6 +43,7 @@ export function titleBarOptions(
 export function applicationMenu(
   platform = process.platform,
   devtools = process.env.VERSIONSTEAD_DEVTOOLS === "1",
+  quit: () => void = () => {},
 ): MenuItemConstructorOptions[] {
   const view: MenuItemConstructorOptions = devtools
     ? { role: "viewMenu" }
@@ -64,7 +65,17 @@ export function applicationMenu(
         view,
         { role: "windowMenu" },
       ]
-    : [{ role: "editMenu" }, view, { role: "windowMenu" }];
+    : [
+        // The tray's Quit, for a desktop that shows no tray area. The menu bar is hidden until Alt,
+        // so the shortcut is the part that is always there. macOS has Quit in its app menu.
+        {
+          label: "File",
+          submenu: [{ label: "Quit Versionstead UI", accelerator: "Ctrl+Q", click: quit }],
+        },
+        { role: "editMenu" },
+        view,
+        { role: "windowMenu" },
+      ];
 }
 /** Rounds fractional DPI coordinates returned by Electron so WindowBounds integer validation succeeds. */
 export function roundWindowBounds(bounds: WindowBounds): WindowBounds {

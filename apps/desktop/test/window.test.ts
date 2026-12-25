@@ -62,18 +62,31 @@ test("the application menu keeps editing, zoom and close shortcuts without reloa
     menu.map(
       (item) =>
         item.role ??
-        `${item.label}: ${item.submenu.map((child) => child.role ?? child.type).join(" ")}`,
+        `${item.label}: ${item.submenu.map((child) => child.role ?? child.type ?? child.label).join(" ")}`,
     );
   // The standard View menu without Reload, Force Reload or Toggle Developer Tools.
   const view = "View: resetZoom zoomIn zoomOut separator togglefullscreen";
   // Window (Windows/Linux) and File (macOS) carry Close, the Ctrl/Cmd+W hide-to-tray shortcut.
+  // File (Windows/Linux) carries Quit: a desktop with no tray area has no other way to quit.
+  const file = "File: Quit Versionstead UI";
   for (const platform of ["win32", "linux"] as const) {
-    assert.deepEqual(shape(applicationMenu(platform, false)), ["editMenu", view, "windowMenu"]);
+    assert.deepEqual(shape(applicationMenu(platform, false)), [
+      file,
+      "editMenu",
+      view,
+      "windowMenu",
+    ]);
     assert.deepEqual(shape(applicationMenu(platform, true)), [
+      file,
       "editMenu",
       "viewMenu",
       "windowMenu",
     ]);
+    let quits = 0;
+    const quit = applicationMenu(platform, false, () => quits++)[0].submenu[0];
+    assert.equal(quit.accelerator, "Ctrl+Q");
+    quit.click();
+    assert.equal(quits, 1, "It is the same Quit as the tray's, which asks first while work runs");
   }
   assert.deepEqual(shape(applicationMenu("darwin", false)), [
     "appMenu",
@@ -92,9 +105,9 @@ test("the application menu keeps editing, zoom and close shortcuts without reloa
   const previous = process.env.VERSIONSTEAD_DEVTOOLS;
   try {
     process.env.VERSIONSTEAD_DEVTOOLS = "1";
-    assert.deepEqual(shape(applicationMenu("win32")), ["editMenu", "viewMenu", "windowMenu"]);
+    assert.deepEqual(shape(applicationMenu("win32")), [file, "editMenu", "viewMenu", "windowMenu"]);
     process.env.VERSIONSTEAD_DEVTOOLS = "true";
-    assert.deepEqual(shape(applicationMenu("win32")), ["editMenu", view, "windowMenu"]);
+    assert.deepEqual(shape(applicationMenu("win32")), [file, "editMenu", view, "windowMenu"]);
   } finally {
     if (previous === undefined) delete process.env.VERSIONSTEAD_DEVTOOLS;
     else process.env.VERSIONSTEAD_DEVTOOLS = previous;

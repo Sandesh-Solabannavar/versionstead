@@ -825,7 +825,9 @@ if (!app.requestSingleInstanceLock()) {
   void app
     .whenReady()
     .then(async () => {
-      Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenu()));
+      Menu.setApplicationMenu(
+        Menu.buildFromTemplate(applicationMenu(undefined, undefined, () => void quitWhenAsked())),
+      );
       // Read before anything saves window-settings.json: its absence is what marks a fresh install.
       const firstLaunch = !existsSync(join(app.getPath("userData"), "window-settings.json"));
       windowPreferences = await loadWindowPreferences(app.getPath("userData"));
