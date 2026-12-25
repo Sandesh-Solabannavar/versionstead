@@ -65,6 +65,7 @@ import {
   CancelScanButton,
   ExportButton,
   IgnoreFindingDialog,
+  PatternRules,
   RetryFailedButton,
   ScanButton,
   SelectControl,
@@ -664,6 +665,7 @@ export function Attention() {
               </label>
             </div>
           </div>
+          {view === "suppressed" && <PatternRules />}
           {activeSelection.length > 0 && (
             <section className="bulk-triage-bar" aria-label="Bulk finding actions">
               <span

@@ -33,11 +33,13 @@ import {
   findingSummary,
   findingUpgradeCommands,
   canIgnore,
+  ruleLabel,
   snoozeChoices,
   uniqueRowLabels,
   type UpgradeOption,
 } from "../monitoring-view";
 import { candidateSeen } from "../release-signals";
+import { Choice } from "../components/settings-controls";
 import {
   AffectedCandidateBadge,
   Badge,
@@ -456,6 +458,11 @@ export function IgnoreFindingDialog({
   const { connection, pending, mutate } = useMonitoring();
   const [error, fail, clearError] = useFailure();
   const [reason, setReason] = useState("");
+  // An update can be ignored together with the others like it; the coordinator checks the pattern.
+  const update = finding.kind === "update";
+  const [packages, setPackages] = useState(finding.packageName ?? finding.name);
+  const [level, setLevel] = useState("every");
+  const [where, setWhere] = useState("here");
   const key = actionKeys.findingRule(finding.id);
   const saving = pending.has(key);
   // The coordinator keeps a reason without control, zero-width and bidirectional characters, so the
@@ -475,7 +482,20 @@ export function IgnoreFindingDialog({
           clearError();
           void mutate(
             "/api/findings/rules",
-            { findingId: finding.id, mode: "ignore", reason: trimmed },
+            {
+              findingId: finding.id,
+              mode: "ignore",
+              reason: trimmed,
+              ...(update
+                ? {
+                    pattern: {
+                      packages: packages.trim(),
+                      ...(level === "every" ? {} : { level }),
+                      ...(where === "everywhere" ? { everywhere: true } : {}),
+                    },
+                  }
+                : {}),
+            },
             decodeFindingRule,
             "",
             "POST",
@@ -514,6 +534,57 @@ export function IgnoreFindingDialog({
             onChange={(event) => setReason(event.target.value)}
           />
         </label>
+        {update && (
+          <>
+            <label className="field">
+              <span>Packages</span>
+              <Input
+                value={packages}
+                maxLength={214}
+                required
+                autoComplete="off"
+                spellCheck={false}
+                aria-describedby="rule-packages-hint"
+                onChange={(event) => setPackages(event.target.value)}
+              />
+            </label>
+            <p className="muted small" id="rule-packages-hint">
+              A * stands for any characters: @types/* covers every package under @types.
+            </p>
+            <label className="field">
+              <span>Updates</span>
+              <Choice
+                label="Updates to ignore"
+                value={level}
+                disabled={saving}
+                items={[
+                  { value: "every", label: "Every update" },
+                  { value: "major", label: "Major updates only" },
+                  { value: "minor", label: "Minor updates only" },
+                  { value: "patch", label: "Patch updates only" },
+                ]}
+                onChange={setLevel}
+              />
+            </label>
+            <label className="field">
+              <span>Where</span>
+              <Choice
+                label="Where to ignore them"
+                value={where}
+                disabled={saving}
+                items={[
+                  { value: "here", label: `Only ${finding.subjectLabel}` },
+                  { value: "everywhere", label: "Every project and This PC" },
+                ]}
+                onChange={setWhere}
+              />
+            </label>
+            <p className="muted small">
+              Changing any of these makes a rule that also hides later updates it covers. It stays
+              listed under Snoozed &amp; ignored until you remove it.
+            </p>
+          </>
+        )}
         {error && (
           <p className="error-text" role="alert">
             {error}
@@ -533,6 +604,53 @@ export function IgnoreFindingDialog({
         </div>
       </form>
     </Dialog>
+  );
+}
+
+/**
+ * The rules by pattern, each with its way out. Unlike other rules they stay while they hide
+ * nothing, so they are listed by themselves and not only beside a hidden finding.
+ */
+export function PatternRules() {
+  const { snapshot, connection, pending, mutate } = useMonitoring();
+  const rules = (snapshot?.findingRules ?? []).filter((rule) => rule.pattern);
+  if (!snapshot || !rules.length) return null;
+  const target = (id: string) =>
+    id === snapshot.device.id
+      ? "This PC"
+      : (snapshot.projects.find((project) => project.id === id)?.name ?? "a removed project");
+  return (
+    <section className="notice group-coverage" aria-label="Rules by pattern">
+      <strong>Rules by pattern</strong>
+      <ul>
+        {rules.map((rule) => {
+          const key = actionKeys.findingRule(rule.id);
+          return (
+            <li key={rule.id}>
+              {ruleLabel(rule)}
+              {!rule.pattern?.everywhere && `, in ${target(rule.scope.subjectId)}`}{" "}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={connection !== "connected" || pending.has(key)}
+                onClick={() =>
+                  void mutate(
+                    `/api/findings/rules/${encodeURIComponent(rule.id)}`,
+                    {},
+                    decodeAcceptedResponse,
+                    "Rule removed. What it hid is back in Needs attention.",
+                    "DELETE",
+                    { key },
+                  )
+                }
+              >
+                Remove rule
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 

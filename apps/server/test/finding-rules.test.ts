@@ -321,6 +321,135 @@ test("rules that hide nothing are expired: a passed date, a newer candidate, a r
   assert.deepEqual(expired([]), ["dated", "gone", "versioned"]);
 });
 
+const types = (changes: Partial<Finding> = {}) =>
+  finding({
+    name: "@types/node",
+    packageName: "@types/node",
+    installedVersion: "22.0.0",
+    availableVersion: "22.0.1",
+    ...changes,
+  });
+const patternRule = (pattern, from = types(), request = {}, id = "pattern") =>
+  createRule(
+    { findingId: "f", mode: "ignore", reason: "Types follow the runtime", pattern, ...request },
+    from,
+    now,
+    id,
+  );
+
+test("a rule by pattern hides every update of the matching packages and size, in its target or everywhere", () => {
+  const rule = patternRule({ packages: "@types/*", level: "patch", everywhere: true });
+  assert.deepEqual(rule.pattern, { packages: "@types/*", level: "patch", everywhere: true });
+  const react = { name: "@types/react", packageName: "@types/react" };
+  assert.equal(hidden([rule], types()), "pattern");
+  assert.equal(hidden([rule], types({ ...react, subjectId: "another" })), "pattern");
+  assert.equal(
+    hidden([rule], types({ ...react, id: "later", availableVersion: "22.0.9" })),
+    "pattern",
+  );
+  assert.equal(hidden([rule], types({ availableVersion: "22.1.0" })), null, "A minor update shows");
+  assert.equal(hidden([rule], types({ availableVersion: "23.0.0" })), null, "A major update shows");
+  assert.equal(hidden([rule], types({ name: "types", packageName: "types" })), null);
+  assert.equal(hidden([rule], types({ name: "x@types/node", packageName: "x@types/node" })), null);
+  assert.equal(
+    hidden([rule], types({ kind: "advisory", severity: "high" })),
+    null,
+    "Only updates: an advisory for the same package is never hidden by a pattern",
+  );
+
+  const here = patternRule({ packages: "@types/*" });
+  assert.equal(hidden([here], types({ availableVersion: "23.0.0" })), "pattern", "Every size");
+  assert.equal(hidden([here], types({ subjectId: "another" })), null, "Its own target only");
+
+  // One package, major updates only: a 0.x minor is a major by caret rules, as the window labels it.
+  const majors = patternRule(
+    { packages: "left-pad", level: "major" },
+    finding({ availableVersion: "2.0.0" }),
+  );
+  assert.equal(hidden([majors], finding({ availableVersion: "2.0.0" })), "pattern");
+  assert.equal(hidden([majors], finding({ availableVersion: "1.3.0" })), null);
+  assert.equal(
+    hidden([majors], finding({ installedVersion: "0.2.3", availableVersion: "0.3.0" })),
+    "pattern",
+  );
+  assert.equal(
+    hidden([majors], finding({ installedVersion: "0.2.3", availableVersion: "0.2.4" })),
+    null,
+  );
+  assert.equal(
+    hidden([majors], finding({ installedVersion: "not-a-version", availableVersion: "2.0.0" })),
+    null,
+    "A size that cannot be told is never matched",
+  );
+  // A star is the only wildcard: a dot is a dot.
+  const dotted = patternRule(
+    { packages: "left.pad*" },
+    finding({ name: "left.pad", packageName: "left.pad" }),
+  );
+  assert.equal(hidden([dotted], finding({ name: "leftXpad", packageName: "leftXpad" })), null);
+
+  // The exact rule of a finding still wins over a pattern that also covers it.
+  const exact = createRule({ findingId: "f", mode: "snooze", days: 7 }, types(), now, "exact");
+  assert.equal(hidden([rule, exact], types()), "exact");
+  // A dated pattern snooze ends on its date.
+  const dated = patternRule({ packages: "@types/*" }, types(), {
+    mode: "snooze",
+    days: 7,
+    reason: undefined,
+  });
+  assert.equal(hidden([dated], types(), now + 7 * day - 1), "pattern");
+  assert.equal(hidden([dated], types(), now + 7 * day), null);
+});
+
+test("a rule by pattern is refused unless it is made from an update it covers, with a plain package pattern", () => {
+  const refused = (pattern, from = types(), request = {}) =>
+    assert.throws(
+      () => patternRule(pattern, from, request),
+      // An InputError the owner can act on, never a crash.
+      (error: Error) => error.constructor.name === "InputError",
+      JSON.stringify(pattern),
+    );
+  refused({ packages: "@types/*" }, types({ kind: "advisory" }));
+  refused({ packages: "@types/*" }, types({ kind: "lifecycle" }));
+  refused({ packages: "react*" }, types());
+  refused({ packages: "@types/*", level: "major" }, types(), {});
+  for (const packages of ["", " ", "@types/node ", "@types/(node|react)", "a\\b", "a".repeat(215)])
+    refused({ packages, everywhere: true }, types({ name: packages, packageName: packages }));
+  refused({ packages: "@types/*" }, types(), {
+    mode: "snooze",
+    untilNewerVersion: true,
+    reason: undefined,
+  });
+  refused({ packages: "@types/*", level: "tiny" });
+  // The plain pattern of the finding's own package, every size, in its target is the ordinary rule.
+  assert.equal(patternRule({ packages: "@types/node" }).pattern, undefined);
+});
+
+test("a rule by pattern stays while it hides nothing, and leaves with its date or its target", () => {
+  const everywhere = patternRule(
+    { packages: "@types/*", everywhere: true },
+    types(),
+    {},
+    "everywhere",
+  );
+  const here = patternRule({ packages: "@types/*" }, types({ subjectId: "removed" }), {}, "here");
+  const dated = patternRule(
+    { packages: "left-*", everywhere: true },
+    finding(),
+    { mode: "snooze", days: 7, reason: undefined },
+    "dated",
+  );
+  const rules = [everywhere, here, dated];
+  const expired = (at = now) => [...expiredRuleIds(rules, [], new Set(["project"]), at)].sort();
+  assert.deepEqual(expired(), ["here"], "Nothing matches now, and the standing rules stay");
+  assert.deepEqual(expired(now + 7 * day), ["dated", "here"]);
+  assert.deepEqual(
+    [...expiredRuleIds([here], [], new Set(["removed"]), now)],
+    [],
+    "While its target exists",
+  );
+});
+
 test("a rule is also expired once its advisory is fixed or its lifecycle severity moves", () => {
   const advisory = finding({
     kind: "advisory",
@@ -584,6 +713,71 @@ test("a version snooze ends when a newer candidate appears, and rules leave with
   });
   coordinator.removeProject(project.id);
   await waitFor(() => coordinator.snapshot().findingRules.length === 0);
+});
+
+test("a rule by pattern made in one project hides the same update in another, replaces its twin, and stays when its finding is gone", async (t) => {
+  const root = await temporary();
+  for (const name of ["one", "two"]) await aliasFixture(join(root, name));
+  let candidate: string | null = "1.5.0";
+  const dataDir = join(root, "state");
+  const options = {
+    dataDir,
+    dependencyLookup: async (dependencies) => withUpdate(candidate)(dependencies),
+  };
+  let coordinator = new MonitoringCoordinator(options);
+  t.after(() => coordinator.close());
+  coordinator.changeSettings({ paused: true });
+  const projects = [];
+  for (const name of ["one", "two"]) {
+    projects.push(await coordinator.addProject({ path: join(root, name), mode: "maintained" }));
+    await finishScan(coordinator, projects.at(-1).id);
+  }
+  const updates = () => coordinator.snapshot().findings.filter((f) => f.kind === "update");
+  assert.equal(updates().length, 2);
+  const request = {
+    findingId: updates()[0].id,
+    mode: "ignore" as const,
+    reason: "Follows the platform",
+    pattern: { packages: "public-*", level: "minor" as const, everywhere: true },
+  };
+  // A paired PC allowed to snooze and ignore was allowed one finding at a time, not a standing rule.
+  assert.throws(
+    () => coordinator.addFindingRule(request, "Laptop"),
+    (error: Error) =>
+      error.constructor.name === "InputError" && /on the PC that owns/.test(error.message),
+  );
+  assert.equal(coordinator.snapshot().findingRules.length, 0);
+  const first = coordinator.addFindingRule(request);
+  assert.deepEqual(
+    updates().map((f) => f.ruleId),
+    [first.id, first.id],
+    "Both projects' updates are hidden by the one rule",
+  );
+  const second = coordinator.addFindingRule({ ...request, reason: "A better reason" });
+  assert.deepEqual(
+    coordinator.snapshot().findingRules.map((rule) => [rule.id, rule.reason]),
+    [[second.id, "A better reason"]],
+    "The same pattern again replaces the rule",
+  );
+  // The updates are applied: nothing matches, and the standing rule is kept, also over a restart.
+  candidate = null;
+  for (const project of projects) await finishScan(coordinator, project.id);
+  assert.equal(updates().length, 0);
+  await coordinator.close();
+  coordinator = new MonitoringCoordinator(options);
+  coordinator.changeSettings({ paused: true });
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  assert.deepEqual(
+    coordinator.snapshot().findingRules.map((rule) => rule.pattern),
+    [{ packages: "public-*", level: "minor", everywhere: true }],
+  );
+  // A later minor update is hidden as it arrives; a major one is not.
+  candidate = "1.6.0";
+  await finishScan(coordinator, projects[0].id);
+  assert.equal(updates()[0].ruleId, second.id);
+  candidate = "2.0.0";
+  await finishScan(coordinator, projects[0].id);
+  assert.equal(updates()[0].ruleId, undefined);
 });
 
 test("an advisory hidden at one rating shows again when it is rated higher, also after a restart", async (t) => {

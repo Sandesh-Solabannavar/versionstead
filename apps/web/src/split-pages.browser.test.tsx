@@ -656,6 +656,39 @@ test("a dialog opened from a row's menu returns focus to that row", async () => 
   await expect.element(row("vite")).toHaveFocus();
 });
 
+test("ignoring an update can cover a pattern of packages, and a rule by pattern is listed with its way out", async () => {
+  open("/?filter=updates", () => ({
+    ...snapshot(),
+    findingRules: [
+      {
+        id: "types",
+        scope: { subjectId: "shop", kind: "update", packageName: "@types/*" },
+        pattern: { packages: "@types/*", level: "patch" },
+        mode: "ignore",
+        reason: "noise",
+        createdAt: scanned,
+      },
+    ],
+  }));
+  await page.getByRole("button", { name: /^Actions for zod/ }).click();
+  await page.getByRole("menuitem", { name: "Ignore…" }).click();
+  await page.getByLabelText("Reason (3 to 200 characters)").fill("not now");
+  await page.getByLabelText("Packages").fill("z*");
+  await page.getByRole("button", { name: "Ignore finding" }).click();
+  await expect
+    .poll(() => snoozed)
+    .toEqual([{ mode: "ignore", reason: "not now", pattern: { packages: "z*" } }]);
+
+  await page.getByRole("button", { name: /^Snoozed & ignored/ }).click();
+  const rules = page.getByRole("region", { name: "Rules by pattern" });
+  await expect.element(rules).toBeVisible();
+  expect(rules.element().textContent).toContain(
+    "Ignored: noise — rule for patch updates of @types/*, in shop",
+  );
+  await rules.getByRole("button", { name: "Remove rule" }).click();
+  await expect.poll(() => deleted).toEqual(["types"]);
+});
+
 test("selected text keeps the system's own menu", async () => {
   open("/");
   await expect.element(heading("vite")).toBeVisible();

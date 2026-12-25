@@ -341,6 +341,16 @@ export const Finding = Schema.Struct({
 });
 export type Finding = typeof Finding.Type;
 
+/**
+ * What widens a rule made from an update finding to other updates: the packages whose name matches
+ * (a name where * stands for any run of characters, such as `@types/*`), one size of update or
+ * every size, and the rule's own target or every project and This PC.
+ */
+export const RulePattern = Schema.Struct({
+  packages: Schema.String.check(Schema.isMaxLength(214)),
+  level: Schema.optional(Schema.Literals(["major", "minor", "patch"])),
+  everywhere: Schema.optional(Schema.Boolean),
+});
 /** A snooze or ignore rule: the finding's subject, package (or name), and kind, plus the identity that must not change. */
 export const FindingRule = Schema.Struct({
   id: Schema.String,
@@ -353,6 +363,8 @@ export const FindingRule = Schema.Struct({
     /** An advisory's severity when the rule was made; the advisory shows again once it is rated higher. */
     severity: Schema.optional(Finding.fields.severity),
   }),
+  /** Present on a rule by pattern, which hides every update it covers and stays while it hides none. */
+  pattern: Schema.optional(RulePattern),
   mode: Schema.Literals(["snooze", "ignore"]),
   until: Schema.optional(Schema.String),
   untilVersion: Schema.optional(Schema.String),
@@ -595,6 +607,8 @@ export const CreateFindingRule = Schema.Struct({
   until: Schema.optional(Schema.String.check(Schema.isMaxLength(40))),
   untilNewerVersion: Schema.optional(Schema.Boolean),
   reason: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
+  /** For an update finding: hide the other updates this covers too. */
+  pattern: Schema.optional(RulePattern),
 });
 export type CreateFindingRule = typeof CreateFindingRule.Type;
 export const decodeCreateFindingRule = Schema.decodeUnknownSync(CreateFindingRule);

@@ -35,7 +35,7 @@ import {
   type StoredMonitoring,
 } from "./storage.ts";
 import { readDiagnostics } from "./diagnostics.ts";
-import { createRule, expiredRuleIds, matchingRule, ruleIndex, scopeKey } from "./finding-rules.ts";
+import { createRule, expiredRuleIds, matchingRule, ruleIndex, ruleKey } from "./finding-rules.ts";
 import {
   advisoryTitle,
   inQuietHours,
@@ -800,6 +800,9 @@ export class MonitoringCoordinator {
     this.assertOpen();
     const finding = this.state.findings.find((item) => item.id === request.findingId);
     if (!finding) throw new InputError("The finding no longer exists. Refresh and try again.");
+    // A paired PC was allowed one finding at a time; a standing rule is the owner's to make.
+    if (from && request.pattern)
+      throw new InputError("A rule by pattern is made on the PC that owns the findings.");
     // The owner's own reason is checked first, so the name in front never stands in for one.
     const made = createRule(request, finding, this.now(), randomUUID());
     const rule = from
@@ -808,8 +811,8 @@ export class MonitoringCoordinator {
           reason: plainMessage(`From ${from}${made.reason ? `: ${made.reason}` : ""}`, 200),
         }
       : made;
-    const key = scopeKey(rule.scope);
-    const others = (this.state.findingRules ?? []).filter((item) => scopeKey(item.scope) !== key);
+    const key = ruleKey(rule);
+    const others = (this.state.findingRules ?? []).filter((item) => ruleKey(item) !== key);
     if (others.length >= 500)
       throw new InputError("At most 500 snooze and ignore rules are supported. Remove one first.");
     this.state.findingRules = [...others, rule];

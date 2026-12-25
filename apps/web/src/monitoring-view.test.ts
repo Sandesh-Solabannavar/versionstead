@@ -65,6 +65,7 @@ import {
   platformLabel,
   relativeTime,
   restartAdvice,
+  patternText,
   ruleLabel,
   runtimeNotices,
   scanDuration,
@@ -2231,6 +2232,20 @@ test("snoozed and ignored findings leave counts and badges, and a snoozed gap ke
     ruleLabel({ mode: "snooze", untilVersion: "1.3.0" }),
     "Snoozed until a version newer than 1.3.0",
   );
+  // A rule by pattern says what it covers, so a finding hidden by it is not a surprise.
+  assert.equal(
+    ruleLabel({
+      mode: "ignore",
+      reason: "Types follow the runtime",
+      pattern: { packages: "@types/*", level: "patch", everywhere: true },
+    }),
+    "Ignored: Types follow the runtime — rule for patch updates of @types/*, in every project and on This PC",
+  );
+  assert.equal(
+    ruleLabel({ mode: "snooze", untilVersion: undefined, pattern: { packages: "left-pad" } }),
+    "Snoozed — rule for every update of left-pad",
+  );
+  assert.equal(patternText({ packages: "react*", level: "major" }), "major updates of react*");
   assert.equal(
     ruleLabel({ mode: "ignore", reason: "Pinned for compatibility" }),
     "Ignored: Pinned for compatibility",

@@ -951,10 +951,28 @@ export function attentionSearch(search: Record<string, unknown>): { filter?: Att
 const ruleDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
 const ruleDateAndYear = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
 
-/** What a rule says about its finding: until when it is snoozed, or why it is ignored. */
+/** What a rule by pattern covers, in words. */
+export function patternText(pattern: NonNullable<FindingRule["pattern"]>): string {
+  return `${pattern.level ? `${pattern.level} updates` : "every update"} of ${pattern.packages}${
+    pattern.everywhere ? ", in every project and on This PC" : ""
+  }`;
+}
+
+/**
+ * What a rule says about its finding: until when it is snoozed, or why it is ignored, and for a
+ * rule by pattern what it covers.
+ */
 export function ruleLabel(
-  rule: Pick<FindingRule, "mode" | "until" | "untilVersion" | "reason">,
+  rule: Pick<FindingRule, "mode" | "until" | "untilVersion" | "reason" | "pattern">,
   now = Date.now(),
+): string {
+  const base = ruleEnd(rule, now);
+  return rule.pattern ? `${base} — rule for ${patternText(rule.pattern)}` : base;
+}
+
+function ruleEnd(
+  rule: Pick<FindingRule, "mode" | "until" | "untilVersion" | "reason">,
+  now: number,
 ): string {
   if (rule.mode === "ignore") return rule.reason ? `Ignored: ${rule.reason}` : "Ignored";
   if (rule.untilVersion !== undefined)
