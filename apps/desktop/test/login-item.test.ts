@@ -18,12 +18,14 @@ async function context(
   t: TestContext,
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv = {},
-): Promise<{ calls: any[]; value: LoginItemContext }> {
+): Promise<{ calls: any[]; value: LoginItemContext; startup: { approved: boolean } }> {
   const home = await mkdtemp(join(tmpdir(), "vs-login-home-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const calls = [];
   // Electron keeps one Run value, named by the app user model ID, so a later entry replaces an earlier one.
   let entry = null;
+  // What Windows Settings > Startup apps and Task Manager keep apart from the Run value.
+  const startup = { approved: true };
   const app = {
     getLoginItemSettings: (options) => {
       calls.push(["get", options]);
@@ -31,15 +33,30 @@ async function context(
       return {
         openAtLogin: sameExecutable && JSON.stringify(entry.args) === JSON.stringify(options.args),
         // Documented to ignore the arguments: true for this executable launched with any of them.
-        executableWillLaunchAtLogin: sameExecutable,
+        executableWillLaunchAtLogin: sameExecutable && startup.approved,
+        // Windows compares paths without case, and a switch such as --hidden is not listed in args.
+        launchItems: sameExecutable
+          ? [
+              {
+                name: "dev.versionstead",
+                path: entry.path.toUpperCase(),
+                args: entry.args.filter((value) => !value.startsWith("--")),
+                scope: "user",
+                enabled: startup.approved,
+              },
+            ]
+          : [],
       };
     },
     setLoginItemSettings: (settings) => {
       calls.push(["set", settings]);
       entry = settings.openAtLogin ? { path: settings.path, args: settings.args } : null;
+      // `enabled` defaults to true: registering the entry approves it again.
+      startup.approved = settings.enabled ?? true;
     },
   };
   return {
+    startup,
     calls,
     value: {
       platform,
@@ -65,6 +82,15 @@ test("Windows registers Electron with the app path and --hidden, and reads that 
     args: [value.appPath, "--hidden"],
   });
   assert.deepEqual(await changeLoginItem(value, false), { openAtLogin: false });
+});
+
+test("Windows reads Off for an entry that Startup apps switched off, and On again once it is turned on here", async (t) => {
+  const { value, startup } = await context(t, "win32");
+  assert.deepEqual(await changeLoginItem(value, true), { openAtLogin: true });
+  // The Run value is still there; Windows only marks it as not approved.
+  startup.approved = false;
+  assert.deepEqual(await readLoginItem(value), { openAtLogin: false });
+  assert.deepEqual(await changeLoginItem(value, true), { openAtLogin: true });
 });
 
 test("the packaged Windows login entry passes no app path", async (t) => {
