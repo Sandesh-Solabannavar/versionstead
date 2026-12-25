@@ -342,6 +342,8 @@ const findingFields = [
   "effectiveDate",
   "installScript",
   "candidateDeprecated",
+  "candidateNode",
+  "candidateNodeConflict",
   "candidateAdvisories",
   "latest",
   "publishedAt",

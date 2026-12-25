@@ -26,6 +26,7 @@ import { failureRouter } from "./monitoring-actions";
 import {
   candidateAdvisoriesText,
   candidateDeprecationText,
+  candidateNodeText,
   candidateSeen,
   installScriptText,
   licenseText,
@@ -263,6 +264,7 @@ export function FindingBadge({
     | "candidateSeenAt"
     | "effectiveDate"
     | "installScript"
+    | "candidateNodeConflict"
     | "candidateAdvisories"
     | "publishedAt"
   >;
@@ -288,6 +290,9 @@ export function FindingBadge({
           />
           <AffectedCandidateBadge advisories={finding.candidateAdvisories} />
           {finding.installScript === true && <Badge tone="warning">Adds an install script</Badge>}
+          {finding.candidateNodeConflict !== undefined && (
+            <Badge tone="warning">Needs another Node.js</Badge>
+          )}
           <ReleaseAgeBadge
             publishedAt={finding.publishedAt}
             firstSeenAt={candidateSeen(finding)}
@@ -336,6 +341,8 @@ export function ReleaseFacts({
     Finding,
     | "installScript"
     | "candidateDeprecated"
+    | "candidateNode"
+    | "candidateNodeConflict"
     | "candidateAdvisories"
     | "latest"
     | "detectedAt"
@@ -362,6 +369,8 @@ export function ReleaseFacts({
       <dd>{installScriptText(finding.installScript)}</dd>
       <dt>Candidate deprecation</dt>
       <dd>{candidateDeprecationText(finding.candidateDeprecated)}</dd>
+      <dt>Node.js versions supported</dt>
+      <dd>{candidateNodeText(finding.candidateNode, finding.candidateNodeConflict)}</dd>
       <dt>Released</dt>
       <dd>
         {/* With no known date the wait counts from when the release was first seen. */}

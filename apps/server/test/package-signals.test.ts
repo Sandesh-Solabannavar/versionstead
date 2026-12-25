@@ -110,10 +110,17 @@ test("publisher messages become bounded plain text in the cached details, and in
         "1.6.0": { deprecated: "hidden\u{e0041}\u{e0042}\u2060text\u00AD" },
         "2.0.0": { hasInstallScript: true },
         "2.1.0": { hasInstallScript: "yes" },
+        "2.2.0": { engines: { node: " ^20.19.0 || >=22.12.0 ", npm: ">=10" } },
+        "2.2.1": { engines: { node: "the latest" } },
+        "2.2.2": { engines: ["node >=4"] },
+        "2.2.3": { engines: { node: `>=${"1".repeat(101)}` } },
         "3.0.0": null,
       },
     }),
   );
+  assert.deepEqual(details["2.2.0"], { node: "^20.19.0 || >=22.12.0" });
+  for (const version of ["2.2.1", "2.2.2", "2.2.3"])
+    assert.deepEqual(details[version], {}, `${version}: only a valid, short range is kept`);
   assert.equal(
     details["1.0.0"].deprecated,
     '<img src=x onerror="alert(1)"> moved to <b>other</b>',
@@ -205,6 +212,7 @@ test("direct dependencies the package manager checked still read npm metadata, o
     deprecated: "Moved to @scope/new.",
     installScript: false,
     candidateDeprecated: null,
+    candidateNode: null,
     candidateAdvisories: [],
     latestAdvisories: [],
   });
@@ -212,6 +220,7 @@ test("direct dependencies the package manager checked still read npm metadata, o
     deprecated: "Moved to @scope/new.",
     installScript: true,
     candidateDeprecated: "2.0.0 was published by mistake; use 1.5.0.",
+    candidateNode: null,
     candidateAdvisories: [],
   });
   assert.ok(
@@ -366,6 +375,7 @@ test("an installed version the metadata does not list is recorded as unchecked, 
     deprecated: undefined,
     installScript: null,
     candidateDeprecated: "1.5.0 is broken.",
+    candidateNode: null,
   });
   assert.deepEqual(result.signals.get("none"), {
     deprecated: undefined,
@@ -513,6 +523,26 @@ test("an install script is added only when the installed version lacks it", asyn
   );
   assert.equal(result.signals.get("had").installScript, false, "The installed version has one too");
   assert.equal(result.signals.get("lacked").installScript, true);
+});
+
+test("the Node.js range an update's version declares is read from its metadata", async () => {
+  const result = await lookupDependencies(
+    [dependency("ranged"), dependency("plain", { name: "other", packageName: "other" })],
+    async (url) => {
+      if (String(url).endsWith("/querybatch")) return Response.json({ results: [{}, {}] });
+      const name = registryName(url);
+      return Response.json({
+        name,
+        "dist-tags": { latest: "2.0.0" },
+        versions: {
+          "1.0.0": { engines: { node: ">=18" } },
+          "2.0.0": name === "example" ? { engines: { node: ">=22" } } : {},
+        },
+      });
+    },
+  );
+  assert.equal(result.signals.get("ranged").candidateNode, ">=22");
+  assert.equal(result.signals.get("plain").candidateNode, null, "Read, and none is declared");
 });
 
 test("a cached copy of the metadata carries the same signals without another request", async () => {
@@ -761,6 +791,126 @@ test("a deprecated direct dependency is a lifecycle finding, and unchecked metad
   update = snapshot.findings.find((f) => f.kind === "update");
   assert.deepEqual([update.installedVersion, update.availableVersion], ["1.0.1", "1.5.0"]);
   assertNoAnswers(update, "The answers for 1.0.0 say nothing about 1.0.1");
+});
+
+test("an update whose version leaves out the Node.js in use says which, for a project and for a global tool", async (t) => {
+  const root = await temporary();
+  const projectRoot = join(root, "project");
+  await aliasFixture(projectRoot);
+  await writeFile(join(projectRoot, ".nvmrc"), "20.11.1\n");
+  const read = { deprecated: null, installScript: false, candidateDeprecated: null };
+  let answer: object | null = { ...read, candidateNode: ">=22" };
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    dependencyLookup: async (dependencies) => {
+      const alias = dependencies.find((d) => d.name === "alias");
+      return {
+        dependencies: dependencies.map((d) => ({
+          ...d,
+          availableVersion: d.id === alias.id ? "1.5.0" : null,
+          versionStatus: "checked",
+          advisoryStatus: "checked",
+        })),
+        versionChecked: new Set([alias.id]),
+        signals: answer ? new Map([[alias.id, answer]]) : new Map(),
+        advisories: new Map(),
+        coverage: [],
+        errors: answer ? [] : [signalsError],
+      };
+    },
+    inventoryLookup: async () =>
+      inventoryOf(
+        [globalTool(), globalTool({ id: "tool-bun", name: "bun-tool", manager: "bun" })],
+        {
+          managers: [npmSource("20.11.1")],
+          signals: new Map([
+            ["tool-npm", { ...read, candidateNode: ">=22" }],
+            ["tool-bun", { ...read, candidateNode: ">=22" }],
+          ]),
+        },
+      ),
+  });
+  t.after(() => coordinator.close());
+  coordinator.changeSettings({ paused: true });
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  const projectUpdate = async () => {
+    await finishScan(coordinator, { target: "projects", projectId: project.id });
+    return coordinator
+      .snapshot()
+      .findings.find((f) => f.subjectId === project.id && f.kind === "update");
+  };
+  const nodeOf = (update) => [update.candidateNode, update.candidateNodeConflict];
+  assert.deepEqual(nodeOf(await projectUpdate()), [">=22", "20.11.1 (.nvmrc)"]);
+  const wire = JSON.parse(coordinator.snapshotJson()).findings.find((f) => f.kind === "update");
+  assert.deepEqual(nodeOf(wire), [">=22", "20.11.1 (.nvmrc)"], "Part of the wire contract");
+
+  answer = null;
+  assert.deepEqual(
+    nodeOf(await projectUpdate()),
+    [">=22", "20.11.1 (.nvmrc)"],
+    "A range that could not be read again is kept, never turned into 'none'",
+  );
+  await writeFile(join(projectRoot, ".nvmrc"), "22.3.0\n");
+  assert.deepEqual(
+    nodeOf(await projectUpdate()),
+    [">=22", undefined],
+    "The Node.js is held to the range again on every scan",
+  );
+  answer = { ...read, candidateNode: null };
+  assert.deepEqual(nodeOf(await projectUpdate()), [null, undefined]);
+
+  // With no Node.js declared, a project on this PC is held to the Node.js this PC runs.
+  await rm(join(projectRoot, ".nvmrc"));
+  await writeFile(
+    join(projectRoot, "package.json"),
+    JSON.stringify({
+      name: "fixture",
+      engines: { node: ">=22" },
+      dependencies: { alias: "npm:public-example@^1.0.0" },
+    }),
+  );
+  answer = { ...read, candidateNode: ">=24" };
+  assert.deepEqual(nodeOf(await projectUpdate()), [
+    ">=24",
+    "22.0.0, the lowest version engines.node allows",
+  ]);
+  const behind = /engines\.node \(>=22\) does not include Node\.js/;
+  const coverage = () => coordinator.snapshot().projects[0].evidence.coverage;
+  assert.equal(
+    coverage().some((line) => behind.test(line)),
+    false,
+    "This PC's Node.js is not known yet",
+  );
+
+  await finishScan(coordinator, { target: "pc" });
+  const tools = coordinator
+    .snapshot()
+    .findings.filter(
+      (f) => f.subjectId === coordinator.snapshot().device.id && f.kind === "update",
+    );
+  assert.deepEqual(
+    tools.map((update) => [update.name, ...nodeOf(update)]).sort(([a], [b]) => a.localeCompare(b)),
+    [
+      // Bun runs its own tools: the range is the publisher's fact, and no Node.js is held to it.
+      ["bun-tool", ">=22", undefined],
+      ["tool", ">=22", "20.11.1 (Node.js on the owner's PATH)"],
+    ],
+  );
+  await projectUpdate();
+  assert.ok(
+    coverage().includes(
+      "engines.node (>=22) does not include Node.js 20.11.1 (Node.js on the owner's PATH).",
+    ),
+    coverage().join(" | "),
+  );
+  await writeFile(
+    join(projectRoot, "package.json"),
+    JSON.stringify({ name: "fixture", dependencies: { alias: "npm:public-example@^1.0.0" } }),
+  );
+  assert.deepEqual(nodeOf(await projectUpdate()), [
+    ">=24",
+    "20.11.1 (Node.js on the owner's PATH)",
+  ]);
 });
 
 test("a deprecated global tool keeps its notice when a later check cannot read metadata", async (t) => {

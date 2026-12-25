@@ -223,6 +223,14 @@ export const Finding = Schema.Struct({
   installScript: Schema.optional(Schema.Boolean),
   /** Update findings: the publisher's message when the candidate version is deprecated; null when it is not; absent when never checked. */
   candidateDeprecated: Schema.optional(NullableString),
+  /** Update findings: the Node.js range (`engines.node`) the candidate version declares; null when it declares none that can be read; absent when never checked. */
+  candidateNode: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(100)))),
+  /**
+   * Update findings: the declared or installed Node.js that `candidateNode` leaves out, as text
+   * ("20.11.1 (.nvmrc)"). Absent when none is known to be left out, which is not a claim that the
+   * candidate runs on the Node.js in use.
+   */
+  candidateNodeConflict: Schema.optional(Schema.String.check(Schema.isMaxLength(300))),
   /** Update findings: OSV ids of known advisories that affect the candidate version itself; empty when checked and none; absent when never checked. */
   candidateAdvisories: Schema.optional(
     Schema.Array(Schema.String.check(Schema.isMaxLength(150))).check(Schema.isMaxLength(200)),

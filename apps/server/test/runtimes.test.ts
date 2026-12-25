@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { Dependency, Project } from "@versionstead/contracts/monitoring";
-import { declaredRuntimes, pcRuntimes } from "../dist/adapters/runtimes.js";
+import { declaredRuntimes, nodeConflict, pcRuntimes } from "../dist/adapters/runtimes.js";
 import { inspectProject, selectDirectory } from "../dist/adapters/projects.js";
 import { inspectRepository } from "../dist/adapters/repositories.js";
 
@@ -107,6 +107,8 @@ test("a version file names the Node.js in use, so an engines.node floor below it
   assert.deepEqual(declaredRuntimes(floor, none, []), {
     runtimes: [{ product: "nodejs", cycle: "16", version: ">=16", sources: ["engines.node"] }],
     notes: [],
+    // No file names the Node.js in use, so the range is left for This PC's Node.js to be held to.
+    nodeRange: ">=16",
   });
   // A version file that names no number does not say what is in use.
   const alias = declaredRuntimes(floor, { nvmrc: "lts/*", nodeVersion: null }, []);
@@ -114,6 +116,68 @@ test("a version file names the Node.js in use, so an engines.node floor below it
     alias.runtimes.map((runtime) => [runtime.cycle, runtime.sources]),
     [["16", ["engines.node"]]],
   );
+});
+
+test("a version file outside engines.node is a note, and the range is handed on only when no file names a version", () => {
+  const strict = { engines: { node: " >=22 " } };
+  const outside = declaredRuntimes(strict, { nvmrc: "20.11.1", nodeVersion: null }, []);
+  assert.ok(
+    outside.notes.includes("engines.node (>=22) does not include Node.js 20.11.1 (.nvmrc)."),
+    outside.notes.join(" | "),
+  );
+  assert.equal("nodeRange" in outside, false, "The file names the version in use, not This PC");
+  const inside = declaredRuntimes(strict, { nvmrc: "22", nodeVersion: null }, []);
+  assert.deepEqual(inside.notes, [], "Some Node.js 22 is allowed");
+  assert.equal("nodeRange" in inside, false);
+  // An alias names no number, yet it still says a version manager picks the Node.js.
+  assert.equal(
+    "nodeRange" in declaredRuntimes(strict, { nvmrc: "lts/*", nodeVersion: null }, []),
+    false,
+  );
+  assert.equal(declaredRuntimes(strict, none, []).nodeRange, ">=22");
+  assert.equal("nodeRange" in declaredRuntimes({ engines: { node: "soon" } }, none, []), false);
+});
+
+test("a Node.js range is held to each declared Node.js: a floor by its lowest version, a version by overlap", () => {
+  const node = (version: string, ...sources: string[]) => ({
+    product: "nodejs" as const,
+    cycle: "0",
+    version,
+    sources,
+  });
+  assert.equal(nodeConflict(">=22", [node("20.11.1", ".nvmrc")]), "20.11.1 (.nvmrc)");
+  assert.equal(
+    nodeConflict(">=22", [node("20.11.1", ".nvmrc", "engines.node")]),
+    "20.11.1 (.nvmrc)",
+  );
+  assert.equal(nodeConflict(">=22", [node("20", ".node-version")]), "20 (.node-version)");
+  assert.equal(
+    nodeConflict("^20.19.0 || >=22.12.0", [node("22", ".nvmrc")]),
+    null,
+    "Some Node.js 22 is in the range, and a bare major does not say which one runs",
+  );
+  assert.equal(
+    nodeConflict(">=20", [node(">=18", "engines.node")]),
+    "18.0.0, the lowest version engines.node allows",
+  );
+  assert.equal(nodeConflict(">=18", [node(">=20", "engines.node")]), null);
+  assert.equal(
+    nodeConflict(">=22", [
+      node("24.1.0", ".nvmrc"),
+      node("20.11.1", "Node.js on the owner's PATH"),
+    ]),
+    "20.11.1 (Node.js on the owner's PATH)",
+    "The first Node.js left out is named",
+  );
+  assert.equal(
+    nodeConflict(">=22", [
+      { product: "pnpm", cycle: "9", version: "9.15.0", sources: ["packageManager"] },
+    ]),
+    null,
+    "Only Node.js is held to a Node.js range",
+  );
+  assert.equal(nodeConflict(">=22", []), null);
+  assert.equal(nodeConflict("whenever", [node("20.11.1", ".nvmrc")]), null);
 });
 
 test("unusual runtime declarations become notes, never guesses", () => {

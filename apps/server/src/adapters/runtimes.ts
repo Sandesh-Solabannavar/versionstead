@@ -1,6 +1,6 @@
 import semver from "semver";
 import type { Dependency, GlobalToolSource } from "@versionstead/contracts/monitoring";
-import type { DeclaredRuntime, LifecycleProduct } from "./lifecycle.ts";
+import { isFloor, type DeclaredRuntime, type LifecycleProduct } from "./lifecycle.ts";
 
 const versionLine = /^v?(\d{1,4})(?:\.\d{1,6}){0,2}$/;
 // A version-manager alias that is safe to repeat in a note; anything else is not echoed.
@@ -22,17 +22,38 @@ function add(
   else if (!existing.sources.includes(source)) existing.sources.push(source);
 }
 
+/**
+ * The first declared or installed Node.js that a Node.js range leaves out, as text, or null. A floor
+ * (engines.node alone) is held to the range by the lowest version it allows; a version, which may be
+ * a bare major, by whether any release it names is in the range. Null is not a claim that it fits:
+ * nothing may be declared.
+ */
+export function nodeConflict(range: string, runtimes: readonly DeclaredRuntime[]): string | null {
+  if (semver.validRange(range) === null) return null;
+  for (const runtime of runtimes) {
+    if (runtime.product !== "nodejs" || semver.validRange(runtime.version) === null) continue;
+    if (isFloor(runtime)) {
+      const lowest = semver.minVersion(runtime.version);
+      if (lowest && !semver.satisfies(lowest, range))
+        return `${lowest.version}, the lowest version engines.node allows`;
+    } else if (!semver.intersects(runtime.version, range))
+      return `${runtime.version} (${runtime.sources.filter((source) => source !== "engines.node").join(", ")})`;
+  }
+  return null;
+}
+
+/** Reads one version file; true when it has a line, numeric or not: a version manager picks the Node.js. */
 function versionFile(
   name: ".nvmrc" | ".node-version",
   text: string | null,
   found: Found,
   notes: string[],
-) {
+): boolean {
   const line = text
     ?.split(/\r?\n/)
     .map((entry) => entry.replace(/#.*$/, "").trim())
     .find((entry) => entry.length > 0);
-  if (line === undefined) return;
+  if (line === undefined) return false;
   const match = versionLine.exec(line);
   if (match) add(found, "nodejs", String(Number(match[1])), line.replace(/^v/, ""), name);
   else
@@ -41,6 +62,7 @@ function versionFile(
         ? `${name} names "${line}"; only numeric Node.js versions are checked for end of life.`
         : `${name} has an unsupported value; its Node.js end of life was not checked.`,
     );
+  return true;
 }
 
 /**
@@ -48,17 +70,20 @@ function versionFile(
  * major `engines.node` allows, a pnpm `packageManager`, and each locked public `electron` version.
  * One entry per product and major lists every place that declared it; what cannot be read is a note.
  * A version file names the Node.js in use, so an `engines.node` floor on another major beside one is
- * a note: the floor says what is allowed, not what runs.
+ * a note: the floor says what is allowed, not what runs. A version file outside `engines.node` is a
+ * note too. `nodeRange` is the `engines.node` range when no version file has a line, for the caller
+ * to hold This PC's Node.js to.
  */
 export function declaredRuntimes(
   manifest: Record<string, unknown>,
   files: { nvmrc: string | null; nodeVersion: string | null },
   dependencies: readonly Dependency[],
-): { runtimes: DeclaredRuntime[]; notes: string[] } {
+): { runtimes: DeclaredRuntime[]; notes: string[]; nodeRange?: string } {
   const found: Found = new Map();
   const notes: string[] = [];
-  versionFile(".nvmrc", files.nvmrc, found, notes);
-  versionFile(".node-version", files.nodeVersion, found, notes);
+  const nvmrc = versionFile(".nvmrc", files.nvmrc, found, notes);
+  const managed = versionFile(".node-version", files.nodeVersion, found, notes) || nvmrc;
+  let nodeRange: string | undefined;
   const inUse = [...new Set([...found.values()].flatMap((runtime) => runtime.sources))];
   const engines = manifest.engines;
   const range =
@@ -68,6 +93,12 @@ export function declaredRuntimes(
   if (typeof range === "string" && range.trim()) {
     const minimum =
       range.length <= 200 && semver.validRange(range) !== null ? semver.minVersion(range) : null;
+    if (minimum) {
+      const outside = nodeConflict(range.trim(), [...found.values()]);
+      if (outside)
+        notes.push(`engines.node (${range.trim()}) does not include Node.js ${outside}.`);
+      if (!managed) nodeRange = range.trim();
+    }
     if (!minimum)
       notes.push(
         "engines.node is not a valid SemVer range; its Node.js end of life was not checked.",
@@ -113,7 +144,7 @@ export function declaredRuntimes(
         dependency.resolved,
         "electron in the lockfile",
       );
-  return { runtimes: [...found.values()], notes };
+  return { runtimes: [...found.values()], notes, ...(nodeRange ? { nodeRange } : {}) };
 }
 
 /**

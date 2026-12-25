@@ -142,6 +142,9 @@ export type PackageSignals = {
   // The candidate's own message, or null when it is not deprecated or there is no candidate.
   // undefined: the candidate is newer than the metadata read, so it was not checked.
   candidateDeprecated: string | null | undefined;
+  // The candidate's engines.node range, or null when it declares none that can be read. Absent: no
+  // candidate, or one the metadata read does not list, so it was not checked.
+  candidateNode?: string | null;
   // OSV ids of known advisories that affect the candidate version itself; empty when there are
   // none. Absent: no candidate, or the lookup did not answer, so it was not checked.
   candidateAdvisories?: string[];
@@ -155,7 +158,9 @@ type Sleep = (milliseconds: number, signal?: AbortSignal) => Promise<void>;
 // What a later check reads from each published version. Whole abbreviated manifests (about 1 KiB
 // each) would put several hundred MiB behind 2,000 cached names. `deprecated` is plain text (see
 // `plainMessage`), never the publisher's raw string.
-type VersionDetails = Readonly<{ deprecated?: string; hasInstallScript?: true }>;
+type VersionDetails = Readonly<{ deprecated?: string; hasInstallScript?: true; node?: string }>;
+// One copy of each engines.node range: a package's versions mostly repeat a handful of them.
+const nodeRanges = new Map<string, string>();
 type PackageEntry = {
   latest: string;
   versions: Readonly<Record<string, VersionDetails>>;
@@ -341,9 +346,21 @@ function versionDetails(manifest: unknown): VersionDetails {
     typeof fields.deprecated === "string" && fields.deprecated.trim()
       ? plainMessage(fields.deprecated) || "Deprecated by its publisher."
       : null;
+  const engines = fields.engines;
+  const range =
+    engines !== null && typeof engines === "object"
+      ? (engines as Record<string, unknown>).node
+      : undefined;
+  let node: string | undefined;
+  if (typeof range === "string" && range.length <= 100 && semver.validRange(range) !== null) {
+    node = nodeRanges.get(range.trim()) ?? range.trim();
+    if (nodeRanges.size > 5000) nodeRanges.clear();
+    nodeRanges.set(node, node);
+  }
   return {
     ...(deprecated ? { deprecated } : {}),
     ...(fields.hasInstallScript === true ? { hasInstallScript: true as const } : {}),
+    ...(node ? { node } : {}),
   };
 }
 
@@ -367,6 +384,7 @@ export function readSignals(
       ? next.hasInstallScript === true && current.hasInstallScript !== true
       : null,
     candidateDeprecated: next.deprecated ?? null,
+    candidateNode: next.node ?? null,
   };
 }
 

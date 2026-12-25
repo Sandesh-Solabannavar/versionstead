@@ -21,6 +21,23 @@ export function candidateDeprecationText(value: string | null | undefined): stri
       : `Deprecated: ${value}`;
 }
 
+/**
+ * How the Node.js range the candidate declares reads: the range, with the Node.js in use it leaves
+ * out when one is known. A range alone is not a claim that the candidate runs on the Node.js in use.
+ */
+export function candidateNodeText(
+  range: string | null | undefined,
+  conflict: string | undefined,
+): string {
+  return range === undefined
+    ? "Not checked"
+    : range === null
+      ? "No requirement found"
+      : conflict
+        ? `${range} — does not include ${conflict}`
+        : range;
+}
+
 /** How the candidate version's own advisories read: how many are known and which, none known, or not checked. */
 export function candidateAdvisoriesText(value: readonly string[] | undefined): string {
   return value === undefined
@@ -89,7 +106,12 @@ export function releaseAge(
 }
 
 export type UpdateWarning = {
-  kind: "affected-candidate" | "install-script" | "too-new" | "deprecated-candidate";
+  kind:
+    | "affected-candidate"
+    | "install-script"
+    | "too-new"
+    | "deprecated-candidate"
+    | "node-conflict";
   text: string;
 };
 
@@ -104,7 +126,12 @@ export function updateWarnings(
         | "availableVersion"
         | "publishedAt"
       > &
-        Partial<Pick<Finding, "detectedAt" | "candidateSeenAt">>)
+        Partial<
+          Pick<
+            Finding,
+            "detectedAt" | "candidateSeenAt" | "candidateNode" | "candidateNodeConflict"
+          >
+        >)
     | undefined,
   cooldownDays: number,
   now: number,
@@ -140,6 +167,14 @@ export function updateWarnings(
           {
             kind: "deprecated-candidate" as const,
             text: `Version ${finding.availableVersion} is deprecated by its publisher: ${finding.candidateDeprecated}`,
+          },
+        ]
+      : []),
+    ...(finding.candidateNode && finding.candidateNodeConflict
+      ? [
+          {
+            kind: "node-conflict" as const,
+            text: `Version ${finding.availableVersion} supports Node.js ${finding.candidateNode}, which does not include ${finding.candidateNodeConflict}.`,
           },
         ]
       : []),

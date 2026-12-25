@@ -92,6 +92,10 @@ const AgentFinding = Schema.Struct({
   effectiveDate: Finding.fields.effectiveDate,
   installScript: Finding.fields.installScript,
   candidateDeprecated: Finding.fields.candidateDeprecated,
+  /** Update findings: the Node.js range (engines.node) availableVersion declares; null when none was found; absent when not checked. */
+  candidateNode: Finding.fields.candidateNode,
+  /** Update findings: the declared or installed Node.js that candidateNode leaves out; absent when none is known to be, which is not a claim that it fits. */
+  candidateNodeConflict: Finding.fields.candidateNodeConflict,
   /** Update findings: ids of known advisories that affect availableVersion itself; empty when checked and none; absent when not checked. */
   candidateAdvisories: Finding.fields.candidateAdvisories,
   /** Project updates with a newer latest release than availableVersion: its version, publish time and known advisory ids; a missing fact is unknown. */

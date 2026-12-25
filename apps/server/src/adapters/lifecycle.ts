@@ -183,7 +183,7 @@ export async function loadLifecycle(
 }
 
 // Declared by engines.node alone: the lowest version allowed, which nothing says is the one in use.
-const isFloor = (runtime: DeclaredRuntime) =>
+export const isFloor = (runtime: DeclaredRuntime) =>
   runtime.sources.length === 1 && runtime.sources[0] === "engines.node";
 
 /**

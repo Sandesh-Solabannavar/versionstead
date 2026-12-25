@@ -543,6 +543,7 @@ test("global tool checks report deprecation, added install scripts, and deprecat
       deprecated: null,
       installScript: true,
       candidateDeprecated: null,
+      candidateNode: null,
       candidateAdvisories: undefined,
     },
   );

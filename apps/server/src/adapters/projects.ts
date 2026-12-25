@@ -404,6 +404,8 @@ export type ProjectInputs = {
   runtimes?: DeclaredRuntime[];
   /** A .nvmrc or .node-version could not be read, so `runtimes` may lack a line it declares. */
   runtimeFileUnreadable?: boolean;
+  /** The engines.node range, when no version file names the Node.js in use. */
+  nodeRange?: string;
   /** A selected repository: the open alerts its provider reports, or why they were not read. */
   providerAlerts?: ProviderAlerts;
 };
@@ -1199,6 +1201,8 @@ export async function inspectProjectFiles(
   const nodeVersion = await runtimeFile(".node-version");
   const declared = declaredRuntimes(manifest, { nvmrc, nodeVersion }, inputs.dependencies);
   inputs.runtimes = declared.runtimes;
+  // An unread version file may name the Node.js in use, so This PC's is not held to the range.
+  if (declared.nodeRange && !inputs.runtimeFileUnreadable) inputs.nodeRange = declared.nodeRange;
   inputs.coverage.push(...declared.notes);
   const internal = inputs.dependencies.filter(
     (d) => d.origin === "workspace" || d.origin === "local",

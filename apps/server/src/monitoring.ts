@@ -75,7 +75,7 @@ import {
 import { lookupReleaseFacts } from "./adapters/release-facts.ts";
 import { isCve, loadExploited } from "./adapters/exploited.ts";
 import type { ProviderAlert, ProviderAlerts } from "./adapters/repositories.ts";
-import { pcRuntimes } from "./adapters/runtimes.ts";
+import { nodeConflict, pcRuntimes } from "./adapters/runtimes.ts";
 import { StartupFailure } from "./runtime.ts";
 export { InputError } from "./adapters/projects.ts";
 
@@ -112,7 +112,9 @@ const emptyEvidence = (): Mutable<ScanEvidence> => ({
  * The update finding with the install-script and deprecated-candidate answers read in this scan. An
  * answer this scan did not read (no metadata, or one the metadata could not give: null for the
  * install script, undefined for the candidate) keeps the previous finding's, and one neither has is
- * left out (shown as "Not checked"), never written as "none" or "not deprecated".
+ * left out (shown as "Not checked"), never written as "none" or "not deprecated". The candidate's
+ * Node.js range is held to `nodes`, the Node.js declared or installed where the update would run,
+ * afresh on every scan.
  * ponytail: a kept answer has no age of its own, and only the incomplete-check error says that the
  * read failed; record when each answer was read if the app should show how old it is.
  */
@@ -120,8 +122,12 @@ function withSignals(
   update: Finding,
   signals: PackageSignals | undefined,
   previous: Finding | undefined,
+  nodes: readonly DeclaredRuntime[],
 ): Finding {
   const installScript = signals?.installScript ?? previous?.installScript;
+  const candidateNode =
+    signals?.candidateNode === undefined ? previous?.candidateNode : signals.candidateNode;
+  const candidateNodeConflict = candidateNode ? nodeConflict(candidateNode, nodes) : null;
   const candidateDeprecated =
     signals?.candidateDeprecated === undefined
       ? previous?.candidateDeprecated
@@ -138,6 +144,8 @@ function withSignals(
     ...update,
     ...(typeof installScript === "boolean" ? { installScript } : {}),
     ...(candidateDeprecated !== undefined ? { candidateDeprecated } : {}),
+    ...(candidateNode !== undefined ? { candidateNode } : {}),
+    ...(candidateNodeConflict ? { candidateNodeConflict } : {}),
     ...(candidateAdvisories ? { candidateAdvisories: [...candidateAdvisories] } : {}),
     ...(update.latest && latestAdvisories
       ? { latest: { ...update.latest, advisories: [...latestAdvisories] } }
@@ -1225,6 +1233,19 @@ export class MonitoringCoordinator {
             .map((f) => [f.id, f]),
         );
         const fixPath = fixPaths(inputs);
+        // What an update's Node.js range is held to: the Node.js the project declares, else, for a
+        // folder on this PC, the one this PC runs. A repository names no PC.
+        const pcNode = project.repository
+          ? []
+          : pcRuntimes(this.state.inventory.managers ?? []).runtimes;
+        const nodes = inputs.runtimes?.some((runtime) => runtime.product === "nodejs")
+          ? inputs.runtimes
+          : pcNode;
+        const outside = inputs.nodeRange ? nodeConflict(inputs.nodeRange, pcNode) : null;
+        if (outside)
+          attempt.coverage.push(
+            `engines.node (${inputs.nodeRange}) does not include Node.js ${outside}.`,
+          );
         for (const dep of lookedUp.dependencies) {
           const signals = lookedUp.signals?.get(dep.id);
           const available = dep.availableVersion ?? dep.latestVersion;
@@ -1257,7 +1278,9 @@ export class MonitoringCoordinator {
                   ? prior.latest.firstSeenAt
                   : timestamp(),
             };
-            findings.push(withSignals(latest ? { ...update, latest } : update, signals, prior));
+            findings.push(
+              withSignals(latest ? { ...update, latest } : update, signals, prior, nodes),
+            );
             if (dep.origin === "registry") publicUpdates.add(update.id);
           }
           if (signals?.deprecated)
@@ -1398,6 +1421,7 @@ export class MonitoringCoordinator {
         // Keep failed roots; remove missing tools only after their actual global root was inspected.
         freshUpdates = true;
         const previousFindings = new Map(this.state.findings.map((f) => [f.id, f]));
+        const pcNode = pcRuntimes(this.state.inventory.managers ?? []).runtimes;
         for (const installation of this.state.inventory.installations) {
           if (!installation.packageId && !installation.vendor) continue;
           const signals = inventory.signals?.get(installation.id);
@@ -1482,7 +1506,13 @@ export class MonitoringCoordinator {
             null,
           );
           const old = previousFindings.get(finding.id);
-          const update = withSignals(finding, signals, old);
+          // Bun runs its own tools, and a vendor's or the system's are not npm installs.
+          const update = withSignals(
+            finding,
+            signals,
+            old,
+            installation.manager === "npm" || installation.manager === "pnpm" ? pcNode : [],
+          );
           // Only a public npm package is asked about, an update kept from an earlier scan included:
           // a tool since linked from a checkout, or moved to a private scope, is not.
           if (installation.origin === "registry") publicUpdates.add(update.id);

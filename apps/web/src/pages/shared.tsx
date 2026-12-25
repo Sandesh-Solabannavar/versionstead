@@ -554,6 +554,9 @@ export function PackageSignals({
       {deprecations.length > 0 && <Badge tone={advisoryTone(deprecations)}>Deprecated</Badge>}
       <AffectedCandidateBadge advisories={update?.candidateAdvisories} />
       {update?.installScript === true && <Badge tone="warning">Adds an install script</Badge>}
+      {update?.candidateNodeConflict !== undefined && (
+        <Badge tone="warning">Needs another Node.js</Badge>
+      )}
       {update && (
         <ReleaseAgeBadge
           publishedAt={update.publishedAt}

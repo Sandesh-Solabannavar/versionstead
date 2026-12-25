@@ -6,6 +6,7 @@ import {
   candidateSeen,
   candidateAdvisoriesText,
   candidateDeprecationText,
+  candidateNodeText,
   installScriptText,
   licenseText,
   provenanceText,
@@ -370,6 +371,37 @@ test("a bulk command holds back the release an update finding describes, only wh
       ["hash-both", "2.0.0"],
     ],
     "Only a release with a known advisory is left out: none known and not checked are not",
+  );
+});
+
+test("an update whose version leaves out the Node.js in use says so, and asks before it runs", () => {
+  assert.equal(candidateNodeText(undefined, undefined), "Not checked");
+  assert.equal(candidateNodeText(null, undefined), "No requirement found");
+  assert.equal(candidateNodeText(">=22", undefined), ">=22");
+  assert.equal(
+    candidateNodeText(">=22", "20.11.1 (.nvmrc)"),
+    ">=22 — does not include 20.11.1 (.nvmrc)",
+  );
+  assert.deepEqual(
+    updateWarnings(
+      {
+        availableVersion: "2.0.0",
+        candidateNode: ">=22",
+        candidateNodeConflict: "20.11.1 (.nvmrc)",
+      },
+      0,
+      now,
+    ),
+    [
+      {
+        kind: "node-conflict",
+        text: "Version 2.0.0 supports Node.js >=22, which does not include 20.11.1 (.nvmrc).",
+      },
+    ],
+  );
+  assert.deepEqual(
+    updateWarnings({ availableVersion: "2.0.0", candidateNode: ">=22" }, 0, now),
+    [],
   );
 });
 

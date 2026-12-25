@@ -919,6 +919,8 @@ const fullFinding: Finding = finding({
   effectiveDate: "2026-12-31",
   installScript: true,
   candidateDeprecated: "Use 6.x instead.",
+  candidateNode: ">=22",
+  candidateNodeConflict: "20.11.1 (.nvmrc)",
   candidateAdvisories: ["GHSA-next"],
   candidateSeenAt: "2026-10-08T10:30:00.000Z",
   latest: {
@@ -958,6 +960,8 @@ test("JSON lists the finding fields it carries, and every contract field is carr
     "effectiveDate",
     "installScript",
     "candidateDeprecated",
+    "candidateNode",
+    "candidateNodeConflict",
     "candidateAdvisories",
     "latest",
     "publishedAt",
@@ -1009,6 +1013,8 @@ test("JSON lists the finding fields it carries, and every contract field is carr
     effectiveDate: "2026-12-31",
     installScript: true,
     candidateDeprecated: "Use 6.x instead.",
+    candidateNode: ">=22",
+    candidateNodeConflict: "20.11.1 (.nvmrc)",
     candidateAdvisories: ["GHSA-next"],
     latest: {
       version: "6.0.0",
