@@ -27,6 +27,7 @@ import { Attention } from "./pages/attention-page";
 import { Projects } from "./pages/projects-page";
 import { reportError } from "./ui";
 import { undoLast } from "./undo";
+import { projectUpgradePlan } from "./upgrade-plan";
 import { Service } from "./pages/service-page";
 
 let container: HTMLDivElement;
@@ -1396,4 +1397,89 @@ test("a project lists the alerts its repository's provider reported, which have 
   await expect
     .element(page.getByRole("link", { name: "Review in Needs attention: shop alerts" }))
     .toBeVisible();
+});
+
+test("the upgrade commands dialog lists compatible updates, adds major ones when asked, and copies a command", async () => {
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  const shop = project("shop", [
+    dependency("shop-vite", "vite", { availableVersion: "1.2.0", latestVersion: "2.0.0" }),
+    dependency("shop-zod", "zod", { resolved: "3.0.0", latestVersion: "4.0.0" }),
+  ]);
+  open("/projects?project=shop", () => ({ ...snapshot(), projects: [shop], findings: [] }));
+  await expect.element(heading("shop")).toBeVisible();
+  await page.getByRole("button", { name: "Details: upgrade commands for shop" }).click();
+  const dialog = page.getByRole("dialog", { name: "Upgrade commands for shop" });
+  await expect
+    .element(dialog.getByText("Copy only. Versionstead never runs installs in project folders."))
+    .toBeVisible();
+  // What the dialog shows is the plan, command for command.
+  const compatible = projectUpgradePlan(shop, [], false, 0, Date.now()).commands;
+  const everything = projectUpgradePlan(shop, [], true, 0, Date.now()).commands;
+  expect(compatible).toHaveLength(1);
+  expect(compatible[0]!.command).toContain("vite");
+  expect(compatible[0]!.command).not.toContain("zod");
+  expect(everything.map((item) => item.command).join("\n")).toContain("zod");
+  await expect.element(dialog.getByText(compatible[0]!.command, { exact: true })).toBeVisible();
+  expect(dialog.getByRole("listitem").elements()).toHaveLength(1);
+  await expect.element(dialog.getByText("/work/shop", { exact: true })).toBeVisible();
+
+  await dialog.getByRole("switch", { name: "Include major updates" }).click();
+  await expect
+    .element(
+      dialog.getByText("Each package moves to its latest release, including major versions."),
+    )
+    .toBeVisible();
+  expect(dialog.getByRole("listitem").elements()).toHaveLength(everything.length);
+  for (const item of everything)
+    await expect.element(dialog.getByText(item.command, { exact: true })).toBeVisible();
+
+  await dialog
+    .getByRole("button", { name: `Copy upgrade command for ${everything[0]!.where}` })
+    .first()
+    .click();
+  await expect.poll(() => write.mock.calls.at(-1)?.[0]).toBe(everything[0]!.command);
+  // The copy is confirmed in the dialog's own status line, which a screen reader hears.
+  await expect.element(dialog.getByRole("status").getByText("Command copied.")).toBeVisible();
+});
+
+test("Export copies the chosen format for the chosen scope, and Save file hands over a named file", async () => {
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  open("/projects");
+  await userEvent.click(page.getByRole("button", { name: "Export" }));
+  const dialog = page.getByRole("dialog", { name: "Export findings" });
+  await userEvent.click(dialog.getByRole("button", { name: "Copy export" }));
+  await expect.poll(() => write.mock.calls.length).toBe(1);
+  const everything = String(write.mock.calls[0]![0]);
+  expect(everything).toMatch(/^# Versionstead findings/);
+  expect(everything).toContain("vite");
+  // Folder paths and this PC's name stay out of an export.
+  expect(everything).not.toContain("/work/");
+  expect(everything).not.toContain("My PC");
+  await expect.element(dialog.getByRole("status").getByText("Export copied.")).toBeVisible();
+
+  // One project, as JSON: the other project's findings are not in it.
+  await userEvent.click(page.getByRole("combobox", { name: "Include" }));
+  await page.getByRole("option", { name: "api", exact: true }).click();
+  await expect.element(dialog.getByText("Export copied.")).not.toBeInTheDocument();
+  await userEvent.click(page.getByRole("combobox", { name: "Format" }));
+  await page.getByRole("option", { name: "JSON", exact: true }).click();
+  await userEvent.click(dialog.getByRole("button", { name: "Copy export" }));
+  await expect.poll(() => write.mock.calls.length).toBe(2);
+  const json = String(write.mock.calls[1]![0]);
+  expect(() => JSON.parse(json)).not.toThrow();
+  expect(json).toContain("api");
+  expect(json).not.toContain("vite");
+
+  // Save file gives the browser a named file of that format and closes the dialog.
+  const saved: { name: string; address: string }[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    saved.push({ name: this.download, address: this.href });
+  });
+  await userEvent.click(dialog.getByRole("button", { name: /^Save file/ }));
+  expect(saved).toHaveLength(1);
+  expect(saved[0]!.name).toMatch(/^versionstead-.*\.json$/);
+  expect(saved[0]!.address).toMatch(/^blob:/);
+  await expect.element(dialog).not.toBeInTheDocument();
 });
