@@ -7,7 +7,13 @@ import {
   CircleDashed,
   TriangleAlert,
 } from "lucide-react";
-import type { Finding, Installation, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
+import {
+  systemUpdaters,
+  type Finding,
+  type Installation,
+  type MonitoringSnapshot,
+  type SystemPackages,
+} from "@versionstead/contracts/monitoring";
 import { usePlaceState } from "../lib/place-state";
 import { ToolIcon } from "../components/tool-icons";
 import {
@@ -33,6 +39,7 @@ import {
 } from "../monitoring-view";
 import {
   Badge,
+  CommandBlock,
   Dialog,
   EmptyState,
   Evidence,
@@ -79,6 +86,79 @@ function AdvisoryBadge({ advisories }: { advisories: readonly Finding[] }) {
       {plural(advisories.length, "known advisory", "known advisories")}
     </Badge>
   ) : null;
+}
+
+/**
+ * What the PC's system package manager holds an update for. Versionstead only reads it: the owner's
+ * own command updates the whole system, and no advisory source is asked about these packages.
+ */
+function SystemPackagesSection({ system }: { system: SystemPackages }) {
+  const { updates } = system;
+  const pending = updates.length > 0 ? plural(updates.length, "update") : "No updates";
+  const unlisted = [
+    system.foreign > 0 &&
+      `${system.foreign} installed from outside the repositories (the AUR or a local build) have no list to compare with.`,
+    system.held > 0 && `${plural(system.held, "update")} held back by this PC's settings.`,
+  ].filter(Boolean);
+  return (
+    <section className="tool-group" aria-labelledby="system-packages">
+      <div className="tool-group-head">
+        <h2 id="system-packages">System packages</h2>
+        <span className="tool-group-count">{system.installed} installed with pacman</span>
+      </div>
+      <p className="tool-group-note">
+        {system.refreshed
+          ? `${pending} in the package lists, checked`
+          : `${pending} in this PC's own package lists, last refreshed`}{" "}
+        {system.listsCheckedAt ? timestamp(system.listsCheckedAt) : "at an unknown time"}.
+        {!system.refreshed &&
+          " A scan did not refresh them, so newer updates may exist; with pacman-contrib installed, scans check a private copy of the lists instead."}{" "}
+        {unlisted.join(" ")} Security advisories for system packages are not checked.
+      </p>
+      {updates.length > 0 && (
+        <PagedTable
+          label="System packages with an update"
+          head={
+            <tr>
+              {["System package", "Version", "Update check", ""].map((column) => (
+                <th scope="col" key={column}>
+                  <span className="sr-only">{column}</span>
+                </th>
+              ))}
+            </tr>
+          }
+          rows={updates}
+          renderRow={(item) => (
+            <tr key={item.name} className="tool-row system-package-row">
+              <td>{item.name}</td>
+              <td className="tool-row-version mono">
+                {item.installed}
+                <ArrowRight aria-hidden="true" />
+                <span className="sr-only"> to </span>
+                <strong>{item.available}</strong>
+              </td>
+              <td>
+                <Badge tone="info">Update available</Badge>
+              </td>
+              <td />
+            </tr>
+          )}
+        />
+      )}
+      {updates.length > 0 && (
+        <div className="tool-group-note mt-3">
+          <p className="mb-2">
+            System packages update together, with the owner&apos;s own command. Versionstead does
+            not run it:
+          </p>
+          <CommandBlock
+            command={systemUpdaters[system.updater]}
+            label="Copy the system update command"
+          />
+        </div>
+      )}
+    </section>
+  );
 }
 
 /** A PC's result, filters, and global tools, for This PC and for a connected PC's page. */
@@ -324,6 +404,7 @@ export function ToolList({
           </section>
         );
       })}
+      {inventory.system && <SystemPackagesSection system={inventory.system} />}
     </>
   );
 }

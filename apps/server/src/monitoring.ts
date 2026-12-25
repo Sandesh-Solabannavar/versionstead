@@ -16,6 +16,7 @@ import {
   type Finding,
   type FindingRule,
   type GlobalToolSource,
+  type SystemPackages,
   type MonitoringProgress,
   type MonitoringSettings,
   type MonitoringSnapshot,
@@ -1350,6 +1351,12 @@ export class MonitoringCoordinator {
         this.state.inventory.managers = structuredClone(
           inventory.managers,
         ) as Mutable<GlobalToolSource>[];
+        // Not read keeps the earlier list, which carries its own time; no package manager removes it.
+        if (inventory.system)
+          this.state.inventory.system = structuredClone(
+            inventory.system,
+          ) as Mutable<SystemPackages>;
+        else if (inventory.system === null) delete this.state.inventory.system;
         this.state.inventory.installations = [
           ...inventory.installations.map((installation) => {
             const old = previousById.get(installation.id);

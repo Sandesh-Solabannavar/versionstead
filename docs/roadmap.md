@@ -69,7 +69,7 @@ Acceptance:
 
 ## 4 — Cross-platform daily use
 
-Status: macOS/Linux connection credentials (OS keychain), paired-PC hosting, custom commands, a background host (LaunchAgent, systemd user service) and open-at-login are implemented with the automated checks listed in the [README platform table](../README.md#platform-support); Homebrew and Linux package-manager adapters, packaging and hardware acceptance remain open.
+Status: macOS/Linux connection credentials (OS keychain), paired-PC hosting, custom commands, a background host (LaunchAgent, systemd user service) and open-at-login are implemented with the automated checks listed in the [README platform table](../README.md#platform-support); pacman's installed count and pending updates are listed on This PC (see [Global tool updates](global-tool-updates.md#system-packages-arch-linux)); listing every system package, advisories for them, apt, dnf, Homebrew, winget and Flatpak adapters, packaging and hardware acceptance remain open.
 
 Status: runtime support timelines from endoflife.date (each with its source and check date), deprecated packages, install-script changes, release age with a cooldown, and license/provenance from deps.dev are implemented; see [Architecture](architecture.md).
 

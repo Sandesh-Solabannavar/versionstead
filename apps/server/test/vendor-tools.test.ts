@@ -565,7 +565,7 @@ test("a copy the system package manager owns is a system package with that check
   assert.equal(item.origin, "unknown");
   assert.deepEqual(result.errors, []);
   assert.deepEqual(result.coverage, [
-    "Antigravity: installed as the Arch package antigravity-cli; compared with this PC's synced package lists, which a scan does not refresh.",
+    "Antigravity: installed as the Arch package antigravity-cli; compared with pacman's package lists.",
   ]);
   assert.deepEqual(requests, [], "The vendor's feed says nothing about a system package");
 });

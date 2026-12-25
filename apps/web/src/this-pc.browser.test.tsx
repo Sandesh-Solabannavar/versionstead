@@ -189,6 +189,48 @@ test("a tool with a known advisory says so on its row, in its details, and in th
   await expect.element(page.getByRole("link", { name: /GHSA-zeta-0001/ })).toBeVisible();
 });
 
+const system = {
+  updater: "pacman" as const,
+  installed: 914,
+  foreign: 2,
+  held: 1,
+  updates: [{ name: "linux", installed: "6.12.1-1", available: "6.12.2-1" }],
+  listsCheckedAt: at,
+  refreshed: true,
+};
+
+test("system packages: what pacman holds an update for, the command that applies it, and what is not checked", async () => {
+  show({ ...snapshot, inventory: { ...snapshot.inventory, system } });
+  const section = page.getByRole("region", { name: "System packages" });
+  await expect.element(section.getByText("914 installed with pacman")).toBeVisible();
+  await expect.element(section.getByText(/1 update in the package lists, checked/)).toBeVisible();
+  await expect.element(section.getByRole("cell", { name: "linux", exact: true })).toBeVisible();
+  await expect.element(section.getByText("6.12.2-1")).toBeVisible();
+  await expect.element(section.getByText("sudo pacman -Syu")).toBeVisible();
+  await expect
+    .element(section.getByText(/2 installed from outside the repositories.*1 update held back/))
+    .toBeVisible();
+  await expect
+    .element(section.getByText(/Security advisories for system packages are not checked/))
+    .toBeVisible();
+});
+
+test("package lists a scan could not refresh are named as this PC's own, with their age", async () => {
+  show({
+    ...snapshot,
+    inventory: {
+      ...snapshot.inventory,
+      system: { ...system, foreign: 0, held: 0, updates: [], refreshed: false },
+    },
+  });
+  const section = page.getByRole("region", { name: "System packages" });
+  await expect
+    .element(section.getByText(/No updates in this PC's own package lists, last refreshed/))
+    .toBeVisible();
+  await expect.element(section.getByText(/newer updates may exist/)).toBeVisible();
+  expect(section.getByText("sudo pacman -Syu").elements().length).toBe(0);
+});
+
 test("This PC opens on every tool, grouped with updates first, and a click anywhere on a row opens it", async () => {
   show();
   await expect.element(page.getByRole("button", { name: "Claude Code" })).toBeVisible();
@@ -201,6 +243,8 @@ test("This PC opens on every tool, grouped with updates first, and a click anywh
     [...document.querySelectorAll(".tool-icon-monogram")].map((item) => item.textContent),
   ).toEqual(["ZA", "AA"]);
   await expect.element(page.getByText("1 update available")).toBeVisible();
+  // A PC with no system package manager read has no section for one.
+  expect(page.getByRole("region", { name: "System packages" }).elements().length).toBe(0);
   // The result line is about updates only, and the page says what it does not cover.
   await expect
     .element(page.getByText(/Installed versions are not checked for known vulnerabilities/))

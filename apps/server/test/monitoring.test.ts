@@ -1612,6 +1612,51 @@ test("first-use PC evidence stays empty until a manual scan starts its normal sc
   assert.ok(Date.parse(coordinator.snapshot().runtime.nextScanAt) > Date.now());
 });
 
+test("a PC scan keeps the system package list; a scan that could not read it keeps the earlier one", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const dataDir = join(await temporary(t), "state");
+  const list = {
+    updater: "pacman" as const,
+    installed: 3,
+    foreign: 0,
+    held: 0,
+    updates: [{ name: "node-gyp", installed: "1.0.0-1", available: "1.1.0-1" }],
+    listsCheckedAt: "2026-10-02T08:00:00.000Z",
+    refreshed: true,
+  };
+  let system: InventoryResult["system"] = list;
+  const inventoryLookup: typeof inspectInventory = async () => ({
+    installations: [],
+    coverage: [],
+    errors: system === undefined ? ["System packages could not be read."] : [],
+    inventoryChecks: system === undefined ? "partial" : "complete",
+    updateChecks: "complete",
+    checkedRoots: [],
+    managers: [],
+    ...(system !== undefined && { system }),
+  });
+  coordinator = new MonitoringCoordinator({ dataDir, inventoryLookup });
+  const scanned = async () => {
+    const before = coordinator.snapshot().history.length;
+    coordinator.requestScan({ target: "pc" });
+    await waitFor(
+      () =>
+        coordinator.snapshot().history.length > before &&
+        coordinator.snapshot().history[0]?.status !== "scanning",
+    );
+    return coordinator.snapshot().inventory.system;
+  };
+  assert.deepEqual(await scanned(), list);
+  system = undefined;
+  assert.deepEqual(await scanned(), list, "Not read is not 'no packages'");
+  await coordinator.close();
+  coordinator = new MonitoringCoordinator({ dataDir, inventoryLookup });
+  assert.deepEqual(coordinator.snapshot().inventory.system, list, "Kept across a restart");
+  system = null;
+  assert.equal(await scanned(), undefined, "A PC without pacman lists none");
+});
+
 /** A coordinator whose PC scans return what `set` was last given, with one vendor row builder. */
 async function vendorScans(t) {
   let coordinator;

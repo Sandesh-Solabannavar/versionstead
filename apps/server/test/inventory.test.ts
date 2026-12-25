@@ -13,7 +13,7 @@ import {
   pathNodeVersion,
   validateGlobalToolSources,
 } from "../dist/adapters/inventory.js";
-import { readSystemPackages } from "../dist/adapters/system-packages.js";
+import { readSystemInventory, readSystemPackages } from "../dist/adapters/system-packages.js";
 import { createSourceCache } from "../dist/adapters/lookups.js";
 
 const checkedAt = "2026-10-02T10:00:00.000Z";
@@ -582,14 +582,23 @@ test("a tool that is current has no candidate to check, and an unreadable name r
 // A stand-in pacman over /pc: it owns three packages, two of them in its repositories.
 const systemPc = (upgrades = "", changes = {}) => {
   const calls = [];
+  // Which package lists each update query read: null for this PC's own, else the refreshed copy.
+  const lists = [];
   return {
     calls,
+    lists,
     host: {
       omarchy: false,
       checkedAt,
-      run: async ([query, separator, ...names]) => {
+      run: async (args) => {
+        const [query] = args;
         calls.push(query);
-        assert.equal(separator, "--");
+        if (query === "-Q")
+          return { stdout: "npm 1:1.0.0-1\nnode-gyp 1:1.0.0-1\naur-tool 2.0-1\n", stderr: "" };
+        if (query === "-Qm") return { stdout: "aur-tool 2.0-1\n", stderr: "" };
+        assert.ok(args.includes("--"));
+        const names = args.slice(args.indexOf("--") + 1);
+        if (query === "-Qu") lists.push(args[1] === "--dbpath" ? args[2] : null);
         if (query === "-Qo") {
           const owner = { npm: "npm", gyp: "node-gyp", aur: "aur-tool" };
           const of = (path) => owner[path.split("/").at(-2)];
@@ -668,6 +677,91 @@ test("a pacman that does not answer for every file is a failed check, and withou
   const { host, calls } = systemPc();
   assert.equal((await readSystemPackages(systemFiles("mine"), undefined, host)).size, 0);
   assert.deepEqual(calls, ["-Qo"]);
+});
+
+test("pacman's package list: how many are installed, which have an update, and how old the lists are", async () => {
+  const { host } = systemPc(
+    "node-gyp 1:1.0.0-1 -> 1:1.1.0-2\nnpm 1:1.0.0-1 -> 1:2.0.0-1 [ignored]\n",
+  );
+  assert.deepEqual(await readSystemInventory(undefined, host), {
+    updater: "pacman",
+    installed: 3,
+    foreign: 1,
+    held: 1,
+    updates: [{ name: "node-gyp", installed: "1:1.0.0-1", available: "1:1.1.0-2" }],
+    listsCheckedAt: checkedAt,
+    refreshed: false,
+  });
+  assert.equal(await readSystemInventory(undefined, null), null, "No pacman: nothing to list");
+});
+
+test("updates are compared with a refreshed private copy of the lists; a failed refresh falls back to this PC's own", async () => {
+  const fresh = systemPc("node-gyp 1:1.0.0-1 -> 1:1.1.0-2\n", { refresh: async () => "/copy" });
+  const before = Date.now();
+  const list = await readSystemInventory(undefined, fresh.host);
+  assert.equal(list.refreshed, true);
+  assert.ok(Date.parse(list.listsCheckedAt) >= before);
+  const [tool] = (await readSystemPackages(systemFiles("gyp"), undefined, fresh.host)).values();
+  assert.equal(tool.availableVersion, "1.1.0");
+  assert.ok(
+    Date.parse(tool.checkedAt) >= before,
+    "A tool pacman owns is compared with the same copy",
+  );
+  assert.deepEqual(fresh.lists, ["/copy", "/copy"]);
+
+  const offline = systemPc("", {
+    refresh: async () => {
+      throw new Error("offline");
+    },
+  });
+  const stale = await readSystemInventory(undefined, offline.host);
+  assert.deepEqual([stale.refreshed, stale.listsCheckedAt, stale.updates], [false, checkedAt, []]);
+  assert.deepEqual(offline.lists, [null]);
+});
+
+test("a pacman that fails or prints something else is a failed read, never an empty list", async () => {
+  const failed = { run: async () => ({ stdout: "", stderr: "error: failed to initialize\n" }) };
+  await assert.rejects(
+    readSystemInventory(undefined, systemPc("", failed).host),
+    /could not be read/,
+  );
+  await assert.rejects(
+    readSystemInventory(undefined, systemPc("warning: something else\n").host),
+    /could not be read/,
+  );
+});
+
+test("the system package list joins the PC scan; one that cannot be read is an error, not an empty list", async () => {
+  const list = {
+    updater: "pacman",
+    installed: 3,
+    foreign: 0,
+    held: 0,
+    updates: [],
+    listsCheckedAt: checkedAt,
+    refreshed: true,
+  };
+  const scan = (system) =>
+    inspectInventory(
+      process.platform,
+      "background",
+      undefined,
+      undefined,
+      [absent("npm"), absent("bun")],
+      undefined,
+      async () => ({ installations: [], unreadRoots: [], coverage: [], errors: [] }),
+      system,
+    );
+  const read = await scan(async () => list);
+  assert.deepEqual(read.system, list);
+  assert.equal(read.inventoryChecks, "complete");
+  assert.equal((await scan(async () => null)).system, null);
+  const failed = await scan(async () => {
+    throw new Error("pacman");
+  });
+  assert.equal(failed.system, undefined);
+  assert.match(failed.errors.join(), /System packages could not be read/);
+  assert.equal(failed.inventoryChecks, "partial");
 });
 
 test(
@@ -758,6 +852,7 @@ test("vendor-installed CLIs join the PC scan and soften a failed one", async () 
         calls.push([...listed]);
         return { installations: [], unreadRoots: [], coverage: [], errors: [], ...vendor };
       },
+      async () => null,
     );
     return { result, calls };
   };
@@ -831,6 +926,7 @@ test("npm and Bun rows reach the vendor search, and a checked vendor row softens
       sources,
       undefined,
       vendor(updateStatus),
+      async () => null,
     );
   const checked = await inspect("current");
   assert.deepEqual(listed, [["bun:copied-local"]]);

@@ -403,7 +403,7 @@ async function inspectVendorTool(
         result.coverage.push(
           update.updateStatus === "unknown"
             ? `${name}: installed as the Arch package ${system}, which has no version check (AUR, local or held back).`
-            : `${name}: installed as the Arch package ${system}; compared with this PC's synced package lists, which a scan does not refresh.`,
+            : `${name}: installed as the Arch package ${system}; compared with pacman's package lists.`,
         );
       } else {
         result.installations.push(row);

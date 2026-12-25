@@ -53,6 +53,29 @@ export const systemUpdaters: Record<SystemUpdater, string> = {
   omarchy: "omarchy update",
 };
 
+const PackageCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const PackageText = Schema.String.check(Schema.isMaxLength(255));
+/**
+ * What a PC's system package manager reports: how many packages it installed, and the updates its
+ * package lists hold. The packages themselves are not listed, and no advisory source is asked.
+ */
+export const SystemPackages = Schema.Struct({
+  updater: SystemUpdater,
+  installed: PackageCount,
+  /** Installed from outside the repositories (the AUR, a local build): no list to compare them with. */
+  foreign: PackageCount,
+  /** Updates the PC's own settings hold back, so the system update skips them. */
+  held: PackageCount,
+  updates: Schema.Array(
+    Schema.Struct({ name: PackageText, installed: PackageText, available: PackageText }),
+  ).check(Schema.isMaxLength(5000)),
+  /** When the package lists the updates were compared with were refreshed; null when unknown. */
+  listsCheckedAt: NullableString,
+  /** The scan refreshed its own copy of the lists; otherwise they are as old as the PC's last refresh. */
+  refreshed: Schema.Boolean,
+});
+export type SystemPackages = typeof SystemPackages.Type;
+
 export const Installation = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -428,6 +451,8 @@ export const MonitoringSnapshot = Schema.Struct({
     evidence: ScanEvidence,
     updateEvidence: Schema.optional(ScanEvidence),
     installations: Schema.Array(Installation),
+    /** Absent where the PC has no supported system package manager, or before its first read. */
+    system: Schema.optional(SystemPackages),
   }),
   projects: Schema.Array(Project),
   findings: Schema.Array(Finding),

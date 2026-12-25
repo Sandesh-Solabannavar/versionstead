@@ -2686,6 +2686,10 @@ input {
 .tool-row:hover {
   background: var(--hover);
 }
+/* These rows open nothing, so they do not light up like the tools above them. */
+.system-package-row:hover {
+  background: none;
+}
 .tool-row-name > * {
   display: inline-block;
   vertical-align: middle;

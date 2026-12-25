@@ -10,6 +10,7 @@ import {
   GlobalToolSource as SourceSchema,
   type GlobalToolSource,
   type Installation,
+  type SystemPackages,
 } from "@versionstead/contracts/monitoring";
 import { identity, InputError, object, packageName, readSelectedFile, string } from "./projects.ts";
 import {
@@ -24,7 +25,7 @@ import {
 } from "./lookups.ts";
 
 import { decodeBunConfiguration } from "./bun-config.ts";
-import { readSystemPackages } from "./system-packages.ts";
+import { readSystemInventory, readSystemPackages } from "./system-packages.ts";
 import { inspectVendorTools } from "./vendor-tools.ts";
 import {
   inspectBun,
@@ -71,6 +72,8 @@ export type InventoryResult = {
    * none. An id is present only if OSV answered for it in this scan: absent is not checked.
    */
   advisories?: Map<string, Advisory[]>;
+  /** The system package manager's list; null where the PC has none, absent when it was not read. */
+  system?: SystemPackages | null;
 };
 
 async function canonicalRoot(value: string) {
@@ -471,9 +474,7 @@ async function applySystemPackages(
       });
     }
     if (!owned.size) return;
-    result.coverage.push(
-      "Arch packages: compared with this PC's synced package lists, which a scan does not refresh",
-    );
+    result.coverage.push("Arch packages: compared with pacman's package lists");
     const unchecked = [...owned.values()].filter((item) => item.updateStatus === "unknown").length;
     if (unchecked)
       result.coverage.push(
@@ -761,6 +762,7 @@ export async function inspectInventory(
   previous: readonly GlobalToolSource[] = [],
   cache?: SourceCache,
   vendors: typeof inspectVendorTools = inspectVendorTools,
+  system: (signal?: AbortSignal) => Promise<SystemPackages | null> = readSystemInventory,
 ): Promise<InventoryResult> {
   progress?.({ stage: "inventory", completed: null, total: null });
   const sources =
@@ -795,5 +797,20 @@ export async function inspectInventory(
     result.inventoryChecks = "partial";
   if ((result.updateChecks === "failed" || result.updateChecks === "unsupported") && checked)
     result.updateChecks = "partial";
+  try {
+    result.system = await system(signal);
+    if (result.system)
+      result.coverage.push(
+        `System packages: ${result.system.installed} installed with pacman, compared with ${
+          result.system.refreshed
+            ? "a copy of the package lists refreshed for this scan"
+            : "this PC's own package lists, which this scan did not refresh"
+        }; security advisories for them are not checked`,
+      );
+  } catch {
+    if (signal?.aborted) throw new InputError("The global tool scan was interrupted.");
+    result.errors.push("System packages could not be read.");
+    if (result.inventoryChecks === "complete") result.inventoryChecks = "partial";
+  }
   return result;
 }
