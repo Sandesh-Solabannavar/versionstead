@@ -207,6 +207,81 @@ function dependency(
   };
 }
 
+/**
+ * For a dependency record's id: the records that depend on it, each with the range it asks for
+ * (null where the lockfile records none). Kept for the scan that read the lockfile, never stored.
+ */
+export type Dependents = Map<string, { id: string; range: string | null }[]>;
+const linkSections = ["dependencies", "optionalDependencies", "peerDependencies"] as const;
+
+/** Records what `parent` depends on; `find` resolves a name the way the lockfile's layout does. */
+function noteDependents(
+  dependents: Dependents,
+  parent: Dependency,
+  metadata: unknown,
+  find: (name: string, value: unknown) => Dependency | undefined,
+  ranges = true,
+) {
+  if (typeof metadata !== "object" || metadata === null) return;
+  for (const section of linkSections) {
+    const listed = (metadata as Record<string, unknown>)[section];
+    // Read only to explain a fix; a section in another shape says nothing and fails nothing.
+    if (typeof listed !== "object" || listed === null || Array.isArray(listed)) continue;
+    for (const [name, value] of Object.entries(listed)) {
+      const child = find(name, value);
+      if (!child || child.id === parent.id) continue;
+      const entry = { id: parent.id, range: ranges ? string(value) : null };
+      const known = dependents.get(child.id);
+      if (known) known.push(entry);
+      else dependents.set(child.id, [entry]);
+    }
+  }
+}
+
+export type FixPath = {
+  broughtInBy?: { names: string[]; total: number };
+  refreshReachesFix?: boolean;
+};
+
+/**
+ * For an indirect package with an advisory: the declared packages that bring it in (five named,
+ * all counted), and whether every package that depends on this copy accepts `fix`, so refreshing
+ * the lockfile reaches it. A fact the lockfile does not give is left out, never guessed.
+ */
+export function fixPaths(inputs: Pick<ProjectInputs, "dependencies" | "dependents">) {
+  const records = new Map(inputs.dependencies.map((record) => [record.id, record]));
+  return (copy: Dependency, fix: string | null): FixPath => {
+    const parents = inputs.dependents?.get(copy.id);
+    if (copy.role !== "transitive" || !parents?.length) return {};
+    const names = new Set<string>();
+    const seen = new Set([copy.id]);
+    const queue = [copy.id];
+    for (let id = queue.pop(); id !== undefined; id = queue.pop())
+      for (const parent of inputs.dependents?.get(id) ?? []) {
+        if (seen.has(parent.id)) continue;
+        seen.add(parent.id);
+        const record = records.get(parent.id);
+        if (record && record.role !== "transitive") names.add(record.name);
+        else if (record) queue.push(parent.id);
+      }
+    const ranges = parents.map(({ range }) => alias(range, "").range);
+    const usable = (range: string | null): range is string =>
+      range !== null && semver.validRange(range) !== null;
+    const reaches =
+      !fix || !semver.valid(fix)
+        ? undefined
+        : ranges.some((range) => usable(range) && semver.gtr(fix, range))
+          ? false
+          : ranges.every((range) => usable(range) && semver.satisfies(fix, range)) || undefined;
+    return {
+      ...(names.size
+        ? { broughtInBy: { names: [...names].sort().slice(0, 5), total: names.size } }
+        : {}),
+      ...(reaches === undefined ? {} : { refreshReachesFix: reaches }),
+    };
+  };
+}
+
 export type ProjectInputs = {
   repositoryCommit?: string;
   git?: Project["git"];
@@ -215,6 +290,8 @@ export type ProjectInputs = {
   manifestPath: string;
   lockfilePath: string;
   dependencies: Dependency[];
+  /** Which records depend on which, for the fix path of an indirect package. */
+  dependents?: Dependents;
   coverage: string[];
   errors: string[];
   inputFingerprint: string;
@@ -265,6 +342,8 @@ async function npmInputs(
     else importers.set(path, declarations(parseJson(input), path));
   }
   const dependencies: Dependency[] = [];
+  // The record at each lockfile location, to tell which package depends on which.
+  const at = new Map<string, Dependency>();
   const directlyResolved = new Set<string>();
   for (const [importer, declared] of importers) {
     const importerMetadata = packages[importer === "." ? "" : importer];
@@ -297,17 +376,17 @@ async function npmInputs(
         errors.push("A resolved npm version does not satisfy the current manifest range.");
       if (entry?.name && expected.packageName !== actualName)
         errors.push("An npm alias target differs between manifest and lockfile.");
-      dependencies.push(
-        dependency(
-          location,
-          declaration.name,
-          version,
-          string(entry?.resolved),
-          declaration,
-          actualName,
-          entry?.link === true,
-        ),
+      const record = dependency(
+        location,
+        declaration.name,
+        version,
+        string(entry?.resolved),
+        declaration,
+        actualName,
+        entry?.link === true,
       );
+      dependencies.push(record);
+      if (entry) at.set(location, record);
       directlyResolved.add(location);
     }
   }
@@ -320,20 +399,38 @@ async function npmInputs(
       throw new InputError("The project exceeds 10,000 dependency records.", "unsupported");
     const name = location.split("node_modules/").at(-1) ?? "";
     if (!packageName(name)) throw new InputError("An npm package identity is malformed.");
-    dependencies.push(
-      dependency(
-        location,
-        name,
-        string(entry.version),
-        string(entry.resolved),
-        undefined,
-        string(entry.name) ?? name,
-        entry.link === true,
-      ),
+    const record = dependency(
+      location,
+      name,
+      string(entry.version),
+      string(entry.resolved),
+      undefined,
+      string(entry.name) ?? name,
+      entry.link === true,
     );
+    dependencies.push(record);
+    at.set(location, record);
+  }
+  const dependents: Dependents = new Map();
+  // Node resolves a name in the package's own node_modules, then in each folder above it.
+  const above = (base: string) => {
+    const cut = base.lastIndexOf("node_modules/");
+    return cut > 0 ? base.slice(0, cut - 1) : "";
+  };
+  for (const [location, value] of entries) {
+    const parent = at.get(location);
+    if (parent)
+      noteDependents(dependents, parent, value, (name) => {
+        for (let base: string | null = location; base !== null; base = base ? above(base) : null) {
+          const child = at.get(`${base ? `${base}/` : ""}node_modules/${name}`);
+          if (child) return child;
+        }
+        return undefined;
+      });
   }
   return {
     packageManager: "npm",
+    dependents,
     manifestPath: "package.json",
     lockfilePath: "package-lock.json",
     dependencies,
@@ -506,6 +603,8 @@ async function pnpmInputs(
   if (Object.keys(packages).length && !Object.keys(snapshots).length)
     errors.push("The pnpm lockfile has no resolved snapshots.");
   const direct = new Set<string>();
+  // The record for each snapshot, to tell which package depends on which.
+  const at = new Map<string, Dependency>();
   for (const [importer, value] of Object.entries(importers)) {
     const importerPath = importer === "." ? "package.json" : `${importer}/package.json`;
     const manifest = await read(importerPath, 1024 * 1024);
@@ -542,17 +641,17 @@ async function pnpmInputs(
           errors.push("A pnpm importer resolution is missing from packages.");
         if (locked && !snapshots[snapshotKey])
           errors.push("A pnpm importer resolution is missing from snapshots.");
-        dependencies.push(
-          dependency(
-            `${importer}/${name}/${ref}`,
-            name,
-            version,
-            string(resolution?.tarball),
-            declaration,
-            actualName,
-            ref.startsWith("link:"),
-          ),
+        const record = dependency(
+          `${importer}/${name}/${ref}`,
+          name,
+          version,
+          string(resolution?.tarball),
+          declaration,
+          actualName,
+          ref.startsWith("link:"),
         );
+        dependencies.push(record);
+        at.set(snapshotKey, record);
         direct.add(snapshotKey);
       }
     }
@@ -583,10 +682,30 @@ async function pnpmInputs(
       : null;
     if (!entry) errors.push("A pnpm snapshot has no package resolution metadata.");
     const resolution = entry?.resolution === undefined ? null : object(entry.resolution);
-    dependencies.push(dependency(key, parsed.name, parsed.version, string(resolution?.tarball)));
+    const record = dependency(key, parsed.name, parsed.version, string(resolution?.tarball));
+    dependencies.push(record);
+    at.set(key, record);
+  }
+  const dependents: Dependents = new Map();
+  for (const [key, value] of Object.entries(snapshots)) {
+    const parent = at.get(key);
+    // A snapshot lists the versions it resolved to, not the ranges asked for.
+    if (parent)
+      noteDependents(
+        dependents,
+        parent,
+        value,
+        (name, resolvedTo) => {
+          const ref = string(resolvedTo);
+          const target = ref ? pnpmIdentity(ref) : null;
+          return ref ? at.get(`${target?.name ?? name}@${target?.reference ?? ref}`) : undefined;
+        },
+        false,
+      );
   }
   return {
     packageManager: "pnpm",
+    dependents,
     // Every workspace package is an importer, even one that declares no dependencies.
     // ponytail: a pnpm-workspace.yaml whose patterns match no package yet still reads as no workspace.
     pnpmWorkspace: Object.keys(importers).length > 1,
@@ -644,7 +763,14 @@ async function bunInputs(
 
   const resolved = new Map<
     string,
-    { name: string; version: string; registry: string | null; alias: string }
+    {
+      name: string;
+      version: string;
+      registry: string | null;
+      alias: string;
+      path: string[];
+      metadata: unknown;
+    }
   >();
   for (const [location, raw] of Object.entries(packages)) {
     const parts = location.split("/");
@@ -673,6 +799,8 @@ async function bunInputs(
       version,
       registry: registry || null,
       alias: names.at(-1)!,
+      path: names,
+      metadata: semver.valid(version) ? raw[2] : null,
     });
   }
   const workspaceConfig =
@@ -691,10 +819,13 @@ async function bunInputs(
   const dependencies: Dependency[] = [];
   const errors: string[] = [];
   const direct = new Set<string>();
-  const add = (record: Dependency) => {
+  // The record at each lockfile location, to tell which package depends on which.
+  const at = new Map<string, Dependency>();
+  const add = (record: Dependency, location?: string) => {
     if (dependencies.length >= 10000)
       throw new InputError("The project exceeds 10,000 dependency records.", "unsupported");
     dependencies.push(record);
+    if (location !== undefined) at.set(location, record);
   };
   for (const [path, value] of workspaceEntries) {
     const importer = path || ".";
@@ -751,16 +882,19 @@ async function bunInputs(
         entry?.name ?? expected.packageName,
         entry?.version.startsWith("workspace:") ?? false,
       );
-      add({
-        ...record,
-        requested: declaration.requested,
-        ...(catalog
-          ? {
-              requestedRange:
-                expected.range && semver.validRange(expected.range) ? expected.range : null,
-            }
-          : {}),
-      });
+      add(
+        {
+          ...record,
+          requested: declaration.requested,
+          ...(catalog
+            ? {
+                requestedRange:
+                  expected.range && semver.validRange(expected.range) ? expected.range : null,
+              }
+            : {}),
+        },
+        entry ? location : undefined,
+      );
       if (entry) direct.add(location);
     }
   }
@@ -776,7 +910,21 @@ async function bunInputs(
           entry.name,
           entry.version.startsWith("workspace:"),
         ),
+        location,
       );
+  const dependents: Dependents = new Map();
+  // A nested copy sits under the package that needs it; a name resolves there, then above.
+  for (const [location, { path, metadata }] of resolved) {
+    const parent = at.get(location);
+    if (parent)
+      noteDependents(dependents, parent, metadata, (name) => {
+        for (let depth = path.length; depth >= 0; depth--) {
+          const child = at.get([...path.slice(0, depth), name].join("/"));
+          if (child) return child;
+        }
+        return undefined;
+      });
+  }
 
   const bunfig = await read("bunfig.toml", 100 * 1024);
   if (bunfig !== null) {
@@ -804,6 +952,7 @@ async function bunInputs(
   }
   return {
     packageManager: "bun",
+    dependents,
     manifestPath: "package.json",
     lockfilePath: "bun.lock",
     dependencies,

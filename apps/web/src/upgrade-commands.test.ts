@@ -7,6 +7,7 @@ import {
   dependencyWhyCommand,
   globalUpgradeCommand,
   indirectFix,
+  indirectPath,
   npmPackageUrl,
   projectUpgradeCommands,
   upgradeEmptyText,
@@ -787,4 +788,30 @@ test("an indirect package gets a refresh command and an override to its highest 
   assert.equal(fix("npm", "ws-cjs", undefined, [], "ws"), null);
   // npm refuses an override for a package the project also asks for itself.
   assert.equal(fix("npm", "ws", undefined, ["ws"]), null);
+});
+
+test("an indirect package says what brings it in and whether a refresh reaches its fixes", () => {
+  const finding = (
+    names: string[] | null,
+    refreshReachesFix?: boolean,
+    availableVersion: string | null = "7.4.6",
+    total = names?.length ?? 0,
+  ) => ({
+    availableVersion,
+    ...(names ? { broughtInBy: { names, total } } : {}),
+    ...(refreshReachesFix === undefined ? {} : { refreshReachesFix }),
+  });
+  assert.deepEqual(indirectPath([finding(["express"], true)]), { via: "express", refresh: true });
+  // Two copies: the names join, and one copy that a refresh cannot fix decides.
+  assert.deepEqual(indirectPath([finding(["koa"], true), finding(["express"], false)]), {
+    via: "express and koa",
+    refresh: false,
+  });
+  assert.equal(indirectPath([finding(["a", "b", "c"])]).via, "a, b and c");
+  assert.equal(indirectPath([finding(["a", "b", "c", "d"])]).via, "a, b, c and others");
+  assert.equal(indirectPath([finding(["a"], undefined, "1.0.0", 9)]).via, "a and others");
+  // Unknown for one copy with a fix is unknown for the package; one without a fix has no say.
+  assert.equal(indirectPath([finding(["a"], true), finding(["a"])]).refresh, null);
+  assert.equal(indirectPath([finding(["a"], true), finding(["a"], undefined, null)]).refresh, true);
+  assert.deepEqual(indirectPath([finding(null)]), { via: null, refresh: null });
 });

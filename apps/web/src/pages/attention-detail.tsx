@@ -11,7 +11,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
 import { useMonitoring } from "../monitoring";
 import { advisoryName, plural, ruleLabel, type AttentionGroup } from "../monitoring-view";
 import { ProjectBadge } from "../project-icons";
-import { dependencyWhyCommand, indirectFix } from "../upgrade-commands";
+import { dependencyWhyCommand, indirectFix, indirectPath } from "../upgrade-commands";
 import {
   Badge,
   Button,
@@ -146,6 +146,7 @@ export function PackageDetail({
     item.project && !item.direct.length
       ? indirectFix(item.project, item.name, item.packageName, copies)
       : null;
+  const path = indirectPath(advisories);
   return (
     <>
       <div className="split-detail-head">
@@ -254,19 +255,29 @@ export function PackageDetail({
               ? copies.some((copy) => copy.fix)
                 ? "It is an alias, comes from another source, or sits in a workspace path that cannot be quoted safely. Update it in the project's own files."
                 : "The advisory lists no version that fixes it. Read the advisory for a workaround, or plan a replacement."
-              : indirect
-                ? `Refresh it first. That is enough when the packages that depend on it accept ${indirect.to}.`
-                : "Update the package that depends on it, or add an override in this project."}
+              : `${path.via ? `Brought in by ${path.via}. ` : ""}${
+                  !indirect
+                    ? "Update the package that depends on it, or add an override in this project."
+                    : path.refresh === true
+                      ? "Refresh it: every package that depends on it accepts a fixed version."
+                      : path.refresh === false
+                        ? "A refresh is not enough: a package that depends on it does not accept the fixed version. Update what brings it in, or add the override."
+                        : `Refresh it first. That is enough when the packages that depend on it accept ${indirect.to}.`
+                }`}
           </p>
           {indirect && (
             <>
-              <CommandBlock
-                command={indirect.update}
-                label={`Copy update command for ${item.name}`}
-              />
+              {path.refresh !== false && (
+                <CommandBlock
+                  command={indirect.update}
+                  label={`Copy update command for ${item.name}`}
+                />
+              )}
               <p className="muted">
-                If the installed version does not change, add this to {indirect.file}, merged into
-                any overrides already there, and install again.
+                {path.refresh === false
+                  ? `Add this to ${indirect.file}`
+                  : `If the installed version does not change, add this to ${indirect.file}`}
+                , merged into any overrides already there, and install again.
                 {indirect.major && " It moves every copy, one of them to another major version."}
                 {item.project?.packageManager === "pnpm" &&
                   " pnpm 9 and older read it from pnpm.overrides in package.json."}

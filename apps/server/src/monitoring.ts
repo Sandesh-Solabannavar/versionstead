@@ -43,6 +43,7 @@ import {
 } from "./notification-policy.ts";
 import { keepResolved, newlyResolved, problem, resolvedDays } from "./resolved-findings.ts";
 import {
+  fixPaths,
   identity,
   InputError,
   inspectProject,
@@ -1216,6 +1217,7 @@ export class MonitoringCoordinator {
             .filter((f) => f.subjectId === project.id && f.kind === "update")
             .map((f) => [f.id, f]),
         );
+        const fixPath = fixPaths(inputs);
         for (const dep of lookedUp.dependencies) {
           const signals = lookedUp.signals?.get(dep.id);
           const available = dep.availableVersion ?? dep.latestVersion;
@@ -1279,8 +1281,9 @@ export class MonitoringCoordinator {
                     f.packageName === dep.packageName,
                 )
               : undefined;
-            findings.push(
-              this.finding(
+            const fixed = previousDetails?.availableVersion ?? advisory.fixed;
+            findings.push({
+              ...this.finding(
                 project.id,
                 project.name,
                 "advisory",
@@ -1288,13 +1291,14 @@ export class MonitoringCoordinator {
                 dep.name,
                 dep.packageName,
                 dep.resolved,
-                previousDetails?.availableVersion ?? advisory.fixed,
+                fixed,
                 previousDetails?.severity ?? advisory.severity,
                 "OSV",
                 previousDetails?.description ?? advisory.summary,
                 advisory.url,
               ),
-            );
+              ...fixPath(dep, fixed),
+            });
           }
         }
         findings = await this.withReleaseFacts(findings, publicUpdates, attempt, signal);

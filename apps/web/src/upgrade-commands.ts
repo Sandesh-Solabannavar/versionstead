@@ -9,6 +9,7 @@ import {
 import {
   systemUpdaters,
   vendorTools,
+  type Finding,
   type Installation,
   type Project,
 } from "@versionstead/contracts/monitoring";
@@ -97,6 +98,36 @@ export function indirectFix(
     default:
       return null;
   }
+}
+
+/**
+ * For a package only other packages bring in, from its advisory findings: the declared packages
+ * above it, as text, and whether refreshing the lockfile reaches every listed fix. One copy that a
+ * refresh cannot fix decides; a copy with a fix and no answer leaves it unknown (null).
+ */
+export function indirectPath(
+  advisories: readonly Pick<Finding, "availableVersion" | "broughtInBy" | "refreshReachesFix">[],
+): { via: string | null; refresh: boolean | null } {
+  const paths = advisories.flatMap((finding) => finding.broughtInBy ?? []);
+  const names = [...new Set(paths.flatMap((path) => path.names))].sort();
+  const shown = names.slice(0, 3);
+  // The server names five of each copy's; beyond three here, or five there, the rest are "others".
+  const others = names.length > 3 || paths.some((path) => path.total > path.names.length);
+  const answers = advisories
+    .filter((finding) => finding.availableVersion !== null)
+    .map((finding) => finding.refreshReachesFix);
+  return {
+    via: !shown.length
+      ? null
+      : others
+        ? `${shown.join(", ")} and others`
+        : [shown.slice(0, -1).join(", "), shown.at(-1)].filter(Boolean).join(" and "),
+    refresh: answers.includes(false)
+      ? false
+      : answers.length > 0 && answers.every((answer) => answer === true)
+        ? true
+        : null,
+  };
 }
 
 export type UpgradeScope = "compatible" | "major";

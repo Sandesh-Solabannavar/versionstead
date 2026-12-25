@@ -99,6 +99,10 @@ const AgentFinding = Schema.Struct({
   publishedAt: Finding.fields.publishedAt,
   license: Finding.fields.license,
   provenance: Finding.fields.provenance,
+  /** Advisories in a package only other packages bring in: the declared packages that lead to it (five named, all counted). */
+  broughtInBy: Finding.fields.broughtInBy,
+  /** The same advisories: whether refreshing the lockfile reaches the listed fix; absent when unknown. */
+  refreshReachesFix: Finding.fields.refreshReachesFix,
   /** Project packages only: the manifests that declare it; empty when it is only transitive. */
   declaredIn: Schema.optional(
     Schema.Array(

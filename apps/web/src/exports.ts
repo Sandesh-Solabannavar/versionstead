@@ -347,6 +347,8 @@ const findingFields = [
   "publishedAt",
   "license",
   "provenance",
+  "broughtInBy",
+  "refreshReachesFix",
 ] as const satisfies readonly (keyof Finding)[];
 
 // JSON.stringify writes C1 controls, bidirectional overrides, zero-width marks, tag characters, and the

@@ -207,6 +207,24 @@ export const Finding = Schema.Struct({
   license: Schema.optional(Schema.String),
   /** Update findings: present when deps.dev reports verified provenance for the candidate; absent is unknown, not unattested. */
   provenance: Schema.optional(Schema.Literal(true)),
+  /**
+   * Advisory findings in a package only other packages bring in: the packages the project declares
+   * that lead to it (at most five named, all counted). Absent when the lockfile was not traced.
+   */
+  broughtInBy: Schema.optional(
+    Schema.Struct({
+      names: Schema.Array(Schema.String.check(Schema.isMaxLength(214))).check(
+        Schema.isMaxLength(5),
+      ),
+      total: Schema.Number,
+    }),
+  ),
+  /**
+   * Advisory findings in such a package: whether every package that depends on this copy accepts
+   * the listed fix, so refreshing the lockfile reaches it. Absent when unknown: no listed fix, or a
+   * lockfile that records no ranges (pnpm).
+   */
+  refreshReachesFix: Schema.optional(Schema.Boolean),
   /** Set in snapshots while a snooze or ignore rule hides this finding; never stored. */
   ruleId: Schema.optional(Schema.String),
 });

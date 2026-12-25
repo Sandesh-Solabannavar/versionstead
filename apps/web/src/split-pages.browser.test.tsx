@@ -135,7 +135,7 @@ const snapshot = (): MonitoringSnapshot => ({
   findings: [
     finding("a", "shop", "vite", { severity: "critical" }),
     finding("b", "shop", "vite", { availableVersion: "1.0.7" }),
-    finding("c", "shop", "ws", {}),
+    finding("c", "shop", "ws", { broughtInBy: { names: ["express", "koa"], total: 2 } }),
     finding("u", "shop", "zod", {
       kind: "update",
       severity: "info",
@@ -266,6 +266,7 @@ test("Needs attention opens on the worst fixable package, and snoozing it covers
   await expect.element(page.getByText('overrides: { "ws": "^1.0.5" }')).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Copy override for ws" })).toBeVisible();
   await expect.element(page.getByText("pnpm why -r ws")).toBeVisible();
+  await expect.element(page.getByText(/Brought in by express and koa\./)).toBeVisible();
 
   await userEvent.click(page.getByRole("button", { name: "vite", exact: true }));
   await userEvent.click(page.getByRole("button", { name: "Snooze vite" }));
@@ -821,4 +822,18 @@ test("a column heading sorts its table: ascending, descending, then the order it
   open("/service", scans, history);
   await expect.element(column("Duration")).toHaveAttribute("aria-sort", "descending");
   expect(targets()).toEqual(["api", "shop"]);
+});
+
+test("an indirect package whose dependents refuse the fix offers the override, not a refresh", async () => {
+  const data = snapshot();
+  open("/", () => ({
+    ...data,
+    findings: data.findings.map((item) =>
+      item.name === "ws" ? { ...item, refreshReachesFix: false } : item,
+    ),
+  }));
+  await userEvent.click(page.getByRole("button", { name: "ws", exact: true }));
+  await expect.element(page.getByText(/A refresh is not enough/)).toBeVisible();
+  await expect.element(page.getByText('overrides: { "ws": "^1.0.5" }')).toBeVisible();
+  await expect.element(page.getByText("pnpm update -r ws")).not.toBeInTheDocument();
 });

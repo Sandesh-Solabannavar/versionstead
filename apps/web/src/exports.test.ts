@@ -930,6 +930,8 @@ const fullFinding: Finding = finding({
   publishedAt: "2026-10-01T08:00:00.000Z",
   license: "Apache-2.0",
   provenance: true,
+  broughtInBy: { names: ["express"], total: 1 },
+  refreshReachesFix: false,
 });
 
 test("JSON lists the finding fields it carries, and every contract field is carried or left out on purpose", () => {
@@ -954,6 +956,8 @@ test("JSON lists the finding fields it carries, and every contract field is carr
     "publishedAt",
     "license",
     "provenance",
+    "broughtInBy",
+    "refreshReachesFix",
   ];
   // They name this PC or join findings internally.
   const leftOut = ["id", "subjectId", "subjectLabel", "ruleId"];
@@ -1001,6 +1005,8 @@ test("JSON lists the finding fields it carries, and every contract field is carr
     publishedAt: "2026-10-01T08:00:00.000Z",
     license: "Apache-2.0",
     provenance: true,
+    broughtInBy: { names: ["express"], total: 1 },
+    refreshReachesFix: false,
     summary: "Update available",
     snoozedOrIgnored: "Ignored: Not reachable in our build",
   });
