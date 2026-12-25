@@ -100,9 +100,36 @@ const snapshot: MonitoringSnapshot = {
   notifications: [],
   scanProgress: { active, queued: [] },
 };
+/** What the text matched: without the closing option that takes it to Find everywhere, which has its own test. */
+const matched = (...input: Parameters<typeof paletteItems>) =>
+  paletteItems(...input).filter((item) => item.id !== "find");
 const labels = (query: string, connected = true, from: MonitoringSnapshot | null = snapshot) =>
-  paletteItems(from, query, connected).map((item) => item.label);
-const pages = ["Needs attention", "This PC", "Projects", "Background service"];
+  matched(from, query, connected).map((item) => item.label);
+const pages = ["Needs attention", "This PC", "Projects", "Background service", "Find everywhere"];
+
+test("any question can be taken to Find everywhere, which also searches indirect packages and paired PCs", () => {
+  const find = (query: string) =>
+    paletteItems(snapshot, query, true).filter((item) => item.action.kind === "find");
+  assert.deepEqual(find(""), [
+    {
+      id: "page:/find",
+      group: "Pages",
+      label: "Find everywhere",
+      detail: "Page",
+      action: { kind: "find", query: "" },
+    },
+  ]);
+  assert.deepEqual(
+    find(" Inner-helper ").map((item) => [item.label, item.action]),
+    [["Find “Inner-helper” everywhere", { kind: "find", query: "Inner-helper" }]],
+  );
+  // The page's own name finds the page, once; a single letter asks nothing.
+  assert.deepEqual(
+    find("everywhere").map((item) => item.label),
+    ["Find everywhere"],
+  );
+  assert.deepEqual(find("s"), []);
+});
 
 test("an empty palette lists pages and actions; without the coordinator, only pages", () => {
   assert.deepEqual(labels(""), [
@@ -131,7 +158,7 @@ test("an empty palette lists pages and actions; without the coordinator, only pa
 
 test("the palette lists the login setting only in the desktop app", () => {
   const login = (desktop?: string[]) =>
-    paletteItems(snapshot, "login", true, desktop).some(
+    matched(snapshot, "login", true, desktop).some(
       (item) => item.label === "Open Versionstead at login",
     );
   assert.equal(login(["Open Versionstead at login"]), true);
@@ -139,7 +166,7 @@ test("the palette lists the login setting only in the desktop app", () => {
 });
 
 test("a query reaches settings through the settings search, projects, direct packages, and project scans", () => {
-  const settings = paletteItems(snapshot, "scan interval", true).filter((item) =>
+  const settings = matched(snapshot, "scan interval", true).filter((item) =>
     item.detail.startsWith("Settings"),
   );
   const catalog = searchSettings("scan interval");
@@ -152,7 +179,7 @@ test("a query reaches settings through the settings search, projects, direct pac
     to: catalog[0]!.path,
     hash: catalog[0]!.target!,
   });
-  const lodash = paletteItems(snapshot, "lodash app", true);
+  const lodash = matched(snapshot, "lodash app", true);
   assert.deepEqual(
     lodash.map((item) => [item.label, item.detail]),
     [["lodash", "4.17.21 · App (root)"]],
@@ -164,7 +191,7 @@ test("a query reaches settings through the settings search, projects, direct pac
   });
   assert.deepEqual(labels("inner-helper"), [], "transitive packages are left out");
   assert.deepEqual(
-    paletteItems(snapshot, "typescript", true).map((item) => item.action),
+    matched(snapshot, "typescript", true).map((item) => item.action),
     [{ kind: "installation", installationId: "npm-typescript" }],
   );
   assert.deepEqual(
@@ -172,7 +199,7 @@ test("a query reaches settings through the settings search, projects, direct pac
     ["Broken site", "Scan Broken site"],
     "a project's name lists the project, not its packages",
   );
-  assert.deepEqual(paletteItems(snapshot, "scan broken", true)[0]!.action, {
+  assert.deepEqual(matched(snapshot, "scan broken", true)[0]!.action, {
     kind: "scan",
     target: "projects",
     projectId: "broken",
@@ -190,7 +217,7 @@ test("a query reaches settings through the settings search, projects, direct pac
   // Every tool's detail says "This PC", so a tool is found by its own name, not by that.
   assert.ok(!labels("pc").includes("typescript"));
   // The reopenable /welcome setup checklist is searchable from the command palette and valid for Back to workspace.
-  const welcome = paletteItems(snapshot, "welcome", true);
+  const welcome = matched(snapshot, "welcome", true);
   assert.equal(welcome[0]?.label, "Welcome checklist");
   assert.deepEqual(welcome[0]?.action, { kind: "go", to: "/welcome" });
   assert.equal(workspaceHref("/welcome"), "/welcome");
@@ -224,7 +251,7 @@ test("palette keys move and choose, wrap at the ends, and leave IME composition 
 test("each action carries the request it makes", () => {
   const actionsOf = (from: MonitoringSnapshot, query = "") =>
     Object.fromEntries(
-      paletteItems(from, query, true)
+      matched(from, query, true)
         .filter((item) => item.detail === "Action")
         .map((item) => [item.label, item.action]),
     );
@@ -245,7 +272,7 @@ test("each action carries the request it makes", () => {
 
 test("the cancel option names its scan, so a highlight cannot move to another scan's Cancel", () => {
   const cancelId = (scanId: string) =>
-    paletteItems(
+    matched(
       { ...snapshot, scanProgress: { active: { ...active, scanId }, queued: [] } },
       "cancel",
       true,
@@ -280,11 +307,11 @@ test("Enter does nothing while the list still shows an earlier query", () => {
 
 test("the highlight follows its option when a refresh adds options before it", () => {
   const idle = { ...snapshot, scanProgress: { active: null, queued: [] } };
-  const before = paletteItems(idle, "", true);
+  const before = matched(idle, "", true);
   const pause = before.findIndex((item) => item.id === "action:pause");
   assert.equal(activeIndex(before, "action:pause"), pause);
   // A scan starts: "Cancel scan: App" now sits ahead of Pause, so Pause moves down one row.
-  const after = paletteItems(snapshot, "", true);
+  const after = matched(snapshot, "", true);
   assert.equal(after[activeIndex(after, "action:pause")]!.id, "action:pause");
   assert.equal(activeIndex(after, "action:pause"), pause + 1);
   assert.equal(activeIndex(after, null), 0, "nothing moved to yet: the first option");
@@ -312,14 +339,14 @@ test("projects with the same name are numbered, in the project, its packages, an
     "Scan twin (2 of 2)",
   ]);
   assert.deepEqual(
-    paletteItems(twins, "twin (2", true).map((item) => item.action),
+    matched(twins, "twin (2", true).map((item) => item.action),
     [
       { kind: "project", projectId: "b" },
       { kind: "scan", target: "projects", projectId: "b" },
     ],
   );
   assert.deepEqual(
-    paletteItems(twins, "lodash twin", true).map((item) => item.detail),
+    matched(twins, "lodash twin", true).map((item) => item.detail),
     ["4.17.21 · twin (1 of 2) (root)", "4.17.21 · twin (2 of 2) (root)"],
   );
   assert.deepEqual(
@@ -330,7 +357,7 @@ test("projects with the same name are numbered, in the project, its packages, an
 });
 
 test("typing a theme or palette query surfaces appearance switches and pages carry shortcut command ids", () => {
-  const empty = paletteItems(snapshot, "", true);
+  const empty = matched(snapshot, "", true);
   assert.equal(
     empty.some((item) => item.action.kind === "theme-mode" || item.action.kind === "theme-palette"),
     false,
@@ -339,9 +366,9 @@ test("typing a theme or palette query surfaces appearance switches and pages car
   assert.equal(empty.find((item) => item.id === "page:/")?.command, "attention");
   assert.equal(empty.find((item) => item.id === "action:scan-all")?.command, "scan");
 
-  const dark = paletteItems(snapshot, "dark", true);
+  const dark = matched(snapshot, "dark", true);
   assert.ok(dark.some((item) => item.action.kind === "theme-mode" && item.action.theme === "dark"));
-  const orchid = paletteItems(snapshot, "orchid", true);
+  const orchid = matched(snapshot, "orchid", true);
   assert.ok(
     orchid.some(
       (item) => item.action.kind === "theme-palette" && item.action.paletteId === "orchid",
@@ -350,7 +377,7 @@ test("typing a theme or palette query surfaces appearance switches and pages car
 });
 
 test("options come in groups, the group with the best match first, and never split", () => {
-  const groups = (query: string) => paletteItems(snapshot, query, true).map((item) => item.group);
+  const groups = (query: string) => matched(snapshot, query, true).map((item) => item.group);
   assert.deepEqual([...new Set(groups(""))], ["Pages", "Actions"]);
   for (const query of ["", "scan", "app", "lodash", "s"]) {
     const seen = groups(query);
@@ -386,7 +413,7 @@ test("an advisory is found by its ID and opens the package it affects", () => {
     ],
   };
   const found = (query: string) =>
-    paletteItems(affected, query, true).map(({ label, detail, group, action }) => ({
+    matched(affected, query, true).map(({ label, detail, group, action }) => ({
       label,
       detail,
       group,
@@ -411,7 +438,7 @@ test("an advisory is found by its ID and opens the package it affects", () => {
     findings: [{ ...affected.findings[0]!, aliases: ["CVE-2026-12345"] }, affected.findings[1]!],
   };
   assert.deepEqual(
-    paletteItems(named, "cve-2026-12345", true).map(({ label, detail }) => ({ label, detail })),
+    matched(named, "cve-2026-12345", true).map(({ label, detail }) => ({ label, detail })),
     [{ label: "CVE-2026-12345", detail: "GHSA-aaaa-1111-bbbb · lodash 4.17.21 · App" }],
   );
   assert.ok(

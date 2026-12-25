@@ -567,6 +567,15 @@ export function newestDetection(findings: readonly Pick<Finding, "detectedAt">[]
 /** An advisory's ID, which its link ends with. */
 export const advisoryName = (url: string) => url.split("/").filter(Boolean).at(-1) ?? "Advisory";
 
+/** The advisory's title without the package name it repeats and its Markdown code marks. */
+export const advisoryTitle = (finding: Pick<Finding, "description" | "name">) => {
+  const title = finding.description.replaceAll("`", "");
+  const prefix = `${finding.name}:`;
+  return title.toLowerCase().startsWith(prefix.toLowerCase())
+    ? title.slice(prefix.length).trim()
+    : title;
+};
+
 /** Dependencies whose update a snooze or ignore rule hides, so bulk commands leave them out. */
 export function heldDependencies(
   project: Pick<Project, "dependencies">,

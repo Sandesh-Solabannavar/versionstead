@@ -10,7 +10,13 @@ import {
 import { ToolIcon } from "../components/tool-icons";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
 import { useMonitoring } from "../monitoring";
-import { advisoryName, plural, ruleLabel, type AttentionGroup } from "../monitoring-view";
+import {
+  advisoryName,
+  advisoryTitle,
+  plural,
+  ruleLabel,
+  type AttentionGroup,
+} from "../monitoring-view";
 import { ProjectBadge } from "../project-icons";
 import { dependencyWhyCommand, indirectFix, indirectPath } from "../upgrade-commands";
 import {
@@ -62,15 +68,6 @@ function TargetBadges({ group }: { group: AttentionGroup }) {
     </>
   );
 }
-
-/** The advisory's title without the package name it repeats and its Markdown code marks. */
-const advisoryTitle = (finding: Finding) => {
-  const title = finding.description.replaceAll("`", "");
-  const prefix = `${finding.name}:`;
-  return title.toLowerCase().startsWith(prefix.toLowerCase())
-    ? title.slice(prefix.length).trim()
-    : title;
-};
 
 type PackageActions = {
   item: PackageItem;

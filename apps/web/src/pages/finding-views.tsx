@@ -1,9 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { Package as PackageIcon } from "lucide-react";
 import type { Finding, FindingRule, Project } from "@versionstead/contracts/monitoring";
 import { plainText } from "../exports";
 import { useMonitoring } from "../monitoring";
 import {
+  advisoryName,
   findingSummary,
   isEffectiveDay,
   plural,
@@ -80,6 +82,20 @@ export function FindingDetails({ finding, close }: { finding: Finding; close: ()
             <dd className="mono">{finding.aliases.join(", ")}</dd>
           </>
         ) : null}
+        {finding.kind === "advisory" && finding.advisoryUrl && (
+          <>
+            <dt>Other places</dt>
+            <dd>
+              <Link
+                className="text-link"
+                to="/find"
+                search={{ q: advisoryName(finding.advisoryUrl) }}
+              >
+                Find everywhere it applies
+              </Link>
+            </dd>
+          </>
+        )}
         {finding.cvss && (
           <>
             <dt>CVSS</dt>

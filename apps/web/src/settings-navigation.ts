@@ -169,7 +169,7 @@ export function workspaceHref(href: string) {
   try {
     const u = new URL(href, "https://versionstead.invalid");
     if (u.origin !== "https://versionstead.invalid") return null;
-    return ["/", "/pc", "/projects", "/service", "/welcome"].includes(u.pathname) ||
+    return ["/", "/pc", "/projects", "/find", "/service", "/welcome"].includes(u.pathname) ||
       /^\/computers\/[a-zA-Z0-9-]{1,100}$/.test(u.pathname)
       ? `${u.pathname}${u.search}${u.hash}`
       : null;

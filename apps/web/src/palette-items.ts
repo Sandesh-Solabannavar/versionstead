@@ -21,6 +21,8 @@ export type PaletteAction =
     }
   | { kind: "project"; projectId: string; dependencyId?: string }
   | { kind: "installation"; installationId: string }
+  /** Opens Find everywhere on the text, which also searches indirect packages and paired PCs. */
+  | { kind: "find"; query: string }
   | { kind: "scan"; target: "pc" | "projects" | "all" | "failed"; projectId?: string }
   | { kind: "cancel"; scanId: string }
   | { kind: "pause"; paused: boolean }
@@ -186,7 +188,7 @@ function advisoryAction(snapshot: MonitoringSnapshot, finding: Finding): Palette
 /**
  * The palette's options: pages, settings rows (the settings search), projects, direct dependencies
  * and global tools (each opens its evidence sheet), advisories by ID (each opens the package it
- * affects), appearance switches, and actions while connected. An empty query lists pages and actions.
+ * affects), Find everywhere on the text, appearance switches, and actions while connected. An empty query lists pages and actions.
  * Labels that start with the query come first and bring their group with them; at most
  * `paletteLimit`. `desktop` names the desktop-only settings rows to list too.
  */
@@ -217,6 +219,14 @@ export function paletteItems(
       command,
     }))
     .filter(matches);
+  const find: PaletteItem = {
+    id: "page:/find",
+    group: "Pages",
+    label: "Find everywhere",
+    detail: "Page",
+    action: { kind: "find", query: "" },
+  };
+  if (matches(find)) items.push(find);
   if (words.length) {
     for (const setting of searchSettings(query, desktop))
       items.push({
@@ -360,7 +370,24 @@ export function paletteItems(
     }
   }
   const later = (item: PaletteItem) => Number(!item.label.toLowerCase().startsWith(text));
-  const best = items.sort((a, b) => later(a) - later(b)).slice(0, paletteLimit);
+  // Any other question can be asked there, after what matched here; a single letter is in nearly
+  // every name.
+  const ask: PaletteItem[] =
+    text.length > 1 && !matches(find)
+      ? [
+          {
+            ...find,
+            id: "find",
+            label: `Find “${query.trim()}” everywhere`,
+            detail: "Every project and PC that uses a package, or that an advisory affects",
+            action: { kind: "find", query: query.trim() },
+          },
+        ]
+      : [];
+  const best = [
+    ...items.sort((a, b) => later(a) - later(b)).slice(0, paletteLimit - ask.length),
+    ...ask,
+  ];
   // A group sits where its best option does, and keeps its options together.
   return groupedItems(best).flatMap(([, options]) => options);
 }

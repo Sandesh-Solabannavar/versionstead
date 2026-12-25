@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
+import { useNavigate } from "@tanstack/react-router";
 import { ArrowDown, ArrowUp, Copy, FileDown, RefreshCw } from "lucide-react";
 import {
   decodeAcceptedResponse,
@@ -266,6 +267,7 @@ export function PackageMenuItems({
   const advisory = safeExternalUrl(advisoryUrl);
   const repository = safeExternalUrl(project?.repository?.url ?? null);
   const openProject = useOpenProject(project);
+  const navigate = useNavigate();
   return (
     <>
       {upgrades.map(({ where, command }) => (
@@ -279,6 +281,12 @@ export function PackageMenuItems({
       {/* Without a command to copy (an alias, a source that is not the registry, no candidate), the name is still useful. */}
       {upgrades.length === 0 && npm && packageName && (
         <CopyMenuItem label="Copy package name" text={packageName} done="Package name copied." />
+      )}
+      {/* Every project and PC that uses it, indirect copies and paired PCs included. */}
+      {packageName && (
+        <MenuItem onClick={() => void navigate({ to: "/find", search: { q: packageName } })}>
+          Find everywhere
+        </MenuItem>
       )}
       {npm && <LinkMenuItem label="Open on npm" href={npm} />}
       {advisory && <LinkMenuItem label="Open advisory" href={advisory} />}

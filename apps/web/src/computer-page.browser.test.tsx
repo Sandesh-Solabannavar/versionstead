@@ -90,7 +90,7 @@ const f = (
     kind === "advisory"
       ? name + " is affected by a known advisory"
       : name + " " + a + " is available",
-  advisoryUrl: null,
+  advisoryUrl: kind === "advisory" ? "https://osv.dev/vulnerability/GHSA-1" : null,
   detectedAt: at,
   lastSeenAt: at,
 });
@@ -409,4 +409,59 @@ test("Connections lets a paired PC snooze and ignore this PC's findings with its
   await expect
     .poll(() => sent)
     .toEqual([{ url: "/api/application/clients/triage", body: { id: "c1", allowed: true } }]);
+});
+
+const places = () =>
+  [...document.querySelectorAll("tbody tr")].map((item) => item.textContent ?? "");
+
+test("Find everywhere lists a package on this PC and on each paired PC, each place with its own scan, and names what it could not search", async () => {
+  await page.viewport(1280, 1000);
+  const history = render("/find?q=hono");
+  await expect.element(page.getByRole("heading", { name: "hono", exact: true })).toBeVisible();
+  // This PC, then each paired PC whose evidence is held; the one that never sent any is named.
+  await expect.poll(() => places().length).toBe(4);
+  const [own, work] = places();
+  for (const text of [
+    "My PC",
+    "api-server",
+    "Direct",
+    "4.6.1",
+    "1 known advisory",
+    "2 minutes ago",
+  ])
+    expect(own).toContain(text);
+  expect(work).toContain("Work-laptop");
+  expect(places().find((text) => text.includes("Studio-PC"))).toContain("Disconnected");
+  await expect.element(page.getByText(/Not searched: New-PC/)).toBeVisible();
+  const links = [...document.querySelectorAll("tbody a")].map((item) => item.getAttribute("href"));
+  expect(links.slice(0, 2)).toEqual([
+    "/projects?project=api-server&dependency=hono",
+    "/computers/work",
+  ]);
+  // The same box takes an advisory's ID: every place it affects, with the fixed version it lists.
+  await userEvent.fill(
+    page.getByRole("searchbox", { name: "Package name or advisory ID" }),
+    "ghsa-1",
+  );
+  await expect.element(page.getByRole("heading", { name: "GHSA-1", exact: true })).toBeVisible();
+  await expect.poll(() => places().length).toBe(4);
+  for (const text of ["My PC", "api-server", "hono 4.6.1", "Fixed in 4.6.9"])
+    expect(places()[0]).toContain(text);
+  expect(history.location.search).toBe("?q=ghsa-1");
+  // Nothing found is said with what was searched, never as "not in use".
+  await userEvent.fill(
+    page.getByRole("searchbox", { name: "Package name or advisory ID" }),
+    "left-pad",
+  );
+  await expect.element(page.getByText("Nothing found for “left-pad”")).toBeVisible();
+  await expect.element(page.getByText(/Not searched: New-PC/)).toBeVisible();
+});
+
+test("a package's menu takes its name to Find everywhere", async () => {
+  await page.viewport(1280, 1000);
+  const history = render("/projects?project=api-server");
+  await userEvent.click(page.getByRole("button", { name: /^Actions for hono/ }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Find everywhere" }));
+  await expect.element(page.getByRole("heading", { name: "hono", exact: true })).toBeVisible();
+  expect(history.location.href).toBe("/find?q=hono");
 });

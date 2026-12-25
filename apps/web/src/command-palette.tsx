@@ -103,6 +103,8 @@ export function CommandPalette({
         });
       else if (action.kind === "installation")
         void navigate({ to: "/pc", search: { item: action.installationId } });
+      else if (action.kind === "find")
+        void navigate({ to: "/find", search: action.query ? { q: action.query } : {} });
       else if (action.kind === "theme-mode") {
         appearance?.setTheme(action.theme);
         announce(`Switched theme mode to ${action.theme}.`, "appearance");

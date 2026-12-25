@@ -41,12 +41,12 @@ export type DriftRow = {
 
 // One fixed collation, so the order is the same on every machine whatever its language
 // (Estonian, for one, sorts "zod" before "tsx").
-const compareText = new Intl.Collator("en").compare;
+export const compareText = new Intl.Collator("en").compare;
 // Newest first by SemVer precedence. Versions of equal precedence (build metadata only) are told
 // apart by their text, so the order never depends on which copy came first in the snapshot.
 // ponytail: such copies still count as separate versions; strip build metadata if that ever shows
 // up in real evidence.
-const newestFirst = (a: string, b: string) =>
+export const newestFirst = (a: string, b: string) =>
   versionAtLeast(a, b) ? (versionAtLeast(b, a) ? compareText(a, b) : -1) : 1;
 // Projects can share a display name, so ties fall back to the project id and then the version. The
 // project root and a workspace folder named "root" also read alike; their commands tell them apart.
@@ -85,7 +85,7 @@ function alignment(found: readonly string[]) {
   return { versions, target };
 }
 
-function grouped<T>(items: readonly T[], key: (item: T) => string): Map<string, T[]> {
+export function grouped<T>(items: readonly T[], key: (item: T) => string): Map<string, T[]> {
   const groups = new Map<string, T[]>();
   for (const item of items) {
     const name = key(item);

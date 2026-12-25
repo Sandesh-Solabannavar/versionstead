@@ -248,11 +248,13 @@ function ShellContent() {
         ? "This PC"
         : path === "/projects"
           ? "Projects"
-          : path === "/service"
-            ? "Background service"
-            : path === "/welcome"
-              ? "Welcome"
-              : "Needs attention";
+          : path === "/find"
+            ? "Find everywhere"
+            : path === "/service"
+              ? "Background service"
+              : path === "/welcome"
+                ? "Welcome"
+                : "Needs attention";
   // A route change is announced by the page title and by moving focus to the new page's content. The
   // first load is not a change, and a link to one setting (a hash) focuses that setting itself.
   const previousPath = useRef(path);
@@ -393,6 +395,10 @@ function ShellContent() {
                   Projects
                   {snapshot && <span className="nav-count">{snapshot.projects.length}</span>}
                 </Link>
+                <Link to="/find">
+                  <Search size={16} aria-hidden="true" />
+                  Find everywhere
+                </Link>
                 <Link to="/service">
                   <Timer size={16} aria-hidden="true" />
                   Background service
@@ -466,6 +472,7 @@ function Shell() {
     void ServicePage.preload?.();
     void SettingsPage.preload?.();
     void ComputerPage.preload?.();
+    void FindPage.preload?.();
   }, []);
   return (
     <MonitoringProvider>
@@ -902,6 +909,7 @@ const ServicePage = lazyRouteComponent(() => import("./pages/service-page"), "Se
 const WelcomePage = lazyRouteComponent(() => import("./pages/welcome-page"), "Welcome");
 const SettingsPage = lazyRouteComponent(() => import("./settings"), "SettingsPage");
 const ComputerPage = lazyRouteComponent(() => import("./pages/computer-page"), "ComputerPage");
+const FindPage = lazyRouteComponent(() => import("./pages/find-page"), "FindPage");
 
 const rootRoute = createRootRoute({
   component: Shell,
@@ -1010,12 +1018,24 @@ const computerRoute = createRoute({
   path: "/computers/$computerId",
   component: ComputerPage,
 });
+const findRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/find",
+  // A package's menu, an advisory, or the palette brings the text to look for; the address parses a
+  // bare number as one.
+  validateSearch: (search: Record<string, unknown>): { q?: string } => {
+    const q = typeof search.q === "number" ? String(search.q) : search.q;
+    return typeof q === "string" && q.length <= 200 ? { q } : {};
+  },
+  component: FindPage,
+});
 export const router = createRouter({
   defaultPreload: "intent",
   routeTree: rootRoute.addChildren([
     attentionRoute,
     pcRoute,
     projectsRoute,
+    findRoute,
     serviceRoute,
     welcomeRoute,
     scanningRoute,
