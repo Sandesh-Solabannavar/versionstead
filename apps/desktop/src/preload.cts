@@ -44,6 +44,7 @@ const bridge = {
   setCommandItem: (installed: unknown): Promise<unknown> =>
     ipcRenderer.invoke("versionstead:command-item-set", installed),
   openLogsFolder: (): Promise<void> => ipcRenderer.invoke("versionstead:open-logs-folder"),
+  windowSandbox: (): Promise<unknown> => ipcRenderer.invoke("versionstead:window-sandbox"),
   sendTestNotification: (): Promise<void> => ipcRenderer.invoke("versionstead:test-notification"),
   openProject: (projectId: string, target: string, app?: string): Promise<void> =>
     ipcRenderer.invoke("versionstead:open-project", { projectId, target, ...(app ? { app } : {}) }),

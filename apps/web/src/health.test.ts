@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { healthChecks, healthLines } from "@versionstead/contracts/health";
+import { healthChecks, healthLines, windowSandboxCheck } from "@versionstead/contracts/health";
 
 const now = Date.parse("2026-12-26T12:00:00.000Z");
 const day = 86_400_000;
@@ -165,4 +165,19 @@ test("what is switched off or was never set up is not a problem, and is not judg
     accounts: "ok",
     scans: "ok",
   });
+});
+
+test("a desktop window without its sandbox is a problem that names the package that keeps it", () => {
+  const off = windowSandboxCheck(false)!;
+  assert.deepEqual([off.id, off.state, off.title], ["window", "problem", "Window sandbox"]);
+  assert.match(off.detail, /^Off\. .*AppImage.*\.deb package keeps the sandbox/);
+  assert.deepEqual(windowSandboxCheck(true), {
+    id: "window",
+    state: "ok",
+    title: "Window sandbox",
+    detail: "On.",
+  });
+  // A browser, an older desktop app, or an answer that is not a yes or no: nothing is claimed.
+  for (const unknown of [undefined, null, "false", 0])
+    assert.equal(windowSandboxCheck(unknown), null);
 });

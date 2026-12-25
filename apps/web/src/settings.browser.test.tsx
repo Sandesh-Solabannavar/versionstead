@@ -3,7 +3,7 @@ import type { DesktopBridge } from "@versionstead/contracts/desktop";
 import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, test, vi } from "vite-plus/test";
+import { afterEach, expect, onTestFinished, test, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 import "./index.css";
 import { router } from "./router";
@@ -661,9 +661,16 @@ test("Diagnostics lists what else is wrong: a listener that is not listening and
   );
   // Nothing is judged before the owner asks.
   await expect.element(page.getByText(/On, but not listening/)).not.toBeInTheDocument();
+  // The desktop app also says whether its window runs in Chromium's sandbox.
+  window.versionstead = {
+    windowSandbox: async () => false,
+    setWindowTheme: async () => {},
+  } as unknown as DesktopBridge;
+  onTestFinished(() => void delete window.versionstead);
   await page.getByRole("button", { name: "Run checks" }).click();
   const list = page.getByRole("list", { name: "Other checks" });
   await expect.element(list).toBeVisible();
+  await expect.element(list.getByText(/^Window sandbox: Problem\. Off\./)).toBeVisible();
   // A problem is said in words, not by colour alone, and what passed is listed too.
   await expect
     .element(list.getByText(/^Network access: Problem\. On, but not listening/))

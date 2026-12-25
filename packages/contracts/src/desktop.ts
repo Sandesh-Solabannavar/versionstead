@@ -109,6 +109,7 @@ export const desktopChannels = {
   appUpdateInstall: "versionstead:app-update-install",
   appUpdateState: "versionstead:app-update-state",
   navigate: "versionstead:navigate",
+  windowSandbox: "versionstead:window-sandbox",
 } as const;
 
 /** What the desktop preload exposes as `window.versionstead`; a browser has no bridge. Replies stay
@@ -116,6 +117,8 @@ export const desktopChannels = {
 export interface DesktopBridge {
   platform: string;
   onNotificationSummary: (listener: (summary: unknown) => void) => () => void;
+  /** Whether the window runs in Chromium's sandbox (false where the AppImage had to turn it off). */
+  windowSandbox?: () => Promise<unknown>;
   /** A notification, tray entry or link asks the open page to go to a path, without a reload. */
   onNavigate?: (listener: (path: unknown) => void) => () => void;
   setWindowTheme: (theme: unknown) => Promise<void>;

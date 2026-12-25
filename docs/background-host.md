@@ -62,6 +62,7 @@ Both also list health checks for the parts that fail quietly, each as passed or 
 - **Notification address**: the last message to it did not arrive. Listed only when an address is set.
 - **Package managers**: one was found but could not be read, or npm was found with no Node.js on the PATH the monitor runs with.
 - **Last scans**: a target's last scan failed.
+- **Window sandbox** (the desktop app's Diagnostics only; `doctor` has no window to ask): Off when the window runs without Chromium's sandbox, which the Linux AppImage does where the system blocks unprivileged user namespaces (Ubuntu 24.04 and newer). The line says that the `.deb` package keeps the sandbox.
 
 The checks read what Versionstead last recorded and ask nothing new, so each is as fresh as that record: a PC that went offline since the last read still passes until the next one. They name no PC, account, folder or address, so the copied report stays safe to share. With Versionstead stopped, `doctor` says these checks were not made.
 

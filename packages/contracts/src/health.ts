@@ -12,7 +12,8 @@ export type HealthCheck = {
     | "accounts"
     | "notifications"
     | "tools"
-    | "scans";
+    | "scans"
+    | "window";
   state: "ok" | "problem";
   title: string;
   detail: string;
@@ -162,3 +163,19 @@ export const healthLines = (checks: readonly HealthCheck[]) =>
   checks.map(
     (check) => `${check.title}: ${check.state === "problem" ? "problem. " : ""}${check.detail}`,
   );
+
+/**
+ * Whether the desktop window runs in Chromium's sandbox, as the desktop app answered; null for a
+ * browser, an older app, or any answer that is not a yes or no.
+ */
+export function windowSandboxCheck(sandboxed: unknown): HealthCheck | null {
+  if (typeof sandboxed !== "boolean") return null;
+  return {
+    id: "window",
+    state: sandboxed ? "ok" : "problem",
+    title: "Window sandbox",
+    detail: sandboxed
+      ? "On."
+      : "Off. This system blocks unprivileged user namespaces, so the AppImage started the window without Chromium's sandbox (Ubuntu 24.04 and newer do this). The .deb package keeps the sandbox: it installs an AppArmor profile for the app.",
+  };
+}

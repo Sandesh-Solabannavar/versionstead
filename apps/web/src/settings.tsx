@@ -19,7 +19,7 @@ import {
   type MonitoringSnapshot,
 } from "@versionstead/contracts/monitoring";
 import { useApplication } from "./application";
-import { healthChecks, type HealthCheck } from "@versionstead/contracts/health";
+import { healthChecks, windowSandboxCheck, type HealthCheck } from "@versionstead/contracts/health";
 import { databaseText, diagnosticsReport, fileSize } from "./diagnostics";
 import { request, useMonitoring } from "./monitoring";
 import { actionKeys } from "./monitoring-actions";
@@ -654,7 +654,10 @@ function DiagnosticsSettings({
           signal: AbortSignal.timeout(30_000),
         }),
       );
-      setChecks(healthChecks(app, snapshot, Date.now()));
+      const sandbox = windowSandboxCheck(
+        await window.versionstead?.windowSandbox?.().catch(() => undefined),
+      );
+      setChecks([...healthChecks(app, snapshot, Date.now()), ...(sandbox ? [sandbox] : [])]);
     } catch (failure) {
       reportError(failure instanceof Error ? failure.message : "The checks could not run.");
     } finally {

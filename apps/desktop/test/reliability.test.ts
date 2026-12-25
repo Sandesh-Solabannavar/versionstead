@@ -220,6 +220,7 @@ test("the project command bridge is exposed on every desktop platform, and Updat
     "stopProjectAction",
     "updateAllGlobalTools",
     "updateGlobalTool",
+    "windowSandbox",
   ]);
   // Update all asks the main process through its own three channels and passes the request on as is.
   const calls = [];

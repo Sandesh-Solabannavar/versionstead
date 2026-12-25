@@ -27,6 +27,14 @@ test("main registers a handler or sender for every channel", async () => {
     );
 });
 
+test("the window's sandbox answer comes from the switch that turns Chromium's sandbox off", async () => {
+  const main = await built("main.js");
+  assert.match(
+    main,
+    /desktopChannels\.windowSandbox,[^]{0,200}!app\.commandLine\.hasSwitch\(["']no-sandbox["']\)/,
+  );
+});
+
 test("main gates --smoke-test behind !app.isPackaged so packaged builds never run the smoke harness", async () => {
   const main = await built("main.js");
   assert.match(main, /!app\.isPackaged\s*&&\s*process\.argv\.includes\(["']--smoke-test["']\)/);

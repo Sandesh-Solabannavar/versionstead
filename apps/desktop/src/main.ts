@@ -923,6 +923,11 @@ if (!app.requestSingleInstanceLock()) {
         if (await shell.openPath(join(dataDir, "logs")))
           throw new Error("The logs folder could not be opened.");
       });
+      // AppRun passes --no-sandbox where the system blocks user namespaces (Ubuntu 24.04 and newer).
+      ipcMain.handle(desktopChannels.windowSandbox, (event) => {
+        assertActionSender(event);
+        return !app.commandLine.hasSwitch("no-sandbox");
+      });
       ipcMain.handle(desktopChannels.testNotification, async (event) => {
         assertActionSender(event);
         if (!Notification.isSupported())
