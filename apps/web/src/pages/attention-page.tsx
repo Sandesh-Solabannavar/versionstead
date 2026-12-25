@@ -768,11 +768,13 @@ export function Attention() {
                 (reviewedAt ? (
                   <p>
                     You marked everything detected up to {timestamp(reviewedAt)} as seen. Anything
-                    found after that is listed here until you mark it too.
+                    found after that is listed here until you mark it too, except what a target's
+                    first scan finds: that is its starting point.
                   </p>
                 ) : (
                   <p>
-                    New means first detected after the target's previous successful scan. Targets
+                    New means first detected after the target's previous successful scan. A target's
+                    first scan is its starting point, so what it finds is not listed as new. Targets
                     last scanned by an older version start comparing at their next successful scan.
                   </p>
                 ))}

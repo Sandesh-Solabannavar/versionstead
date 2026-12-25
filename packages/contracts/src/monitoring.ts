@@ -22,6 +22,8 @@ export const ScanEvidence = Schema.Struct({
   lastSuccess: NullableString,
   /** The success before `lastSuccess`; null when that was the first; absent in evidence saved before Wave 4. */
   previousSuccess: Schema.optional(NullableString),
+  /** The target's first success: its baseline, whose findings are not news. Absent when that scan ran on an older build. */
+  firstSuccess: Schema.optional(Schema.String),
   coverage: Schema.Array(Schema.String),
   errors: Schema.Array(Schema.String),
 });

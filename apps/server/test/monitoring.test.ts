@@ -4321,9 +4321,11 @@ test("resolved findings last 30 days across restarts, leave when reopened, and g
   await scan(coordinator, project.id);
   const first = evidence();
   assert.equal(first.previousSuccess, null, "a first success has no previous one");
+  assert.equal(first.firstSuccess, first.lastSuccess, "the first success is the target's baseline");
   available = "1.6.0"; // a newer release: the same open problem
   await scan(coordinator, project.id);
   assert.equal(evidence().previousSuccess, first.lastSuccess);
+  assert.equal(evidence().firstSuccess, first.lastSuccess, "later successes keep the baseline");
   assert.deepEqual(coordinator.snapshot().resolvedFindings, []);
   available = null;
   await scan(coordinator, project.id);

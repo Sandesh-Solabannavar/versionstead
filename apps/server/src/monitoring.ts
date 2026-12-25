@@ -1726,6 +1726,8 @@ export class MonitoringCoordinator {
         if ((attempt.status === "complete" || attempt.status === "partial") && !offline) {
           evidence.previousSuccess = evidence.lastSuccess;
           evidence.lastSuccess = timestamp();
+          // The first success is the target's baseline: New never lists what it found.
+          if (evidence.previousSuccess === null) evidence.firstSuccess = evidence.lastSuccess;
         }
       }
       try {

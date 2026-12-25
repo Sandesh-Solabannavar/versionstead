@@ -340,6 +340,7 @@ export function attentionTargets(snapshot: AttentionState, now?: number, updates
       gaps:
         incompleteEvidence(pcEvidence) || (!!updateEvidence && incompleteEvidence(updateEvidence)),
       newSince: pcEvidence.previousSuccess,
+      baseline: pcEvidence.firstSuccess,
     },
     ...snapshot.projects.map((project) => ({
       id: project.id,
@@ -354,6 +355,7 @@ export function attentionTargets(snapshot: AttentionState, now?: number, updates
             dependency.versionStatus === "failed" || dependency.advisoryStatus === "failed",
         ),
       newSince: project.evidence.previousSuccess,
+      baseline: project.evidence.firstSuccess,
     })),
   ];
   return targets.map(({ gaps, ...target }) => {

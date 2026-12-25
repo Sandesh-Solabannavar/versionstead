@@ -607,7 +607,7 @@ test("New lists what the owner has not marked as seen, up to the newest finding 
       settings: { ...base.settings, ...(reviewedAt ? { reviewedAt } : {}) },
       projects: base.projects.map((item) => ({
         ...item,
-        evidence: { ...item.evidence, previousSuccess: null },
+        evidence: { ...item.evidence, previousSuccess: "2026-12-19T00:00:00Z" },
       })),
     };
   };

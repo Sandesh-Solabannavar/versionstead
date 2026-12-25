@@ -2526,13 +2526,31 @@ test("New since last scan compares detection with each target's previous success
   };
   const ids = (filter: AttentionFilter, query = "") =>
     attentionGroups(snapshot, filter, query).flatMap((group) => group.findings.map((f) => f.id));
-  // Null: the latest success was the first, so all is new. Absent: unknown, so nothing is claimed.
-  assert.deepEqual(ids("new"), ["pc-new", "compared-new", "first-any"]);
+  // Null: the latest success was the first, the target's baseline, so nothing it found is new.
+  // Absent: unknown, so nothing is claimed.
+  assert.deepEqual(ids("new"), ["pc-new", "compared-new"]);
   assert.deepEqual(ids("resolved"), ["compared-fixed"], "a removed target's history is not shown");
   assert.deepEqual(ids("resolved", "nothing like this"), []);
   assert.ok(!ids("all").includes("compared-fixed"), "resolved findings are not current findings");
   assert.equal(isNewFinding({ detectedAt: "2026-10-08T10:02:00Z" }, undefined), false);
-  assert.equal(isNewFinding({ detectedAt: "2026-10-01T00:00:00Z" }, null), true);
+  assert.equal(isNewFinding({ detectedAt: "2026-10-01T00:00:00Z" }, null), false);
+  // A project added after the owner last marked findings as seen: what its first scan found was
+  // already there, at that scan and after later ones; what a later scan finds is new.
+  const reviewed = "2026-10-02T00:00:00Z";
+  const baseline = "2026-10-05T00:00:00Z";
+  const found = { detectedAt: "2026-10-04T23:59:00Z" };
+  assert.equal(isNewFinding(found, null, reviewed, baseline), false);
+  assert.equal(isNewFinding(found, "2026-10-05T00:00:00Z", reviewed, baseline), false);
+  assert.equal(
+    isNewFinding({ detectedAt: "2026-10-06T00:00:00Z" }, baseline, reviewed, baseline),
+    true,
+  );
+  assert.equal(
+    isNewFinding({ detectedAt: "2026-10-06T00:00:00Z" }, baseline, undefined, baseline),
+    true,
+  );
+  // A baseline that cannot be read claims nothing.
+  assert.equal(isNewFinding(found, baseline, reviewed, "not a time"), false);
   // Detected at the previous success is not after it; a time that cannot be read claims nothing.
   assert.equal(isNewFinding({ detectedAt: "2026-10-07T10:05:00Z" }, "2026-10-07T10:05:00Z"), false);
   assert.equal(isNewFinding({ detectedAt: "2026-10-07T10:05:01Z" }, "2026-10-07T10:05:00Z"), true);
@@ -2546,6 +2564,19 @@ test("New since last scan compares detection with each target's previous success
     attentionGroups(seen, "new").flatMap((group) => group.findings.map((f) => f.id)),
     ["compared-new", "older-unknown"],
   );
+  // A target first scanned after that: what the first scan found is its baseline, not news.
+  const added: MonitoringSnapshot = {
+    ...seen,
+    projects: seen.projects.map((item) =>
+      item.id === "older"
+        ? { ...item, evidence: { ...item.evidence, firstSuccess: "2026-10-08T10:05:00Z" } }
+        : item,
+    ),
+  };
+  assert.deepEqual(
+    attentionGroups(added, "new").flatMap((group) => group.findings.map((f) => f.id)),
+    ["compared-new"],
+  );
   assert.equal(newestDetection(snapshot.findings), "2026-10-08T10:03:00Z");
   assert.equal(newestDetection([{ detectedAt: "not a time" }]), null);
   assert.equal(isNewFinding({ detectedAt: "2026-10-08T10:02:00Z" }, "not a time"), false);
@@ -2554,7 +2585,7 @@ test("New since last scan compares detection with each target's previous success
       attentionGroups(snapshot, "new").flatMap((g) => g.findings),
       "pc",
     ),
-    3,
+    2,
   );
   // A tab badge counts every kind: updates, advisories, lifecycle, unknown kinds and incomplete checks.
   assert.equal(
@@ -2584,7 +2615,7 @@ test("New since last scan compares detection with each target's previous success
   };
   const gapGroups = (filter: AttentionFilter) =>
     attentionGroups(gaps, filter).map((group) => group.id);
-  assert.deepEqual(gapGroups("new"), ["pc", "compared", "first"]);
+  assert.deepEqual(gapGroups("new"), ["pc", "compared"]);
   assert.deepEqual(gapGroups("resolved"), ["compared"]);
 });
 

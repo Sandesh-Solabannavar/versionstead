@@ -585,18 +585,23 @@ export function findingTotal(findings: readonly Finding[], deviceId: string): nu
 
 /**
  * Whether the owner has not seen a finding yet: detected after the time they last marked everything
- * as seen. Until they first do, new means found after the target's previous successful scan. Null
- * means the latest success was the first, so everything is new; undefined (evidence saved before
- * this version) is unknown, so nothing is claimed as new until the next success.
+ * as seen. Until they first do, new means found after the target's previous successful scan. A
+ * target's first success is its baseline: what that scan found was already there, so it is never
+ * new (`previousSuccess` null while it is the latest success, `firstSuccess` after later ones).
+ * Undefined `previousSuccess` (evidence saved before Wave 4) is unknown, so nothing is claimed as
+ * new until the next success.
  */
 export function isNewFinding(
   finding: Pick<Finding, "detectedAt">,
   previousSuccess: string | null | undefined,
   reviewedAt?: string,
+  firstSuccess?: string,
 ): boolean {
-  if (reviewedAt !== undefined) return Date.parse(finding.detectedAt) > Date.parse(reviewedAt);
-  if (previousSuccess === undefined) return false;
-  return previousSuccess === null || Date.parse(finding.detectedAt) > Date.parse(previousSuccess);
+  const detected = Date.parse(finding.detectedAt);
+  if (previousSuccess === null) return false;
+  if (firstSuccess !== undefined && !(detected > Date.parse(firstSuccess))) return false;
+  if (reviewedAt !== undefined) return detected > Date.parse(reviewedAt);
+  return previousSuccess !== undefined && detected > Date.parse(previousSuccess);
 }
 
 /**
@@ -935,7 +940,12 @@ export function attentionGroups(
           (finding.ruleId !== undefined) === hiddenView &&
           (everyKind || finding.kind === kind) &&
           (filter !== "new" ||
-            isNewFinding(finding, target.newSince, snapshot.settings.reviewedAt)) &&
+            isNewFinding(
+              finding,
+              target.newSince,
+              snapshot.settings.reviewedAt,
+              target.baseline,
+            )) &&
           (matchesTarget ||
             `${finding.name} ${finding.packageName ?? ""} ${finding.source} ${finding.description}`
               .toLowerCase()
