@@ -23,8 +23,15 @@ First time, from the repository root after `pnpm build`:
 | `versionstead findings [TARGET] [--kind advisory\|update\|lifecycle\|coverage] [--json]`                 | Print open findings, most severe first, with each target's check status; see the exit codes below.                 |
 | `versionstead scan [TARGET] [--wait [--kind …] [--json]]`                                                | Scan again. With `--wait`, wait up to ten minutes, then print the findings and exit like `findings`.               |
 | `versionstead export [TARGET] [--format markdown\|csv\|json] [--output FILE]`                            | Print the report the window's Export saves, for one target or all; with `--output`, write it to a new file.        |
+| `versionstead open [TARGET\|ADDRESS]`                                                                    | Show the desktop app at Needs attention, a target, or a `versionstead://open/…` address; see below.                |
 | `versionstead mcp`                                                                                       | Serve findings and rescans to a [coding agent](coding-agents.md) over MCP (standard input and output).             |
 | `versionstead access`                                                                                    | Print the browser access code, the same as `pnpm run access`.                                                      |
+
+### Addresses that open the app
+
+`versionstead findings --json` gives every target and every finding an `address`, and a [coding agent](coding-agents.md) gets the same one with each finding. `versionstead open ADDRESS` shows the desktop app at that place; `versionstead open` alone shows Needs attention, and `versionstead open TARGET` a project or This PC. An address names one of six places and nothing else: `versionstead://open/` (Needs attention), `/pc`, `/projects`, `/project/<id>`, `/finding/<id>` and `/find?q=<text>`. Anything else is refused by the command and ignored by the app, so an address cannot make the app load a page of its own choosing or act on a finding.
+
+The command starts the app's own program with the address, and a running app takes it over, so it works from the launcher an installed app wrote. Run from a source checkout it prints the address and exits 1, because there is no app to start. The `versionstead://` scheme is not registered with Windows, Linux or macOS: a link of that form in a browser, a chat or a terminal does nothing when clicked. Notifications do not carry an address yet.
 
 ### Findings in a script, a Git hook or a status bar
 

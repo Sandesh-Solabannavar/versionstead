@@ -3,6 +3,7 @@ import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { decodeApplicationSnapshot, decodeInvitation } from "@versionstead/contracts/application";
+import { openAddress, openAddressPath } from "@versionstead/contracts/desktop";
 import {
   copyableText,
   exportFindings,
@@ -61,6 +62,8 @@ export const USAGE = `Usage: versionstead <command>
                                   Print the report the window's Export saves: findings with each
                                   target's scan times and coverage. With --output, write it to a
                                   new FILE
+  open [TARGET|ADDRESS]           Open the app, at TARGET or at the page a versionstead://open/
+                                  address names; findings --json prints one for each finding
   mcp                             Serve findings and rescans to a coding agent over MCP (stdio)
   access                          Print the browser access code (development)
   service <${hostActions.join("|")}> [--linger] [--data-dir ABSOLUTE]
@@ -80,6 +83,7 @@ export type Command =
       wait: boolean;
     }
   | { kind: "export"; target?: string; format: ExportFormat; output?: string }
+  | { kind: "open"; target?: string }
   | { kind: "service"; action: HostAction; linger: boolean; dataDir?: string }
   | { kind: "installer"; action: "before" | "after" | "uninstall"; stateFile?: string }
   | { kind: "usage"; message: string };
@@ -136,6 +140,12 @@ export function parseCommand(argv: string[]): Command {
       json,
       wait,
     };
+  }
+  if (name === "open") {
+    if (rest.length > 1) return usage("open takes one target or address.");
+    const [target] = rest;
+    if (target?.startsWith("-")) return usage(`Unknown option: ${target}`);
+    return { kind: "open", ...(target === undefined ? {} : { target }) };
   }
   if (name === "export") {
     let target: string | undefined;
@@ -414,13 +424,21 @@ export async function findingsCommand(
     const updateEvidence = project ? undefined : snapshot.inventory.updateEvidence;
     return {
       target: id,
+      // Opens the app at this target: versionstead open ADDRESS.
+      address: openAddress(project ? { page: "project", id: project.id } : { page: "pc" }),
       name: project?.name ?? snapshot.device.label,
       // A provider repository's path is not a folder on this computer.
       ...(project && !project.repository && { path: project.path }),
       evidence,
       ...(updateEvidence && { updateEvidence }),
       hiddenByOwner: hidden.filter(ofKind).length,
-      findings: visible.filter(ofKind).sort(compare),
+      findings: visible
+        .filter(ofKind)
+        .sort(compare)
+        .map((finding) => ({
+          ...finding,
+          address: openAddress({ page: "finding", id: finding.id }),
+        })),
     };
   });
   const finished = (target: (typeof targets)[number]) =>
@@ -532,6 +550,50 @@ export interface DoctorReport {
   compacted: boolean;
   error: string | null;
   logFile: { exists: boolean; sizeBytes: number };
+}
+
+/**
+ * Opens the desktop app at a target or at the page an address names. An address only chooses one of
+ * a short list of pages, so one copied from elsewhere cannot make the app do anything.
+ */
+export async function openCommand(
+  context: CliContext & { launch?: (address: string) => void },
+  options: { target?: string } = {},
+): Promise<number> {
+  const { target } = options;
+  let address: string;
+  if (target === undefined) address = openAddress({ page: "attention" });
+  else if (target.startsWith("versionstead:")) {
+    if (openAddressPath(target) === null) {
+      context.err(
+        "That address names no page the app opens. versionstead findings --json prints valid ones.",
+      );
+      return 1;
+    }
+    address = target;
+  } else if (target === THIS_PC) address = openAddress({ page: "pc" });
+  else {
+    const found = await monitored(context, target);
+    if (typeof found === "string") {
+      context.err(found);
+      return 1;
+    }
+    address = openAddress({ page: "project", id: found.ids[0]! });
+  }
+  if (!context.launch) {
+    context.err(
+      `This command does not run from an installed desktop app, so it cannot start one. Address: ${address}`,
+    );
+    return 1;
+  }
+  try {
+    context.launch(address);
+  } catch {
+    context.err("The desktop app could not be started.");
+    return 1;
+  }
+  context.out(`Opening ${address}`);
+  return 0;
 }
 
 const fileProblem = "Check disk space and file permissions.";

@@ -7,6 +7,7 @@ import type {
 } from "electron";
 import {
   decodeWindowPreferences,
+  openAddressPath,
   type WindowBounds,
   type WindowPreferences,
 } from "@versionstead/contracts/desktop";
@@ -96,6 +97,9 @@ export function initialWindowBounds(
   const b = preferences.bounds;
   return b && windowBoundsFit(b, displays) ? b : { width: 1280, height: 860 };
 }
+/** The page a launch asks for with a `versionstead://open/...` argument, wherever it sits among the others. */
+export const launchAddressPath = (argv: readonly string[]): string | null =>
+  argv.reduce<string | null>((found, word) => openAddressPath(word) ?? found, null);
 /** A second launch: the installer's --quit closes the tray app, --hidden (a login start) shows nothing. */
 export const secondInstanceAction = (argv: readonly string[]): "quit" | "show" | "none" =>
   argv.includes("--quit") ? "quit" : argv.includes("--hidden") ? "none" : "show";

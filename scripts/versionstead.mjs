@@ -3,6 +3,7 @@
 //   node scripts/versionstead.mjs <install|uninstall|pair|status|doctor|backup|restore|findings|scan|mcp|access|help>
 //   node scripts/versionstead.mjs service <install|start|stop|restart|status|uninstall> [--linger] [--data-dir ABSOLUTE]
 // `install` puts a `versionstead` launcher on your PATH that runs this script.
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { writeFile, readFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
@@ -44,6 +45,17 @@ const program = {
   electron,
   appImage: ownAppImage !== null,
 };
+
+/** Starts the installed app with an address; a running one takes it over and this copy exits. */
+function openApp(address) {
+  const env = { ...process.env };
+  // Without this the exe starts as the app, not as Node.
+  delete env.ELECTRON_RUN_AS_NODE;
+  spawn(program.node, [address], { env, detached: true, stdio: "ignore", windowsHide: true })
+    // Nothing is left to tell once this command has exited.
+    .on("error", () => {})
+    .unref();
+}
 
 const command = cli.parseCommand(process.argv.slice(2));
 if (command.kind === "usage") fail(`${command.message}\n${cli.USAGE}`, 2);
@@ -203,6 +215,15 @@ try {
       else if (command.kind === "scan") process.exitCode = await cli.scanCommand(context, command);
       else if (command.kind === "export")
         process.exitCode = await cli.exportCommand(context, command);
+      else if (command.kind === "open")
+        process.exitCode = await cli.openCommand(
+          {
+            ...context,
+            // Only an installed app runs this script with its own exe, which is what gets started.
+            ...(electron && { launch: openApp }),
+          },
+          command,
+        );
       else if (command.kind === "backup")
         process.exitCode = await cli.backupCommand(context, command);
       else if (command.kind === "restore")

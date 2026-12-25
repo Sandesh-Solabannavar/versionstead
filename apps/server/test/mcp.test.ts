@@ -192,6 +192,15 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
     [finding.packageName, finding.installedVersion, finding.availableVersion, finding.severity],
     ["example", "1.0.0", "1.0.1", "high"],
   );
+  // The address opens the app at this finding, for the agent's answer to its owner.
+  assert.ok(
+    coordinator
+      .snapshot()
+      .findings.some(
+        (item) =>
+          item.kind === "advisory" && finding.address === `versionstead://open/finding/${item.id}`,
+      ),
+  );
   assert.deepEqual(finding.declaredIn, [
     { importer: ".", role: "production", requested: "^1.0.0" },
     { importer: "apps/web", role: "development", requested: "^1.0.0" },

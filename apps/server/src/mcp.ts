@@ -23,6 +23,7 @@ import {
   ScanRecord,
   type MonitoringSnapshot,
 } from "@versionstead/contracts/monitoring";
+import { openAddress } from "@versionstead/contracts/desktop";
 import { call, NOT_RUNNING, UNREADABLE, type CliContext } from "./cli.ts";
 import { compare, select, THIS_PC } from "./targets.ts";
 
@@ -75,6 +76,8 @@ const Overview = Schema.Struct({
 });
 
 const AgentFinding = Schema.Struct({
+  /** Opens the desktop app at this finding (versionstead open ADDRESS); give it to the owner as is. */
+  address: Schema.String,
   kind: Finding.fields.kind,
   name: Finding.fields.name,
   packageName: Finding.fields.packageName,
@@ -265,6 +268,7 @@ function describe(snapshot: MonitoringSnapshot, project: Project | null, finding
   const rule = snapshot.findingRules?.find((item) => item.id === finding.ruleId);
   return {
     ...finding,
+    address: openAddress({ page: "finding", id: finding.id }),
     ...(project &&
       finding.packageName !== null && {
         declaredIn: project.dependencies.filter(

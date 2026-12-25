@@ -12,6 +12,7 @@ import {
   doctorCommand,
   exportCommand,
   findingsCommand,
+  openCommand,
   pairCommand,
   parseCommand,
   restoreCommand,
@@ -64,6 +65,13 @@ test("parseCommand knows every command and rejects bad input", () => {
   assert.deepEqual(parseCommand(["restore", "/b.sqlite"]), { kind: "restore", file: "/b.sqlite" });
   for (const bad of [["backup"], ["restore"], ["backup", "a", "b"], ["restore", "--force"]])
     assert.equal(parseCommand(bad).kind, "usage");
+  assert.deepEqual(parseCommand(["open"]), { kind: "open" });
+  assert.deepEqual(parseCommand(["open", "versionstead://open/pc"]), {
+    kind: "open",
+    target: "versionstead://open/pc",
+  });
+  assert.equal(parseCommand(["open", "a", "b"]).kind, "usage");
+  assert.equal(parseCommand(["open", "--now"]).kind, "usage");
   assert.deepEqual(parseCommand(["export"]), { kind: "export", format: "markdown" });
   assert.deepEqual(
     parseCommand(["export", "this-pc", "--format", "csv", "--output", "report.csv"]),
@@ -553,6 +561,57 @@ snapshots:
     ]),
     [[project.id, projectRoot, "complete", ["example"]]],
   );
+
+  // Each target and finding carries the address that opens the app at it.
+  assert.equal(parsed.targets[0].address, `versionstead://open/project/${project.id}`);
+  assert.equal(
+    parsed.targets[0].findings[0].address,
+    `versionstead://open/finding/${encodeURIComponent(parsed.targets[0].findings[0].id)}`,
+  );
+  const opened: string[] = [];
+  const open = async (
+    target?: string,
+    launch: ((address: string) => void) | null = (a) => void opened.push(a),
+  ) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await openCommand(
+      {
+        dataDir,
+        out: (l) => void out.push(l),
+        err: (l) => void err.push(l),
+        ...(launch && { launch }),
+      },
+      target === undefined ? {} : { target },
+    );
+    return { code, out: out.join("\n"), err: err.join("\n") };
+  };
+  assert.equal((await open()).code, 0);
+  assert.equal((await open("this-pc")).code, 0);
+  // A project is named by its folder or its id, as for findings.
+  assert.equal((await open(projectRoot)).code, 0);
+  const address = parsed.targets[0].findings[0].address;
+  assert.deepEqual(await open(address), { code: 0, out: `Opening ${address}`, err: "" });
+  assert.deepEqual(opened, [
+    "versionstead://open/",
+    "versionstead://open/pc",
+    `versionstead://open/project/${project.id}`,
+    address,
+  ]);
+  // An address that names no page, a target nobody monitors, and a command with no app beside it.
+  for (const target of [
+    "versionstead://open/settings/connections",
+    "versionstead://app/",
+    "nope",
+  ]) {
+    const refused = await open(target);
+    assert.equal(refused.code, 1, target);
+    assert.ok(refused.err.length > 0);
+  }
+  const alone = await open("this-pc", null);
+  assert.equal(alone.code, 1);
+  assert.match(alone.err, /versionstead:\/\/open\/pc/);
+  assert.equal(opened.length, 4, "Nothing was started for a refused request");
 
   // The files the window saves, from a terminal: printed, or written to a new file.
   const exported = async (options: Parameters<typeof exportCommand>[1]) => {

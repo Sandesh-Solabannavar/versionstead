@@ -6,6 +6,8 @@ import {
   externalPackageUrl,
   externalRepositoryUrl,
 } from "../dist/navigation.js";
+import { openAddress, openAddressPath } from "@versionstead/contracts/desktop";
+import { launchAddressPath } from "../dist/window.js";
 
 test("package pages open only for valid package names on npmjs.com", () => {
   for (const url of [
@@ -136,4 +138,77 @@ test("a new-issue page opens only with a title and a body, on a repository of Gi
     assert.equal(externalIssueUrl(url), null, url);
     assert.equal(externalApplicationUrl(url), null, url);
   }
+});
+
+test("an outside address opens one of a short list of pages, and nothing else", () => {
+  const pages: [Parameters<typeof openAddress>[0], string, string][] = [
+    [{ page: "attention" }, "versionstead://open/", "/"],
+    [{ page: "pc" }, "versionstead://open/pc", "/pc"],
+    [{ page: "projects" }, "versionstead://open/projects", "/projects"],
+    [
+      { page: "project", id: "0b0f6f0e-8a4c-4a55-9d7e-2f1f3a1c9d10" },
+      "versionstead://open/project/0b0f6f0e-8a4c-4a55-9d7e-2f1f3a1c9d10",
+      "/projects?project=0b0f6f0e-8a4c-4a55-9d7e-2f1f3a1c9d10",
+    ],
+    [
+      { page: "finding", id: "advisory:shop:GHSA-1/x y" },
+      "versionstead://open/finding/advisory%3Ashop%3AGHSA-1%2Fx%20y",
+      "/?finding=advisory%3Ashop%3AGHSA-1%2Fx%20y",
+    ],
+    [
+      { page: "find", q: "left-pad & co" },
+      "versionstead://open/find?q=left-pad%20%26%20co",
+      "/find?q=left-pad%20%26%20co",
+    ],
+  ];
+  for (const [target, address, path] of pages) {
+    assert.equal(openAddress(target), address);
+    assert.equal(openAddressPath(address), path, address);
+  }
+  assert.equal(openAddressPath("versionstead://open"), "/");
+  assert.equal(openAddressPath("versionstead://open/find"), "/find");
+  // The address parser resolves dot segments first, so this is the first page, not a way out.
+  assert.equal(openAddressPath("versionstead://open/project/.."), "/");
+  for (const address of [
+    // The app's own pages are served from this host; an outside address never names one.
+    "versionstead://app/",
+    "versionstead://app/settings/connections",
+    "versionstead://open/settings/connections",
+    "versionstead://open/service",
+    "versionstead://open/finding",
+    "versionstead://open/finding/a/b",
+    `versionstead://open/finding/${"x".repeat(201)}`,
+    "versionstead://open/finding/a%0Ab",
+    "versionstead://open/finding/%E0%A4%A",
+    "versionstead://open/project/has%20space",
+    "versionstead://open/pc?item=x",
+    "versionstead://open/pc/extra",
+    "versionstead://open/find?q=a&filter=new",
+    "versionstead://open/find?q=a&q=b",
+    `versionstead://open/find?q=${"x".repeat(201)}`,
+    "versionstead://open/pc#x",
+    "versionstead://owner@open/pc",
+    "versionstead://open:1/pc",
+    "versionstead://OPEN.example/pc",
+    "https://open/pc",
+    "versionstead:open/pc",
+    "--quit",
+    "",
+  ])
+    assert.equal(openAddressPath(address), null, address);
+
+  // Launch arguments come in no fixed order and with Chromium's own beside them.
+  assert.equal(
+    launchAddressPath([
+      "/opt/Versionstead/versionstead",
+      "--original-process-start-time=1",
+      "versionstead://open/pc",
+    ]),
+    "/pc",
+  );
+  assert.equal(
+    launchAddressPath(["versionstead://open/settings", "versionstead://open/projects"]),
+    "/projects",
+  );
+  assert.equal(launchAddressPath(["/opt/Versionstead/versionstead", "--hidden"]), null);
 });

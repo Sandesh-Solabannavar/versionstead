@@ -157,3 +157,71 @@ export interface DesktopBridge {
   installAppUpdate?: () => Promise<unknown>;
   onAppUpdate?: (listener: (state: unknown) => void) => () => void;
 }
+
+/** A page an outside `versionstead://open/...` address can name. */
+export type OpenTarget =
+  | { page: "attention" | "pc" | "projects" }
+  | { page: "finding" | "project"; id: string }
+  | { page: "find"; q: string };
+
+/**
+ * The address that opens the desktop app at a page, for a notification, command output or an
+ * agent's answer. It only chooses a page: nothing it names is run, changed or sent.
+ */
+export function openAddress(target: OpenTarget): string {
+  const base = "versionstead://open/";
+  if (target.page === "attention") return base;
+  if (target.page === "find") return `${base}find?q=${encodeURIComponent(target.q)}`;
+  return "id" in target
+    ? `${base}${target.page}/${encodeURIComponent(target.id)}`
+    : base + target.page;
+}
+
+const controlCharacter = /[\p{Cc}\p{Cf}]/u;
+/**
+ * The in-app path an outside address names, or null. The host is `open`, never `app`, which serves
+ * the app's own pages, and only the pages listed here are reachable; Settings is not one of them.
+ */
+export function openAddressPath(address: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return null;
+  }
+  if (
+    address.length > 1000 ||
+    url.protocol !== "versionstead:" ||
+    url.host !== "open" ||
+    url.username ||
+    url.password ||
+    url.hash
+  )
+    return null;
+  let parts: string[];
+  try {
+    parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  } catch {
+    return null;
+  }
+  const [page, id, ...more] = parts;
+  const keys = [...url.searchParams.keys()];
+  if (more.length > 0) return null;
+  if (page === "find" && id === undefined) {
+    if (keys.length === 0) return "/find";
+    const q = url.searchParams.get("q") ?? "";
+    return keys.join() === "q" && q.length > 0 && q.length <= 200 && !controlCharacter.test(q)
+      ? `/find?q=${encodeURIComponent(q)}`
+      : null;
+  }
+  if (keys.length > 0) return null;
+  if (id === undefined)
+    return page === undefined ? "/" : page === "pc" || page === "projects" ? `/${page}` : null;
+  if (page === "project")
+    return /^[A-Za-z0-9-]{1,100}$/.test(id) ? `/projects?project=${id}` : null;
+  if (page === "finding")
+    return id.length <= 200 && !controlCharacter.test(id)
+      ? `/?finding=${encodeURIComponent(id)}`
+      : null;
+  return null;
+}

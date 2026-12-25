@@ -108,6 +108,7 @@ import {
   rendererRecovery,
   roundWindowBounds,
   saveWindowPreferences,
+  launchAddressPath,
   secondInstanceAction,
   titleBarHeight,
   titleBarOptions,
@@ -204,6 +205,8 @@ let preferencesWrite: Promise<void> = Promise.resolve();
 let preferencesTimer: ReturnType<typeof setTimeout> | undefined;
 let lastTraySignature: string | null = null;
 let pendingSecondInstance: "show" | null = null;
+// The page a `versionstead://open/...` launch asked for before the first window existed.
+let pendingPath: string | null = null;
 let linuxThemeWatcher: { stop: () => void } | null = null;
 const stopLinuxThemeWatcher = () => {
   linuxThemeWatcher?.stop();
@@ -299,13 +302,14 @@ function trustedLocation(value: string) {
   }
 }
 
-export async function showWindow(path = "/") {
+export async function showWindow(path = "/", always = false) {
   // During startup the first window is about to appear; never load early or create a second one.
   if (!started) return;
   const created = !window || window.isDestroyed();
   if (created) await createWindow(!smoke, path);
   if (!window) return;
-  if (!created && path !== "/") await window.loadURL(`versionstead://app${path}`);
+  // A plain "show" keeps the page that is open; an address names its page, the first one included.
+  if (!created && (always || path !== "/")) await window.loadURL(`versionstead://app${path}`);
   if (window.isMinimized()) window.restore();
   window.show();
   if (process.platform === "darwin") app.focus({ steal: true });
@@ -722,6 +726,13 @@ if (!app.requestSingleInstanceLock()) {
   // Only the lock-holding instance may clear Chromium GPU caches for this userData profile.
   clearStaleGpuCachesSync(app.getPath("userData"), process.versions.electron);
   app.on("second-instance", (_event, argv) => {
+    // An address only chooses a page, and is read before --quit and --hidden so it cannot carry them.
+    const path = launchAddressPath(argv);
+    if (path) {
+      if (started) void showWindow(path, true).catch(reopenFailed);
+      else pendingPath = path;
+      return;
+    }
     const launchAction = secondInstanceAction(argv);
     if (launchAction === "quit") app.quit();
     else if (launchAction === "show") {
@@ -1147,9 +1158,19 @@ if (!app.requestSingleInstanceLock()) {
       });
       await updateTray();
       // A failed start is shown even on a hidden launch, which has no other way to say so.
-      await createWindow(!smoke && (!startHidden || startupProblem !== null));
+      // A launch with an address opens at its page, and shows the window even on a hidden start.
+      const launchPath = launchAddressPath(process.argv);
+      await createWindow(
+        !smoke && (!startHidden || startupProblem !== null || launchPath !== null),
+        launchPath ?? "/",
+      );
       started = true;
-      if (pendingSecondInstance === "show") {
+      if (pendingPath) {
+        const path = pendingPath;
+        pendingPath = null;
+        pendingSecondInstance = null;
+        void showWindow(path, true).catch(reopenFailed);
+      } else if (pendingSecondInstance === "show") {
         pendingSecondInstance = null;
         void showWindow().catch(reopenFailed);
       }
