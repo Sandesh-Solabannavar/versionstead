@@ -280,6 +280,32 @@ export function traySignature(
   return `connected:${paused ? "paused" : "active"}:${runtime.host}:${runtime.mode}${counts ? `:${counts}` : ""}${release ? `:release ${release}` : ""}${scan?.line ? `:${scan.line}:${scan.cancel ?? ""}` : ""}`;
 }
 
+/**
+ * What to ask before the owner's Quit stops work in progress; null when nothing runs. Quitting ends
+ * a tool update and a project command part-way, and an install stopped there can leave the tool
+ * broken.
+ */
+export function quitWarning(
+  toolUpdate: boolean,
+  command: boolean,
+): { message: string; detail: string } | null {
+  if (!toolUpdate && !command) return null;
+  const subject = [toolUpdate && "tool update", command && "project command"]
+    .filter(Boolean)
+    .join(" and a ");
+  return {
+    message: `A ${subject} ${toolUpdate && command ? "are" : "is"} still running.`,
+    detail: [
+      toolUpdate && command ? "Quitting stops them." : "Quitting stops it.",
+      toolUpdate &&
+        "An install stopped part-way can leave the tool broken; if that happens, run the update again.",
+      command && "What it has already changed in the project stays.",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  };
+}
+
 export type TrayState = "ok" | "attention" | "paused" | "disconnected";
 
 /** What the tray icon shows; the tooltip and the menu say the same in words. */

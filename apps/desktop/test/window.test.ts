@@ -19,6 +19,7 @@ import {
   saveWindowPreferences,
   secondInstanceAction,
   titleBarOptions,
+  quitWarning,
   trayIconPixels,
   trayScan,
   traySignature,
@@ -416,6 +417,23 @@ test("the tray icon changes with the state: a dot when something is to fix or sc
   assert.deepEqual(pixel("disconnected", 24, 24), [150, 150, 150, 255], "No dot: nothing is known");
   for (const state of ["ok", "attention", "paused", "disconnected"] as const)
     assert.deepEqual(pixel(state, 9, 9), white, `${state}: the letter stays`);
+});
+
+test("Quit asks first only while a tool update or a project command runs, and says what stopping it does", () => {
+  assert.equal(quitWarning(false, false), null);
+  const update = quitWarning(true, false)!;
+  assert.equal(update.message, "A tool update is still running.");
+  assert.match(
+    update.detail,
+    /Quitting stops it\. .*can leave the tool broken.*run the update again/,
+  );
+  const command = quitWarning(false, true)!;
+  assert.equal(command.message, "A project command is still running.");
+  assert.match(command.detail, /What it has already changed in the project stays/);
+  const both = quitWarning(true, true)!;
+  assert.equal(both.message, "A tool update and a project command are still running.");
+  assert.match(both.detail, /can leave the tool broken/);
+  assert.match(both.detail, /already changed in the project stays/);
 });
 
 test("the tray says what needs attention, and never that nothing does", () => {

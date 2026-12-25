@@ -118,6 +118,7 @@ import {
   notificationShown,
   staleMonitoringAdvice,
   trayCanRestart,
+  quitWarning,
   trayIconPixels,
   trayScan,
   traySignature,
@@ -582,7 +583,7 @@ async function updateTray() {
             void stopMonitoring();
           },
         },
-        { label: "Quit Versionstead UI", click: () => app.quit() },
+        { label: "Quit Versionstead UI", click: () => void quitWhenAsked() },
       ]),
     );
   }
@@ -608,6 +609,26 @@ async function action(path: string, method: string, body?: unknown) {
       "The action could not be completed. Open Background monitoring to inspect the current connection and retry.",
     );
   }
+}
+
+/**
+ * The owner's Quit. Asked only here: a signal, the end of the session and the installer's --quit
+ * must not wait for an answer nobody is there to give.
+ */
+async function quitWhenAsked() {
+  const warning = quitWarning(globalToolUpdateRunner.active, projectActionRunner.active);
+  if (warning) {
+    const { response } = await dialog.showMessageBox({
+      type: "warning",
+      buttons: ["Keep running", "Quit anyway"],
+      defaultId: 0,
+      cancelId: 0,
+      title: "Quit Versionstead?",
+      ...warning,
+    });
+    if (response !== 1) return;
+  }
+  app.quit();
 }
 
 async function stopMonitoring() {
