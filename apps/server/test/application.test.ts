@@ -24,6 +24,7 @@ import {
   peerRequest,
   PeerRequestError,
   peerOrigin,
+  evidenceDigest,
   sharedEvidence,
 } from "../dist/adapters/paired-computers.js";
 import {
@@ -1625,7 +1626,12 @@ async function pairedApplication(t) {
   core.changeSettings({ paused: true });
   const computer = { ...pairedComputer("remote"), deviceId: remote.device.id };
   seedApplication(core, { computers: [computer] });
-  const peer = { offline: false };
+  const peer = {
+    offline: false,
+    /** What each evidence request said the reader holds. */
+    asked: [] as unknown[],
+    answer: null as null | ((options: { nonce?: string }) => unknown),
+  };
   const opened = [];
   t.after(async () => {
     for (const app of opened) await app.close();
@@ -1640,7 +1646,13 @@ async function pairedApplication(t) {
       async (_origin, _fingerprint, path, options = {}) => {
         assert.equal(path, "/evidence");
         if (peer.offline) throw new Error("offline");
-        return { nonce: options.nonce, snapshot: sharedEvidence(remote.snapshot()) };
+        peer.asked.push(options.have);
+        if (peer.answer) return peer.answer(options);
+        // As the listener does: a reader that names the evidence it holds is told when that is current.
+        const snapshot = sharedEvidence(remote.snapshot());
+        return options.have !== undefined && options.have === evidenceDigest(snapshot)
+          ? { nonce: options.nonce, unchanged: true }
+          : { nonce: options.nonce, snapshot };
       },
       undefined,
       credentials,
@@ -1684,6 +1696,43 @@ test("a refresh that brings the evidence already held is not saved, and a change
   assert.notEqual(changed.snapshotDigest, first.snapshotDigest);
   assert.equal(saved().checkedAt, changed.checkedAt, "A save carries the latest check time");
   assert.equal(app.computerSnapshot(computer.id).snapshot.settings.pcIntervalMinutes, 17);
+});
+
+test("a refresh names the evidence it holds, keeps it when the PC says nothing changed, and trusts that only when it asked", async (t) => {
+  const { app, remote, computer, peer } = await pairedApplication(t);
+  await app.refreshComputer(computer.id);
+  const first = app.snapshot().computers[0];
+  assert.deepEqual(peer.asked, [undefined], "Nothing is held before the first evidence");
+
+  await delay(20);
+  await app.refreshComputer(computer.id);
+  // The digest this PC computed is the one the other PC computes: only then can it answer "unchanged".
+  assert.deepEqual(peer.asked, [undefined, first.snapshotDigest]);
+  const unchanged = app.snapshot().computers[0];
+  assert.equal(unchanged.error, null);
+  assert.equal(unchanged.snapshotDigest, first.snapshotDigest);
+  assert(unchanged.checkedAt > first.checkedAt, "An unchanged answer is still a successful check");
+  assert.equal(app.computerSnapshot(computer.id).snapshot.device.id, remote.device.id);
+
+  remote.changeSettings({ pcIntervalMinutes: 17 });
+  await app.refreshComputer(computer.id);
+  assert.equal(app.computerSnapshot(computer.id).snapshot.settings.pcIntervalMinutes, 17);
+
+  // "Unchanged" with another request's nonce is not an answer to this request.
+  peer.answer = () => ({ nonce: "x".repeat(43), unchanged: true });
+  await app.refreshComputer(computer.id);
+  assert.match(app.snapshot().computers[0].error, /retained/);
+  assert.equal(app.computerSnapshot(computer.id).snapshot.settings.pcIntervalMinutes, 17);
+});
+
+test("a PC that says nothing changed to a reader holding nothing is not believed", async (t) => {
+  const { app, computer, peer } = await pairedApplication(t);
+  peer.answer = (options) => ({ nonce: options.nonce, unchanged: true });
+  await app.refreshComputer(computer.id);
+  assert.deepEqual(peer.asked, [undefined]);
+  const read = app.snapshot().computers[0];
+  assert.match(read.error, /retained/);
+  assert.equal(read.snapshotDigest, null);
 });
 
 test("a failure that repeats is saved once, and so is the recovery that follows it", async (t) => {

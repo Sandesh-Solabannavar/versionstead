@@ -19,6 +19,7 @@ import { features, MonitoringCoordinator } from "../dist/monitoring.js";
 import { gzipSync } from "node:zlib";
 import {
   createPeerCertificate,
+  evidenceDigest,
   peerBody,
   peerRequest,
   sharedEvidence,
@@ -588,4 +589,46 @@ test("a compressed answer is refused when it unpacks to more than the limit", as
   await assert.rejects(peerBody(packed, "gzip", mebibyte / 2), /too large to read here/);
   // Anything not marked as compressed is read as it is.
   assert.equal(await peerBody(Buffer.from("{}"), undefined), "{}");
+});
+
+test("the listener answers a reader that holds the current evidence with 'unchanged', and anyone else in full", async (t) => {
+  let snapshot = await wave4Snapshot();
+  const certificate = await createPeerCertificate();
+  const peer = await startPeerServer({
+    address: "127.0.0.1",
+    port: 0,
+    certificate,
+    snapshot: () => snapshot,
+    pair: () => {
+      throw new Error("unused");
+    },
+    authenticate: (token) => (token === "fixture-token" ? "fixture-client" : null),
+    scan: () => {},
+    revoke: () => {},
+    rule: () => {},
+    updates: {
+      checkAllowed: () => {},
+      start: async () => {},
+      startApp: async () => {},
+      read: () => ({ allowed: false, appRunning: false, batch: null }),
+      stop: () => {},
+    },
+  });
+  t.after(() => peer.close());
+  const nonce = "n".repeat(43);
+  const read = (have?: string) =>
+    peerRequest(`https://127.0.0.1:${peer.port}`, certificate.fingerprint, "/evidence", {
+      token: "fixture-token",
+      nonce,
+      features,
+      ...(have === undefined ? {} : { have }),
+    });
+  // What a reader holds after the wire: parsed, validated, and digested as the application does.
+  const held = evidenceDigest(decodeRemoteEvidence(await read()).snapshot);
+  assert.deepEqual(await read(held), { nonce, unchanged: true });
+  assert.ok("snapshot" in ((await read("0".repeat(64))) as object), "Another digest gets it all");
+
+  snapshot = { ...snapshot, settings: { ...snapshot.settings, pcIntervalMinutes: 17 } };
+  const changed = decodeRemoteEvidence(await read(held));
+  assert.equal(changed.snapshot.settings.pcIntervalMinutes, 17);
 });

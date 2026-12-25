@@ -1,4 +1,4 @@
-import { X509Certificate } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import { createServer, request as httpsRequest, Agent } from "node:https";
 import { connect } from "node:tls";
 import { promisify } from "node:util";
@@ -294,6 +294,14 @@ async function body(request: IncomingMessage, limit = 4096) {
   }
 }
 
+/**
+ * Names one PC's evidence. The host computes it over what it would send and the reader over what it
+ * decoded, and the two agree when both run the same build; otherwise the evidence is sent in full.
+ */
+export const evidenceDigest = (snapshot: MonitoringSnapshot) =>
+  createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+const haveHeader = "x-versionstead-have";
+
 const mebibyte = 1024 * 1024;
 /** The most a reader takes off the wire for one answer. */
 const wireLimit = 16 * mebibyte;
@@ -411,6 +419,11 @@ export async function startPeerServer(options: {
               typeof declared === "string" ? declared : undefined,
             ),
           };
+          // A reader polls every 30 seconds, and mostly nothing has changed since its last read.
+          if (request.headers[haveHeader] === evidenceDigest(evidence.snapshot)) {
+            reply({ nonce, unchanged: true });
+            return;
+          }
           // Evidence is the same fields for every package, so it packs to a fraction of its size.
           // Only a reader that asks gets it packed: one from before this reads plain JSON.
           if (/\bgzip\b/.test(String(request.headers["accept-encoding"] ?? ""))) {
@@ -523,6 +536,8 @@ export async function peerRequest(
     nonce?: string;
     /** The client's feature marker; the host shapes its evidence by it. */
     features?: string;
+    /** The digest of the evidence the reader holds; a host with the same evidence answers "unchanged". */
+    have?: string;
     signal?: AbortSignal;
     tunnelPort?: number;
     /** The message for a 404, which an older host gives for a route it does not have. */
@@ -595,6 +610,7 @@ export async function peerRequest(
             ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
             ...(options.nonce ? { "X-Versionstead-Nonce": options.nonce } : {}),
             ...(options.features ? { [featuresHeader]: options.features } : {}),
+            ...(options.have ? { [haveHeader]: options.have } : {}),
           },
         },
         (response) => {

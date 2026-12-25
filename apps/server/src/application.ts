@@ -16,6 +16,7 @@ import {
   type AppUpdate,
   type TailscaleStatus,
   decodeRemoteEvidence,
+  isUnchangedEvidence,
   parsePairingInvitation,
   type SshTarget,
 } from "@versionstead/contracts/application";
@@ -47,6 +48,7 @@ import {
   peerCertificate,
   peerCertificateExpired,
   peerOrigin,
+  evidenceDigest,
   peerRequest,
   PeerRequestError,
   privateAddress,
@@ -126,7 +128,6 @@ type State = Omit<{ -readonly [K in keyof Stored]: Stored[K] }, "computers"> & {
   computers: Computer[];
 };
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-const evidenceDigest = (snapshot: MonitoringSnapshot) => hash(JSON.stringify(snapshot));
 const equal = (a: string, b: string) =>
   a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const now = () => new Date().toISOString();
@@ -1451,32 +1452,43 @@ export class ApplicationService {
     try {
       const nonce = randomBytes(32).toString("base64url");
       const token = await this.secret(`computer:${id}`);
+      // Only evidence this PC really holds is named, so "unchanged" always has something to keep.
+      const have = computer.snapshot ? computer.snapshotDigest : null;
       const rawEvidence = await this.peer(computer.origin, computer.fingerprint, "/evidence", {
         ...(await this.transport(computer)),
         token,
         nonce,
         features,
+        ...(have ? { have } : {}),
         signal: this.shutdown.signal,
       });
-      let evidence;
-      try {
-        evidence = decodeRemoteEvidence(rawEvidence);
-      } catch {
-        throw new PeerRequestError("malformed", "The paired PC returned unreadable evidence.");
+      // The host's word that the named evidence is current, or the evidence itself.
+      let received: { snapshot: MonitoringSnapshot; snapshotDigest: string } | null = null;
+      if (have && isUnchangedEvidence(rawEvidence)) {
+        if (rawEvidence.nonce !== nonce)
+          throw new PeerRequestError("malformed", "The paired PC returned mismatched evidence.");
+      } else {
+        let evidence;
+        try {
+          evidence = decodeRemoteEvidence(rawEvidence);
+        } catch {
+          throw new PeerRequestError("malformed", "The paired PC returned unreadable evidence.");
+        }
+        if (evidence.nonce !== nonce || evidence.snapshot.device.id !== computer.deviceId)
+          throw new PeerRequestError("malformed", "The paired PC returned mismatched evidence.");
+        received = {
+          snapshot: evidence.snapshot,
+          snapshotDigest: evidenceDigest(evidence.snapshot),
+        };
       }
-      if (evidence.nonce !== nonce || evidence.snapshot.device.id !== computer.deviceId)
-        throw new PeerRequestError("malformed", "The paired PC returned mismatched evidence.");
       if (isStale()) return this.snapshot();
-      // Evidence the digest says is unchanged keeps the snapshot already held.
-      const snapshotDigest = evidenceDigest(evidence.snapshot);
       this.peerSupervisor.recordSuccess(id);
       this.state.computers = this.state.computers.map((c) =>
         c.id === id && c.enabled !== false
           ? {
               ...c,
-              ...(snapshotDigest === c.snapshotDigest
-                ? {}
-                : { snapshot: evidence.snapshot, snapshotDigest }),
+              // Evidence the digest says is unchanged keeps the snapshot already held.
+              ...(received && received.snapshotDigest !== c.snapshotDigest ? received : {}),
               checkedAt: now(),
               error: null,
             }

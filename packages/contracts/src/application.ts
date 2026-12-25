@@ -196,6 +196,12 @@ export const decodeInvitation = Schema.decodeUnknownSync(Invitation);
 export const ComputerAction = Schema.Struct({ id: Schema.String });
 export const RemoteEvidence = Schema.Struct({ nonce: Schema.String, snapshot: MonitoringSnapshot });
 export const decodeRemoteEvidence = Schema.decodeUnknownSync(RemoteEvidence);
+/** A host's answer to a reader that named the evidence it holds, when that evidence is current. */
+export const UnchangedEvidence = Schema.Struct({
+  nonce: Schema.String,
+  unchanged: Schema.Literal(true),
+});
+export const isUnchangedEvidence = Schema.is(UnchangedEvidence);
 
 const PairingIdentity = Schema.Struct({
   version: Schema.Literal(1),
