@@ -1002,9 +1002,19 @@ const attentionFilters: readonly AttentionFilter[] = [
   "suppressed",
   "resolved",
 ];
-export function attentionSearch(search: Record<string, unknown>): { filter?: AttentionFilter } {
+export function attentionSearch(search: Record<string, unknown>): {
+  filter?: AttentionFilter;
+  /** The finding whose evidence a notification's link opens. */
+  finding?: string;
+} {
   const filter = attentionFilters.find((item) => item === search.filter);
-  return filter ? { filter } : {};
+  const { finding } = search;
+  return {
+    ...(filter ? { filter } : {}),
+    ...(typeof finding === "string" && finding.length > 0 && finding.length <= 200
+      ? { finding }
+      : {}),
+  };
 }
 
 const ruleDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });

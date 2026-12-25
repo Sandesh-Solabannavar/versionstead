@@ -38,6 +38,7 @@ import { readDiagnostics } from "./diagnostics.ts";
 import { createRule, expiredRuleIds, matchingRule, ruleIndex, ruleKey } from "./finding-rules.ts";
 import {
   advisoryTitle,
+  worstAdvisory,
   inQuietHours,
   latestDailyTime,
   notificationEligible,
@@ -2281,6 +2282,7 @@ export class MonitoringCoordinator {
     const pcCount = subjects.has(this.state.device.id) ? 1 : 0;
     const projectCount = this.state.projects.filter((p) => subjects.has(p.id)).length;
     const updateTitle = `${updates.length} update${updates.length === 1 ? "" : "s"} available`;
+    const worst = worstAdvisory(newAdvisories);
     const summary: NotificationSummary = {
       id,
       updateCount: updates.length,
@@ -2307,6 +2309,7 @@ export class MonitoringCoordinator {
           : newUpdates.length
             ? "updates"
             : "advisories",
+      ...(worst ? { worst: { findingId: worst.id, severity: worst.severity } } : {}),
       // Native notifications wait for quiet hours to end; the in-app summary does not.
       quiet,
     };

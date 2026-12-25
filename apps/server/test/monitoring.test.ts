@@ -2824,6 +2824,11 @@ test("live progress and one settled summary preserve frozen receipts, new arriva
   assert.equal(frozen.pcCount, 0);
   assert.equal(frozen.filter, "all");
   assert.equal(frozen.title, "High advisory: alias in fixture", "The worst new advisory is named");
+  assert.deepEqual(
+    frozen.worst,
+    { findingId: initial.findings.find((f) => f.kind === "advisory").id, severity: "high" },
+    "and carried, so the notification can open it and say how urgent it is",
+  );
   assert.equal(
     initial.notifications.length,
     5,

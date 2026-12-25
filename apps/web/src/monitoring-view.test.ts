@@ -2600,6 +2600,13 @@ test("New since last scan compares detection with each target's previous success
   assert.deepEqual(attentionSearch({ filter: "new" }), { filter: "new" });
   assert.deepEqual(attentionSearch({ filter: "resolved" }), { filter: "resolved" });
   assert.deepEqual(attentionSearch({ filter: "recent" }), {});
+  // A notification links to one finding; anything but a short text is dropped.
+  assert.deepEqual(attentionSearch({ filter: "advisories", finding: "abc" }), {
+    filter: "advisories",
+    finding: "abc",
+  });
+  assert.deepEqual(attentionSearch({ finding: 7 }), {});
+  assert.deepEqual(attentionSearch({ finding: "a".repeat(201) }), {});
   // This PC compares against its inventory's previous success even while its update checks are
   // incomplete, and a target with nothing new or resolved stays out of both views however incomplete
   // it is.

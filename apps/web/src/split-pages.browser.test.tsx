@@ -566,6 +566,21 @@ test("Background service offers twelve hours for projects as it does for This PC
   }
 });
 
+test("an address that names a finding opens its evidence", async () => {
+  open("/?filter=advisories&finding=c");
+  const sheet = page.getByRole("dialog", { name: "Finding evidence" });
+  await expect.element(sheet).toBeVisible();
+  await expect.element(sheet.getByText("ws: problem c")).toBeVisible();
+  await page.getByRole("button", { name: "Close dialog" }).click();
+  await expect.element(sheet).not.toBeInTheDocument();
+});
+
+test("an address that names a finding no longer open shows the list alone", async () => {
+  open("/?filter=advisories&finding=resolved-meanwhile");
+  await expect.element(page.getByRole("button", { name: "ws", exact: true })).toBeVisible();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
 const failedProject = (id: string, errors: string[]): Project => ({
   ...project(id, []),
   packageManager: "unknown",

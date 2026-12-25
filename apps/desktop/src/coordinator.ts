@@ -290,6 +290,25 @@ export function summaryToShow(
   return summary && !summary.quiet && !shown(summary.id) ? summary : null;
 }
 
+/**
+ * How a summary arrives: with the system's sound and as urgent when its worst new advisory is
+ * critical or high, quietly otherwise; and the page a click opens, which is that advisory's
+ * evidence when the monitor names one.
+ */
+export function summaryNotice(summary: NotificationSummary): {
+  silent: boolean;
+  urgency: "normal" | "critical";
+  path: string;
+} {
+  const severity = summary.worst?.severity;
+  const urgent = severity === "critical" || severity === "high";
+  return {
+    silent: !urgent,
+    urgency: urgent ? "critical" : "normal",
+    path: `/?filter=${summary.filter}${summary.worst ? `&finding=${encodeURIComponent(summary.worst.findingId)}` : ""}`,
+  };
+}
+
 let packaged = false;
 /** An installed app has no Node 24 to find: its own executable runs the coordinator as Node. */
 export const usePackagedRuntime = () => {

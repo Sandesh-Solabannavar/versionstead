@@ -37,6 +37,7 @@ import {
   startupFailureMessage,
   stopMonitoringDetail,
   usePackagedRuntime,
+  summaryNotice,
   summaryToShow,
   webRoot,
   type CoordinatorPoll,
@@ -649,13 +650,15 @@ async function pollNotifications() {
     );
     if (!summary) return;
     notifications.clear();
+    const notice = summaryNotice(summary);
     const notification = new Notification({
       id: "versionstead-summary",
       groupId: "monitoring",
       title: summary.title,
       body: summary.body,
       icon: trayIcon(),
-      silent: true,
+      silent: notice.silent,
+      urgency: notice.urgency,
     });
     notifications.set(summary.id, notification);
     notification.once("show", () => {
@@ -669,7 +672,7 @@ async function pollNotifications() {
     notification.once("failed", () => notifications.delete(summary.id));
     notification.once("close", () => notifications.delete(summary.id));
     notification.once("click", () => {
-      void showWindow(`/?filter=${summary.filter}`).catch(reopenFailed);
+      void showWindow(notice.path).catch(reopenFailed);
     });
     notification.show();
   } catch {

@@ -469,6 +469,13 @@ export const NotificationSummary = Schema.Struct({
   title: Schema.String,
   body: Schema.String,
   filter: Schema.Literals(["updates", "advisories", "all"]),
+  /** The worst new advisory, which the title names: what a click opens and how urgent it is. Absent without one, and from older coordinators. */
+  worst: Schema.optional(
+    Schema.Struct({
+      findingId: Schema.String.check(Schema.isMaxLength(200)),
+      severity: Schema.Literals(["info", "low", "moderate", "high", "critical", "unknown"]),
+    }),
+  ),
   /** True while quiet hours hold the native notification; in-app summaries ignore it. */
   quiet: Schema.optional(Schema.Boolean),
 });

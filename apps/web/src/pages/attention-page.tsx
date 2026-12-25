@@ -103,7 +103,7 @@ export function Attention() {
   const now = useNow();
   const snapshot = useScanTargetsSnapshot();
   const { snapshot: application, computerEvidence, unreadableEvidence } = useApplication();
-  const { filter = "all" } = useSearch({ from: "/" });
+  const { filter = "all", finding: linked } = useSearch({ from: "/" });
   const navigate = useNavigate({ from: "/" });
   const [query, setQuery] = usePlaceState("attention.query", "");
   const search = useDeferredValue(query);
@@ -121,7 +121,13 @@ export function Attention() {
     setShownKind(kind);
     if (kind) split.setOpen(true);
   }
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // A notification's link names the finding to open; one that is gone by then opens nothing.
+  const [selectedId, setSelectedId] = useState<string | null>(linked ?? null);
+  const [opened, setOpened] = useState(linked);
+  if (linked !== opened) {
+    setOpened(linked);
+    if (linked) setSelectedId(linked);
+  }
   const [ignoring, setIgnoring] = useState<Finding | null>(null);
   const [adding, setAdding] = useState(false);
   const [triageIds, setTriageIds] = useState<ReadonlySet<string>>(EMPTY_SELECTION);

@@ -11,6 +11,14 @@ const worstFirst: readonly Finding["severity"][] = [
   "info",
 ];
 
+/** The advisory that most needs a look; an unrated one outranks a low one. */
+export const worstAdvisory = <T extends Pick<Finding, "severity">>(
+  advisories: readonly T[],
+): T | undefined =>
+  [...advisories].sort(
+    (a, b) => worstFirst.indexOf(a.severity) - worstFirst.indexOf(b.severity),
+  )[0];
+
 /**
  * "Critical advisory: lodash in shop-api, and 2 more": the worst of these advisories by name, so a
  * critical one does not arrive as a count. Names come from lockfiles and folders, so each is one
@@ -19,9 +27,7 @@ const worstFirst: readonly Finding["severity"][] = [
 export function advisoryTitle(
   advisories: readonly Pick<Finding, "severity" | "name" | "subjectLabel">[],
 ): string {
-  const [worst] = [...advisories].sort(
-    (a, b) => worstFirst.indexOf(a.severity) - worstFirst.indexOf(b.severity),
-  );
+  const worst = worstAdvisory(advisories);
   if (!worst) return "";
   const rating =
     worst.severity === "unknown"

@@ -13,7 +13,7 @@ import { startServer } from "../../server/dist/server.js";
 const temporary = await mkdtemp(join(tmpdir(), "versionstead-tray-poll-"));
 const dataDir = join(temporary, "desktop");
 process.env.VERSIONSTEAD_DATA_DIR = dataDir;
-const { pollCoordinator, releaseToAnnounce, snapshotHeaders, summaryToShow } =
+const { pollCoordinator, releaseToAnnounce, snapshotHeaders, summaryNotice, summaryToShow } =
   await import("../dist/coordinator.js");
 after(() => rm(temporary, { recursive: true, force: true }));
 
@@ -216,6 +216,35 @@ test("a poll carries the Versionstead release on offer, and it is announced once
   assert.equal(releaseToAnnounce({ version: "0.5.1", quiet: false }, "0.5.0"), "0.5.1");
   assert.equal(releaseToAnnounce({ version: "0.5.0", quiet: true }, null), null, "held");
   assert.equal(releaseToAnnounce(null, null), null);
+});
+
+test("a critical or high advisory arrives audible, urgent, and linked to its finding", () => {
+  const updates = summary("summary-1");
+  // Updates, and a monitor that names no worst advisory, stay a quiet summary on the list.
+  assert.deepEqual(summaryNotice(updates), {
+    silent: true,
+    urgency: "normal",
+    path: "/?filter=updates",
+  });
+  const advisory = (severity: "critical" | "high" | "moderate" | "unknown") =>
+    summaryNotice({
+      ...updates,
+      filter: "advisories",
+      worst: { findingId: "a/b c", severity },
+    });
+  for (const severity of ["critical", "high"] as const)
+    assert.deepEqual(advisory(severity), {
+      silent: false,
+      urgency: "critical",
+      path: "/?filter=advisories&finding=a%2Fb%20c",
+    });
+  // A lesser advisory still opens its finding, without the noise.
+  for (const severity of ["moderate", "unknown"] as const)
+    assert.deepEqual(advisory(severity), {
+      silent: true,
+      urgency: "normal",
+      path: "/?filter=advisories&finding=a%2Fb%20c",
+    });
 });
 
 test("quiet hours hold a native notification until they end, and nothing else is held", () => {
