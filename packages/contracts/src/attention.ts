@@ -285,6 +285,16 @@ export function globalToolFix(
  * Whether evidence is older than twice its scan interval. A pause does not make it fresher, and
  * a target that never succeeded has no age to call stale.
  */
+/**
+ * Minutes between a project's automatic scans: its own, else the shared setting. A project whose
+ * scans are paused is judged by the shared setting too, so its evidence still reads as out of date.
+ */
+export const projectScanInterval = (
+  project: Pick<Project, "schedule">,
+  settings: Pick<MonitoringSnapshot["settings"], "projectIntervalMinutes">,
+): number =>
+  typeof project.schedule === "number" ? project.schedule : settings.projectIntervalMinutes;
+
 export function evidenceStale(
   lastSuccess: string | null,
   intervalMinutes: number,
@@ -365,7 +375,7 @@ export function attentionTargets(snapshot: AttentionState, now?: number, updates
           target.evidence.lastSuccess,
           target.kind === "pc"
             ? snapshot.settings.pcIntervalMinutes
-            : snapshot.settings.projectIntervalMinutes,
+            : projectScanInterval(target.project, snapshot.settings),
           now,
         ),
     };

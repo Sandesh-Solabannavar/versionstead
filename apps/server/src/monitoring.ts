@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { attentionCounts } from "@versionstead/contracts/attention";
+import { attentionCounts, projectScanInterval } from "@versionstead/contracts/attention";
 import { validateProjectChanges } from "@versionstead/contracts/project-settings";
 import {
   decodeMonitoringProgress,
@@ -603,6 +603,11 @@ export class MonitoringCoordinator {
     if (project.repository && changes.actions?.length)
       throw new InputError("Custom commands require a local project checkout.");
     if (changes.mode !== undefined) project.mode = changes.mode;
+    if (changes.schedule !== undefined) {
+      if (changes.schedule === null) delete project.schedule;
+      else project.schedule = changes.schedule;
+      this.due[id] = this.nextDue(project.evidence, this.projectInterval(project));
+    }
     if (changes.name !== undefined) {
       project.name = changes.name.trim();
       for (const finding of this.state.findings)
@@ -729,7 +734,7 @@ export class MonitoringCoordinator {
       this.due.pc = this.nextDue(this.state.inventory.evidence, input.pcIntervalMinutes);
     if (input.projectIntervalMinutes !== undefined)
       for (const project of this.state.projects)
-        this.due[project.id] = this.nextDue(project.evidence, input.projectIntervalMinutes);
+        this.due[project.id] = this.nextDue(project.evidence, this.projectInterval(project));
     this.persist();
     if (input.paused === false) this.schedule();
     return structuredClone(this.state.settings);
@@ -865,10 +870,18 @@ export class MonitoringCoordinator {
   private nextDue(evidence: ScanEvidence, interval: number) {
     return evidence.lastAttempt ? Date.parse(evidence.lastAttempt) + interval * 60000 : Date.now();
   }
+  private projectInterval(project: Pick<Project, "schedule">) {
+    return projectScanInterval(project, this.state.settings);
+  }
   // Due entries of removed projects or projects without automatic scans are stale.
   private scansAutomatically(id: string) {
     const project = this.state.projects.find((p) => p.id === id);
-    return id === "pc" || (project !== undefined && this.automaticProjectAllowed(project));
+    return (
+      id === "pc" ||
+      (project !== undefined &&
+        project.schedule !== "paused" &&
+        this.automaticProjectAllowed(project))
+    );
   }
   private updateNextDue() {
     const values = Object.entries(this.due)
@@ -1111,10 +1124,7 @@ export class MonitoringCoordinator {
     // Advance on start to prevent a schedule tick from queuing the same active scan.
     this.due[id] =
       Date.now() +
-      (project
-        ? this.state.settings.projectIntervalMinutes
-        : this.state.settings.pcIntervalMinutes) *
-        60000;
+      (project ? this.projectInterval(project) : this.state.settings.pcIntervalMinutes) * 60000;
     // A storage failure fails this attempt instead of throwing out of the worker.
     // ponytail: due is advanced before this write, so a transient failure costs one automatic
     // cycle; restore the previous due on start failure if that matters.

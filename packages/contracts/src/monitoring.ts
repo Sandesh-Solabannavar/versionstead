@@ -1,6 +1,11 @@
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
-import { ProjectIcon, ProjectActions, ProjectChanges } from "./project-settings.ts";
+import {
+  ProjectIcon,
+  ProjectActions,
+  ProjectChanges,
+  ProjectSchedule,
+} from "./project-settings.ts";
 
 export const EvidenceStatus = Schema.Literals([
   "not-scanned",
@@ -163,6 +168,8 @@ export const Project = Schema.Struct({
   actions: Schema.optional(ProjectActions),
   path: Schema.String,
   mode: Schema.Literals(["maintained", "watch"]),
+  /** Its own automatic scans; absent follows the interval shared by all projects. */
+  schedule: Schema.optional(ProjectSchedule),
   packageManager: Schema.Literals(["npm", "pnpm", "bun", "yarn", "unknown"]),
   /** pnpm only: the lockfile lists workspace packages besides the root, so a command at the root needs -w. */
   pnpmWorkspace: Schema.optional(Schema.Boolean),

@@ -75,6 +75,16 @@ test("planned scans follow each target's last attempt, move to now when overdue,
   );
 });
 
+test("a project with its own schedule is planned by it, and a paused one not at all", () => {
+  const own = { ...project("app", at(-20)), schedule: 30 };
+  // The window is sized by the shortest interval any target has: two steps ahead, an hour here.
+  const timeline = scanTimeline(snapshot({ projects: [own] }), now);
+  assert.equal(timeline.step, 1_800_000);
+  assert.deepEqual(minutes(timeline.rows[1]!.planned), [10, 40]);
+  const paused = { ...own, schedule: "paused" as const };
+  assert.deepEqual(scanTimeline(snapshot({ projects: [paused] }), now).rows[1]!.planned, []);
+});
+
 test("joining near scans never hides a failed one, and the latest scan keeps its own outcome", () => {
   const { rows } = scanTimeline(
     snapshot({

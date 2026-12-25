@@ -1,3 +1,4 @@
+import { projectScanInterval } from "@versionstead/contracts/attention";
 import type { MonitoringSnapshot, Project, ScanRecord } from "@versionstead/contracts/monitoring";
 
 export type TimelineOutcome = "complete" | "partial" | "failed" | "cancelled" | "scanning";
@@ -51,9 +52,10 @@ export function scanTimeline(
   // At least a minute, so a bad interval can never loop forever.
   const interval = (minutes: number) => Math.max(1, minutes) * minute;
   const step = interval(
-    projects.length
-      ? Math.min(settings.pcIntervalMinutes, settings.projectIntervalMinutes)
-      : settings.pcIntervalMinutes,
+    Math.min(
+      settings.pcIntervalMinutes,
+      ...projects.map((project) => projectScanInterval(project, settings)),
+    ),
   );
   const start = now - 3.2 * step;
   const end = now + 2 * step;
@@ -88,7 +90,11 @@ export function scanTimeline(
     }
     const planned: number[] = [];
     const last = lastAttempt ? Date.parse(lastAttempt) : Number.NaN;
-    if (!settings.paused && !Number.isNaN(last) && (!project || automatic(project)))
+    if (
+      !settings.paused &&
+      !Number.isNaN(last) &&
+      (!project || (project.schedule !== "paused" && automatic(project)))
+    )
       for (let at = Math.max(now, last + every); at <= end; at += every) planned.push(at);
     return { id, label, project, latest: scans.at(-1) ?? null, marks, planned };
   };
@@ -111,7 +117,7 @@ export function scanTimeline(
           project.name,
           project,
           project.evidence.lastAttempt,
-          interval(settings.projectIntervalMinutes),
+          interval(projectScanInterval(project, settings)),
         ),
       ),
     ],

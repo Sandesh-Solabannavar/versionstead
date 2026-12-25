@@ -1,5 +1,6 @@
 import { ExternalLink, Laptop, ShieldAlert, ShieldCheck } from "lucide-react";
-import type { Finding, ScanEvidence } from "@versionstead/contracts/monitoring";
+import { projectScanInterval } from "@versionstead/contracts/attention";
+import type { Finding, Project, ScanEvidence } from "@versionstead/contracts/monitoring";
 import {
   installedCopies,
   onlyStale,
@@ -47,14 +48,23 @@ export function TargetIcon({ group }: { group: Pick<AttentionGroup, "project"> }
 }
 
 /** Says when a target's evidence is too old to rely on. */
-function TargetStale({ pc, lastSuccess }: { pc: boolean; lastSuccess: string | null }) {
+function TargetStale({
+  project,
+  lastSuccess,
+}: {
+  /** Null for This PC. */
+  project: Pick<Project, "schedule"> | null;
+  lastSuccess: string | null;
+}) {
   const { snapshot } = useMonitoring();
   return (
     snapshot && (
       <StaleBadge
         lastSuccess={lastSuccess}
         intervalMinutes={
-          pc ? snapshot.settings.pcIntervalMinutes : snapshot.settings.projectIntervalMinutes
+          project
+            ? projectScanInterval(project, snapshot.settings)
+            : snapshot.settings.pcIntervalMinutes
         }
       />
     )
@@ -64,7 +74,7 @@ function TargetStale({ pc, lastSuccess }: { pc: boolean; lastSuccess: string | n
 function TargetBadges({ group }: { group: AttentionGroup }) {
   return (
     <>
-      <TargetStale pc={group.kind === "pc"} lastSuccess={group.evidence.lastSuccess} />
+      <TargetStale project={group.project} lastSuccess={group.evidence.lastSuccess} />
       {group.queued && <Badge tone="info">Queued</Badge>}
     </>
   );
@@ -340,7 +350,7 @@ export function PackageDetail({
         <span>Source: {[...new Set(advisories.map((finding) => finding.source))].join(", ")}</span>
         <span>
           Checked {timestamp(checkedAt)}{" "}
-          <TargetStale pc={item.project === null} lastSuccess={checkedAt} />
+          <TargetStale project={item.project} lastSuccess={checkedAt} />
         </span>
         {alsoIn.length > 0 && (
           <span>

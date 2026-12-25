@@ -31,7 +31,14 @@ import {
   workspaceLabel,
 } from "../monitoring-view";
 import { ProjectBadge } from "../project-icons";
-import { dependencyRows, type DependencyRow, type DependencyView } from "../project-rows";
+import {
+  dependencyRows,
+  scheduleChange,
+  scheduleChoices,
+  scheduleValue,
+  type DependencyRow,
+  type DependencyView,
+} from "../project-rows";
 import { ProjectCommands } from "../project-settings";
 import { upgradeEmptyText } from "../upgrade-commands";
 import { copyAllText, projectUpgradePlan } from "../upgrade-plan";
@@ -802,6 +809,27 @@ export function ProjectDetail({
                   { mode },
                   decodeProject,
                   "Maintenance intent saved.",
+                  "PATCH",
+                  { key: actionKeys.projectMode(project.id) },
+                );
+              }}
+            />
+            <SelectControl
+              label={"Automatic scans for " + project.name}
+              value={scheduleValue(project.schedule)}
+              items={scheduleChoices(
+                project.schedule,
+                snapshot?.settings.projectIntervalMinutes ?? 60,
+              )}
+              disabled={
+                connection !== "connected" || pending.has(actionKeys.projectMode(project.id))
+              }
+              onChange={(value) => {
+                void mutate(
+                  "/api/projects/" + encodeURIComponent(project.id),
+                  { schedule: scheduleChange(value) },
+                  decodeProject,
+                  "Scan schedule saved.",
                   "PATCH",
                   { key: actionKeys.projectMode(project.id) },
                 );

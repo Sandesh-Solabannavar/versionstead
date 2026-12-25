@@ -213,6 +213,14 @@ test("the queue sorts findings by what can be done and always lists targets with
     (group) => group.id === "app",
   );
   assert.ok(stale, "an out-of-date target could hide a problem too");
+  // A project scanned weekly is not out of date after three days; one whose scans are paused is.
+  const stale3Days = (schedule: "paused" | number) =>
+    attentionQueue(
+      attentionGroups({ ...fresh, projects: [{ ...project([]), schedule }] }, "all", "", now),
+      true,
+    ).incomplete.some((group) => group.id === "app");
+  assert.equal(stale3Days(10080), false);
+  assert.equal(stale3Days("paused"), true);
   assert.equal(onlyStale(stale), true, "its checks did finish");
   assert.equal(onlyStale(queue.incomplete[0]!), false);
 });

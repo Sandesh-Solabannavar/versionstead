@@ -471,6 +471,40 @@ test("a link to a project selects it and moves focus to it", async () => {
   await expect.element(page.getByRole("button", { name: "api", exact: true })).toHaveFocus();
 });
 
+test("a project's automatic scans can follow their own schedule, and the list says when there are none", async () => {
+  open("/projects?project=api");
+  const schedule = page.getByRole("combobox", { name: "Automatic scans for api" });
+  await expect.element(schedule).toHaveTextContent("With the other projects (every hour)");
+  const sent: unknown[] = [];
+  const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (init?.method !== "PATCH") return answer(input, init);
+    sent.push([String(input), JSON.parse(String(init.body))]);
+    return new Response(JSON.stringify({ error: "Monitoring is busy." }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+  await schedule.click();
+  await page.getByRole("option", { name: "No automatic scans" }).click();
+  await expect.poll(() => sent).toEqual([["/api/projects/api", { schedule: "paused" }]]);
+  // A project already paused says so in the list.
+  root.unmount();
+  root = createRoot(container);
+  open("/projects?project=api", () => ({
+    ...snapshot(),
+    projects: snapshot().projects.map((item) =>
+      item.id === "api" ? { ...item, schedule: "paused" as const } : item,
+    ),
+  }));
+  await expect
+    .poll(() => document.querySelector('[data-project-id="api"]')?.textContent)
+    .toContain("No automatic scans");
+  await expect
+    .element(page.getByRole("combobox", { name: "Automatic scans for api" }))
+    .toHaveTextContent("No automatic scans");
+});
+
 test("the scan timeline says in words what each row shows, and plans nothing while paused", async () => {
   open("/service");
   const row = page.getByRole("img", { name: /^shop\. Recent scans: .*, partial\./ });

@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Dependency, Finding } from "@versionstead/contracts/monitoring";
-import { compareProjects, dependencyRows, projectSummary } from "./project-rows.ts";
+import {
+  compareProjects,
+  dependencyRows,
+  projectSummary,
+  scheduleChange,
+  scheduleChoices,
+  scheduleValue,
+} from "./project-rows.ts";
 
 const dependency = (id: string, changes: Partial<Dependency> = {}): Dependency => ({
   id,
@@ -133,4 +140,27 @@ test("a project without findings says whether a scan ever succeeded, never that 
     projectSummary(evidence("failed", null), [], "pc", outside),
     "No successful scan yet",
   );
+});
+
+test("a project's schedule choices: with the others, its own interval, or no automatic scans", () => {
+  const labels = (schedule: "paused" | number | undefined, shared = 60) =>
+    scheduleChoices(schedule, shared).map((choice) => `${choice.value}=${choice.label}`);
+  assert.deepEqual(labels(undefined), [
+    "shared=With the other projects (every hour)",
+    "15=Every 15 min",
+    "60=Every hour",
+    "360=Every 6 hours",
+    "1440=Every day",
+    "10080=Every week",
+    "paused=No automatic scans",
+  ]);
+  // An interval set elsewhere stays selectable, and the shared one is named as it is now.
+  assert.ok(labels(45, 720).includes("45=Every 45 min"));
+  assert.equal(labels(45, 720)[0], "shared=With the other projects (every 12 hours)");
+  assert.deepEqual([undefined, 45, "paused" as const].map(scheduleValue), [
+    "shared",
+    "45",
+    "paused",
+  ]);
+  assert.deepEqual(["shared", "45", "paused"].map(scheduleChange), [null, 45, "paused"]);
 });

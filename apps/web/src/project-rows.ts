@@ -134,3 +134,35 @@ export function compareProjects(
     a.project.name.localeCompare(b.project.name, "en")
   );
 }
+
+const every = (minutes: number) =>
+  minutes === 10080
+    ? "every week"
+    : minutes === 1440
+      ? "every day"
+      : minutes === 60
+        ? "every hour"
+        : minutes % 60 === 0
+          ? `every ${minutes / 60} hours`
+          : `every ${minutes} min`;
+const sentence = (text: string) => text[0]!.toUpperCase() + text.slice(1);
+
+/** What one project's automatic scans can follow: the shared interval, its own, or none. */
+export function scheduleChoices(
+  schedule: Project["schedule"],
+  sharedMinutes: number,
+): { value: string; label: string }[] {
+  const own = typeof schedule === "number" ? [schedule] : [];
+  return [
+    { value: "shared", label: `With the other projects (${every(sharedMinutes)})` },
+    ...[...new Set([15, 60, 360, 1440, 10080, ...own])]
+      .sort((a, b) => a - b)
+      .map((minutes) => ({ value: String(minutes), label: sentence(every(minutes)) })),
+    { value: "paused", label: "No automatic scans" },
+  ];
+}
+export const scheduleValue = (schedule: Project["schedule"]): string =>
+  schedule === undefined ? "shared" : String(schedule);
+/** The change a chosen value asks for; null follows the shared interval again. */
+export const scheduleChange = (value: string): "paused" | number | null =>
+  value === "shared" ? null : value === "paused" ? "paused" : Number(value);

@@ -72,8 +72,15 @@ export const ProjectAction = Schema.Struct({
 });
 export type ProjectAction = typeof ProjectAction.Type;
 export const ProjectActions = Schema.Array(ProjectAction).check(Schema.isMaxLength(20));
+/** A project's own automatic scans: every so many minutes, or never ("paused"). Manual scans always run. */
+export const ProjectSchedule = Schema.Union([
+  Schema.Literal("paused"),
+  Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 10080 })),
+]);
 export const ProjectChanges = Schema.Struct({
   mode: Schema.optional(Schema.Literals(["maintained", "watch"])),
+  /** Null follows the interval shared by all projects again. */
+  schedule: Schema.optional(Schema.NullOr(ProjectSchedule)),
   name: Schema.optional(text(160)),
   icon: Schema.optional(Schema.NullOr(ProjectIcon)),
   actions: Schema.optional(ProjectActions),

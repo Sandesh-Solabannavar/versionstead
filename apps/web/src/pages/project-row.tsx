@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { projectScanInterval } from "@versionstead/contracts/attention";
 import type { Finding, MonitoringSnapshot, Project } from "@versionstead/contracts/monitoring";
 import { ProjectBadge } from "../project-icons";
 import { projectSummary } from "../project-rows";
@@ -42,8 +43,9 @@ export function ProjectRow({
           )}
           <StaleBadge
             lastSuccess={project.evidence.lastSuccess}
-            intervalMinutes={snapshot.settings.projectIntervalMinutes}
+            intervalMinutes={projectScanInterval(project, snapshot.settings)}
           />
+          {project.schedule === "paused" && <Badge>No automatic scans</Badge>}
           {snapshot.scanProgress?.queued.some((target) => target.targetId === project.id) && (
             <Badge tone="info">Queued</Badge>
           )}

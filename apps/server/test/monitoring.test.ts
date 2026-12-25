@@ -3212,6 +3212,72 @@ test("findings seen while notifications are off are not announced when they are 
   storage.close();
 });
 
+test("a project follows its own schedule: its interval sets the next scan, and paused leaves only manual scans", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  const dataDir = join(root, "state");
+  const projectRoot = join(root, "project");
+  await npmFixture(projectRoot);
+  const lookup = async (dependencies) => ({
+    dependencies: dependencies.map((d) => ({
+      ...d,
+      availableVersion: null,
+      versionStatus: "checked",
+      advisoryStatus: "checked",
+    })),
+    advisories: new Map(),
+    coverage: [],
+    errors: [],
+  });
+  coordinator = new MonitoringCoordinator({ dataDir, dependencyLookup: lookup });
+  coordinator.changeSettings({ paused: true });
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  await scan(coordinator, project.id);
+  coordinator.changeSettings({ paused: false });
+  const next = () => Date.parse(coordinator.snapshot().runtime.nextScanAt);
+  const attempted = () => Date.parse(coordinator.snapshot().projects[0].evidence.lastAttempt);
+  const minutes = (count: number) => count * 60_000;
+  const close = (actual: number, expected: number) => Math.abs(actual - expected) < 5_000;
+  assert.ok(close(next(), attempted() + minutes(60)), "the shared interval, to begin with");
+
+  // Its own interval counts from its last attempt, and the shared setting no longer moves it.
+  assert.equal(coordinator.changeProject(project.id, { schedule: 1440 }).schedule, 1440);
+  assert.equal(next(), attempted() + minutes(1440));
+  coordinator.changeSettings({ projectIntervalMinutes: 30 });
+  assert.equal(next(), attempted() + minutes(1440));
+  await scan(coordinator, project.id);
+  assert.ok(
+    close(next(), attempted() + minutes(1440)),
+    "a scan plans the next by its own interval",
+  );
+  for (const schedule of [1, 10081, 7.5, "sometimes"])
+    assert.throws(() => coordinator.changeProject(project.id, { schedule }));
+
+  // Paused: nothing is planned, even once its time has come, and a manual scan still runs.
+  assert.equal(coordinator.changeProject(project.id, { schedule: "paused" }).schedule, "paused");
+  assert.equal(coordinator.snapshot().runtime.nextScanAt, null);
+  await coordinator.close();
+  const storage = new MonitoringStorage(dataDir);
+  const stored = storage.read();
+  stored.due[project.id] = 1;
+  storage.write(stored);
+  storage.close();
+  coordinator = new MonitoringCoordinator({ dataDir, dependencyLookup: lookup });
+  assert.equal(coordinator.snapshot().projects[0].schedule, "paused", "kept across a restart");
+  const scans = coordinator.snapshot().history.length;
+  // Asserts that nothing happened, so real scheduler ticks must pass.
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  assert.equal(coordinator.snapshot().history.length, scans);
+  await scan(coordinator, project.id);
+  assert.equal(coordinator.snapshot().history[0].status, "complete");
+  assert.equal(coordinator.snapshot().runtime.nextScanAt, null);
+
+  // Null follows the shared setting again.
+  assert.equal(coordinator.changeProject(project.id, { schedule: null }).schedule, undefined);
+  assert.equal(next(), attempted() + minutes(30));
+});
+
 test("due entries of removed projects or projects without automatic scans are ignored", async (t) => {
   let coordinator;
   t.after(() => coordinator?.close());
