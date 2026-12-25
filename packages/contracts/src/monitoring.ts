@@ -674,6 +674,37 @@ export const FolderCheck = Schema.Struct({
   ),
 });
 export type FolderCheck = typeof FolderCheck.Type;
+
+export const CheckPackage = Schema.Struct({
+  name: Schema.String.check(Schema.isMaxLength(214)),
+  version: Schema.optional(Schema.String.check(Schema.isMaxLength(100))),
+});
+/** What the public npm registry and OSV say about one release of a package, asked for once; nothing of it is stored. */
+export const PackageCheck = Schema.Struct({
+  name: Schema.String,
+  /** The release this answer is about: the one asked for, else the registry's latest. */
+  version: Schema.String,
+  /** The registry's latest release when it is newer than `version`; null when it is not, or was not read. */
+  newerVersion: NullableString,
+  checkedAt: Schema.String,
+  /** Whether the advisory lookup for `version` finished; anything but "checked" means `advisories` is not an answer. */
+  advisoryStatus: Dependency.fields.advisoryStatus,
+  advisories: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      severity: Finding.fields.severity,
+      summary: Schema.String,
+      fixedVersion: NullableString,
+      url: NullableString,
+    }),
+  ),
+  /** The publisher's deprecation message for `version`; null when it has none; absent when the registry's metadata does not list that version, so it was not checked. */
+  deprecated: Schema.optional(NullableString),
+  coverage: Schema.Array(Schema.String),
+  errors: Schema.Array(Schema.String),
+});
+export type PackageCheck = typeof PackageCheck.Type;
+export const decodePackageCheck = Schema.decodeUnknownSync(PackageCheck);
 export const decodeFolderCheck = Schema.decodeUnknownSync(FolderCheck);
 /** The projects inside a folder, and one level further down in a folder that is no project; finding them selects none. */
 export const FoundProjects = Schema.Struct({

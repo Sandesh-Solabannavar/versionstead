@@ -55,7 +55,7 @@ pnpm desktop:smoke
 
 See [development](docs/development.md) for the individual commands and process boundaries.
 
-See the [background service and `versionstead` command](docs/background-host.md) for Windows, macOS and Linux, and [coding agents](docs/coding-agents.md) to let Claude Code, Codex or another MCP client read findings, request rescans, and check the folder it works in. The [implementation plan](docs/monitoring-implementation.md) records the accepted workflow and remaining acceptance gates. The mockup design has been absorbed into the real React application.
+See the [background service and `versionstead` command](docs/background-host.md) for Windows, macOS and Linux, and [coding agents](docs/coding-agents.md) to let Claude Code, Codex or another MCP client read findings (also those of connected PCs), request rescans, and check the folder it works in or a package before adding it. The [implementation plan](docs/monitoring-implementation.md) records the accepted workflow and remaining acceptance gates. The mockup design has been absorbed into the real React application.
 
 Verification results and limitations are recorded in [development](docs/development.md). The Windows installer is unsigned; the owner's Windows PC has updated itself with it between published releases (reported December 20, 2026). The first release, [v0.1.0](https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.1.0), was published on December 19, 2026.
 

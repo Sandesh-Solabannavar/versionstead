@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
+import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { MonitoringCoordinator } from "../dist/monitoring.js";
 import { writeRuntime } from "../dist/runtime.js";
@@ -94,7 +95,8 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
         versionStatus: "checked",
         advisoryStatus: d.importer === "." ? "checked" : "failed",
         availableVersion: d.resolved === "1.0.0" ? "1.0.1" : null,
-        latestVersion: d.resolved === "1.0.0" ? "2.0.0" : null,
+        // The probe for a package nobody has installed yet asks from below every release.
+        latestVersion: d.resolved === "1.0.0" || d.resolved === "0.0.0-0" ? "2.0.0" : null,
       })),
       // The version the update points to has an advisory of its own.
       signals: new Map(
@@ -110,7 +112,9 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
       ),
       advisories: new Map(
         dependencies
-          .filter((d) => d.resolved === "1.0.0")
+          .filter(
+            (d) => d.resolved === "1.0.0" || (d.id === "package-check" && d.resolved === "2.0.0"),
+          )
           .map((d) => [
             d.id,
             [
@@ -163,6 +167,7 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
       ["versionstead_findings", true, false],
       ["versionstead_rescan", false, false],
       ["versionstead_check_folder", true, false],
+      ["versionstead_check_package", true, false],
     ],
   );
   for (const tool of tools)
@@ -302,6 +307,29 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
     /No package\.json was found/,
   );
 
+  // Before adding a package: the release that would be installed, and what is known about it.
+  const ask = (args) => agent.tool("versionstead_check_package", args);
+  const advisoryOfFixture = {
+    id: "GHSA-fixture",
+    severity: "high",
+    summary: "Fixture advisory",
+    fixedVersion: "1.0.1",
+    url: "https://osv.dev/vulnerability/GHSA-fixture",
+  };
+  const newest = (await ask({ name: "example" })).structuredContent;
+  assert.deepEqual(
+    [newest.name, newest.version, newest.newerVersion, newest.advisoryStatus, newest.advisories],
+    ["example", "2.0.0", null, "checked", [advisoryOfFixture]],
+  );
+  const older = (await ask({ name: "example", version: "1.0.0" })).structuredContent;
+  assert.deepEqual(
+    [older.version, older.newerVersion, older.advisories],
+    ["1.0.0", "2.0.0", [advisoryOfFixture]],
+  );
+  for (const args of [{ name: "Not A Name" }, { name: "example", version: "latest" }])
+    assert.equal((await ask(args)).isError, true, JSON.stringify(args));
+  assert.equal(coordinator.snapshot().projects.length, 1);
+
   // What the owner hid is counted, and shown with the reason only when asked for.
   const advisory = coordinator.snapshot().findings.find((f) => f.kind === "advisory");
   coordinator.addFindingRule({ findingId: advisory.id, mode: "ignore", reason: "Not reachable" });
@@ -374,4 +402,156 @@ test("a global tool's finding carries its install command only when one command 
   assert.equal(read([{ ...tool("npm"), origin: "local" }]).command, undefined);
   const young = read([tool("npm")], { publishedAt: "2026-12-25T00:00:00.000Z" });
   assert.deepEqual([young.command, young.commandWithheld], [undefined, "release-cooldown"]);
+});
+
+test("a coding agent reads the PCs connected to this one, with when their evidence arrived", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "versionstead-mcp-pcs-"));
+  const dataDir = join(root, "state");
+  // The other PC: a real coordinator, so its evidence is what a paired PC sends.
+  const otherRoot = join(root, "other-project");
+  await workspace(otherRoot, "1.0.0");
+  const other = new MonitoringCoordinator({
+    dataDir: join(root, "other-state"),
+    sourceFetch: () => Promise.reject(new Error("offline")),
+    dependencyLookup: async (dependencies) => ({
+      dependencies: dependencies.map((d) => ({
+        ...d,
+        versionStatus: "checked",
+        advisoryStatus: "checked",
+        availableVersion: "1.0.1",
+      })),
+      advisories: new Map(),
+      coverage: [],
+      errors: [],
+    }),
+  });
+  other.changeSettings({ paused: true, useDepsDev: false, releaseCooldownDays: 0 });
+  const theirs = await other.addProject({ path: otherRoot, mode: "maintained" });
+  other.requestScan({ target: "projects", projectId: theirs.id });
+  while (
+    other.snapshot().projects[0].evidence.status === "not-scanned" ||
+    other.progressSnapshot().scanProgress.active
+  )
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const coordinator = new MonitoringCoordinator({ dataDir, lookup: false });
+  const token = randomBytes(32).toString("base64url");
+  const server = await startServer({ port: 0, monitoring: coordinator, authToken: token });
+  const laptop = "11111111-1111-4111-8111-111111111111";
+  const desktop = "22222222-2222-4222-8222-222222222222";
+  const pc = (id: string, label: string, checkedAt: string | null, error: string | null) => ({
+    id,
+    label,
+    origin: "https://192.0.2.1:1",
+    fingerprint: "f",
+    deviceId: id,
+    checkedAt,
+    error,
+    snapshotDigest: checkedAt && "digest",
+  });
+  const arrived = "2026-12-25T10:00:00.000Z";
+  // Connections need a keychain, so their two routes are answered here; the rest is the real server.
+  const front = createServer((request, response) => {
+    const answer = (status: number, body: unknown) =>
+      response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+    if (request.headers.authorization !== `Bearer ${token}`) return answer(401, {});
+    if (request.url === "/api/application")
+      return answer(200, {
+        computers: [
+          pc(laptop, "Work laptop", arrived, null),
+          pc(desktop, "Old desktop", null, "Not reachable"),
+        ],
+      });
+    if (request.url === `/api/application/computers/${laptop}/snapshot`)
+      return answer(200, {
+        snapshotDigest: "digest",
+        checkedAt: arrived,
+        error: null,
+        snapshot: JSON.parse(other.snapshotJson()),
+      });
+    if (request.url === `/api/application/computers/${desktop}/snapshot`)
+      return answer(200, {
+        snapshotDigest: null,
+        checkedAt: null,
+        error: "Not reachable",
+        snapshot: null,
+      });
+    void fetch(`${server.origin}${request.url}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then(async (reply) => answer(reply.status, await reply.json()));
+  });
+  await new Promise<void>((resolve) => front.listen(0, "127.0.0.1", resolve));
+  let agent: Awaited<ReturnType<typeof connect>> | undefined;
+  t.after(async () => {
+    agent?.child.kill();
+    front.close();
+    await server.close();
+    await coordinator.close();
+    await other.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  await writeRuntime(dataDir, {
+    origin: `http://127.0.0.1:${(front.address() as { port: number }).port}`,
+    pid: process.pid,
+    mode: "interactive",
+    host: "session",
+    token,
+  });
+
+  agent = await connect(dataDir);
+  const overview = (await agent.tool("versionstead_overview")).structuredContent;
+  assert.deepEqual(
+    overview.connectedComputers.map((item) => [
+      item.computer,
+      item.name,
+      item.evidenceReceivedAt,
+      item.error,
+      item.targets.map((target) => [target.name, target.findings.update]),
+    ]),
+    [
+      [
+        laptop,
+        "Work laptop",
+        arrived,
+        null,
+        [
+          [other.snapshot().device.label, 0],
+          [theirs.name, 1],
+        ],
+      ],
+      // Nothing has arrived from this one: no targets, and the reason beside it.
+      [desktop, "Old desktop", null, "Not reachable", []],
+    ],
+  );
+  const target = overview.connectedComputers[0].targets[1].target;
+  const found = (await agent.tool("versionstead_findings", { computer: laptop, target }))
+    .structuredContent;
+  assert.deepEqual(
+    [found.name, found.total, found.connectedComputer],
+    // Named as that PC names itself, which is what the connection's label follows.
+    [
+      theirs.name,
+      1,
+      { name: other.snapshot().device.label, evidenceReceivedAt: arrived, error: null },
+    ],
+  );
+  const [update] = found.findings;
+  assert.deepEqual(
+    [update.packageName, update.availableVersion, update.address, update.declaredIn[0].command],
+    ["example", "1.0.1", undefined, "pnpm add example@1.0.1 -w"],
+  );
+  // This PC's own targets are still read without naming a computer.
+  assert.equal(
+    (await agent.tool("versionstead_findings", { target: "this-pc" })).structuredContent.total,
+    0,
+  );
+  for (const [computer, message] of [
+    [desktop, /No evidence has arrived/],
+    ["33333333-3333-4333-8333-333333333333", /./],
+    ["../../monitoring", /computer id from versionstead_overview/],
+  ] as const) {
+    const refused = await agent.tool("versionstead_findings", { computer, target });
+    assert.equal(refused.isError, true, computer);
+    assert.match(refused.content[0].text, message);
+  }
 });

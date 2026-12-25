@@ -6,6 +6,7 @@ import {
   attentionCounts,
   dependencyUpgradeCommand,
   highestVersion,
+  parseSemver,
   projectScanInterval,
 } from "@versionstead/contracts/attention";
 import { validateProjectChanges } from "@versionstead/contracts/project-settings";
@@ -27,6 +28,7 @@ import {
   type MonitoringSettings,
   type MonitoringSnapshot,
   type NotificationSummary,
+  type PackageCheck,
   type Project,
   type ScanEvidence,
   type ScanProgress,
@@ -57,6 +59,7 @@ import {
   identity,
   InputError,
   inspectProject,
+  packageName,
   projectLabel,
   selectDirectory,
   type ProjectInputs,
@@ -733,6 +736,97 @@ export class MonitoringCoordinator {
       throw error;
     } finally {
       this.checkingFolder = false;
+    }
+  }
+
+  /**
+   * Asks the public sources about one release of a package nobody has installed: the version named,
+   * else the registry's latest. For a coding agent about to add it. Nothing is stored.
+   */
+  async checkPackage(name: string, version?: string): Promise<PackageCheck> {
+    this.assertOpen();
+    if (!packageName(name))
+      throw new InputError(
+        "Name one npm package as it is installed, such as left-pad or @scope/name.",
+      );
+    if (version !== undefined && !parseSemver(version))
+      throw new InputError("Give one exact version such as 1.2.3, or none for the latest release.");
+    const scope = name.startsWith("@") ? name.slice(0, name.indexOf("/")).toLowerCase() : null;
+    if (
+      scope &&
+      (this.state.inventory.managers ?? []).some((manager) =>
+        manager.blockedScopes.some((blocked) => blocked.toLowerCase() === scope),
+      )
+    )
+      throw new InputError(
+        "This PC's npm or Bun settings send that scope to a private registry, so the public one is not asked about it.",
+      );
+    const lookup = this.lookup;
+    if (!lookup)
+      throw new InputError(
+        "Public-registry and advisory lookups are disabled; nothing is known about this package.",
+      );
+    const signal = AbortSignal.timeout(FOLDER_CHECK_MS);
+    const ask = async (resolved: string) => {
+      const result = await lookup(
+        [
+          {
+            id: "package-check",
+            name,
+            packageName: name,
+            requested: null,
+            resolved,
+            origin: "registry",
+            role: "production",
+            importer: ".",
+            availableVersion: null,
+            latestVersion: null,
+            advisoryStatus: "not-checked",
+            advisoryIds: [],
+          },
+        ],
+        signal,
+      );
+      return { result, checked: result.dependencies[0]! };
+    };
+    try {
+      // shortcut: the latest release is learned by asking about a version below every release,
+      // which costs one advisory query for nothing; read the registry directly if that matters.
+      let { result, checked } = await ask(version ?? "0.0.0-0");
+      if (version === undefined) {
+        if (!checked.latestVersion)
+          throw new InputError(
+            "The public npm registry named no latest release of this package, so nothing was checked. It may not exist there, or the registry could not be read.",
+          );
+        ({ result, checked } = await ask(checked.latestVersion));
+      }
+      const deprecated = result.signals?.get(checked.id)?.deprecated;
+      return {
+        name,
+        version: checked.resolved!,
+        newerVersion: checked.latestVersion,
+        checkedAt: timestamp(),
+        advisoryStatus: checked.advisoryStatus,
+        advisories: (result.advisories.get(checked.id) ?? [])
+          .map((advisory) => ({
+            id: advisory.id,
+            severity: advisory.severity,
+            summary: advisory.summary,
+            fixedVersion: advisory.fixed,
+            url: advisory.url,
+          }))
+          .sort((a, b) => severities.indexOf(a.severity) - severities.indexOf(b.severity)),
+        ...(deprecated !== undefined && { deprecated }),
+        coverage: [
+          ...result.coverage,
+          "This describes the package on the public npm registry; release age, license, provenance and install scripts are not checked here.",
+        ],
+        errors: result.errors,
+      };
+    } catch (error) {
+      if (signal.aborted)
+        throw new InputError("Checking this package took longer than 40 seconds; ask again.");
+      throw error;
     }
   }
 

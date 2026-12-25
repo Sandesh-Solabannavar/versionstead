@@ -107,7 +107,6 @@ Stage 3: code signing, so an update can be checked against a publisher as well a
 - Renovate-assisted upgrade PRs with explicit authorization and reviewable changes.
 - Source analysis and secret scanning as separate capabilities with independent coverage.
 - Archived package signals and release notes.
-- Letting a coding agent check a package before adding it, and read paired PCs; reading findings and rescanning are [built](coding-agents.md).
 - Always-on coordinator deployment and SBOM export formats.
 
 Automatic software upgrades, arbitrary remote commands, and executing untrusted project builds are outside the initial scope.

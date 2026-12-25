@@ -6,6 +6,8 @@ import { decodeStatus } from "@versionstead/contracts/status";
 import {
   AddProject,
   CheckFolder,
+  CheckPackage,
+  decodePackageCheck,
   decodeFolderCheck,
   decodeFoundProjects,
   FindProjects,
@@ -623,6 +625,11 @@ export async function startServer(
           const body = decode(CheckFolder, await readJson(request));
           if (body.path.includes("\0")) throw new HttpError(400, "Invalid folder path");
           json(decodeFolderCheck(await coordinator.checkFolder(body.path)));
+          return;
+        }
+        if (path === "/api/package-checks" && request.method === "POST") {
+          const body = decode(CheckPackage, await readJson(request));
+          json(decodePackageCheck(await coordinator.checkPackage(body.name, body.version)));
           return;
         }
         // Reads folder names for the owner to choose from; a POST keeps the path out of the address.
