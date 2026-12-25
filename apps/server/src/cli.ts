@@ -2,7 +2,11 @@ import { existsSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { decodeApplicationSnapshot, decodeInvitation } from "@versionstead/contracts/application";
+import {
+  decodeApplicationSnapshot,
+  decodeInvitation,
+  parsePairingInvitation,
+} from "@versionstead/contracts/application";
 import { openAddress, openAddressPath } from "@versionstead/contracts/desktop";
 import {
   copyableText,
@@ -22,6 +26,7 @@ import {
   ServiceUnavailable,
   hostActions,
   type HostAction,
+  type HostStatus,
 } from "./adapters/background-host.ts";
 import { plainMessage } from "./adapters/lookups.ts";
 import { coordinatorLogPath, coordinatorLogSize } from "./logger.ts";
@@ -209,7 +214,8 @@ export type CliContext = {
   out(line: string): void;
   err(line: string): void;
   fetch?: typeof fetch;
-  service?: (sink?: (line: string) => void) => Promise<void>;
+  /** Prints the background service's state to `sink`, and gives `report` the same state as values. */
+  service?: (sink?: (line: string) => void, report?: (status: HostStatus) => void) => Promise<void>;
 };
 
 export const NOT_RUNNING =
@@ -263,11 +269,13 @@ export async function pairCommand(context: CliContext): Promise<number> {
   try {
     if (reply.status !== 200) throw new Error();
     const invitation = decodeInvitation(reply.body);
+    // The coordinator sends a code; the window shows the link made from it, and so does this.
+    const { url } = parsePairingInvitation(invitation.invitation);
     const expires = new Date(invitation.expiresAt);
     if (Number.isNaN(expires.getTime())) throw new Error();
     const time = `${String(expires.getHours()).padStart(2, "0")}:${String(expires.getMinutes()).padStart(2, "0")}`;
     context.out(`Pairing link, valid until ${time} (5 minutes):`);
-    context.out(invitation.invitation);
+    context.out(url);
     context.out("Paste it into Add environment → Remote link on the other PC.");
     return 0;
   } catch {
@@ -316,9 +324,13 @@ export async function statusCommand(
   if (options.json) {
     const serviceLines: string[] = [];
     let serviceError: string | null = null;
+    let serviceState: HostStatus | null = null;
     if (context.service) {
       try {
-        await context.service((line) => serviceLines.push(line));
+        await context.service(
+          (line) => serviceLines.push(line),
+          (status) => (serviceState = status),
+        );
       } catch (error) {
         serviceError =
           error instanceof HostError
@@ -343,7 +355,10 @@ export async function statusCommand(
               }
             : null,
           computers: parsed ? parsed.computers.length : 0,
-          service: context.service ? { lines: serviceLines, error: serviceError } : null,
+          // The values are absent when the state could not be read; `lines` is what a person reads.
+          service: context.service
+            ? { lines: serviceLines, error: serviceError, ...(serviceState ?? {}) }
+            : null,
         },
         null,
         2,

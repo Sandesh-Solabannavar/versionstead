@@ -88,7 +88,7 @@ const resolveData = () => {
 const out = (line) => console.log(line);
 // Install pins a data directory: --data-dir, else the one this environment resolves. Every other action
 // works on the installed one and is given a data directory only when --data-dir names one to check against it.
-async function service(action, { linger = false, dataDir, coordinator, sink } = {}) {
+async function service(action, { linger = false, dataDir, coordinator, sink, report } = {}) {
   await host.runBackgroundHost(action, {
     platform: process.platform,
     home: homedir(),
@@ -103,6 +103,7 @@ async function service(action, { linger = false, dataDir, coordinator, sink } = 
     linger,
     run: host.runCommand,
     out: sink ?? out,
+    report,
     coordinator,
   });
 }
@@ -205,7 +206,7 @@ try {
         dataDir: resolveData(),
         out,
         err: (line) => console.error(line),
-        service: (sink) => service("status", { sink }),
+        service: (sink, report) => service("status", { sink, report }),
       };
       if (command.kind === "pair") process.exitCode = await cli.pairCommand(context);
       else if (command.kind === "mcp")

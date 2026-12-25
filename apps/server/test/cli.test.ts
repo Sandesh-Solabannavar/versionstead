@@ -150,8 +150,15 @@ async function harness(reply) {
     dataDir: dir,
     out: (l) => void lines.push(l),
     err: (l) => void lines.push(l),
-    service: async (sink) => {
+    service: async (sink, report) => {
       (sink ?? ((l) => void lines.push(l)))("Unit file: installed");
+      report?.({
+        installed: true,
+        manager: "active",
+        enabled: "enabled",
+        lingering: false,
+        coordinator: "none",
+      });
     },
     fetch: async (url, init) => {
       calls.push({ url: String(url), init });
@@ -169,22 +176,46 @@ const runtime: import("../dist/runtime.js").CoordinatorRuntime = {
   token,
 };
 
-test("pair prints the link, authenticated, and no token", async () => {
-  const h = await harness(
-    json({
-      invitation: "https://pc:1/#pair=abc",
-      expiresAt: new Date(Date.now() + 300000).toISOString(),
+test("pair prints the link the window shows, authenticated, and no token", async () => {
+  // What the coordinator sends is a code; the link the other PC is told to paste is made from it.
+  const code = Buffer.from(
+    JSON.stringify({
+      version: 1,
+      origin: "https://192.168.1.10:4319",
+      fingerprint: "a".repeat(64),
+      deviceId: "11111111-1111-4111-8111-111111111111",
+      label: "Desk",
+      code: "c".repeat(43),
     }),
+  ).toString("base64url");
+  const h = await harness(
+    json({ invitation: code, expiresAt: new Date(Date.now() + 300000).toISOString() }),
   );
   try {
     await writeRuntime(h.dir, runtime);
     assert.equal(await pairCommand(h.context), 0);
     assert.match(h.lines[0], /^Pairing link, valid until \d\d:\d\d \(5 minutes\):$/);
-    assert.equal(h.lines[1], "https://pc:1/#pair=abc");
+    assert.equal(h.lines[1], `https://192.168.1.10:4319/#pair=${code}`);
     assert.equal(h.lines[2], "Paste it into Add environment → Remote link on the other PC.");
     assert.equal(h.calls[0].url, "http://127.0.0.1:4318/api/application/invitation");
     assert.equal(h.calls[0].init.headers.Authorization, `Bearer ${token}`);
     assert.doesNotMatch(h.lines.join("\n"), new RegExp(token));
+  } finally {
+    await rm(h.dir, { recursive: true });
+  }
+});
+
+test("pair prints nothing it cannot turn into a link", async () => {
+  const h = await harness(
+    json({
+      invitation: "not-an-invitation",
+      expiresAt: new Date(Date.now() + 300000).toISOString(),
+    }),
+  );
+  try {
+    await writeRuntime(h.dir, runtime);
+    assert.equal(await pairCommand(h.context), 1);
+    assert.doesNotMatch(h.lines.join("\n"), /not-an-invitation/);
   } finally {
     await rm(h.dir, { recursive: true });
   }
@@ -442,7 +473,16 @@ test("status --json reports distinct stopped/unreadable/running states, errors, 
   assert.equal(stopped.state, "stopped");
   assert.equal(stopped.running, false);
   assert.match(stopped.error, /not running/);
-  assert.deepEqual(stopped.service, { lines: ["Unit file: installed"], error: null });
+  // The service state as values a script can read, beside the sentences a person reads.
+  assert.deepEqual(stopped.service, {
+    lines: ["Unit file: installed"],
+    error: null,
+    installed: true,
+    manager: "active",
+    enabled: "enabled",
+    lingering: false,
+    coordinator: "none",
+  });
 
   const broken = await harness(json({ error: "boom" }, 500));
   t.after(() => rm(broken.dir, { recursive: true, force: true }));
