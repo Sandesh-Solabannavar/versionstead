@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import semver from "semver";
 import type { SourceStore } from "../storage.ts";
 import { json, pause } from "./lookups.ts";
 
@@ -54,14 +55,17 @@ const StoredLifecycle = Schema.Struct({
       eolFrom: Schema.NullOr(Day),
       isEoas: Schema.NullOr(Schema.Boolean),
       eoasFrom: Schema.NullOr(Day),
+      // The newest release of the line; absent in a copy saved before it was kept.
+      latest: Schema.optional(Schema.NullOr(Schema.String)),
     }),
   ),
 });
 export type LifecycleData = typeof StoredLifecycle.Type;
 const decodeStored = Schema.decodeUnknownSync(StoredLifecycle);
-// endoflife.date API v1, schema 1.2.1 (checked against all four products on 2026-10-10): `isEoas`
-// and `eoasFrom` are omitted for products without an active-support phase, dates may be null, and
-// unknown fields are ignored.
+// endoflife.date API v1, schema 1.2.1 (checked against all four products on 2026-10-10, `latest`
+// on 2026-12-25): `isEoas` and `eoasFrom` are omitted for products without an active-support phase,
+// dates may be null, and unknown fields are ignored. `latest` is `{ name, date, link }` or null; it
+// is read loosely, so a line whose latest release cannot be read keeps its dates.
 const decodeProduct = Schema.decodeUnknownSync(
   Schema.Struct({
     result: Schema.Struct({
@@ -74,11 +78,18 @@ const decodeProduct = Schema.decodeUnknownSync(
           eolFrom: Schema.NullOr(Day),
           isEoas: Schema.optional(Schema.Boolean),
           eoasFrom: Schema.optional(Schema.NullOr(Day)),
+          latest: Schema.optional(Schema.Unknown),
         }),
       ).check(Schema.isMinLength(1), Schema.isMaxLength(500)),
     }),
   }),
 );
+
+// The version in a release's `latest`, when it is one that can be compared and repeated in a note.
+function latestName(latest: unknown): string | null {
+  const name = (latest as { name?: unknown } | null)?.name;
+  return typeof name === "string" && name.length <= 40 && semver.valid(name) === name ? name : null;
+}
 
 const hour = 3_600_000;
 const day = 24 * hour;
@@ -140,6 +151,7 @@ export async function loadLifecycle(
               eolFrom: release.eolFrom,
               isEoas: release.isEoas ?? null,
               eoasFrom: release.eoasFrom ?? null,
+              latest: latestName(release.latest),
             })),
           };
           attempts.delete(product);
@@ -170,6 +182,23 @@ export async function loadLifecycle(
   return load;
 }
 
+// Declared by engines.node alone: the lowest version allowed, which nothing says is the one in use.
+const isFloor = (runtime: DeclaredRuntime) =>
+  runtime.sources.length === 1 && runtime.sources[0] === "engines.node";
+
+/**
+ * A note that a runtime is behind the newest release of its own line ("Node.js 24.11.0 ... 24.13.1").
+ * Said only when the exact version is known and older: a range, a bare major, an engines.node floor
+ * or a line with no known latest release says nothing, which is not a claim of being current.
+ */
+export function patchNote(runtime: DeclaredRuntime, data: LifecycleData): string | null {
+  const latest = data.releases.find((item) => item.cycle === runtime.cycle)?.latest;
+  if (!latest || isFloor(runtime) || !semver.valid(runtime.version)) return null;
+  if (!semver.lt(runtime.version, latest)) return null;
+  const label = lifecycleLabels[runtime.product];
+  return `${label} ${runtime.version} is behind its line: ${latest} is the latest ${label} ${runtime.cycle} release (endoflife.date, checked ${data.fetchedAt.slice(0, 10)}). Source: ${runtime.sources.join(", ")}.`;
+}
+
 export type LifecycleVerdict =
   | {
       kind: "finding";
@@ -190,8 +219,7 @@ export function lifecycleVerdict(
   now: number,
 ): LifecycleVerdict | null {
   const name = `${lifecycleLabels[runtime.product]} ${runtime.cycle}`;
-  // Declared by engines.node alone: the lowest version allowed, which nothing says is the one in use.
-  const floor = runtime.sources.length === 1 && runtime.sources[0] === "engines.node";
+  const floor = isFloor(runtime);
   const label = floor ? `${name}, the lowest version engines.node allows,` : name;
   const checkedOn = data.fetchedAt.slice(0, 10);
   const release = data.releases.find((item) => item.cycle === runtime.cycle);

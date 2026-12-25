@@ -68,6 +68,7 @@ import {
   lifecycleLabels,
   lifecycleVerdict,
   loadLifecycle,
+  patchNote,
   type DeclaredRuntime,
   type LifecycleProduct,
 } from "./adapters/lifecycle.ts";
@@ -1853,6 +1854,8 @@ export class MonitoringCoordinator {
     for (const runtime of runtimes) {
       const data = loaded.data.get(runtime.product);
       const verdict = data ? lifecycleVerdict(runtime, data, now) : null;
+      const behind = data && patchNote(runtime, data);
+      if (behind) notes.push(behind);
       if (verdict?.kind === "note") notes.push(verdict.text);
       else if (verdict) {
         const finding = this.finding(

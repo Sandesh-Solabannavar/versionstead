@@ -8,7 +8,7 @@ import { decodeRemoteEvidence } from "@versionstead/contracts/application";
 import { decodeMonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { MonitoringCoordinator } from "../dist/monitoring.js";
 import { MonitoringStorage } from "../dist/storage.js";
-import { lifecycleVerdict, loadLifecycle } from "../dist/adapters/lifecycle.js";
+import { lifecycleVerdict, loadLifecycle, patchNote } from "../dist/adapters/lifecycle.js";
 import type { InventoryResult } from "../dist/adapters/inventory.js";
 import { selectDirectory } from "../dist/adapters/projects.js";
 
@@ -192,7 +192,15 @@ const nodejs = {
         latest: { name: "24.21.0", date: "2026-09-08", link: "https://nodejs.org/" },
         custom: null,
       },
-      { name: "20", isEoas: true, eoasFrom: "2024-10-22", isEol: true, eolFrom: "2026-04-30" },
+      {
+        name: "20",
+        isEoas: true,
+        eoasFrom: "2024-10-22",
+        isEol: true,
+        eolFrom: "2026-04-30",
+        // Not a version: the line's dates still count, its latest release is unknown.
+        latest: { name: "twenty", date: 7 },
+      },
     ],
   },
 };
@@ -236,13 +244,16 @@ test("endoflife.date data is fetched once per product per day and cached with it
     eolFrom: "2028-04-30",
     isEoas: false,
     eoasFrom: "2026-10-20",
+    latest: "24.21.0",
   });
+  assert.equal(first.data.get("nodejs").releases[1].latest, null);
   assert.deepEqual(first.data.get("electron").releases[1], {
     cycle: "42",
     isEol: false,
     eolFrom: "2026-10-20",
     isEoas: null,
     eoasFrom: null,
+    latest: null,
   });
   await loadLifecycle(["nodejs"], cache, fetcher, attempts, fixedNow + 23 * 3_600_000);
   assert.equal(calls.length, 2, "A copy younger than 24 hours is used without a request");
@@ -382,6 +393,44 @@ test("lifecycle verdicts follow end of life, the 90-day window, and active suppo
     kind: "note",
     text: "Node.js 27 is not listed by endoflife.date (checked 2026-10-08); its lifecycle is unknown.",
   });
+});
+
+test("a runtime behind the latest release of its line gets a note, only when its exact version is known", () => {
+  const data: import("../dist/adapters/lifecycle.js").LifecycleData = {
+    product: "nodejs",
+    fetchedAt: "2026-10-08T09:00:00.000Z",
+    releases: [
+      {
+        cycle: "24",
+        isEol: false,
+        eolFrom: "2028-04-30",
+        isEoas: false,
+        eoasFrom: "2026-10-20",
+        latest: "24.13.1",
+      },
+      // A copy saved before the latest release was kept.
+      { cycle: "22", isEol: false, eolFrom: "2027-04-30", isEoas: true, eoasFrom: "2025-10-21" },
+    ],
+  };
+  const note = (version, sources = [".nvmrc"], cycle = "24") =>
+    patchNote({ product: "nodejs", cycle, version, sources }, data);
+  assert.equal(
+    note("24.11.0", [".nvmrc", "engines.node"]),
+    "Node.js 24.11.0 is behind its line: 24.13.1 is the latest Node.js 24 release (endoflife.date, checked 2026-10-08). Source: .nvmrc, engines.node.",
+  );
+  assert.match(note("24.13.1-rc.1"), /^Node\.js 24\.13\.1-rc\.1 is behind/);
+  assert.equal(note("24.13.1"), null, "The latest release is not behind");
+  assert.equal(note("24.14.0"), null, "A release newer than the copy knows is not behind");
+  assert.equal(note("24"), null, "A major alone names no release");
+  assert.equal(note("24.11"), null);
+  assert.equal(note(">=24.11.0", ["engines.node"]), null);
+  assert.equal(
+    note("24.11.0", ["engines.node"]),
+    null,
+    "A floor is what is allowed, not what runs",
+  );
+  assert.equal(note("22.1.0", [".nvmrc"], "22"), null, "No latest release known: nothing is said");
+  assert.equal(note("9.1.0", [".nvmrc"], "9"), null, "An unlisted line has no latest release");
 });
 
 test("endoflife.date days must be real calendar days, or the product's data is unusable", async () => {
@@ -717,14 +766,21 @@ test("This PC's Node.js and Bun get lifecycle findings, and unreachable endoflif
     lookup: false,
     inventoryLookup,
     sourceFetch: endoflife(calls, {
-      nodejs: [{ name: "20", isEol: true, eolFrom: isoDay(-30) }],
-      bun: [{ name: "1", isEol: false, eolFrom: null }],
+      nodejs: [{ name: "20", isEol: true, eolFrom: isoDay(-30), latest: { name: "20.20.2" } }],
+      bun: [{ name: "1", isEol: false, eolFrom: null, latest: { name: "1.4.0" } }],
     }),
   });
   t.after(() => coordinator.close());
   coordinator.changeSettings({ paused: true });
   await finishScan(coordinator, { target: "pc" });
   const snapshot = coordinator.snapshot();
+  assert.deepEqual(
+    snapshot.inventory.evidence.coverage.filter((line) => / is behind its line: /.test(line)),
+    [
+      `Node.js 20.11.1 is behind its line: 20.20.2 is the latest Node.js 20 release (endoflife.date, checked ${isoDay(0)}). Source: Node.js on the owner's PATH.`,
+    ],
+    "Bun runs its line's latest release, so only Node.js is named",
+  );
   assert.deepEqual(
     lifecycleOf(coordinator).map((f) => [f.subjectId, f.name, f.severity]),
     [[snapshot.device.id, "Node.js 20", "high"]],
