@@ -56,15 +56,21 @@ export function RepositorySelection({
       setLoading(true);
       setError(null);
       try {
+        const named = repositoryName && generation === 0;
+        // A large account's list takes up to two minutes to read, so this waits a little longer.
         const rows = await request(
           `/api/application/repositories/${kind}${slot ? "/2" : ""}`,
           decodeRepositoryList,
-          { signal: AbortSignal.any([current.signal, AbortSignal.timeout(30000)]) },
-        );
+          { signal: AbortSignal.any([current.signal, AbortSignal.timeout(130000)]) },
+        ).catch((failure: unknown) => {
+          // An address needs no list: the repository is asked for by name below.
+          if (named) return null;
+          throw failure;
+        });
         if (current.signal.aborted) return;
-        setRepositories(rows);
-        if (repositoryName && generation === 0) {
-          const target = rows.find(
+        if (rows) setRepositories(rows);
+        if (named) {
+          const target = rows?.find(
             (repo) => repo.name.toLowerCase() === repositoryName.toLowerCase(),
           );
           if (target) {
@@ -84,10 +90,13 @@ export function RepositorySelection({
             );
             if (current.signal.aborted) return;
             if (found) {
-              setRepositories([...rows, found]);
+              setRepositories([...(rows ?? []), found]);
               setSelected({ [found.id]: found.defaultBranch });
-              setOutside(found.id);
-              setMode("watch");
+              // Only a list that was read can say the account is not a member.
+              if (rows) {
+                setOutside(found.id);
+                setMode("watch");
+              }
               setConfirming(true);
             } else
               setError(

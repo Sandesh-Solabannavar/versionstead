@@ -290,6 +290,62 @@ test("repository discovery reads every page and does not silently truncate acces
   assert.equal(pages, 2);
 });
 
+test("a listing that runs past its time limit says how far it got and what to do instead", async (t) => {
+  // Every page is full, so the listing never ends by itself.
+  const page = (from: number) =>
+    Array.from({ length: 100 }, (_, i) => ({
+      id: from + i + 1,
+      full_name: `fixture/repo-${from + i + 1}`,
+      default_branch: "main",
+      private: false,
+    }));
+  let pages = 0;
+  const slow = async (input) => {
+    await delay(30);
+    return response(page((Number(new URL(input).searchParams.get("page")) - 1) * 100));
+  };
+  await assert.rejects(
+    listRepositories("github", "token", slow, undefined, 100),
+    (error: Error) => {
+      const read =
+        /^Listing this account's repositories took too long \((\d+) read before the limit\)\. Add a repository by its address with Git URL instead, or narrow what the token can read\.$/.exec(
+          error.message,
+        );
+      assert(read, error.message);
+      assert(Number(read[1]) >= 100 && Number(read[1]) % 100 === 0);
+      return true;
+    },
+  );
+
+  // The service passes the adapter's own words on, where it used to blame permissions for everything.
+  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  core.changeSettings({ paused: true });
+  const fetcher = async (input) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith("/user")) return response({ login: "fixture-owner" });
+    pages++;
+    return response(page((Number(url.searchParams.get("page")) - 1) * 100));
+  };
+  const app = await ApplicationService.create(
+    core,
+    fetcher,
+    undefined,
+    undefined,
+    fakeKeyring().options,
+  );
+  t.after(async () => {
+    await app.close();
+    await core.close();
+    await cleanupTemporary(t);
+  });
+  await app.connectProvider("github", "fixture-token");
+  const tooMany =
+    "Repository discovery exceeds 10,000 entries; narrow provider access before connecting.";
+  await assert.rejects(app.repositories("github"), { message: tooMany });
+  assert.equal(pages, 100);
+  assert.equal(app.snapshot().providers[0].error, tooMany);
+});
+
 test("application settings routes require local authentication and validate mutations", async (t) => {
   const { credentials } = await testCredentials(t);
   const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });

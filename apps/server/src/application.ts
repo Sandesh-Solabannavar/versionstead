@@ -1012,7 +1012,10 @@ export class ApplicationService {
         kind,
         {
           error:
-            cause instanceof CredentialStorageUnavailable
+            // The adapter's own errors (too slow, too many, a malformed answer) are fixed sentences
+            // that say what went wrong; a refused or failed request keeps the general advice.
+            cause instanceof CredentialStorageUnavailable ||
+            (cause instanceof InputError && !(cause instanceof SourceHttpError))
               ? cause.message
               : "Repository discovery failed. Check read permissions, authentication, and the provider rate limit.",
         },

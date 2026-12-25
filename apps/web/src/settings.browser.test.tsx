@@ -1041,6 +1041,51 @@ test("a public repository outside the account's own list is found by its address
   ]);
 });
 
+test("an address still opens its repository when the account's own list cannot be read", async () => {
+  await page.viewport(1280, 900);
+  const connected = {
+    ...application,
+    providers: [{ kind: "github", checkedAt: null, error: null, enabled: true, account: "owner" }],
+  } as ApplicationSnapshot;
+  const tooLong =
+    "Listing this account's repositories took too long (5000 read before the limit). Add a repository by its address with Git URL instead, or narrow what the token can read.";
+  render("/projects", connected, (url, init) => {
+    if (url.endsWith("/api/application/repositories/github"))
+      return Response.json({ error: tooLong }, { status: 400 });
+    if (!url.endsWith("/api/application/repositories/find")) return undefined;
+    const body = JSON.parse(String(init?.body)) as { name: string };
+    return Response.json(
+      body.name === "big/tool"
+        ? {
+            id: "5",
+            name: "big/tool",
+            defaultBranch: "main",
+            url: "https://github.com/big/tool",
+            private: true,
+          }
+        : null,
+    );
+  });
+  await userEvent.click(page.getByRole("button", { name: "Add project", exact: true }));
+  // Opened as a list, the failure is what the owner reads, with its way out.
+  await userEvent.click(page.getByRole("button", { name: /^GitHub repository/ }));
+  await expect.element(page.getByRole("alert")).toHaveTextContent(tooLong);
+  await userEvent.click(page.getByRole("button", { name: "Sources" }));
+
+  await userEvent.click(page.getByRole("button", { name: /^Git URL/ }));
+  await userEvent.fill(
+    page.getByRole("textbox", { name: "Repository URL" }),
+    "https://github.com/big/tool",
+  );
+  await userEvent.click(page.getByRole("button", { name: "Continue" }));
+  await expect
+    .element(page.getByRole("textbox", { name: "Branch or ref for big/tool" }))
+    .toHaveValue("main");
+  // Whether the account is a member is not known without its list, so nothing is claimed about it.
+  await expect.element(page.getByText(/^Your account is not a member/)).not.toBeInTheDocument();
+  await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+});
+
 test("a second GitHub account is connected with a token, has its own row, and lists its own repositories", async () => {
   await page.viewport(1280, 900);
   const first = {

@@ -198,12 +198,15 @@ export async function listRepositories(
   token: string,
   fetcher: typeof fetch = fetch,
   signal?: AbortSignal,
+  // shortcut: one listing reads for at most two minutes, add server-side search when accounts outgrow that.
+  limit = 120_000,
 ) {
   const repositories: Repository[] = [];
-  const discoverySignal = AbortSignal.any([
-    AbortSignal.timeout(25000),
-    ...(signal ? [signal] : []),
-  ]);
+  const deadline = Date.now() + limit;
+  const tooLong = () =>
+    new InputError(
+      `Listing this account's repositories took too long (${repositories.length} read before the limit). Add a repository by its address with Git URL instead, or narrow what the token can read.`,
+    );
   let page = 1;
   let nextPath: string | null =
     kind === "github"
@@ -211,11 +214,18 @@ export async function listRepositories(
       : "/projects?membership=true&per_page=100&page=1&order_by=last_activity_at";
 
   while (nextPath !== null) {
-    discoverySignal.throwIfAborted();
+    signal?.throwIfAborted();
+    const left = deadline - Date.now();
+    if (left <= 0) throw tooLong();
+    // Each page has its own 25 seconds, so a large account is not cut off by the sum of its pages.
+    const pageLimit = AbortSignal.timeout(Math.min(25000, left));
     const res = await readSourceResponse(hosts[kind] + nextPath, {
       headers: providerHeaders(kind, token),
       fetcher,
-      signal: discoverySignal,
+      signal: signal ? AbortSignal.any([pageLimit, signal]) : pageLimit,
+    }).catch((cause: unknown) => {
+      // A page cut short by the whole listing's limit is reported as that, not as a failed read.
+      throw pageLimit.aborted && Date.now() >= deadline ? tooLong() : cause;
     });
     let value: unknown;
     try {
