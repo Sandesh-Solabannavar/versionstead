@@ -108,6 +108,9 @@ test("macOS and Linux keep PATH first, then add install, version-manager and sys
       "/Users/owner/.local/bin",
       "/Users/owner/.local/share/mise/shims",
       "/Users/owner/.asdf/shims",
+      "/Users/owner/.local/share/fnm/aliases/default/bin",
+      "/Users/owner/.fnm/aliases/default/bin",
+      "/Users/owner/Library/Application Support/fnm/aliases/default/bin",
     ],
   );
   assert.deepEqual(
@@ -121,6 +124,8 @@ test("macOS and Linux keep PATH first, then add install, version-manager and sys
       "/home/owner/.local/bin",
       "/home/owner/.local/share/mise/shims",
       "/home/owner/.asdf/shims",
+      "/home/owner/.local/share/fnm/aliases/default/bin",
+      "/home/owner/.fnm/aliases/default/bin",
       "/usr/bin",
       "/bin",
       "/snap/bin",
@@ -131,6 +136,7 @@ test("macOS and Linux keep PATH first, then add install, version-manager and sys
     BUN_INSTALL: "/opt/bun",
     VOLTA_HOME: "/opt/volta",
     PNPM_HOME: "/opt/pnpm",
+    FNM_DIR: "/opt/fnm",
   };
   assert.deepEqual(toolDirectories(configured, "darwin", "/Users/owner"), [
     "/first",
@@ -142,6 +148,7 @@ test("macOS and Linux keep PATH first, then add install, version-manager and sys
     "/Users/owner/.local/bin",
     "/Users/owner/.local/share/mise/shims",
     "/Users/owner/.asdf/shims",
+    "/opt/fnm/aliases/default/bin",
     "/usr/bin",
     "/bin",
   ]);
@@ -154,11 +161,103 @@ test("macOS and Linux keep PATH first, then add install, version-manager and sys
     "/home/owner/.local/bin",
     "/home/owner/.local/share/mise/shims",
     "/home/owner/.asdf/shims",
+    "/opt/fnm/aliases/default/bin",
     "/usr/bin",
     "/bin",
     "/snap/bin",
   ]);
 });
+
+// nvm and fnm put Node on PATH from a shell profile, so an app started from a launcher never
+// inherits it. nvm is a shell script and does not exist on Windows.
+test(
+  "nvm's default Node is found from its alias files, without a shell",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), "versionstead-nvm-test-")));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const nvm = join(home, ".nvm");
+    for (const version of ["v18.20.0", "v22.3.0", "v20.11.1", "v9.11.2"])
+      await mkdir(join(nvm, "versions", "node", version, "bin"), { recursive: true });
+    await mkdir(join(nvm, "alias", "lts"), { recursive: true });
+    const bin = (version) => join(nvm, "versions", "node", version, "bin");
+    const found = async (alias, env = {}) => {
+      if (alias === null) await rm(join(nvm, "alias", "default"), { force: true });
+      else await writeFile(join(nvm, "alias", "default"), `${alias}\n`);
+      return toolDirectories({ PATH: "/first", ...env }, "linux", home).filter((directory) =>
+        directory.startsWith(nvm),
+      );
+    };
+    assert.deepEqual(await found("v18.20.0"), [bin("v18.20.0")]);
+    assert.deepEqual(await found("20"), [bin("v20.11.1")], "a partial version");
+    assert.deepEqual(await found("node"), [bin("v22.3.0")], "the newest installed");
+    assert.deepEqual(await found("stable"), [bin("v22.3.0")]);
+    await writeFile(join(nvm, "alias", "lts", "*"), "lts/iron\n");
+    await writeFile(join(nvm, "alias", "lts", "iron"), "v20.11.1\n");
+    assert.deepEqual(await found("lts/*"), [bin("v20.11.1")], "an alias of an alias");
+    // What nvm itself would not resolve falls back to the newest installed Node, never outside nvm.
+    assert.deepEqual(await found(null), [bin("v22.3.0")]);
+    assert.deepEqual(await found("24"), [bin("v22.3.0")], "not installed");
+    assert.deepEqual(await found("default"), [bin("v22.3.0")], "an alias of itself");
+    assert.deepEqual(await found("../../../etc/passwd"), [bin("v22.3.0")]);
+    const directories = toolDirectories({ PATH: "/first" }, "linux", home);
+    assert.ok(
+      directories.indexOf(bin("v22.3.0")) < directories.indexOf("/usr/bin"),
+      "before the system's own Node, as in the owner's shell",
+    );
+    assert.equal(directories[0], "/first");
+
+    // NVM_DIR, or XDG_CONFIG_HOME/nvm, replaces ~/.nvm.
+    const elsewhere = join(home, "config", "nvm");
+    await mkdir(join(elsewhere, "versions", "node", "v21.0.0", "bin"), { recursive: true });
+    const only = [join(elsewhere, "versions", "node", "v21.0.0", "bin")];
+    const from = (env) =>
+      toolDirectories({ PATH: "/first", ...env }, "linux", home).filter((directory) =>
+        directory.startsWith(home),
+      );
+    assert.deepEqual(
+      from({ NVM_DIR: elsewhere }).filter((directory) => directory.includes("/versions/node/")),
+      only,
+    );
+    assert.deepEqual(
+      from({ XDG_CONFIG_HOME: join(home, "config") }).filter((directory) =>
+        directory.includes("/versions/node/"),
+      ),
+      only,
+    );
+    assert.deepEqual(
+      toolDirectories({ PATH: "/first" }, "linux", join(home, "nobody")).filter((directory) =>
+        directory.includes("/versions/node/"),
+      ),
+      [],
+      "no nvm: nothing added",
+    );
+  },
+);
+
+test(
+  "fnm's default Node is found through its default alias, without a shell",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), "versionstead-fnm-test-")));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const fnm = join(home, ".local", "share", "fnm");
+    const installation = join(fnm, "node-versions", "v22.3.0", "installation");
+    await mkdir(join(installation, "bin"), { recursive: true });
+    await mkdir(join(fnm, "aliases"), { recursive: true });
+    await symlink(process.execPath, join(installation, "bin", "node"));
+    await symlink(installation, join(fnm, "aliases", "default"));
+    assert.equal(
+      await toolExecutable(
+        "node",
+        toolDirectories({ PATH: "" }, "linux", home).filter((directory) =>
+          directory.startsWith(home),
+        ),
+      ),
+      join(fnm, "aliases", "default", "bin", "node"),
+    );
+  },
+);
 
 test("fallback directories are absolute and unique: relative values, UNC-style entries and an empty home add nothing", () => {
   assert.deepEqual(

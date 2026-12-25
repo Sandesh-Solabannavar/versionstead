@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { access, mkdtemp, readdir, realpath, rm, stat } from "node:fs/promises";
-import { constants } from "node:fs";
+import { constants, readdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { promisify } from "node:util";
@@ -53,8 +53,52 @@ export const localPath = (path: string, platform: NodeJS.Platform = process.plat
   (platform !== "win32" || /^[a-z]:[\\/]/i.test(path));
 
 /**
+ * The bin directory of nvm's default Node, or null without nvm. nvm keeps each Node in
+ * versions/node/<version> and each alias as a file under alias/ naming a version, a partial one,
+ * "node" or "stable" (the newest installed), or another alias such as lts/*.
+ * ponytail: a default that nvm would resolve with data not on disk falls back to the newest
+ * installed Node; versions below 0.12 and io.js, which nvm keeps elsewhere, are not looked for.
+ */
+function nvmDefault(directory: string) {
+  let versions: string[];
+  try {
+    versions = readdirSync(posix.join(directory, "versions", "node"))
+      .filter((name) => /^v\d+\.\d+\.\d+$/.test(name))
+      .sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+  } catch {
+    return null;
+  }
+  if (!versions.length) return null;
+  let version = versions[0]!;
+  try {
+    let alias = "default";
+    for (const seen = new Set<string>(); !seen.has(alias) && seen.size < 8;) {
+      seen.add(alias);
+      // Flags such as --lts may precede the target. A name that climbs out of alias/ is not read.
+      const target = readFileSync(posix.join(directory, "alias", alias), "utf8")
+        .trim()
+        .split(/\s+/)
+        .at(-1)!;
+      if (!/^[\w.*-]+(\/[\w.*-]+)*$/.test(target) || target.includes("..")) break;
+      if (target === "node" || target === "stable") break;
+      const wanted = target.replace(/^v/, "");
+      const installed = versions.find((v) => v === `v${wanted}` || v.startsWith(`v${wanted}.`));
+      if (installed) {
+        version = installed;
+        break;
+      }
+      alias = target;
+    }
+  } catch {
+    // No default alias, or one that cannot be read: the newest installed Node stands.
+  }
+  return posix.join(directory, "versions", "node", version, "bin");
+}
+
+/**
  * Absolute directories to search for tools: the inherited PATH first, then the usual install and
- * version-manager locations. A Finder or Dock launch on macOS inherits only /usr/bin:/bin:/usr/sbin:/sbin.
+ * version-manager locations. A Finder or Dock launch on macOS inherits only /usr/bin:/bin:/usr/sbin:/sbin,
+ * and nvm and fnm put Node on PATH from a shell profile, which no app started from a launcher reads.
  */
 export function toolDirectories(
   env: NodeJS.ProcessEnv = process.env,
@@ -79,6 +123,8 @@ export function toolDirectories(
     add(env.VOLTA_HOME, "bin");
     add(env.PNPM_HOME);
     add(env.ProgramFiles, "nodejs");
+    // fnm's default alias links to the installation, which holds node.exe itself on Windows.
+    add(env.FNM_DIR || (env.APPDATA && paths.join(env.APPDATA, "fnm")), "aliases", "default");
   } else {
     const mac = platform === "darwin";
     if (mac) directories.push("/opt/homebrew/bin");
@@ -92,6 +138,18 @@ export function toolDirectories(
     add(home, ".local", "bin");
     add(home, ".local", "share", "mise", "shims");
     add(home, ".asdf", "shims");
+    const nvm =
+      env.NVM_DIR ||
+      (env.XDG_CONFIG_HOME ? paths.join(env.XDG_CONFIG_HOME, "nvm") : paths.join(home, ".nvm"));
+    if (paths.isAbsolute(nvm)) add(nvmDefault(nvm) ?? undefined);
+    // fnm: FNM_DIR, else its data folder, else the older locations it still honors.
+    const fnm = ["aliases", "default", "bin"];
+    if (env.FNM_DIR) add(env.FNM_DIR, ...fnm);
+    else {
+      add(env.XDG_DATA_HOME || paths.join(home, ".local", "share"), "fnm", ...fnm);
+      add(home, ".fnm", ...fnm);
+      if (mac) add(home, "Library", "Application Support", "fnm", ...fnm);
+    }
     directories.push("/usr/bin", "/bin");
     if (!mac) directories.push("/snap/bin");
   }

@@ -118,6 +118,8 @@ test("Windows fallback paths preserve PATH priority and include known directorie
     "Volta\\bin",
     "pnpm",
     "Program Files\\nodejs",
+    // fnm's default alias holds node.exe itself on Windows.
+    "Roaming\\fnm\\aliases\\default",
   ])
     assert(
       paths.some((p) => p.endsWith(suffix)),
