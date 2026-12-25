@@ -147,15 +147,22 @@ const every = (minutes: number) =>
           : `every ${minutes} min`;
 const sentence = (text: string) => text[0]!.toUpperCase() + text.slice(1);
 
+/** The intervals every schedule control offers, in minutes, with the one in use among them. */
+export const scanIntervalMinutes = (current?: number): number[] =>
+  [...new Set([15, 60, 360, 720, 1440, ...(current === undefined ? [] : [current])])].sort(
+    (a, b) => a - b,
+  );
+
 /** What one project's automatic scans can follow: the shared interval, its own, or none. */
 export function scheduleChoices(
   schedule: Project["schedule"],
   sharedMinutes: number,
 ): { value: string; label: string }[] {
-  const own = typeof schedule === "number" ? [schedule] : [];
+  const own = typeof schedule === "number" ? schedule : undefined;
   return [
     { value: "shared", label: `With the other projects (${every(sharedMinutes)})` },
-    ...[...new Set([15, 60, 360, 1440, 10080, ...own])]
+    // A project that rarely changes can also wait a week.
+    ...[...new Set([...scanIntervalMinutes(own), 10080])]
       .sort((a, b) => a - b)
       .map((minutes) => ({ value: String(minutes), label: sentence(every(minutes)) })),
     { value: "paused", label: "No automatic scans" },

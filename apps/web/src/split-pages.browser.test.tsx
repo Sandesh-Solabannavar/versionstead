@@ -557,6 +557,15 @@ test("a past mark on the timeline is a button that opens its attempt in the scan
     .toHaveTextContent("api");
 });
 
+test("Background service offers twelve hours for projects as it does for This PC", async () => {
+  open("/service");
+  for (const label of ["PC scan interval", "Project scan interval"]) {
+    await page.getByRole("combobox", { name: label }).click();
+    await expect.element(page.getByRole("option", { name: "Every 12 hours" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+  }
+});
+
 const failedProject = (id: string, errors: string[]): Project => ({
   ...project(id, []),
   packageManager: "unknown",

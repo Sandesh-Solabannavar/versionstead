@@ -197,7 +197,7 @@ export function Service() {
                 label="PC scan interval"
                 value={String(settings.pcIntervalMinutes)}
                 disabled={unavailable("pcIntervalMinutes")}
-                items={intervalOptions([15, 60, 360, 720, 1440, settings.pcIntervalMinutes])}
+                items={intervalOptions(settings.pcIntervalMinutes)}
                 onChange={(value) =>
                   changeSetting("pcIntervalMinutes", Number(value), "PC scan interval saved.")
                 }
@@ -212,7 +212,7 @@ export function Service() {
                 label="Project scan interval"
                 value={String(settings.projectIntervalMinutes)}
                 disabled={unavailable("projectIntervalMinutes")}
-                items={intervalOptions([15, 60, 360, 1440, settings.projectIntervalMinutes])}
+                items={intervalOptions(settings.projectIntervalMinutes)}
                 onChange={(value) =>
                   changeSetting(
                     "projectIntervalMinutes",

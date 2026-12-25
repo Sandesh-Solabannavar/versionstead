@@ -59,6 +59,7 @@ import {
   timestamp,
 } from "./ui";
 import { hostLabel } from "./monitoring-view";
+import { scanIntervalMinutes } from "./project-rows";
 import { settingsSections } from "./settings-navigation";
 import { SettingsSearchTargets } from "./components/settings-controls";
 
@@ -67,12 +68,10 @@ import { SettingsSearchTargets } from "./components/settings-controls";
 const providerName = (kind: ProviderKind) => (kind === "github" ? "GitHub" : "GitLab");
 
 function scanIntervals(current: number) {
-  return [...new Set([15, 60, 360, 720, 1440, current])]
-    .sort((a, b) => a - b)
-    .map((value) => ({
-      value: String(value),
-      label: value < 60 ? `${value} minutes` : `${value / 60} ${value === 60 ? "hour" : "hours"}`,
-    }));
+  return scanIntervalMinutes(current).map((value) => ({
+    value: String(value),
+    label: value < 60 ? `${value} minutes` : `${value / 60} ${value === 60 ? "hour" : "hours"}`,
+  }));
 }
 
 function cooldownChoices(current: number) {

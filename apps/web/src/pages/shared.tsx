@@ -38,6 +38,7 @@ import {
   uniqueRowLabels,
   type UpgradeOption,
 } from "../monitoring-view";
+import { scanIntervalMinutes } from "../project-rows";
 import { candidateSeen } from "../release-signals";
 import { Choice } from "../components/settings-controls";
 import {
@@ -68,16 +69,14 @@ export const maintenanceItems = [
   { value: "watch", label: "Watch only" },
 ];
 
-export function intervalOptions(values: number[]) {
-  return [...new Set(values)]
-    .sort((a, b) => a - b)
-    .map((value) => ({
-      value: String(value),
-      label:
-        value === 60
-          ? "Every hour"
-          : "Every " + (value >= 60 ? value / 60 + " hours" : value + " min"),
-    }));
+export function intervalOptions(current: number) {
+  return scanIntervalMinutes(current).map((value) => ({
+    value: String(value),
+    label:
+      value === 60
+        ? "Every hour"
+        : "Every " + (value >= 60 ? value / 60 + " hours" : value + " min"),
+  }));
 }
 
 export function SelectControl({

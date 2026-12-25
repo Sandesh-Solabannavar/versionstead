@@ -6,6 +6,7 @@ import {
   dependencyRows,
   projectSummary,
   scheduleChange,
+  scanIntervalMinutes,
   scheduleChoices,
   scheduleValue,
 } from "./project-rows.ts";
@@ -150,10 +151,14 @@ test("a project's schedule choices: with the others, its own interval, or no aut
     "15=Every 15 min",
     "60=Every hour",
     "360=Every 6 hours",
+    "720=Every 12 hours",
     "1440=Every day",
     "10080=Every week",
     "paused=No automatic scans",
   ]);
+  // Every schedule control offers these, plus whatever is set now.
+  assert.deepEqual(scanIntervalMinutes(45), [15, 45, 60, 360, 720, 1440]);
+  assert.deepEqual(scanIntervalMinutes(720), [15, 60, 360, 720, 1440]);
   // An interval set elsewhere stays selectable, and the shared one is named as it is now.
   assert.ok(labels(45, 720).includes("45=Every 45 min"));
   assert.equal(labels(45, 720)[0], "shared=With the other projects (every 12 hours)");
