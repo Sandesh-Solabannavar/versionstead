@@ -350,6 +350,7 @@ const findingFields = [
   "license",
   "provenance",
   "sourceRepository",
+  "installedRelease",
   "aliases",
   "advisoryPublishedAt",
   "advisoryModifiedAt",

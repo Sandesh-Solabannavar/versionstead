@@ -351,6 +351,7 @@ export function ReleaseFacts({
     | "license"
     | "provenance"
     | "sourceRepository"
+    | "installedRelease"
   >;
   cooldownDays: number;
 }) {
@@ -395,9 +396,15 @@ export function ReleaseFacts({
         </>
       )}
       <dt>License</dt>
-      <dd>{licenseText(finding.license)}</dd>
+      <dd>{licenseText(finding.license, finding.installedRelease?.license)}</dd>
       <dt>Provenance</dt>
-      <dd>{provenanceText(finding.provenance)}</dd>
+      <dd>{provenanceText(finding.provenance, finding.installedRelease?.provenance)}</dd>
+      {finding.installedRelease?.publishedAt && (
+        <>
+          <dt>Installed version released</dt>
+          <dd>{timestamp(finding.installedRelease.publishedAt)}</dd>
+        </>
+      )}
       {finding.sourceRepository && (
         <>
           <dt>What changed</dt>

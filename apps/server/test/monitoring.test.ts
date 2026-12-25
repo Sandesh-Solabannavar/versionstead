@@ -3766,8 +3766,7 @@ test("Cancel is refused once a scan is writing its results, which then finish no
     }),
     // Plan A's lifecycle lookup runs after the scan has written its dependencies; hold it open.
     // A 500 is not retried (a 429 or 503 would be asked again and never answered).
-    sourceFetch: () =>
-      new Promise((resolve) => (respond = () => resolve(new Response("{}", { status: 500 })))),
+    sourceFetch: holdSource((release) => (respond = release)),
   });
   coordinator.changeSettings({ paused: true });
   await npmFixture(join(root, "app"), { engines: { node: ">=24" } });
@@ -3807,8 +3806,7 @@ test("Cancel is refused once This PC has written its inventory, which then finis
     }),
     // The release-facts lookup runs after This PC has written its inventory; hold it open. A 500 is
     // not retried (a 429 or 503 would be asked again and never answered).
-    sourceFetch: () =>
-      new Promise((resolve) => (respond = () => resolve(new Response("{}", { status: 500 })))),
+    sourceFetch: holdSource((release) => (respond = release)),
   });
   coordinator.changeSettings({ paused: true });
   coordinator.requestScan({ target: "pc" });
@@ -3987,8 +3985,7 @@ test("Retry failed checks queues nothing for This PC while its scan finishes", a
       updateChecks: "partial",
     }),
     // Held in the release-facts lookup, after the update checks took their final status.
-    sourceFetch: () =>
-      new Promise((resolve) => (respond = () => resolve(new Response("{}", { status: 500 })))),
+    sourceFetch: holdSource((release) => (respond = release)),
   });
   coordinator.changeSettings({ paused: true });
   coordinator.requestScan({ target: "pc" });
@@ -4692,3 +4689,22 @@ test("live progress carries only progress fields, never inventory or findings", 
     "settings",
   ]);
 });
+
+// A deps.dev that answers nothing until the release it hands out is called. A scan asks more than
+// once (the candidate and the installed version), so every request is held, and one made after the
+// release is answered at once. A 500 is not retried.
+function holdSource(hand: (release: () => void) => void) {
+  const waiting: (() => void)[] = [];
+  let released = false;
+  const release = () => {
+    released = true;
+    for (const answer of waiting.splice(0)) answer();
+  };
+  return () =>
+    new Promise<Response>((resolve) => {
+      const answer = () => resolve(new Response("{}", { status: 500 }));
+      if (released) answer();
+      else waiting.push(answer);
+      hand(release);
+    });
+}

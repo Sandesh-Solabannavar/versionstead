@@ -38,6 +38,56 @@ test("a missing license or provenance reads Unknown, never as a negative signal"
   assert.equal(provenanceText(false), "Unknown", "Not attested is not the same as unattested");
 });
 
+test("the installed version's license and provenance read beside the candidate's, and warn when they differ", () => {
+  assert.equal(licenseText("MIT", "Apache-2.0"), "MIT — the installed version is Apache-2.0");
+  assert.equal(licenseText("MIT", "MIT"), "MIT");
+  assert.equal(licenseText("MIT", undefined), "MIT", "An unknown installed license claims nothing");
+  assert.equal(licenseText(undefined, "MIT"), "Unknown — the installed version is MIT");
+  assert.equal(provenanceText(true, true), "Provenance attested");
+  assert.equal(provenanceText(undefined, true), "Unknown — the installed version is attested");
+  assert.equal(provenanceText(undefined, undefined), "Unknown");
+
+  const answered = { availableVersion: "2.0.0", publishedAt: "2026-01-01T00:00:00.000Z" };
+  assert.deepEqual(
+    updateWarnings(
+      {
+        ...answered,
+        license: "MIT",
+        installedRelease: { license: "Apache-2.0", provenance: true },
+      },
+      0,
+      now,
+    ),
+    [
+      { kind: "license-change", text: "The license changes from Apache-2.0 to MIT." },
+      {
+        kind: "provenance-lost",
+        text: "The installed version has attested provenance; deps.dev lists none for version 2.0.0.",
+      },
+    ],
+  );
+  const kinds = (finding: Parameters<typeof updateWarnings>[0]) =>
+    updateWarnings(finding, 0, now).map((warning) => warning.kind);
+  // The same license, and provenance on both, is no reason to ask.
+  assert.deepEqual(
+    kinds({
+      ...answered,
+      license: "MIT",
+      provenance: true,
+      installedRelease: { license: "MIT", provenance: true },
+    }),
+    [],
+  );
+  // A license known on one side only is unknown, not a change.
+  assert.deepEqual(kinds({ ...answered, installedRelease: { license: "MIT" } }), []);
+  assert.deepEqual(kinds({ ...answered, license: "MIT", installedRelease: {} }), []);
+  // deps.dev did not answer for the candidate: its provenance is unknown, not lost.
+  assert.deepEqual(
+    kinds({ availableVersion: "2.0.0", installedRelease: { provenance: true } }),
+    [],
+  );
+});
+
 test("a release younger than the cooldown says when it is old enough, and one with neither a date nor a first-seen time is unknown", () => {
   const until = dayOf("2026-10-11T12:00:00.000Z");
   assert.deepEqual(releaseAge("2026-10-08T12:00:00.000Z", 3, now), {

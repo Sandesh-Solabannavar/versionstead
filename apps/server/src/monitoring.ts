@@ -2006,12 +2006,15 @@ export class MonitoringCoordinator {
       finding.availableVersion !== null
         ? `${finding.packageName}@${finding.availableVersion}`
         : null;
-    // A newer latest release is asked about too: Include major updates installs it instead.
+    // A newer latest release is asked about too: Include major updates installs it instead. So is
+    // the installed version, to show what the update changes.
     const candidates = findings.flatMap((finding) =>
       key(finding)
-        ? [finding.availableVersion!, ...(finding.latest ? [finding.latest.version] : [])].map(
-            (version) => ({ name: finding.packageName!, version }),
-          )
+        ? [
+            finding.availableVersion!,
+            ...(finding.latest ? [finding.latest.version] : []),
+            ...(finding.installedVersion ? [finding.installedVersion] : []),
+          ].map((version) => ({ name: finding.packageName!, version }))
         : [],
     );
     if (!candidates.length) return findings;
@@ -2035,7 +2038,7 @@ export class MonitoringCoordinator {
     // that arrived are used, the rest read unknown, and the count below says how many were checked.
     attempt.coverage = [
       ...attempt.coverage,
-      `Release age, license and provenance (deps.dev): ${checked}/${total} update candidates`,
+      `Release age, license and provenance (deps.dev): ${checked}/${total} releases, the installed versions included`,
     ];
     return findings.map((finding) => {
       const name = key(finding);
@@ -2044,8 +2047,18 @@ export class MonitoringCoordinator {
         name !== null && finding.latest
           ? facts.get(`${finding.packageName}@${finding.latest.version}`)?.publishedAt
           : undefined;
+      const installed =
+        name !== null && finding.installedVersion
+          ? facts.get(`${finding.packageName}@${finding.installedVersion}`)
+          : undefined;
+      const installedRelease = {
+        ...(installed?.publishedAt ? { publishedAt: installed.publishedAt } : {}),
+        ...(installed?.license ? { license: installed.license } : {}),
+        ...(installed?.provenance ? { provenance: true as const } : {}),
+      };
       return {
         ...finding,
+        ...(Object.keys(installedRelease).length ? { installedRelease } : {}),
         ...(fact?.publishedAt ? { publishedAt: fact.publishedAt } : {}),
         ...(fact?.license ? { license: fact.license } : {}),
         ...(fact?.provenance ? { provenance: true as const } : {}),

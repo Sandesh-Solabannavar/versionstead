@@ -47,14 +47,22 @@ export function candidateAdvisoriesText(value: readonly string[] | undefined): s
       : `${value.length} known: ${value.join(", ")}`;
 }
 
-/** How the candidate's declared license reads. A missing one is unknown, not a negative signal. */
-export function licenseText(value: string | undefined): string {
-  return value || "Unknown";
+/**
+ * How the candidate's declared license reads, with the installed version's when that is known and
+ * differs. A missing one is unknown, not a negative signal.
+ */
+export function licenseText(value: string | undefined, installed?: string): string {
+  return `${value || "Unknown"}${installed && installed !== value ? ` — the installed version is ${installed}` : ""}`;
 }
 
-/** How provenance reads: attested when deps.dev verified it. Absence is unknown, not "unattested". */
-export function provenanceText(value: boolean | undefined): string {
-  return value ? "Provenance attested" : "Unknown";
+/**
+ * How provenance reads: attested when deps.dev verified it. Absence is unknown, not "unattested",
+ * and then an attested installed version is named.
+ */
+export function provenanceText(value: boolean | undefined, installed?: boolean): string {
+  return value
+    ? "Provenance attested"
+    : `Unknown${installed ? " — the installed version is attested" : ""}`;
 }
 
 /**
@@ -111,7 +119,9 @@ export type UpdateWarning = {
     | "install-script"
     | "too-new"
     | "deprecated-candidate"
-    | "node-conflict";
+    | "node-conflict"
+    | "license-change"
+    | "provenance-lost";
   text: string;
 };
 
@@ -129,7 +139,13 @@ export function updateWarnings(
         Partial<
           Pick<
             Finding,
-            "detectedAt" | "candidateSeenAt" | "candidateNode" | "candidateNodeConflict"
+            | "detectedAt"
+            | "candidateSeenAt"
+            | "candidateNode"
+            | "candidateNodeConflict"
+            | "license"
+            | "provenance"
+            | "installedRelease"
           >
         >)
     | undefined,
@@ -144,6 +160,7 @@ export function updateWarnings(
     finding.candidateSeenAt ?? finding.detectedAt,
   );
   const advisories = finding.candidateAdvisories ?? [];
+  const was = finding.installedRelease;
   return [
     ...(advisories.length > 0
       ? [
@@ -175,6 +192,24 @@ export function updateWarnings(
           {
             kind: "node-conflict" as const,
             text: `Version ${finding.availableVersion} supports Node.js ${finding.candidateNode}, which does not include ${finding.candidateNodeConflict}.`,
+          },
+        ]
+      : []),
+    // Both licenses known: one known alone is unknown, not a change.
+    ...(finding.license && was?.license && was.license !== finding.license
+      ? [
+          {
+            kind: "license-change" as const,
+            text: `The license changes from ${was.license} to ${finding.license}.`,
+          },
+        ]
+      : []),
+    // Only when deps.dev answered for the candidate (it has its publish time): unknown is not lost.
+    ...(was?.provenance && finding.publishedAt && !finding.provenance
+      ? [
+          {
+            kind: "provenance-lost" as const,
+            text: `The installed version has attested provenance; deps.dev lists none for version ${finding.availableVersion}.`,
           },
         ]
       : []),

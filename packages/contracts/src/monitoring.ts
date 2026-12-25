@@ -268,6 +268,17 @@ export const Finding = Schema.Struct({
   /** Update findings: present when deps.dev reports verified provenance for the candidate; absent is unknown, not unattested. */
   provenance: Schema.optional(Schema.Literal(true)),
   /**
+   * Update findings: the same deps.dev facts for the installed version, to compare with the
+   * candidate's. A missing fact is unknown, and the whole is absent when none is known.
+   */
+  installedRelease: Schema.optional(
+    Schema.Struct({
+      publishedAt: Schema.optional(Schema.String),
+      license: Schema.optional(Schema.String),
+      provenance: Schema.optional(Schema.Literal(true)),
+    }),
+  ),
+  /**
    * Update findings: the source repository deps.dev relates to the candidate, where its releases or
    * changelog say what changed. The package's own metadata usually names it, so it is not verified.
    * Absent when unknown.
