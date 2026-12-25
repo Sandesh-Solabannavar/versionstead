@@ -643,11 +643,13 @@ test("large crafted lockfiles reach their verdicts", async () => {
     "pnpm-lock.yaml": `lockfileVersion: '9.0'\nimporters: {}\nsnapshots:\n${keys}\n`,
   };
   const read = async (name) => files[name] ?? null;
-  // 40,000 unique keys parse, and the package limit then rejects the lockfile.
-  await assert.rejects(
-    inspectProjectFiles(read),
-    (e) =>
-      e instanceof InputError && e.status === "unsupported" && /10,000 packages/.test(e.message),
+  // 40,000 unique keys parse; the first 10,000 are checked and the scan says the rest was not.
+  const large = await inspectProjectFiles(read);
+  assert.equal(large.dependencies.length, 10000);
+  assert.ok(
+    large.errors.includes(
+      "The project has more than 10,000 packages; only the first 10,000 were checked.",
+    ),
   );
   files["pnpm-lock.yaml"] += "  pkg-0@1.0.0: {}\n";
   await assert.rejects(inspectProjectFiles(read), /pnpm lockfile is malformed/);

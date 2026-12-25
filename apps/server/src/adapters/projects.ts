@@ -420,8 +420,22 @@ function parseJson(text: string) {
 
 export type ProjectReader = (name: string, limit?: number) => Promise<string | null>;
 
+// A scan checks a bounded amount. Past a bound the project is partial, not unsupported: what fits is
+// checked, declared packages first, and an error says the rest was not.
+const maxRecords = 10000;
+const maxImporters = 100;
+const tooManyPackages =
+  "The project has more than 10,000 packages; only the first 10,000 were checked.";
+const tooManyWorkspaces =
+  "The project has more than 100 workspaces; only the first 100 were read, and the others' own dependencies are checked as indirect packages.";
+function room(dependencies: readonly Dependency[], errors: string[]) {
+  if (dependencies.length < maxRecords) return true;
+  errors.push(tooManyPackages);
+  return false;
+}
+
 /** A version 1 lockfile's nested tree (npm 5 and 6), as the flat `packages` map of versions 2 and 3. */
-function npmV1Packages(lock: Record<string, unknown>) {
+function npmV1Packages(lock: Record<string, unknown>, errors: string[]) {
   const packages: Record<string, unknown> = {};
   const malformed = () => new InputError("The npm lockfile is malformed.");
   // A list of trees still to read, not recursion, and a depth limit: each level lengthens every
@@ -435,8 +449,11 @@ function npmV1Packages(lock: Record<string, unknown>) {
     for (const [name, value] of Object.entries(tree)) {
       if (!packageName(name) || !value || typeof value !== "object" || Array.isArray(value))
         throw malformed();
-      if (++count > 10000)
-        throw new InputError("The lockfile exceeds 10,000 packages.", "unsupported");
+      // Each location can be long, so the map itself stops at the bound.
+      if (++count > maxRecords) {
+        errors.push(tooManyPackages);
+        return packages;
+      }
       const { dependencies, requires, version, ...facts } = value as Record<string, unknown>;
       // An alias is recorded as "npm:real@1.2.3".
       const target = alias(string(version), name);
@@ -463,11 +480,9 @@ async function npmInputs(
   if (format !== 1 && format !== 2 && format !== 3) {
     throw new InputError("Only npm package-lock versions 1, 2 and 3 are supported.", "unsupported");
   }
-  const packages = format === 1 ? npmV1Packages(lock) : object(lock.packages);
-  const entries = Object.entries(packages);
-  if (entries.length > 10000)
-    throw new InputError("The lockfile exceeds 10,000 packages.", "unsupported");
   const errors: string[] = [];
+  const packages = format === 1 ? npmV1Packages(lock, errors) : object(lock.packages);
+  const entries = Object.entries(packages);
   const importers = new Map<string, Declaration[]>([[".", declarations(manifest, ".")]]);
   let linkedOutside = false;
   for (const [path, value] of entries) {
@@ -478,8 +493,10 @@ async function npmInputs(
       linkedOutside = true;
       continue;
     }
-    if (importers.size >= 100)
-      throw new InputError("The project exceeds 100 workspace importers.", "unsupported");
+    if (importers.size >= maxImporters) {
+      errors.push(tooManyWorkspaces);
+      continue;
+    }
     const input = await read(`${path}/package.json`, 1024 * 1024);
     if (input === null) errors.push("A workspace importer has no readable package.json.");
     else importers.set(path, declarations(parseJson(input), path));
@@ -494,8 +511,7 @@ async function npmInputs(
       ? declarations(object(importerMetadata), importer)
       : [];
     for (const declaration of declared) {
-      if (dependencies.length >= 10000)
-        throw new InputError("The project exceeds 10,000 dependency records.", "unsupported");
+      if (!room(dependencies, errors)) continue;
       const local = `${importer === "." ? "" : `${importer}/`}node_modules/${declaration.name}`;
       const location = packages[local] ? local : `node_modules/${declaration.name}`;
       const entry = packages[location] ? object(packages[location]) : null;
@@ -543,8 +559,7 @@ async function npmInputs(
     if (location.includes("\\") || location.split("/").includes("..") || isAbsolute(location))
       throw new InputError("An npm package location escapes the selected project.");
     const entry = object(value);
-    if (dependencies.length >= 10000)
-      throw new InputError("The project exceeds 10,000 dependency records.", "unsupported");
+    if (!room(dependencies, errors)) break;
     const name = location.split("node_modules/").at(-1) ?? "";
     if (!packageName(name)) throw new InputError("An npm package identity is malformed.");
     const record = {
@@ -853,21 +868,16 @@ async function pnpmInputs(
   // The range each catalog entry had at the last install (https://pnpm.io/catalogs).
   // shortcut: pnpm-workspace.yaml is not read, so a catalog edited since then goes unnoticed; compare the two when scans read that file.
   const catalogs = object(lock.catalogs ?? {});
-  if (
-    Object.keys(importers).length > 100 ||
-    Object.keys(snapshots).length > 10000 ||
-    Object.keys(packages).length > 10000
-  ) {
-    throw new InputError("The lockfile exceeds 100 importers or 10,000 packages.", "unsupported");
-  }
   const dependencies: Dependency[] = [];
   const errors: string[] = [];
+  const selected = Object.entries(importers).slice(0, maxImporters);
+  if (Object.keys(importers).length > maxImporters) errors.push(tooManyWorkspaces);
   if (Object.keys(packages).length && !Object.keys(snapshots).length)
     errors.push("The pnpm lockfile has no resolved snapshots.");
   const direct = new Set<string>();
   // The record for each snapshot, to tell which package depends on which.
   const at: Nodes = new Map();
-  for (const [importer, value] of Object.entries(importers)) {
+  for (const [importer, value] of selected) {
     const importerPath = importer === "." ? "package.json" : `${importer}/package.json`;
     const manifest = await read(importerPath, 1024 * 1024);
     if (manifest === null) errors.push("A workspace importer has no readable package.json.");
@@ -876,8 +886,7 @@ async function pnpmInputs(
     for (const [section, role] of sections) {
       if (importerEntry[section] === undefined) continue;
       for (const [name, raw] of Object.entries(object(importerEntry[section]))) {
-        if (dependencies.length >= 10000)
-          throw new InputError("The project exceeds 10,000 dependency records.", "unsupported");
+        if (!room(dependencies, errors)) continue;
         if (!packageName(name)) throw new InputError("A pnpm dependency identity is malformed.");
         const entry = object(raw);
         const specifier = string(entry.specifier);
@@ -941,8 +950,7 @@ async function pnpmInputs(
     }
     for (const declaration of declared) {
       if (!dependencies.some((d) => d.importer === importer && d.name === declaration.name)) {
-        if (dependencies.length >= 10000)
-          throw new InputError("The project exceeds 10,000 dependency records.", "unsupported");
+        if (!room(dependencies, errors)) continue;
         errors.push("A requested dependency is missing from the pnpm lockfile.");
         dependencies.push(
           dependency(`${importer}/${declaration.name}`, declaration.name, null, null, declaration),
@@ -959,8 +967,7 @@ async function pnpmInputs(
       continue;
     }
     if (direct.has(key)) continue;
-    if (dependencies.length >= 10000)
-      throw new InputError("The project exceeds 10,000 dependency records.", "unsupported");
+    if (!room(dependencies, errors)) break;
     const entry = packages[`${parsed.name}@${parsed.version}`]
       ? object(packages[`${parsed.name}@${parsed.version}`])
       : null;
@@ -1005,7 +1012,7 @@ async function pnpmInputs(
       legacy
         ? `pnpm lockfile v${format}: workspace importers and resolved packages`
         : "pnpm lockfile v9: workspace importers and resolved snapshots",
-      `${Object.keys(importers).length} selected workspace importer(s)`,
+      `${selected.length} selected workspace importer(s)`,
       "Lockfile evidence only; node_modules is not inspected",
       `Lockfile facts for every package: deprecation (${deprecatedCount(dependencies)} deprecated). ${legacy ? "Install scripts and licenses are not read from this format." : "pnpm's lockfile records no install scripts or licenses."}`,
       ...outsideRegistry(
@@ -1048,8 +1055,6 @@ async function bunInputs(
   const workspaces = object(lock.workspaces);
   const packages = object(lock.packages);
   const workspaceEntries = Object.entries(workspaces);
-  if (workspaceEntries.length > 100 || Object.keys(packages).length > 10000)
-    throw new InputError("The lockfile exceeds 100 importers or 10,000 packages.", "unsupported");
   if (!Object.hasOwn(workspaces, ""))
     throw new InputError("The Bun lockfile has no root workspace.");
   // Check all workspace paths before asking either the filesystem or provider to read them.
@@ -1123,12 +1128,12 @@ async function bunInputs(
   // The record at each lockfile location, to tell which package depends on which.
   const at: Nodes = new Map();
   const add = (record: Dependency, location?: string) => {
-    if (dependencies.length >= 10000)
-      throw new InputError("The project exceeds 10,000 dependency records.", "unsupported");
+    if (!room(dependencies, errors)) return;
     dependencies.push(record);
     if (location !== undefined) place(at, location, record);
   };
-  for (const [path, value] of workspaceEntries) {
+  if (workspaceEntries.length > maxImporters) errors.push(tooManyWorkspaces);
+  for (const [path, value] of workspaceEntries.slice(0, maxImporters)) {
     const importer = path || ".";
     const metadata = object(value);
     const workspaceName = string(metadata.name);
@@ -1264,7 +1269,7 @@ async function bunInputs(
       .digest("hex"),
     coverage: [
       `Bun text lockfile v${lock.lockfileVersion}: workspace, catalog, and resolved package evidence`,
-      `${workspaceEntries.length} selected workspace importer(s)`,
+      `${Math.min(workspaceEntries.length, maxImporters)} selected workspace importer(s)`,
       "Lockfile evidence only; node_modules is not inspected",
       "Bun registry classification uses lockfile resolutions and selected-root bunfig.toml; a default registry set outside the project is not inspected",
       "Bun's lockfile records no deprecation, install script or license for its packages; those are unknown here.",
@@ -1319,8 +1324,6 @@ function parseYarnLock(text: string): YarnEntry[] {
         .map((key) => key.trim())
         .filter(Boolean);
       if (!content.endsWith(":") || !keys.length) throw malformed();
-      if (entries.length > 10000)
-        throw new InputError("The lockfile exceeds 10,000 packages.", "unsupported");
       entry = { keys, fields: new Map(), blocks: new Map() };
       entries.push(entry);
       block = undefined;
@@ -1441,8 +1444,7 @@ async function yarnInputs(
     item: Locked | undefined,
     declaration?: Declaration,
   ) => {
-    if (dependencies.length >= 10000)
-      throw new InputError("The project exceeds 10,000 dependency records.", "unsupported");
+    if (!room(dependencies, errors)) return;
     const record = dependency(
       location,
       name,
@@ -1466,13 +1468,18 @@ async function yarnInputs(
   // Yarn 2 and later lock each workspace; Yarn 1 locks none, so only the root's manifest is known.
   // shortcut: a Yarn 1 workspace's own dependencies read as indirect, read the workspace manifests
   // when the project reader can list the folders its `workspaces` globs name.
-  const importers = modern
+  const workspaces = modern
     ? [...new Set(locked.values())].filter((item) => item.workspace !== null)
     : [null];
-  if (modern && !importers.some((item) => item?.workspace === "."))
+  const isRoot = (item: Locked | null) => item?.workspace === ".";
+  if (modern && !workspaces.some(isRoot))
     throw new InputError("The Yarn lockfile has no root workspace.");
-  if (importers.length > 100)
-    throw new InputError("The lockfile exceeds 100 importers.", "unsupported");
+  if (workspaces.length > maxImporters) errors.push(tooManyWorkspaces);
+  // The root first: Yarn sorts its lockfile by name, and the root must be among those read.
+  const importers = [
+    ...workspaces.filter(isRoot),
+    ...workspaces.filter((item) => !isRoot(item)),
+  ].slice(0, maxImporters);
   for (const workspace of importers) {
     const path = workspace?.workspace ?? ".";
     if (
