@@ -119,6 +119,7 @@ import {
   staleMonitoringAdvice,
   trayCanRestart,
   quitWarning,
+  showError,
   trayIconPixels,
   trayScan,
   traySignature,
@@ -402,10 +403,7 @@ async function createWindow(show = !smoke, initialPath = "/") {
     const destination = externalApplicationUrl(url);
     if (destination && window && trustedLocation(window.webContents.getURL())) {
       void shell.openExternal(destination).catch(() => {
-        dialog.showErrorBox(
-          "Versionstead",
-          "The link could not open. Check your default browser and retry.",
-        );
+        showError(dialog, "The link could not open. Check your default browser and retry.");
       });
     }
     return { action: "deny" };
@@ -464,8 +462,8 @@ function reopenFailed() {
 /** The tray's Start and Restart monitoring failure: a StartupError's own message, else the generic advice. */
 function showStartupFailure(verb: "start" | "restart") {
   return (error: unknown) => {
-    dialog.showErrorBox(
-      "Versionstead",
+    showError(
+      dialog,
       error instanceof StartupError
         ? error.message
         : `Monitoring could not ${verb}. Check Node.js 24 and the background host status, then retry. Saved evidence is retained.`,
@@ -604,8 +602,8 @@ async function action(path: string, method: string, body?: unknown) {
     if (!response.ok) throw new Error("Coordinator rejected the action");
     await updateTray();
   } catch {
-    dialog.showErrorBox(
-      "Versionstead",
+    showError(
+      dialog,
       "The action could not be completed. Open Background monitoring to inspect the current connection and retry.",
     );
   }
@@ -755,6 +753,7 @@ function fail(error: unknown) {
     console.error(
       `Desktop smoke diagnostic: ${error instanceof Error ? error.message : "unknown error"}`,
     );
+  // The one box that waits on purpose: the app exits right after, which would close any other kind.
   else if (!started) dialog.showErrorBox("Versionstead", message);
   stopLinuxThemeWatcher();
   app.exit(1);

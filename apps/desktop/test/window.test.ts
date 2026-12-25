@@ -20,6 +20,7 @@ import {
   secondInstanceAction,
   titleBarOptions,
   quitWarning,
+  showError,
   trayIconPixels,
   trayScan,
   traySignature,
@@ -447,6 +448,20 @@ test("Quit asks first only while a tool update or a project command runs, and sa
   assert.equal(both.message, "A tool update and a project command are still running.");
   assert.match(both.detail, /can leave the tool broken/);
   assert.match(both.detail, /already changed in the project stays/);
+});
+
+test("an error box does not stop the app while it is open, and a box that cannot open is not a crash", async () => {
+  const shown: unknown[] = [];
+  // A box nobody closes: the call must still come back, or the tray and the poll stop with it.
+  showError({ showMessageBox: (options) => (shown.push(options), new Promise(() => {})) }, "No.");
+  assert.deepEqual(shown, [{ type: "error", title: "Versionstead", message: "No." }]);
+  let unhandled = 0;
+  const count = () => unhandled++;
+  process.on("unhandledRejection", count);
+  showError({ showMessageBox: () => Promise.reject(new Error("no display")) }, "No.");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  process.off("unhandledRejection", count);
+  assert.equal(unhandled, 0);
 });
 
 test("the tray says what needs attention, and never that nothing does", () => {

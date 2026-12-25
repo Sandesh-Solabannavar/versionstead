@@ -4,6 +4,7 @@ import type {
   BrowserWindow,
   BrowserWindowConstructorOptions,
   MenuItemConstructorOptions,
+  MessageBoxOptions,
 } from "electron";
 import {
   decodeWindowPreferences,
@@ -289,6 +290,20 @@ export function traySignature(
   if (!runtime) return "disconnected";
   const counts = trayAttention(attention);
   return `connected:${paused ? "paused" : "active"}:${runtime.host}:${runtime.mode}${counts ? `:${counts}` : ""}${release ? `:release ${release}` : ""}${scan?.line ? `:${scan.line}:${scan.cancel ?? ""}` : ""}`;
+}
+
+/**
+ * Shows an error the owner must see without stopping the main process. Electron's error box waits
+ * for its button, and with it wait the tray, the notification poll and every window.
+ */
+export function showError(
+  dialog: { showMessageBox(options: MessageBoxOptions): Promise<unknown> },
+  message: string,
+) {
+  void dialog
+    .showMessageBox({ type: "error", title: "Versionstead", message })
+    // A box that cannot be shown has nowhere to say so.
+    .catch(() => {});
 }
 
 /**
