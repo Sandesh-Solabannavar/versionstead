@@ -388,6 +388,8 @@ export function fixPaths(inputs: Pick<ProjectInputs, "dependencies" | "dependent
 }
 
 export type ProjectInputs = {
+  /** The name package.json gives, as written there. */
+  name?: string;
   repositoryCommit?: string;
   git?: Project["git"];
   packageManager: Project["packageManager"];
@@ -1737,6 +1739,8 @@ export async function inspectProjectFiles(
       `${excluded.length - unresolved} Git, private or unknown-source dependency records: public-registry updates and OSV npm queries are not applicable`,
     );
   inputs.errors = [...new Set(inputs.errors)];
+  const name = string(manifest.name);
+  if (name) inputs.name = name;
   inputs.coverage.push(
     `Registry-origin classification uses the selected root .npmrc, lockfile URLs, and the private scopes a This PC scan captured from the owner's npm and Bun settings (${[...owner].filter((scope) => blockedScopes.has(scope)).length} applied); a default registry set outside the project and ancestor-folder configuration are not inspected`,
   );

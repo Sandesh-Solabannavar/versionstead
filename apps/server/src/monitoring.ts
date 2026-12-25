@@ -497,6 +497,30 @@ export class MonitoringCoordinator {
     return this.storage.readPeerSnapshot(computerId);
   }
 
+  /**
+   * A local project is named after its folder when it is added. The first time its package.json is
+   * read it takes that name instead, unless the owner renamed it meanwhile; when another project
+   * already has the name (a second checkout or a Git worktree) the folder stays beside it, so the
+   * two sort together and still read apart. Later scans never rename.
+   */
+  private nameFromManifest(project: Mutable<Project>, name: string | undefined) {
+    if (
+      project.repository ||
+      project.manifestPath !== null ||
+      project.name !== projectLabel(project.path)
+    )
+      return;
+    try {
+      name = validateProjectChanges({ name }).name?.trim();
+    } catch {
+      return;
+    }
+    if (!name || name === project.name) return;
+    const taken = this.state.projects.some((other) => other.name === name);
+    const label = taken ? `${name} (${project.name})` : name;
+    if (label.length <= 160) project.name = label;
+  }
+
   addRepository(
     repository: NonNullable<Project["repository"]>,
     mode: "maintained" | "watch",
@@ -1139,6 +1163,7 @@ export class MonitoringCoordinator {
             "Public-registry and advisory lookups are disabled; update and security status are unknown.",
           );
         this.commit(signal);
+        this.nameFromManifest(project, inputs.name);
         project.packageManager = inputs.packageManager;
         if (inputs.pnpmWorkspace) project.pnpmWorkspace = true;
         else delete project.pnpmWorkspace;
