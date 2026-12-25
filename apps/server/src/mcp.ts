@@ -463,7 +463,7 @@ export function describe(
 const handlers = (context: CliContext) => {
   // The last answer to a read, by path, with the tag the coordinator gave it. A tag changes with
   // every durable change and with every start of the coordinator, so a 304 means this copy is current.
-  const held = new Map<string, { tag: string; value: unknown }>();
+  const copies = new Map<string, { tag: string; value: unknown }>();
   const request = <A>(
     path: string,
     decode: (body: unknown) => A,
@@ -473,7 +473,7 @@ const handlers = (context: CliContext) => {
   ) =>
     Effect.tryPromise({
       try: async () => {
-        const copy = reuse ? held.get(path) : undefined;
+        const copy = reuse ? copies.get(path) : undefined;
         const reply = await call(
           context,
           path,
@@ -490,8 +490,8 @@ const handlers = (context: CliContext) => {
           });
         }
         const value = decode(reply.body);
-        if (reuse && reply.etag) held.set(path, { tag: reply.etag, value });
-        else held.delete(path);
+        if (reuse && reply.etag) copies.set(path, { tag: reply.etag, value });
+        else copies.delete(path);
         return value;
       },
       catch: (error) =>
