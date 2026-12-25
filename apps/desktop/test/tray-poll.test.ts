@@ -13,7 +13,8 @@ import { startServer } from "../../server/dist/server.js";
 const temporary = await mkdtemp(join(tmpdir(), "versionstead-tray-poll-"));
 const dataDir = join(temporary, "desktop");
 process.env.VERSIONSTEAD_DATA_DIR = dataDir;
-const { pollCoordinator, snapshotHeaders, summaryToShow } = await import("../dist/coordinator.js");
+const { pollCoordinator, releaseToAnnounce, snapshotHeaders, summaryToShow } =
+  await import("../dist/coordinator.js");
 after(() => rm(temporary, { recursive: true, force: true }));
 
 const status = "/api/status";
@@ -200,6 +201,21 @@ test("the notification summary is read from progress on every poll, even when th
 
   current = null;
   assert.equal((await pollCoordinator(second)).notificationSummary, null);
+});
+
+test("a poll carries the Versionstead release on offer, and it is announced once, outside quiet hours", async (t) => {
+  const { replies } = await coordinator(t);
+  const first = await pollCoordinator(null);
+  assert.equal(first.appRelease, null, "a monitor that names none offers none");
+  replies[progress] = withField("appRelease", { version: "0.5.0", quiet: false });
+  const offered = (await pollCoordinator(first)).appRelease;
+  assert.deepEqual(offered, { version: "0.5.0", quiet: false });
+
+  assert.equal(releaseToAnnounce(offered, null), "0.5.0");
+  assert.equal(releaseToAnnounce(offered, "0.5.0"), null, "said once");
+  assert.equal(releaseToAnnounce({ version: "0.5.1", quiet: false }, "0.5.0"), "0.5.1");
+  assert.equal(releaseToAnnounce({ version: "0.5.0", quiet: true }, null), null, "held");
+  assert.equal(releaseToAnnounce(null, null), null);
 });
 
 test("quiet hours hold a native notification until they end, and nothing else is held", () => {

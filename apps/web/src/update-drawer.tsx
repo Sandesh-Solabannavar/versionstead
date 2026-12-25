@@ -6,7 +6,7 @@ import {
   type AppUpdateState,
 } from "@versionstead/contracts/desktop";
 import { Check, Download, ExternalLink, RefreshCw, RotateCcw } from "lucide-react";
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { AppLogo } from "./components/app-logo";
 import {
   appUpdateProgress,
@@ -60,6 +60,24 @@ export function useAppUpdateState(enabled = true) {
     };
   }, [enabled]);
   return { state, refusal, setRefusal };
+}
+
+/**
+ * Calls `open` when the address asks for the update drawer (`#updates`): the tray's release line and
+ * its notification open the window there, at load or while the window is already showing.
+ */
+export function useUpdatesRequested(open: () => void) {
+  const show = useEffectEvent(() => {
+    if (window.location.hash !== "#updates") return;
+    open();
+    // Taken off the address, so asking again after the drawer was closed is a change again.
+    history.replaceState(history.state, "", window.location.pathname + window.location.search);
+  });
+  useEffect(() => {
+    show();
+    window.addEventListener("hashchange", show);
+    return () => window.removeEventListener("hashchange", show);
+  }, []);
 }
 
 /** Versionstead's own release: what is running, the one next step, and what the release changed. */

@@ -25,6 +25,7 @@ import { findProjects } from "./adapters/find-projects.ts";
 import { getStatus } from "./status.ts";
 import { damagedWhileRunning, isDamaged } from "./storage.ts";
 import { ApplicationService } from "./application.ts";
+import { inQuietHours } from "./notification-policy.ts";
 import type { CoordinatorLogger } from "./logger.ts";
 import { readWebFile, responseHeaders } from "./web-files.ts";
 import {
@@ -548,7 +549,15 @@ export async function startServer(
           path === "/api/monitoring/progress" &&
           (request.method === "GET" || request.method === "HEAD")
         ) {
-          json(coordinator.progressSnapshot());
+          const progress = coordinator.progressSnapshot();
+          const version = application?.offeredRelease() ?? null;
+          json({
+            ...progress,
+            appRelease: version && {
+              version,
+              quiet: inQuietHours(progress.settings?.quietHours ?? null, new Date()),
+            },
+          });
           return;
         }
         if (path === "/api/diagnostics" && request.method === "GET") {

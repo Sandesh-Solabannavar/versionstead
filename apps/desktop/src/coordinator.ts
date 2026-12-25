@@ -189,6 +189,8 @@ export type CoordinatorPoll = TrayCache & {
   notificationSummary: NotificationSummary | null;
   /** Null from a coordinator that does not count what needs attention. */
   attention: AttentionCounts | null;
+  /** The newer Versionstead release on offer; null when none, or from a coordinator that names none. */
+  appRelease: { version: string; quiet: boolean } | null;
 };
 
 /**
@@ -258,10 +260,22 @@ export async function pollCoordinator(
       runtime,
       notificationSummary,
       attention: progress?.attention ?? null,
+      appRelease: progress?.appRelease ?? null,
     };
   } catch {
     return null;
   }
+}
+
+/**
+ * The release to announce as a native notification now, or null: none on offer, quiet hours hold it,
+ * or `announced` says this run of the app said it already.
+ */
+export function releaseToAnnounce(
+  release: CoordinatorPoll["appRelease"],
+  announced: string | null,
+): string | null {
+  return release && !release.quiet && release.version !== announced ? release.version : null;
 }
 
 /**

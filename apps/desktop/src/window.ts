@@ -268,10 +268,11 @@ export function traySignature(
   runtime: { host: string; mode: string } | null,
   paused: boolean,
   attention: AttentionCounts | null = null,
+  release: string | null = null,
 ): string {
   if (!runtime) return "disconnected";
   const counts = trayAttention(attention);
-  return `connected:${paused ? "paused" : "active"}:${runtime.host}:${runtime.mode}${counts ? `:${counts}` : ""}`;
+  return `connected:${paused ? "paused" : "active"}:${runtime.host}:${runtime.mode}${counts ? `:${counts}` : ""}${release ? `:release ${release}` : ""}`;
 }
 
 type RunningAs = { host: string; mode: string } | null;

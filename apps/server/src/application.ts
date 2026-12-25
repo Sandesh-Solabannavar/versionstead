@@ -1002,6 +1002,11 @@ export class ApplicationService {
         this.update.latestVersion === this.state.preferences.skippedAppVersion,
     };
   }
+  /** The newer release to tell the owner about, or null: none known, or it is the one they skipped. */
+  offeredRelease(): string | null {
+    const { status, latestVersion, skipped } = this.release;
+    return status === "available" && !skipped ? latestVersion : null;
+  }
   async checkUpdate() {
     if (this.update.status === "checking") return this.snapshot();
     this.update = { ...this.update, status: "checking", error: null };

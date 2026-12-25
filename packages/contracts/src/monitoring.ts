@@ -546,6 +546,18 @@ export const MonitoringProgress = Schema.Struct({
   scanProgress: ScanProgress,
   notificationSummary: Schema.NullOr(NotificationSummary),
   notificationNextAt: NullableString,
+  /**
+   * The newer Versionstead release on offer, and whether quiet hours hold its native notification.
+   * Null when there is none or the owner skipped it; absent from older coordinators.
+   */
+  appRelease: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        version: Schema.String.check(Schema.isMaxLength(100)),
+        quiet: Schema.Boolean,
+      }),
+    ),
+  ),
 });
 export type MonitoringProgress = typeof MonitoringProgress.Type;
 export const decodeMonitoringProgress = Schema.decodeUnknownSync(MonitoringProgress);

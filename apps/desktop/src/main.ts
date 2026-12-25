@@ -27,6 +27,7 @@ import {
   ensureCoordinator,
   forwardRequest,
   pollCoordinator,
+  releaseToAnnounce,
   readyCoordinator,
   recoverCoordinator,
   restartCoordinator,
@@ -493,7 +494,8 @@ async function updateTray() {
   const paused = connected?.settings.paused ?? false;
   const attention = connected?.attention ?? null;
   const counts = trayAttention(attention);
-  const signature = traySignature(runtime, paused, attention);
+  const release = connected?.appRelease?.version ?? null;
+  const signature = traySignature(runtime, paused, attention, release);
   if (tray && signature !== lastTraySignature) {
     lastTraySignature = signature;
     tray.setToolTip(trayTooltip(Boolean(connected), paused, attention));
@@ -503,6 +505,7 @@ async function updateTray() {
         ...(counts
           ? [{ label: counts, click: () => void showWindow("/?filter=all").catch(reopenFailed) }]
           : []),
+        ...(release ? [{ label: `Versionstead ${release} is available`, click: showUpdates }] : []),
         {
           label: "Open Versionstead",
           click: () => {
@@ -597,6 +600,20 @@ async function stopMonitoring() {
   }
 }
 
+/** Opens the window with the update drawer, which the page shows for the `#updates` address. */
+const showUpdates = () =>
+  void (async () => {
+    if (!window || window.isDestroyed()) return showWindow("/#updates");
+    await showWindow();
+    // On the home page this changes the address inside the page, which listens for it. Electron 44
+    // rejects such a load although the address changed, so the rejection says nothing here.
+    await window.loadURL("versionstead://app/#updates").catch(() => {});
+  })().catch(reopenFailed);
+// Kept so the notification is not collected before it is clicked.
+let releaseNotice: Notification | null = null;
+// shortcut: a release is announced again after each start of the app, keep the version on disk if that nags.
+let announcedRelease: string | null = null;
+
 async function pollNotifications() {
   if (polling || quitting) return;
   polling = true;
@@ -611,6 +628,20 @@ async function pollNotifications() {
     }
     for (const id of pendingReceipts) await acknowledgeSummary(connected.runtime, id);
     if (!connected.settings.notifyNewFindings) return;
+    const release = releaseToAnnounce(connected.appRelease, announcedRelease);
+    if (release) {
+      announcedRelease = release;
+      releaseNotice = new Notification({
+        id: "versionstead-release",
+        groupId: "monitoring",
+        title: `Versionstead ${release} is available`,
+        body: "Open Versionstead to download it, or to skip this version.",
+        icon: trayIcon(),
+        silent: true,
+      });
+      releaseNotice.once("click", showUpdates);
+      releaseNotice.show();
+    }
     // Quiet hours hold the native notification until they end; the in-app summary is unaffected.
     const summary = summaryToShow(
       connected.notificationSummary,

@@ -351,6 +351,19 @@ test("application settings routes require local authentication and validate muta
     body: "Fixture release",
   });
   assert.equal((await app.checkUpdate()).update.status, "available");
+  // The tray's poll learns of the release from the progress read, and of quiet hours with it.
+  const offered = async () =>
+    ((await (await call("/api/monitoring/progress")).json()) as { appRelease?: unknown })
+      .appRelease;
+  assert.deepEqual(await offered(), { version: "99.0.0", quiet: false });
+  const clock = (hours: number) =>
+    new Date(Date.now() + hours * 3_600_000).toTimeString().slice(0, 5);
+  core.changeSettings({ quietHours: { start: clock(-1), end: clock(1) } });
+  assert.deepEqual(await offered(), { version: "99.0.0", quiet: true });
+  core.changeSettings({ quietHours: null });
+  await app.changePreferences({ skippedAppVersion: "99.0.0" });
+  assert.equal(await offered(), null, "A skipped release is not announced");
+  await app.changePreferences({ skippedAppVersion: null });
   // A skipped release is still reported, and marked, until a newer one is published.
   assert.equal(app.snapshot().update.skipped, false);
   const skipped = await app.changePreferences({ skippedAppVersion: "99.0.0" });

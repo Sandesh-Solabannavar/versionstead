@@ -296,6 +296,13 @@ test("buildContextMenuTemplate includes spellcheck suggestions, safe Copy Link, 
 
 test("traySignature changes only when tray-visible coordinator state changes", () => {
   assert.equal(traySignature(null, false), "disconnected");
+  // A release on offer changes the menu, so it is part of what is compared.
+  const running = { host: "session", mode: "interactive" };
+  assert.notEqual(
+    traySignature(running, false, null, "0.5.0"),
+    traySignature(running, false, null, null),
+  );
+  assert.equal(traySignature(running, false, null, null), traySignature(running, false));
   assert.equal(
     traySignature({ host: "session", mode: "interactive" }, false),
     "connected:active:session:interactive",

@@ -69,7 +69,7 @@ import { AppLogo } from "./components/app-logo";
 import { announce } from "./lib/announce";
 import { undoLast } from "./undo";
 import { createWorkspaceFocusController, workspaceAreaProps } from "./lib/workspace-focus";
-import { UpdateDrawer, useAppUpdateState } from "./update-drawer";
+import { UpdateDrawer, useAppUpdateState, useUpdatesRequested } from "./update-drawer";
 import { UpdateEverythingPanel, useUpdateEverything } from "./update-everything-panel";
 
 /** Hides its banner. The focused button is about to go, so keyboard focus moves into the page. */
@@ -813,6 +813,7 @@ function UtilityControls() {
   const { pending, connection, snapshot: monitoring } = useMonitoring();
   const packaged = monitoring?.runtime.packaged === true;
   const [open, setOpen] = useState(false);
+  useUpdatesRequested(() => setOpen(true));
   const checkForUpdate = () => {
     void change("update", {}, "Versionstead release check finished.", "POST", {
       key: actionKeys.update,

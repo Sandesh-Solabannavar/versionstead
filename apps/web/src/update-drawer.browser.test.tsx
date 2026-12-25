@@ -4,11 +4,12 @@ import {
   type AppUpdateState,
   type DesktopBridge,
 } from "@versionstead/contracts/desktop";
+import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, test } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import "./index.css";
-import { UpdateDrawer } from "./update-drawer";
+import { UpdateDrawer, useUpdatesRequested } from "./update-drawer";
 
 const host = document.createElement("div");
 document.body.append(host);
@@ -144,6 +145,25 @@ test("a release can be skipped, and a skipped one says so and can be offered aga
   show({ app: { status: "idle" }, status: "current", onSkip: () => {} });
   await expect.element(text("Versionstead is up to date")).toBeVisible();
   await expect.element(button("Skip this version")).not.toBeInTheDocument();
+});
+
+test("the #updates address opens the drawer, at load and when the tray asks later", async () => {
+  function Opened() {
+    const [open, setOpen] = useState(false);
+    useUpdatesRequested(() => setOpen(true));
+    return <p>{open ? "drawer open" : "drawer closed"}</p>;
+  }
+  root.render(<Opened key={shown++} />);
+  await expect.element(text("drawer closed")).toBeVisible();
+  window.location.hash = "#updates";
+  await expect.element(text("drawer open")).toBeVisible();
+  // The request is taken off the address, so the tray can ask again after the drawer was closed.
+  expect(window.location.hash).toBe("");
+  // A window loaded at that address opens it too.
+  window.location.hash = "#updates";
+  root.render(<Opened key={shown++} />);
+  await expect.element(text("drawer open")).toBeVisible();
+  await expect.poll(() => window.location.hash).toBe("");
 });
 
 test("a failed release check says so, and Check for updates stays in view", async () => {
