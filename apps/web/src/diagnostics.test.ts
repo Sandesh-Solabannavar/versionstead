@@ -55,4 +55,12 @@ test("the report holds versions, platform and results, and nothing that names th
   const report = diagnosticsReport(empty, runtime, "0.4.20", false);
   assert.match(report, /Window: browser\n/);
   assert.match(report, /Database: damaged\nLog: not read$/);
+  // What else was checked follows, a problem said in words.
+  assert.match(
+    diagnosticsReport(empty, runtime, "0.4.20", false, [
+      { id: "network-access", state: "problem", title: "Network access", detail: "Not listening." },
+      { id: "scans", state: "ok", title: "Last scans", detail: "No target's last scan failed." },
+    ]),
+    /Log: not read\nNetwork access: problem\. Not listening\.\nLast scans: No target's last scan failed\.$/,
+  );
 });

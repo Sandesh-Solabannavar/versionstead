@@ -35,7 +35,8 @@ test("settings search finds actual controls across sections, ignores case, and m
   assert.equal(searchSettings("delivery")[0]?.target, "setting-notification-delivery");
   assert.equal(searchSettings("digest")[0]?.target, "setting-notification-delivery");
   assert.equal(searchSettings("daily digest")[0]?.target, "setting-notification-delivery");
-  assert.equal(searchSettings("diagnostics")[0]?.target, "setting-database-and-log");
+  assert.equal(searchSettings("diagnostics")[0]?.target, "setting-health-checks");
+  assert.equal(searchSettings("database")[0]?.target, "setting-health-checks");
   assert.equal(searchSettings("checklist")[0]?.target, "setting-setup-checklist");
 });
 

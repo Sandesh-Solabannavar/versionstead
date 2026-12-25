@@ -1,3 +1,4 @@
+import { healthLines, type HealthCheck } from "@versionstead/contracts/health";
 import type { Diagnostics, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { hostLabel } from "./monitoring-view.ts";
 
@@ -25,6 +26,7 @@ export function diagnosticsReport(
   runtime: MonitoringSnapshot["runtime"],
   version: string,
   desktop: boolean,
+  checks: readonly HealthCheck[] = [],
 ): string {
   return [
     "Versionstead diagnostics",
@@ -40,5 +42,6 @@ export function diagnosticsReport(
         : ""
     }`,
     `Log: ${logBytes === null ? "not read" : fileSize(logBytes)}`,
+    ...healthLines(checks),
   ].join("\n");
 }

@@ -275,6 +275,80 @@ test("pair and status give a generic line for an unreadable answer", async () =>
   }
 });
 
+test("doctor on a running Versionstead says what else is wrong, and says so when it could not look", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "vs-doctor-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  // What a real coordinator answers, with a keyring that is locked.
+  const core = new MonitoringCoordinator({ dataDir: dir, lookup: false });
+  const service = await ApplicationService.create(
+    core,
+    undefined,
+    undefined,
+    undefined,
+    fakeKeyring().options,
+  );
+  const application = {
+    ...service.snapshot(),
+    credentialStorageAvailable: false,
+    credentialStorageIssue: "Unlock the keyring.",
+  };
+  const monitoring = core.snapshot();
+  await service.close();
+  await core.close();
+  let answers = true;
+  const out: string[] = [];
+  const err: string[] = [];
+  const context = {
+    dataDir: dir,
+    out: (line: string) => void out.push(line),
+    err: (line: string) => void err.push(line),
+    service: async () => {},
+    fetch: async (url: string | URL | Request) =>
+      !answers
+        ? json({ error: "boom" }, 500)
+        : String(url).endsWith("/api/application")
+          ? json(application)
+          : json(monitoring),
+  };
+  const run = async (options = {}) => {
+    out.length = err.length = 0;
+    return doctorCommand(context, options);
+  };
+
+  // Stopped: the files are checked, and the rest is said to be unchecked rather than left out.
+  assert.equal(await run(), 0);
+  assert.match(out.join("\n"), /^Other checks: not made\. They read a running Versionstead/m);
+  assert.equal(await run({ json: true }), 0);
+  assert.equal(JSON.parse(out.join("\n")).checks, null);
+
+  await writeRuntime(dir, runtime);
+  const release = acquireCoordinatorLock(dir);
+  try {
+    // The exit code still answers for the files alone, so a script that reads it is not surprised.
+    assert.equal(await run(), 0);
+    assert.match(err.join("\n"), /^Saved sign-ins: problem\. Unlock the keyring\./);
+    assert.match(out.join("\n"), /^Network access: Off: no other PC can read this one\.$/m);
+    assert.match(out.join("\n"), /^Last scans: /m);
+    assert.equal(await run({ json: true }), 0);
+    const { checks } = JSON.parse(out.join("\n"));
+    assert.deepEqual(
+      checks
+        .filter((check: { state: string }) => check.state === "problem")
+        .map((check: { id: string }) => check.id),
+      ["credentials"],
+    );
+    // A running Versionstead that cannot be read is not a pass.
+    answers = false;
+    assert.equal(await run(), 0);
+    assert.match(err.join("\n"), /^Other checks: the running Versionstead could not be read\.$/m);
+    assert.doesNotMatch(out.join("\n"), /Saved sign-ins|Network access/);
+    assert.equal(await run({ json: true }), 0);
+    assert.equal(JSON.parse(out.join("\n")).checks, null);
+  } finally {
+    release();
+  }
+});
+
 const tool = { available: true, version: null };
 const applicationBody = {
   preferences: {

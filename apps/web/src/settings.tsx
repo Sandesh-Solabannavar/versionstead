@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
 import { Link, useMatch } from "@tanstack/react-router";
-import { type ProviderKind, type ProviderSlot } from "@versionstead/contracts/application";
+import {
+  type ApplicationSnapshot,
+  type ProviderKind,
+  type ProviderSlot,
+} from "@versionstead/contracts/application";
 import {
   decodeCommandItemState,
   decodeLoginItemState,
@@ -15,6 +19,7 @@ import {
   type MonitoringSnapshot,
 } from "@versionstead/contracts/monitoring";
 import { useApplication } from "./application";
+import { healthChecks, type HealthCheck } from "@versionstead/contracts/health";
 import { databaseText, diagnosticsReport, fileSize } from "./diagnostics";
 import { request, useMonitoring } from "./monitoring";
 import { actionKeys } from "./monitoring-actions";
@@ -595,14 +600,17 @@ function OutboundAddress() {
 
 /** The checks `versionstead doctor` makes on a running coordinator, on request. */
 function DiagnosticsSettings({
-  runtime,
-  version,
+  snapshot,
+  app,
 }: {
-  runtime: MonitoringSnapshot["runtime"];
-  version: string;
+  snapshot: MonitoringSnapshot;
+  app: ApplicationSnapshot;
 }) {
   const { connection } = useMonitoring();
   const [result, setResult] = useState<Diagnostics | null>(null);
+  // Judged when the owner asks, with the files, so the report and the time shown cover both.
+  const [checks, setChecks] = useState<HealthCheck[]>([]);
+  const problems = checks.filter((item) => item.state === "problem").length;
   const [checking, setChecking] = useState(false);
   const openLogsFolder = window.versionstead?.openLogsFolder;
   const check = async () => {
@@ -613,6 +621,7 @@ function DiagnosticsSettings({
           signal: AbortSignal.timeout(30_000),
         }),
       );
+      setChecks(healthChecks(app, snapshot, Date.now()));
     } catch (failure) {
       reportError(failure instanceof Error ? failure.message : "The checks could not run.");
     } finally {
@@ -622,10 +631,12 @@ function DiagnosticsSettings({
   return (
     <SettingGroup title="Diagnostics">
       <SettingRow
-        label="Database and log"
+        label="Health checks"
         description={
           <>
-            Checks the files Versionstead keeps its data in. It changes and sends nothing.
+            Checks the files Versionstead keeps its data in, and what it last recorded about
+            sign-ins, Network access, connected PCs, accounts, package managers and scans. It
+            changes and sends nothing.
             <span role="status" className="block">
               {/* Keyed, so a check that finds the same is announced again. */}
               {result && (
@@ -634,9 +645,22 @@ function DiagnosticsSettings({
                   {result.logBytes === null
                     ? "No log could be read."
                     : `The log holds ${fileSize(result.logBytes)}.`}
+                  {problems > 0 &&
+                    ` ${problems} other check${problems === 1 ? "" : "s"} found a problem.`}
                 </span>
               )}
             </span>
+            {/* Spans, not a list element: this sits inside the row's paragraph. */}
+            {result && (
+              <span role="list" aria-label="Other checks" className="block">
+                {checks.map((item) => (
+                  <span role="listitem" key={item.id} className="block">
+                    {item.title}: {item.state === "problem" && <strong>Problem. </strong>}
+                    {item.detail}
+                  </span>
+                ))}
+              </span>
+            )}
             {/* Outside the status: this counts up, and would be read out each minute. */}
             {result && <span className="block">Checked {timestamp(result.checkedAt)}.</span>}
           </>
@@ -648,7 +672,13 @@ function DiagnosticsSettings({
               variant="ghost"
               onClick={() =>
                 void copyText(
-                  diagnosticsReport(result, runtime, version, Boolean(window.versionstead)),
+                  diagnosticsReport(
+                    result,
+                    snapshot.runtime,
+                    app.update.currentVersion,
+                    Boolean(window.versionstead),
+                    checks,
+                  ),
                   "Report copied. It holds no paths or names.",
                 )
               }
@@ -755,7 +785,7 @@ function GeneralSettings() {
         </Dialog>
       )}
       <DesktopAppSettings />
-      <DiagnosticsSettings runtime={snapshot.runtime} version={app.update.currentVersion} />
+      <DiagnosticsSettings snapshot={snapshot} app={app} />
       <p className="muted">
         Host: {hostLabel(snapshot.runtime.host, snapshot.runtime.platform)}.{" "}
         <Link to="/service" className="text-link">

@@ -85,7 +85,7 @@ const entries: readonly [SettingsPath, readonly string[]][] = [
       "Check for Versionstead releases",
       "Setup checklist",
       "Open source notices",
-      "Database and log",
+      "Health checks",
     ],
   ],
   [
@@ -145,7 +145,7 @@ const pageKeywords: Partial<Record<SettingsPath, string>> = {
 const rowKeywords: Readonly<Record<string, string>> = {
   "Notification delivery": "digest daily",
   "Open Versionstead at login": "startup autostart",
-  "Database and log": "diagnostics doctor health report troubleshoot",
+  "Health checks": "diagnostics doctor database log report troubleshoot",
   "Logs folder": "diagnostics troubleshoot",
 };
 /** The desktop-only rows shown here: each needs its own bridge methods, which an older app can lack. */

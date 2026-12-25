@@ -8,6 +8,7 @@ import {
   parsePairingInvitation,
 } from "@versionstead/contracts/application";
 import { openAddress, openAddressPath } from "@versionstead/contracts/desktop";
+import { healthChecks, healthLines, type HealthCheck } from "@versionstead/contracts/health";
 import {
   copyableText,
   exportFindings,
@@ -582,6 +583,8 @@ export interface DoctorReport {
   compacted: boolean;
   error: string | null;
   logFile: { exists: boolean; sizeBytes: number };
+  /** What a running Versionstead last recorded about the parts that fail quietly; null when it was not read. */
+  checks: HealthCheck[] | null;
 }
 
 /**
@@ -914,9 +917,28 @@ export async function doctorCommand(
 
   const logPath = coordinatorLogPath(context.dataDir);
   const logSizeBytes = coordinatorLogSize(context.dataDir);
+  const running = lockStatus === "held" && runtime !== null;
+  // Only a running Versionstead knows its keyring, listener, connected PCs and last scans.
+  let checks: HealthCheck[] | null = null;
+  if (running) {
+    const [application, monitoring] = await Promise.all([
+      call(context, "/api/application", "GET"),
+      call(context, "/api/monitoring", "GET"),
+    ]);
+    try {
+      if (application?.status !== 200 || monitoring?.status !== 200) throw new Error();
+      checks = healthChecks(
+        decodeApplicationSnapshot(application.body),
+        decodeMonitoringSnapshot(monitoring.body),
+        Date.now(),
+      );
+    } catch {
+      // Left null: what could not be read is said to be unchecked, never passed.
+    }
+  }
   const report: DoctorReport = {
     dataDirExists,
-    running: lockStatus === "held" && runtime !== null,
+    running,
     runtime: runtime ? { pid: runtime.pid, mode: runtime.mode, host: runtime.host } : null,
     lockStatus,
     lockHeld: lockStatus === "held",
@@ -925,6 +947,7 @@ export async function doctorCommand(
     compacted,
     error,
     logFile: { exists: logSizeBytes !== null, sizeBytes: logSizeBytes ?? 0 },
+    checks,
   };
   const ok =
     lockStatus !== "unusable" && database.readable && database.integrityOk && error === null;
@@ -964,6 +987,16 @@ export async function doctorCommand(
           : "Coordinator log: none yet",
       );
     }
+    if (checks)
+      for (const [index, line] of healthLines(checks).entries()) {
+        if (checks[index]!.state === "problem") context.err(line);
+        else context.out(line);
+      }
+    else if (running) context.err("Other checks: the running Versionstead could not be read.");
+    else if (!options.compact)
+      context.out(
+        "Other checks: not made. They read a running Versionstead: start it, then run doctor again.",
+      );
   }
   return ok ? 0 : 1;
 }

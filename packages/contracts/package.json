@@ -35,6 +35,10 @@
     "./exports": {
       "types": "./dist/exports.d.ts",
       "default": "./dist/exports.js"
+    },
+    "./health": {
+      "types": "./dist/health.d.ts",
+      "default": "./dist/health.js"
     }
   },
   "scripts": {

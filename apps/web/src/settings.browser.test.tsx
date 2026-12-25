@@ -584,7 +584,7 @@ test("Diagnostics checks on request, copies a report without names, and says whe
   await expect.poll(() => spoken.element().firstElementChild !== first).toBe(true);
   await copy.click();
   expect(write.mock.calls[0]![0]).toMatch(/^Versionstead diagnostics\nVersion: 0\.0\.0\n/);
-  expect(write.mock.calls[0]![0]).not.toMatch(/shop|My PC|work/);
+  expect(write.mock.calls[0]![0]).not.toMatch(/shop|My PC|\bwork\b/);
 
   status = "damaged";
   await run.click();
@@ -598,6 +598,53 @@ test("Diagnostics checks on request, copies a report without names, and says whe
   status = "slow";
   await run.click();
   await expect.element(page.getByText("The coordinator took too long to respond.")).toBeVisible();
+});
+
+test("Diagnostics lists what else is wrong: a listener that is not listening and a PC that could not be read", async () => {
+  await page.viewport(1280, 900);
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  const troubled: ApplicationSnapshot = {
+    ...application,
+    sharing: { ...application.sharing, enabled: true, error: "Port 4319 is in use." },
+    computers: [
+      {
+        id: "11111111-1111-4111-8111-111111111111",
+        label: "Den",
+        origin: "https://192.168.1.77:4389",
+        fingerprint: "f".repeat(64),
+        deviceId: "22222222-2222-4222-8222-222222222222",
+        checkedAt: null,
+        error: "Not reachable",
+        snapshotDigest: null,
+      },
+    ],
+  };
+  render("/settings/general", troubled, (url) =>
+    url.endsWith("/api/diagnostics")
+      ? Response.json({
+          checkedAt: at,
+          database: { status: "ok", schemaVersion: 2, sizeBytes: 410_000, reclaimableBytes: 0 },
+          logBytes: 12_000,
+        })
+      : undefined,
+  );
+  // Nothing is judged before the owner asks.
+  await expect.element(page.getByText(/On, but not listening/)).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Run checks" }).click();
+  const list = page.getByRole("list", { name: "Other checks" });
+  await expect.element(list).toBeVisible();
+  // A problem is said in words, not by colour alone, and what passed is listed too.
+  await expect
+    .element(list.getByText(/^Network access: Problem\. On, but not listening/))
+    .toBeVisible();
+  await expect
+    .element(list.getByText(/^Connected PCs: Problem\. 1 of 1 connected PCs could not be read/))
+    .toBeVisible();
+  await expect.element(list.getByText(/^Saved sign-ins: The credential store/)).toBeVisible();
+  await page.getByRole("button", { name: "Copy report" }).click();
+  const report = write.mock.calls[0]![0] as string;
+  expect(report).toMatch(/\nNetwork access: problem\. On, but not listening/);
+  expect(report).not.toMatch(/Den|192\.168|4319|4389/);
 });
 
 test("the desktop app opens the logs folder from Settings, and says when it cannot", async () => {
