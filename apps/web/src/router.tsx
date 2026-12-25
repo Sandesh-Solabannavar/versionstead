@@ -48,7 +48,7 @@ import {
   decodeAcceptedResponse,
   decodeMonitoringSettings,
 } from "@versionstead/contracts/monitoring";
-import { CommandBlock, Button, Dialog, hasOpenModal, useNow } from "./ui";
+import { CommandBlock, Button, Dialog, hasOpenModal, timestamp, useNow } from "./ui";
 import { actionKeys } from "./monitoring-actions";
 import { Input } from "./components/ui/input";
 import { SharedTooltip, SharedTooltipProvider } from "./components/ui/shared-tooltip";
@@ -115,6 +115,40 @@ function DisconnectedBanner() {
         </Button>
         <DismissButton onDismiss={() => setDismissed(true)} />
       </div>
+    </section>
+  );
+}
+
+/**
+ * Shown on every page until the owner dismisses it: the monitor started without its saved
+ * connections, which otherwise looks like accounts and PCs that vanished for no reason.
+ */
+function LostConnectionsNotice() {
+  const { snapshot, change } = useApplication();
+  const [dismissing, setDismissing] = useState(false);
+  if (!snapshot?.connectionsLostAt) return null;
+  return (
+    <section className="connection-banner warning" aria-labelledby="lost-connections-title">
+      <div>
+        <strong id="lost-connections-title">Saved connections could not be read</strong>
+        <p>
+          Monitoring found them unreadable when it started ({timestamp(snapshot.connectionsLostAt)})
+          and started without them. GitHub and GitLab accounts are signed out, and connected PCs,
+          paired clients, Network access and the notification address need setting up again in
+          Settings. What this PC has scanned is unchanged. The record that could not be read is kept
+          in the database.
+        </p>
+      </div>
+      <Button
+        variant="ghost"
+        disabled={dismissing}
+        onClick={() => {
+          setDismissing(true);
+          void change("connections-lost", {}, "Dismissed.").finally(() => setDismissing(false));
+        }}
+      >
+        Dismiss
+      </Button>
     </section>
   );
 }
@@ -455,6 +489,7 @@ function ShellContent() {
       <div className="workspace" inert={covered}>
         <main id="content" className="content" {...workspaceAreaProps("content", 2)}>
           <ConnectionNotice />
+          <LostConnectionsNotice />
           <div className="page">
             <RenderErrorBoundary resetKey={location.pathname}>
               <Outlet />

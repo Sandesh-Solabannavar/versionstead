@@ -128,6 +128,9 @@ export function recordEvents(
   let seen = statuses();
   // A snapshot is a copy, so a record the service changes in place still differs from this one.
   let app = application.snapshot();
+  // Said at each start until the owner has read it: the start that lost them had no log open yet.
+  if (app.connectionsLostAt)
+    logger.warn("application.connections_unreadable", { since: app.connectionsLostAt });
   const stops = [
     monitoring.subscribe((kind) => {
       if (kind !== "monitoring") return;

@@ -462,6 +462,11 @@ export async function startServer(
             );
             return;
           }
+          if (path === "/api/application/connections-lost" && request.method === "POST") {
+            decode(Schema.Struct({}), await readJson(request));
+            json(decodeApplicationSnapshot(application.acknowledgeLostConnections()));
+            return;
+          }
           if (path === "/api/application/update" && request.method === "POST") {
             decode(Schema.Struct({}), await readJson(request));
             json(decodeApplicationSnapshot(await application.checkUpdate()));

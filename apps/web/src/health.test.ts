@@ -129,6 +129,22 @@ test("the checks find what used to read as Database: ok", () => {
   assert.deepEqual([failed.state, failed.detail.startsWith("1 of 3 ")], ["problem", true]);
 });
 
+test("connections that were lost at start are the first problem listed, until the owner has read it", () => {
+  const app = healthy.app as any;
+  const [first] = healthChecks(
+    { ...app, connectionsLostAt: "2026-12-20T08:00:00.000Z" },
+    healthy.monitoring,
+    now,
+  );
+  assert.deepEqual([first!.id, first!.state], ["connections", "problem"]);
+  assert.match(first!.detail, /could not be read .* started without them/);
+  for (const read of [null, undefined])
+    assert.equal(
+      states({ ...app, connectionsLostAt: read }, healthy.monitoring).connections,
+      undefined,
+    );
+});
+
 test("what is switched off or was never set up is not a problem, and is not judged", () => {
   const app = healthy.app as any;
   const off = states(

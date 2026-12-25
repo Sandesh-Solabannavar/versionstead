@@ -145,6 +145,13 @@ export const ApplicationSnapshot = Schema.Struct({
   computers: Schema.Array(ConnectedComputer),
   update: AppUpdate,
   /**
+   * When this monitor found its saved connections unreadable and started without them: accounts,
+   * connected PCs, paired clients, Network access and the notification address are then as on a new
+   * install, and the unreadable record is kept aside. Null once the owner has read that, and when it
+   * never happened; absent from older coordinators.
+   */
+  connectionsLostAt: Schema.optional(NullableString),
+  /**
    * The owner's notification address (ntfy or a webhook that takes a plain POST). The address is a
    * credential and is never sent here: only whether one is set, when a message last went out, and
    * why the last one did not. Absent from older coordinators.

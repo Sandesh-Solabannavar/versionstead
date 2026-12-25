@@ -594,6 +594,9 @@ export class MonitoringCoordinator {
   readApplication(): unknown {
     return this.storage.readApplication();
   }
+  setAsideApplication(at: string) {
+    this.storage.setAsideApplication(at);
+  }
   writeApplication(
     value: unknown,
     peerSnapshots?: {

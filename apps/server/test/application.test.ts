@@ -3384,3 +3384,161 @@ test("a summary goes to the notification address once, and counts as shown when 
   assert.equal(requests[2].headers.Priority, "default");
   assert.equal(app.snapshot().outbound.error, null);
 });
+
+test("a saved connections record that cannot be read is set aside, and monitoring starts without it", async (t) => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { DATABASE_FILE } = await import("../dist/runtime.js");
+  const root = await mkdtemp(join(tmpdir(), "versionstead-lost-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const good = {
+    preferences: {
+      gitEnabled: true,
+      automaticRepositoryScans: true,
+      automaticAppUpdateChecks: false,
+    },
+    providers: ["github", "gitlab"].map((kind) => ({
+      kind,
+      enabled: false,
+      account: null,
+      checkedAt: null,
+      error: null,
+    })),
+    computers: [],
+    sharing: {
+      enabled: false,
+      address: "",
+      port: 4389,
+      fingerprint: null,
+      error: null,
+      clients: [],
+    },
+    secrets: [],
+    clientHashes: [],
+  };
+  const records = [
+    // Not JSON, a record with fields missing, and one that reads but breaks a limit.
+    "not json",
+    JSON.stringify({ preferences: {} }),
+    JSON.stringify({
+      ...good,
+      secrets: Array.from({ length: 21 }, (_, index) => ({ key: `k${index}`, encrypted: "x" })),
+    }),
+  ];
+  for (const [index, record] of records.entries()) {
+    const dataDir = join(root, String(index));
+    // The evidence this PC collected is in the same database, and must stay readable.
+    const seed = new MonitoringCoordinator({ dataDir, lookup: false });
+    seed.changeSettings({ paused: true });
+    await seed.close();
+    const database = new DatabaseSync(join(dataDir, DATABASE_FILE));
+    database.exec(
+      "CREATE TABLE IF NOT EXISTS application_state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)",
+    );
+    database.prepare("INSERT OR REPLACE INTO application_state VALUES (1, ?)").run(record);
+    database.close();
+    const aside = () => {
+      const reader = new DatabaseSync(join(dataDir, DATABASE_FILE));
+      try {
+        return reader
+          .prepare("SELECT value FROM application_state_unreadable")
+          .all()
+          .map((row) => row.value);
+      } finally {
+        reader.close();
+      }
+    };
+    const open = async () => {
+      const core = new MonitoringCoordinator({ dataDir, lookup: false });
+      const service = await ApplicationService.create(
+        core,
+        undefined,
+        undefined,
+        undefined,
+        fakeKeyring().options,
+      );
+      return { core, service, close: () => service.close().then(() => core.close()) };
+    };
+
+    let app = await open();
+    const lostAt = app.service.snapshot().connectionsLostAt;
+    assert.match(lostAt ?? "", /^\d{4}-\d\d-\d\dT/, record.slice(0, 20));
+    assert.equal(
+      app.core.snapshot().settings.paused,
+      true,
+      "What monitoring recorded is still there",
+    );
+    assert.equal(app.service.snapshot().sharing.enabled, false, "Nothing is granted");
+    assert.deepEqual(app.service.snapshot().computers, []);
+    assert.deepEqual(aside(), [record], "The record is kept as it was");
+    await app.close();
+
+    // The owner is still told after a restart, the record is not set aside twice, and each start
+    // until they have read it leaves a line in the log.
+    app = await open();
+    assert.equal(app.service.snapshot().connectionsLostAt, lostAt);
+    assert.deepEqual(aside(), [record]);
+    const logged: unknown[][] = [];
+    const token = randomBytes(32).toString("base64url");
+    const server = await startServer({
+      port: 0,
+      monitoring: app.core,
+      authToken: token,
+      application: app.service,
+      logger: {
+        logPath: "",
+        addSecret: () => {},
+        info: () => {},
+        warn: (...line) => void logged.push(line),
+        error: () => {},
+      },
+    });
+    try {
+      assert.deepEqual(logged, [["application.connections_unreadable", { since: lostAt }]]);
+      const post = (bearer: string) =>
+        fetch(`${server.origin}/api/application/connections-lost`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
+          body: "{}",
+        });
+      assert.equal((await post("wrong")).status, 401);
+      assert.equal(app.service.snapshot().connectionsLostAt, lostAt);
+      const read = await post(token);
+      assert.equal(read.status, 200);
+      assert.equal(((await read.json()) as { connectionsLostAt: unknown }).connectionsLostAt, null);
+    } finally {
+      await server.close();
+      await app.close();
+    }
+    app = await open();
+    assert.equal(app.service.snapshot().connectionsLostAt, null);
+    await app.close();
+  }
+});
+
+test("a readable connections record is never set aside", async (t) => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { DATABASE_FILE } = await import("../dist/runtime.js");
+  const dataDir = await mkdtemp(join(tmpdir(), "versionstead-kept-"));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  for (let start = 0; start < 2; start++) {
+    const core = new MonitoringCoordinator({ dataDir, lookup: false });
+    const service = await ApplicationService.create(
+      core,
+      undefined,
+      undefined,
+      undefined,
+      fakeKeyring().options,
+    );
+    assert.equal(service.snapshot().connectionsLostAt, null);
+    await service.close();
+    await core.close();
+  }
+  const reader = new DatabaseSync(join(dataDir, DATABASE_FILE));
+  t.after(() => reader.close());
+  assert.equal(
+    reader
+      .prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='application_state_unreadable'")
+      .get()!.n,
+    0,
+  );
+});

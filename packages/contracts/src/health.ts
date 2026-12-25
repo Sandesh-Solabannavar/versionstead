@@ -4,6 +4,7 @@ import type { MonitoringSnapshot } from "./monitoring.ts";
 /** One thing Diagnostics looked at, in words that hold no PC, account, folder or address. */
 export type HealthCheck = {
   id:
+    | "connections"
     | "credentials"
     | "network-access"
     | "certificate"
@@ -35,6 +36,7 @@ export function healthChecks(
     | "computers"
     | "providers"
     | "outbound"
+    | "connectionsLostAt"
   >,
   monitoring: Pick<MonitoringSnapshot, "inventory" | "projects">,
   now: number,
@@ -43,6 +45,13 @@ export function healthChecks(
   const add = (id: HealthCheck["id"], title: string, problem: string | null, fine: string) =>
     checks.push({ id, title, state: problem ? "problem" : "ok", detail: problem ?? fine });
 
+  if (app.connectionsLostAt)
+    add(
+      "connections",
+      "Saved connections",
+      "They could not be read when Versionstead started, so it started without them: accounts are signed out, and connected PCs, paired clients, Network access and the notification address need setting up again. The record that could not be read is kept in the database.",
+      "",
+    );
   add(
     "credentials",
     "Saved sign-ins",

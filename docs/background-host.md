@@ -85,6 +85,12 @@ A restore never takes access from the backup. The saved credentials, the paired 
 
 Appearance, keyboard shortcuts, and window layout belong to the desktop app on each device and are not in the backup.
 
+### When the saved connections cannot be read
+
+The accounts, connected PCs, paired clients, Network access and notification address are saved as one record, beside the scan evidence. If that record cannot be read at start (it is not valid, or holds more than its limits allow), Versionstead does not refuse to start: it copies the record, untouched, to the `application_state_unreadable` table of the same database, and starts as a new install would, with no account signed in, nothing paired and Network access off. Scanning and what this PC has scanned are unaffected. Nothing that granted access is carried over.
+
+The owner is told until they dismiss it: a banner on every page of the window, a **Saved connections** problem in Diagnostics and `versionstead doctor`, and an `application.connections_unreadable` line in the log at each start. The connections then need setting up again. Credentials the lost record referred to stay in the OS credential store, and `versionstead uninstall --credentials` does not find them. A damaged database is a different case and still stops the start with its own message.
+
 ## Install the service
 
 As your own user (not with `sudo` or an administrator prompt) and with Node.js 24:

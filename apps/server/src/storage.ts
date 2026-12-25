@@ -247,6 +247,20 @@ export class MonitoringStorage implements SourceStore {
     }
   }
 
+  /**
+   * Copies the application record, exactly as stored, to a table nothing reads, so that starting
+   * without a record that could not be read never destroys it. A restore by hand, or a build that
+   * can read it, still has it.
+   */
+  setAsideApplication(at: string) {
+    this.applicationTable().exec(
+      "CREATE TABLE IF NOT EXISTS application_state_unreadable (set_aside_at TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    );
+    this.stmt(
+      "INSERT OR REPLACE INTO application_state_unreadable(set_aside_at,value) SELECT ?, value FROM application_state WHERE id=1",
+    ).run(at);
+  }
+
   writeApplication(
     value: unknown,
     peerSnapshots?: {

@@ -600,6 +600,37 @@ test("Diagnostics checks on request, copies a report without names, and says whe
   await expect.element(page.getByText("The coordinator took too long to respond.")).toBeVisible();
 });
 
+test("connections lost at start are said on every page until the owner dismisses it", async () => {
+  await page.viewport(1280, 900);
+  let lost: string | null = "2026-12-20T08:00:00.000Z";
+  const sent: string[] = [];
+  render("/settings/general", { ...application, connectionsLostAt: lost }, (url, init) => {
+    if (url.endsWith("/api/application/connections-lost")) {
+      sent.push(String(init?.body));
+      lost = null;
+    }
+    return url.includes("/api/application")
+      ? Response.json({ ...application, connectionsLostAt: lost })
+      : undefined;
+  });
+  const banner = page.getByRole("region", { name: "Saved connections could not be read" });
+  await expect.element(banner).toBeVisible();
+  await expect.element(banner.getByText(/started without them/)).toBeVisible();
+  await expect.element(banner.getByText(/What this PC has scanned is unchanged/)).toBeVisible();
+  await banner.getByRole("button", { name: "Dismiss" }).click();
+  await expect.element(banner).not.toBeInTheDocument();
+  expect(sent).toEqual(["{}"]);
+});
+
+test("no banner about connections when none were lost", async () => {
+  await page.viewport(1280, 900);
+  render("/settings/general");
+  await expect.element(page.getByRole("button", { name: "Run checks" })).toBeVisible();
+  await expect
+    .element(page.getByText("Saved connections could not be read"))
+    .not.toBeInTheDocument();
+});
+
 test("Diagnostics lists what else is wrong: a listener that is not listening and a PC that could not be read", async () => {
   await page.viewport(1280, 900);
   const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();

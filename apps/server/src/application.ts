@@ -71,6 +71,7 @@ import {
   StartupFailure,
   unprotectSecret,
 } from "./runtime.ts";
+import { isDamaged } from "./storage.ts";
 
 // A saved paired PC is its connection record with the evidence it last sent. The polled application
 // read leaves the evidence out, so the contract's record has the evidence's digest instead. That
@@ -94,6 +95,8 @@ const StoredApplication = Schema.Struct({
   secrets: Schema.Array(Schema.Struct({ key: Schema.String, encrypted: Schema.String })),
   clientHashes: Schema.Array(Schema.Struct({ id: Schema.String, hash: Schema.String })),
   cliProviders: Schema.optional(Schema.Array(Schema.Literals(["github", "gitlab"]))),
+  // Set when a record that could not be read was set aside; removed once the owner has read that.
+  connectionsLostAt: Schema.optional(Schema.String),
 });
 /**
  * What a restore keeps of a backup's application state. Whatever grants access is taken from this
@@ -141,6 +144,37 @@ const decodeStoredApplication = (saved: unknown) => {
   }
 };
 type Stored = typeof StoredApplication.Type;
+/**
+ * The saved connections, null when none were ever saved. A record that cannot be read, or that
+ * breaks a limit, must not stop monitoring: the evidence beside it is intact, and a monitor that
+ * does not start reports nothing. So it is set aside, untouched, and the caller starts as a new
+ * install would, with `lost` saying so. A damaged database is not this case and still stops the start.
+ */
+function readStored(coordinator: MonitoringCoordinator): { stored: Stored | null; lost: boolean } {
+  try {
+    const saved = coordinator.readApplication();
+    if (!saved) return { stored: null, lost: false };
+    const stored = decodeStoredApplication(saved);
+    const more = stored.moreProviders ?? [];
+    if (
+      stored.computers.length > 8 ||
+      stored.sharing.clients.length > 16 ||
+      stored.providers.length !== 2 ||
+      new Set(stored.providers.map((p) => p.kind)).size !== 2 ||
+      stored.providers.some((p) => p.slot) ||
+      more.length > 2 ||
+      more.some((p) => p.slot !== 2 || !p.account) ||
+      new Set(more.map((p) => p.kind)).size !== more.length ||
+      stored.secrets.length > 20
+    )
+      throw new StartupFailure("Invalid connection storage.");
+    return { stored, lost: false };
+  } catch (error) {
+    if (!(error instanceof StartupFailure) || isDamaged(error.cause)) throw error;
+    coordinator.setAsideApplication(new Date().toISOString());
+    return { stored: null, lost: true };
+  }
+}
 // The digest is computed when evidence arrives or is loaded and is never saved.
 type Computer = Stored["computers"][number] & { snapshotDigest: string | null };
 type State = Omit<{ -readonly [K in keyof Stored]: Stored[K] }, "computers"> & {
@@ -304,34 +338,33 @@ export class ApplicationService {
           false,
           120_000,
         ));
-    const saved = coordinator.readApplication();
-    const stored: Stored = saved
-      ? decodeStoredApplication(saved)
-      : {
-          preferences: {
-            gitEnabled: true,
-            automaticRepositoryScans: true,
-            automaticAppUpdateChecks: false,
-          },
-          providers: ["github", "gitlab"].map((kind) => ({
-            kind: kind as ProviderKind,
-            enabled: false,
-            account: null,
-            checkedAt: null,
-            error: null,
-          })),
-          computers: [],
-          sharing: {
-            enabled: false,
-            address: "",
-            port: 4389,
-            fingerprint: null,
-            error: null,
-            clients: [],
-          },
-          secrets: [],
-          clientHashes: [],
-        };
+    const { stored: saved, lost } = readStored(coordinator);
+    const stored: Stored = saved ?? {
+      ...(lost ? { connectionsLostAt: new Date().toISOString() } : {}),
+      preferences: {
+        gitEnabled: true,
+        automaticRepositoryScans: true,
+        automaticAppUpdateChecks: false,
+      },
+      providers: ["github", "gitlab"].map((kind) => ({
+        kind: kind as ProviderKind,
+        enabled: false,
+        account: null,
+        checkedAt: null,
+        error: null,
+      })),
+      computers: [],
+      sharing: {
+        enabled: false,
+        address: "",
+        port: 4389,
+        fingerprint: null,
+        error: null,
+        clients: [],
+      },
+      secrets: [],
+      clientHashes: [],
+    };
     this.state = {
       ...stored,
       computers: stored.computers.map((computer) => {
@@ -353,19 +386,6 @@ export class ApplicationService {
         };
       }),
     };
-    const more = this.state.moreProviders ?? [];
-    if (
-      this.state.computers.length > 8 ||
-      this.state.sharing.clients.length > 16 ||
-      this.state.providers.length !== 2 ||
-      new Set(this.state.providers.map((p) => p.kind)).size !== 2 ||
-      this.state.providers.some((p) => p.slot) ||
-      more.length > 2 ||
-      more.some((p) => p.slot !== 2 || !p.account) ||
-      new Set(more.map((p) => p.kind)).size !== more.length ||
-      this.state.secrets.length > 20
-    )
-      throw new StartupFailure("Invalid connection storage.");
     this.update = {
       status: "idle",
       currentVersion: version,
@@ -792,12 +812,20 @@ export class ApplicationService {
         };
       }),
       update: this.release,
+      connectionsLostAt: this.state.connectionsLostAt ?? null,
       outbound: {
         configured: this.state.secrets.some((secret) => secret.key === outboundKey),
         lastSentAt: this.outbound.lastSentAt,
         error: this.outbound.error,
       },
     });
+  }
+  /** The owner has read that the saved connections were lost; the record set aside stays. */
+  acknowledgeLostConnections() {
+    const { connectionsLostAt: _read, ...state } = this.state;
+    this.state = state;
+    this.save();
+    return this.snapshot();
   }
   /** One paired PC's received evidence, or null when that PC is not connected. */
   computerSnapshot(id: string): ComputerSnapshot | null {
