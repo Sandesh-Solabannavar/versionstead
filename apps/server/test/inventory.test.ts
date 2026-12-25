@@ -101,8 +101,11 @@ async function packageAt(root, alias, manifest = {}) {
 }
 function registry(calls) {
   return async (url, options) => {
-    assert.equal(new URL(url).origin, "https://registry.npmjs.org");
     assert.equal(options.redirect, "error");
+    // OSV lists nothing for any version asked about, installed or candidate.
+    if (String(url) === "https://api.osv.dev/v1/querybatch")
+      return Response.json({ results: JSON.parse(String(options.body)).queries.map(() => ({})) });
+    assert.equal(new URL(url).origin, "https://registry.npmjs.org");
     const name = decodeURIComponent(new URL(url).pathname.slice(1));
     calls.push(name);
     return Response.json({
@@ -498,10 +501,12 @@ test("global tool checks report deprecation, added install scripts, and deprecat
     async (url, options) => {
       assert.equal(options.redirect, "error");
       if (String(url) === "https://api.osv.dev/v1/querybatch") {
+        const queries = JSON.parse(String(options.body)).queries;
+        // The installed versions are asked about on their own, and are clean here.
+        if (queries[0].version === "1.0.0")
+          return Response.json({ results: queries.map(() => ({})) });
         // The version each tool would update to is asked about, and only that.
-        candidates.push(
-          ...JSON.parse(String(options.body)).queries.map((q) => `${q.package.name}@${q.version}`),
-        );
+        candidates.push(...queries.map((q) => `${q.package.name}@${q.version}`));
         return Response.json({
           results: [{ vulns: [{ id: "GHSA-tool-0001" }] }, {}],
         });

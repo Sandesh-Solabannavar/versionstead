@@ -47,6 +47,7 @@ import {
   installationCandidate,
   latestScanNotice,
   installationFindings,
+  pcAdvisoryNote,
   installationUpdate,
   isNewFinding,
   newestDetection,
@@ -574,6 +575,64 @@ test("a PC finding without a row in the tool list is listed on its own, unless a
   assert.deepEqual(unlisted([{ ...own, availableVersion: "1.0.9" }]), [], "a replaced candidate");
   assert.deepEqual(unlisted([{ ...runtime, ruleId: "r" }]), []);
   assert.deepEqual(unlisted([{ ...runtime, subjectId: "project" }]), []);
+});
+
+test("a global tool's advisory belongs to its row, and offers the update only when that reaches the listed fix", () => {
+  const { tool, pc, advisory } = upgradeFixture();
+  const flaw = (fixed: string | null): Finding => ({
+    ...advisory(fixed),
+    subjectId: "pc",
+    source: "OSV",
+  });
+  const installed = tool();
+  assert.deepEqual(installationFindings([flaw("1.0.5")], "pc", installed), [flaw("1.0.5")]);
+  assert.deepEqual(
+    installationFindings([flaw("1.0.5")], "pc", tool({ version: "1.0.6" })),
+    [],
+    "An advisory is about the version it names",
+  );
+  assert.deepEqual(
+    unlistedPcFindings({
+      device: { id: "pc", label: "PC", platform: "linux" },
+      inventory: pc([installed]).inventory,
+      findings: [flaw("1.0.5")],
+    }),
+    [],
+    "It is shown on the tool's row, not as a notice of its own",
+  );
+  assert.deepEqual(findingUpgradeCommands(flaw("1.0.5"), null, pc([installed])), [
+    { where: "npm", command: "npm install --global tool@1.1.0", version: "1.1.0" },
+  ]);
+  assert.deepEqual(
+    findingUpgradeCommands(flaw("1.2.0"), null, pc([installed])),
+    [],
+    "The update stops short of the fix",
+  );
+  assert.deepEqual(findingUpgradeCommands(flaw(null), null, pc([installed])), []);
+});
+
+test("This PC says how many tools were checked for known vulnerabilities, and that none were when no check ran", () => {
+  const { pc } = upgradeFixture();
+  const note = (coverage: string[], vulnerable = 0) =>
+    pcAdvisoryNote(pc([], { coverage }).inventory, vulnerable);
+  assert.equal(
+    note([]),
+    "Installed versions are not checked for known vulnerabilities; only the version an update would install is.",
+    "An older coordinator, or no tool from the public npm registry",
+  );
+  assert.equal(
+    note(["npm: installed metadata", "OSV npm version queries: 3/3 global tools"]),
+    "Installed versions of 3 npm and Bun tools were checked for known vulnerabilities; none has a known advisory. Tools installed another way are not checked.",
+  );
+  assert.equal(
+    note(["OSV npm version queries: 1/1 global tools"], 1),
+    "The installed version of 1 npm or Bun tool was checked for known vulnerabilities; 1 has a known advisory. Tools installed another way are not checked.",
+  );
+  assert.equal(
+    note(["OSV npm version queries: 1/3 global tools"], 1),
+    "Installed versions of 1 of 3 npm and Bun tools were checked for known vulnerabilities; 1 has a known advisory, and the rest are unknown.",
+    "An unanswered check is never read as clean",
+  );
 });
 
 test("a vendor update's finding offers the vendor's own command", () => {

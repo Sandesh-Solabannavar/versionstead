@@ -585,12 +585,12 @@ export function heldDependencies(
 
 type GlobalTool = Pick<
   Installation,
-  "name" | "packageId" | "version" | "source" | "availableVersion"
+  "name" | "packageId" | "version" | "source" | "availableVersion" | "origin"
 >;
 
 /**
- * A global tool's own findings on this PC: its deprecation notice and its update to the candidate it
- * has now. A finding for another candidate is stale, so a row or sheet never marks it and Update now
+ * A global tool's own findings on this PC: its advisories, its deprecation notice and its update to
+ * the candidate it has now. A finding for another candidate is stale, so a row or sheet never marks it and Update now
  * never asks about it.
  */
 export function installationFindings(
@@ -602,14 +602,30 @@ export function installationFindings(
     (finding) =>
       finding.subjectId === deviceId &&
       (finding.kind === "lifecycle" ||
+        finding.kind === "advisory" ||
         (finding.kind === "update" &&
           installation.availableVersion !== null &&
           finding.availableVersion === installation.availableVersion)) &&
       finding.name === installation.name &&
       finding.packageName === (installation.packageId ?? null) &&
       finding.installedVersion === installation.version &&
-      finding.source === installation.source,
+      // An advisory names OSV as its source, so the package and version alone place it.
+      (finding.kind === "advisory"
+        ? installation.origin === "registry"
+        : finding.source === installation.source),
   );
+}
+
+/** A global tool's open advisories, one per advisory, without those a snooze or ignore rule hides. */
+export function installationAdvisories(
+  findings: readonly Finding[],
+  deviceId: string,
+  installation: GlobalTool,
+): Finding[] {
+  const open = installationFindings(findings, deviceId, installation).filter(
+    (finding) => finding.kind === "advisory" && finding.ruleId === undefined,
+  );
+  return [...new Map(open.map((finding) => [finding.advisoryUrl ?? finding.id, finding])).values()];
 }
 
 /**
@@ -731,14 +747,22 @@ export function findingUpgradeCommands(
       )
         options.set(option.command, option);
     }
-  } else if (finding.kind === "update" && !pcUpdatesUnverified(pc)) {
+  } else if (
+    (finding.kind === "update" || finding.kind === "advisory") &&
+    !pcUpdatesUnverified(pc)
+  ) {
     for (const tool of pc.inventory.installations) {
       if (
         tool.updateStatus !== "available" ||
         tool.name !== finding.name ||
         (tool.packageId ?? tool.name) !== (finding.packageName ?? finding.name) ||
         tool.version !== finding.installedVersion ||
-        tool.availableVersion !== finding.availableVersion
+        // As for a project: an advisory offers the tool's update only when it reaches the listed fix.
+        (finding.kind === "update"
+          ? tool.availableVersion !== finding.availableVersion
+          : tool.origin !== "registry" ||
+            finding.availableVersion === null ||
+            !versionAtLeast(tool.availableVersion, finding.availableVersion))
       )
         continue;
       const command = globalUpgradeCommand(tool, tool.availableVersion);
@@ -815,6 +839,8 @@ export type AttentionGroup = {
   label: string;
   kind: "pc" | "project";
   project: Project | null;
+  /** This PC's global tools; empty for a project. */
+  tools: readonly Installation[];
   evidence: ScanEvidence;
   findings: Finding[];
   counts: ReturnType<typeof findingCounts>;
@@ -880,6 +906,7 @@ export function attentionGroups(
         label: target.label,
         kind: target.kind,
         project: target.project,
+        tools: target.kind === "pc" ? snapshot.inventory.installations : [],
         evidence: target.evidence,
         findings,
         counts: {
@@ -1027,6 +1054,29 @@ export function groupInstallations(installations: readonly Installation[]): Inst
   for (const { items } of groups)
     items.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, "en"));
   return groups;
+}
+
+/**
+ * What a PC's last scan says about known vulnerabilities in installed tools, read from its
+ * coverage note. `vulnerable` is how many listed tools have an advisory. Without the note no
+ * check ran (an older coordinator, or no tool from the public npm registry), and it says so.
+ */
+export function pcAdvisoryNote(
+  inventory: Pick<MonitoringSnapshot["inventory"], "evidence" | "updateEvidence">,
+  vulnerable: number,
+): string {
+  const counts = (inventory.updateEvidence ?? inventory.evidence).coverage
+    .map((note) => /^OSV npm version queries: (\d+)\/(\d+) global tools$/.exec(note))
+    .find((match) => match !== null);
+  if (!counts)
+    return "Installed versions are not checked for known vulnerabilities; only the version an update would install is.";
+  const [checked, total] = [Number(counts[1]), Number(counts[2])];
+  const found = vulnerable
+    ? `${vulnerable} ${vulnerable === 1 ? "has" : "have"} a known advisory`
+    : "";
+  return checked < total
+    ? `Installed versions of ${checked} of ${total} npm and Bun tools were checked for known vulnerabilities; ${found ? `${found}, and ` : ""}the rest are unknown.`
+    : `${total === 1 ? "The installed version of 1 npm or Bun tool was" : `Installed versions of ${total} npm and Bun tools were`} checked for known vulnerabilities; ${found || "none has a known advisory"}. Tools installed another way are not checked.`;
 }
 
 /**

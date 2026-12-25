@@ -1,6 +1,7 @@
 import {
   addCommand,
   dependencyUpgradeCommand,
+  globalInstallCommand,
   highestVersion,
   upgradeSpec,
   validName,
@@ -13,7 +14,7 @@ import {
   type Installation,
   type Project,
 } from "@versionstead/contracts/monitoring";
-import { parseSemver, updateKind, versionAtLeast } from "./versions.ts";
+import { updateKind, versionAtLeast } from "./versions.ts";
 import type { HeldReleases } from "./release-signals.ts";
 
 // Commands for the owner to copy and run themselves; nothing in Versionstead runs them.
@@ -282,18 +283,5 @@ export function globalUpgradeCommand(
     return installation.origin === undefined && installation.updateStatus === "available"
       ? vendorTools[installation.vendor].command
       : null;
-  const name = installation.packageId ?? installation.name;
-  if (
-    !installation.manager ||
-    installation.origin !== "registry" ||
-    // A package identity that differs from the installed name is an alias.
-    name !== installation.name ||
-    !validName(name) ||
-    version === null ||
-    !parseSemver(version)
-  )
-    return null;
-  return installation.manager === "npm"
-    ? `npm install --global ${name}@${version}`
-    : `bun add --global ${name}@${version}`;
+  return globalInstallCommand(installation, version);
 }

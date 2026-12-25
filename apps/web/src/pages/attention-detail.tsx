@@ -230,16 +230,18 @@ export function PackageDetail({
       ) : (
         <div className="fix-card">
           <h3>
-            {item.direct.length
+            {item.direct.length || !item.project
               ? copies.some((copy) => copy.fix)
                 ? "No command to copy"
                 : "No fixed version listed"
               : "Another package brings this in"}
           </h3>
           <p className="muted">
-            {item.direct.length
+            {item.direct.length || !item.project
               ? copies.some((copy) => copy.fix)
-                ? "It is an alias, comes from another source, or sits in a workspace path that cannot be quoted safely. Update it in the project's own files."
+                ? item.project
+                  ? "It is an alias, comes from another source, or sits in a workspace path that cannot be quoted safely. Update it in the project's own files."
+                  : "It is installed under another name, so no command is safe to copy. Update it with the package manager that installed it."
                 : "The advisory lists no version that fixes it. Read the advisory for a workaround, or plan a replacement."
               : `${path.via ? `Brought in by ${path.via}. ` : ""}${
                   !indirect

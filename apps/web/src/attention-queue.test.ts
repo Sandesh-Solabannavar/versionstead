@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type {
   Dependency,
   Finding,
+  Installation,
   MonitoringSnapshot,
   Project,
 } from "@versionstead/contracts/monitoring";
@@ -264,6 +265,69 @@ test("at the same severity a package with a known exploited advisory comes first
     listed.map((item) => item.name),
     ["c-critical", "b-exploited", "a-quiet"],
   );
+});
+
+test("a global tool's advisory is fixed by installing the listed version globally, and is never an indirect package", () => {
+  const tool = (changes: Partial<Installation> = {}): Installation => ({
+    id: "tool-npm",
+    name: "tool",
+    packageId: "tool",
+    manager: "npm",
+    rootId: "root",
+    origin: "registry",
+    version: "1.0.0",
+    source: "npm global",
+    scope: "user",
+    channel: "Stable",
+    availableVersion: "2.0.0",
+    updateStatus: "available",
+    ...changes,
+  });
+  const onPc = (name: string, url: string, changes: Partial<Finding> = {}) =>
+    advisory(name, url, { subjectId: "pc", subjectLabel: "PC", ...changes });
+  const base = snapshot(
+    [
+      onPc("tool", "a"),
+      onPc("tool", "b", { availableVersion: "1.2.0" }),
+      onPc("nofix", "c", { availableVersion: null }),
+      onPc("renamed", "d", { packageName: "real" }),
+    ],
+    [],
+  );
+  const data = {
+    ...base,
+    inventory: {
+      ...base.inventory,
+      installations: [
+        tool(),
+        tool({ id: "tool-bun", manager: "bun", source: "Bun global" }),
+        tool({ id: "nofix", name: "nofix", packageId: "nofix" }),
+        // Installed under another name: no command installs it safely.
+        tool({ id: "renamed", name: "renamed", packageId: "real" }),
+      ],
+    },
+  };
+  const at = Date.parse(evidence.lastSuccess);
+  const queue = attentionQueue(attentionGroups(data, "all", "", at), true);
+  assert.deepEqual(
+    queue.fixable.map((item) => item.name),
+    ["tool"],
+  );
+  const item = queue.fixable[0]!;
+  assert.deepEqual(item.fix!.steps, [{ from: "1.0.0", to: "1.2.0" }]);
+  assert.deepEqual(
+    item.fix!.commands.map((option) => [option.where, option.command]),
+    [
+      ["npm", "npm install --global tool@1.2.0"],
+      ["Bun", "bun add --global tool@1.2.0"],
+    ],
+  );
+  assert.equal(item.fix!.covered, 2);
+  assert.equal(item.fix!.newer, "2.0.0");
+  assert.equal(packageRole(item), "Global tool");
+  assert.deepEqual(queue.unresolved.map((other) => other.name).sort(), ["nofix", "renamed"]);
+  assert.deepEqual(queue.indirect, [], "Nothing brings a global tool in");
+  assert.equal(attentionCounts(data, at).fixable, 1, "The tray counts it too");
 });
 
 test("the tray's counts are the lengths of Fix now and Not checked", () => {

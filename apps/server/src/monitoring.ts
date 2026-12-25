@@ -57,6 +57,7 @@ import {
   createSourceCache,
   lookupDependencies,
   newerLatest,
+  type Advisory,
   type DependencyLookup,
   type LookupResult,
   type PackageSignals,
@@ -1274,43 +1275,16 @@ export class MonitoringCoordinator {
               ),
             );
           for (const advisory of lookedUp.advisories.get(dep.id) ?? []) {
-            const previousDetails = advisory.detailsUnavailable
-              ? this.state.findings.find(
-                  (f) =>
-                    f.kind === "advisory" &&
-                    f.subjectId === project.id &&
-                    f.advisoryUrl === advisory.url &&
-                    f.installedVersion === dep.resolved &&
-                    f.packageName === dep.packageName,
-                )
-              : undefined;
-            const fixed = previousDetails?.availableVersion ?? advisory.fixed;
-            findings.push({
-              ...this.finding(
-                project.id,
-                project.name,
-                "advisory",
-                `${dep.id}/${advisory.id}`,
-                dep.name,
-                dep.packageName,
-                dep.resolved,
-                fixed,
-                previousDetails?.severity ?? advisory.severity,
-                "OSV",
-                previousDetails?.description ?? advisory.summary,
-                advisory.url,
-              ),
-              ...fixPath(dep, fixed),
-              // What the record says besides the fix; kept from before while it cannot be read.
-              ...Object.fromEntries(
-                Object.entries({
-                  aliases: (previousDetails ?? advisory).aliases,
-                  advisoryPublishedAt: previousDetails?.advisoryPublishedAt ?? advisory.published,
-                  advisoryModifiedAt: previousDetails?.advisoryModifiedAt ?? advisory.modified,
-                  cvss: (previousDetails ?? advisory).cvss,
-                }).filter(([, value]) => value !== undefined),
-              ),
-            });
+            const finding = this.advisoryFinding(
+              project.id,
+              project.name,
+              dep.id,
+              dep.name,
+              dep.packageName,
+              dep.resolved,
+              advisory,
+            );
+            findings.push({ ...finding, ...fixPath(dep, finding.availableVersion) });
           }
         }
         findings = await this.withReleaseFacts(findings, publicUpdates, attempt, signal);
@@ -1436,6 +1410,38 @@ export class MonitoringCoordinator {
             )
               findings.push(previousDeprecation);
           }
+          const advisories = inventory.advisories?.get(installation.id);
+          if (advisories)
+            for (const advisory of advisories)
+              findings.push(
+                this.advisoryFinding(
+                  this.state.device.id,
+                  this.state.device.label,
+                  installation.id,
+                  installation.name,
+                  installation.packageId ?? null,
+                  installation.version,
+                  advisory,
+                ),
+              );
+          // Not answered in this scan: what the last check found for this version of the published
+          // package stays. A tool since linked from a checkout is no longer that package.
+          else if (installation.origin === "registry")
+            for (const old of this.state.findings)
+              if (
+                old.kind === "advisory" &&
+                old.installedVersion === installation.version &&
+                old.id ===
+                  identity(
+                    this.state.device.id,
+                    "advisory",
+                    `${installation.id}/${decodeURIComponent(old.advisoryUrl?.split("/").pop() ?? "")}`,
+                    old.installedVersion,
+                    old.availableVersion ?? "",
+                    old.severity,
+                  )
+              )
+                findings.push(old);
           if (!installation.availableVersion) continue;
           const finding = this.finding(
             this.state.device.id,
@@ -1465,9 +1471,12 @@ export class MonitoringCoordinator {
           if (installation.updateStatus === "available") findings.push(update);
           else if (old) findings.push({ ...update, lastSeenAt: old.lastSeenAt });
         }
+        // Every tool's advisories were rebuilt or kept above, so one left out is gone or was cleared.
+        freshAdvisories = true;
         attempt.coverage = inventory.coverage;
         attempt.errors = inventory.errors;
         findings = await this.withReleaseFacts(findings, publicUpdates, attempt, signal);
+        findings = await this.withExploited(findings, attempt, signal);
         const runtimes = pcRuntimes(this.state.inventory.managers ?? []);
         const lifecycle = await this.lifecycleFindings(
           this.state.device.id,
@@ -1665,6 +1674,53 @@ export class MonitoringCoordinator {
       advisoryUrl,
       detectedAt: timestamp(),
       lastSeenAt: timestamp(),
+    };
+  }
+
+  /** An advisory of one installed copy; what its record could not give this scan stays as it was. */
+  private advisoryFinding(
+    subjectId: string,
+    subjectLabel: string,
+    copyId: string,
+    name: string,
+    pkg: string | null,
+    installed: string | null,
+    advisory: Advisory,
+  ): Finding {
+    const previousDetails = advisory.detailsUnavailable
+      ? this.state.findings.find(
+          (f) =>
+            f.kind === "advisory" &&
+            f.subjectId === subjectId &&
+            f.advisoryUrl === advisory.url &&
+            f.installedVersion === installed &&
+            f.packageName === pkg,
+        )
+      : undefined;
+    return {
+      ...this.finding(
+        subjectId,
+        subjectLabel,
+        "advisory",
+        `${copyId}/${advisory.id}`,
+        name,
+        pkg,
+        installed,
+        previousDetails?.availableVersion ?? advisory.fixed,
+        previousDetails?.severity ?? advisory.severity,
+        "OSV",
+        previousDetails?.description ?? advisory.summary,
+        advisory.url,
+      ),
+      // What the record says besides the fix; kept from before while it cannot be read.
+      ...Object.fromEntries(
+        Object.entries({
+          aliases: (previousDetails ?? advisory).aliases,
+          advisoryPublishedAt: previousDetails?.advisoryPublishedAt ?? advisory.published,
+          advisoryModifiedAt: previousDetails?.advisoryModifiedAt ?? advisory.modified,
+          cvss: (previousDetails ?? advisory).cvss,
+        }).filter(([, value]) => value !== undefined),
+      ),
     };
   }
 

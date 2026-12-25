@@ -863,6 +863,38 @@ test("an advisory's evidence shows its CVE number, CVSS and dates when the recor
   await expect.element(page.getByText("Known exploited")).not.toBeInTheDocument();
 });
 
+test("a global tool's advisory is under Fix now with the command that installs the fixed version", async () => {
+  const data = snapshot();
+  open("/", () => ({
+    ...data,
+    inventory: {
+      ...data.inventory,
+      installations: [
+        {
+          id: "cli-npm",
+          name: "some-cli",
+          packageId: "some-cli",
+          manager: "npm",
+          origin: "registry",
+          version: "1.0.0",
+          source: "npm global",
+          scope: "user",
+          channel: "Stable",
+          availableVersion: "2.0.0",
+          updateStatus: "available",
+        },
+      ],
+    },
+    findings: [
+      ...data.findings,
+      finding("cli", "pc", "some-cli", { subjectLabel: "My PC", availableVersion: "1.4.0" }),
+    ],
+  }));
+  await userEvent.click(page.getByRole("button", { name: "some-cli", exact: true }));
+  await expect.element(page.getByText("My PC · Global tool")).toBeVisible();
+  await expect.element(page.getByText("npm install --global some-cli@1.4.0")).toBeVisible();
+});
+
 test("a package with an advisory on CISA's exploited list says so on its row and in the advisory", async () => {
   const data = snapshot();
   open("/", () => ({

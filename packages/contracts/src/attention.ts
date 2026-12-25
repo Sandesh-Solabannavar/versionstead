@@ -2,6 +2,7 @@ import type {
   AttentionCounts,
   Dependency,
   Finding,
+  Installation,
   MonitoringSnapshot,
   Project,
   ScanEvidence,
@@ -216,6 +217,63 @@ export function listedFix(
 }
 
 /**
+ * The command that installs a global tool from the public registry at an exact version, or null
+ * when no command is safe: a private, linked or unknown source, a tool installed under another
+ * name, an invalid name or version.
+ */
+export function globalInstallCommand(
+  tool: {
+    manager?: Installation["manager"] | undefined;
+    name: string;
+    packageId?: string | undefined;
+    origin?: Installation["origin"] | undefined;
+  },
+  version: string | null,
+): string | null {
+  const name = tool.packageId ?? tool.name;
+  if (
+    !tool.manager ||
+    tool.origin !== "registry" ||
+    // A package identity that differs from the installed name is an alias.
+    name !== tool.name ||
+    !validName(name) ||
+    version === null ||
+    !parseSemver(version)
+  )
+    return null;
+  return tool.manager === "npm"
+    ? `npm install --global ${name}@${version}`
+    : `bun add --global ${name}@${version}`;
+}
+
+/** A global tool's own advisories: about the published package and the version installed now. */
+export function toolAdvisories(tool: Installation, findings: readonly Finding[]): Finding[] {
+  return findings.filter(
+    (finding) =>
+      finding.kind === "advisory" &&
+      tool.origin === "registry" &&
+      finding.name === tool.name &&
+      finding.packageName === (tool.packageId ?? null) &&
+      finding.installedVersion === tool.version,
+  );
+}
+
+/**
+ * The command that moves one global tool to the highest fixed version its advisories list, or null
+ * when none is listed or no command can safely reach it.
+ */
+export function globalToolFix(
+  tool: Installation,
+  advisories: readonly Finding[],
+): { from: string; to: string; command: string } | null {
+  const to = highestVersion(
+    toolAdvisories(tool, advisories).map((finding) => finding.availableVersion),
+  );
+  const command = globalInstallCommand(tool, to);
+  return to && command ? { from: tool.version, to, command } : null;
+}
+
+/**
  * Whether evidence is older than twice its scan interval. A pause does not make it fresher, and
  * a target that never succeeded has no age to call stale.
  */
@@ -331,6 +389,17 @@ export function attentionCounts(snapshot: AttentionState, now: number): Attentio
         .map((dependency) => dependency.name),
     ).size;
   }
+  // This PC's global tools, one entry per tool name however many roots hold it.
+  const tools = advisories.get(snapshot.device.id);
+  if (tools)
+    fixable += new Set(
+      snapshot.inventory.installations
+        .filter((tool) => {
+          const found = tools.get(tool.name);
+          return found && globalToolFix(tool, found) !== null;
+        })
+        .map((tool) => tool.name),
+    ).size;
   return {
     fixable,
     incomplete: attentionTargets(snapshot, now).filter(

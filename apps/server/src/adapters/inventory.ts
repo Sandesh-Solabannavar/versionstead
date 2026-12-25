@@ -15,8 +15,10 @@ import { identity, InputError, object, packageName, readSelectedFile, string } f
 import {
   publicPackageVersions,
   checkCandidateAdvisories,
+  lookupAdvisories,
   pause,
   readSignals,
+  type Advisory,
   type PackageSignals,
   type SourceCache,
 } from "./lookups.ts";
@@ -64,6 +66,11 @@ export type InventoryResult = {
   unreadVendorRoots?: string[];
   // Installation id to what npm's metadata says; an id is present only if it was read in this scan.
   signals?: Map<string, PackageSignals>;
+  /**
+   * Installation id to the advisories OSV lists for its installed version, empty when it lists
+   * none. An id is present only if OSV answered for it in this scan: absent is not checked.
+   */
+  advisories?: Map<string, Advisory[]>;
 };
 
 async function canonicalRoot(value: string) {
@@ -704,6 +711,29 @@ export async function inspectGlobalSources(
     cache?.sleep ?? pause,
   );
   if (candidateNote) result.coverage.push(candidateNote);
+  // What is installed now, a prerelease or an up-to-date tool included. Only public npm packages:
+  // a private, linked or system-packaged tool is not the published version OSV describes.
+  const installed = result.installations.filter(
+    (item) => item.origin === "registry" && semver.valid(item.version),
+  );
+  if (installed.length) {
+    const looked = await lookupAdvisories(
+      installed.map((item) => ({ name: item.packageId!, version: item.version })),
+      fetcher,
+      signal,
+      cache,
+    );
+    result.advisories = new Map(
+      installed.flatMap((item) => {
+        const found = looked.found.get(`${item.packageId}@${item.version}`);
+        return found ? [[item.id, found] as const] : [];
+      }),
+    );
+    result.errors.push(...new Set(looked.errors));
+    result.coverage.push(
+      `OSV npm version queries: ${result.advisories.size}/${installed.length} global tools`,
+    );
+  }
   // No public source lists a stable upgrade for these: a limit of the check, not a failed one.
   const uncheckable = result.installations.filter(
     (item) => !item.system && (item.origin !== "registry" || semver.prerelease(item.version)),

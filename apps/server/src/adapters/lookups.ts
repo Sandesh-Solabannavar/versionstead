@@ -544,31 +544,70 @@ export async function checkCandidateAdvisories(
   return `Known advisories for update candidates (OSV): ${checked}/${unique.length} versions`;
 }
 
-export async function lookupDependencies(
-  dependencies: readonly Dependency[],
+/** One advisory of `name` at `version` from its OSV record; without the record only the ID is known. */
+function advisoryOf(
+  id: string,
+  data: Record<string, unknown> | undefined,
+  name: string,
+  version: string,
+): Advisory {
+  let fixed: string | null = null;
+  // OSV's malicious-package records (MAL-…) list no severity, and known malware is not "unknown".
+  let severity: Advisory["severity"] = id.startsWith("MAL-") ? "critical" : "unknown";
+  const severityValue = data
+    ? string(object(data.database_specific ?? {}).severity)?.toLowerCase()
+    : null;
+  if (severityValue && ["low", "moderate", "high", "critical"].includes(severityValue))
+    severity = severityValue as Advisory["severity"];
+  if (data && Array.isArray(data.affected)) {
+    const fixes: string[] = [];
+    for (const raw of data.affected) {
+      const affected = object(raw);
+      const pkg = object(affected.package ?? {});
+      if (pkg.ecosystem !== "npm" || pkg.name !== name || !Array.isArray(affected.ranges)) continue;
+      for (const rawRange of affected.ranges) {
+        const range = object(rawRange);
+        if (range.type !== "SEMVER" || !Array.isArray(range.events)) continue;
+        for (const rawEvent of range.events) {
+          const candidate = string(object(rawEvent).fixed);
+          if (candidate && semver.valid(candidate) && semver.gt(candidate, version))
+            fixes.push(candidate);
+        }
+      }
+    }
+    // These are provider-listed fixed boundaries, not a claim that installing one resolves every advisory.
+    fixed = fixes.sort(semver.compare)[0] ?? null;
+  }
+  return {
+    id,
+    summary: string(data?.summary) ?? `Known advisory ${id}`,
+    severity,
+    url: `https://osv.dev/vulnerability/${encodeURIComponent(id)}`,
+    fixed,
+    detailsUnavailable: !data,
+    ...(data ? advisoryFacts(data, name) : {}),
+  };
+}
+
+/**
+ * What OSV lists for exact versions of public npm packages, asked once per name and version in
+ * batches of 100. `found` holds every pair that was answered, keyed `name@version`, an empty list
+ * when OSV lists nothing; `failed` holds the pairs whose batch could not be read. A pair in neither
+ * was not asked (the scan stopped first). Unanswered is never clean.
+ */
+export async function lookupAdvisories(
+  packages: readonly { name: string; version: string }[],
   fetcher: typeof fetch = fetch,
   signal?: AbortSignal,
-  onProgress?: (progress: LookupProgress) => void,
-  nativeCheck?: () => Promise<NativeVersions>,
   cache: SourceCache = createSourceCache(),
-): Promise<LookupResult> {
+  onProgress?: (progress: LookupProgress) => void,
+): Promise<{ found: Map<string, Advisory[]>; failed: Set<string>; errors: string[] }> {
   const stage = (deadline: number): Stage => ({ fetcher, deadline, signal, sleep: cache.sleep });
-  const result: Omit<LookupResult, "dependencies"> & { dependencies: CheckedDependency[] } = {
-    dependencies: dependencies.map((d) => ({
-      ...d,
-      advisoryIds: [...d.advisoryIds],
-      versionStatus: eligible(d) && d.role !== "transitive" ? "not-checked" : "unsupported",
-    })),
-    advisories: new Map(),
-    coverage: [],
-    errors: [],
-    versionChecked: new Set(),
-    signals: new Map(),
-  };
-  const candidates = result.dependencies.filter(eligible);
-  const unique = [
-    ...new Map(candidates.map((dep) => [`${dep.packageName}@${dep.resolved}`, dep])).values(),
-  ];
+  const key = (item: { name: string; version: string }) => `${item.name}@${item.version}`;
+  const unique = [...new Map(packages.map((item) => [key(item), item])).values()];
+  const ids = new Map<string, string[]>();
+  const failed = new Set<string>();
+  const errors: string[] = [];
   // Each advisory id with the `modified` time that querybatch reported for it.
   const advisoryIds = new Map<string, string | null>();
   const advisoryDeadline =
@@ -578,34 +617,20 @@ export async function lookupDependencies(
     if (signal?.aborted) break;
     const batch = unique.slice(offset, offset + 100);
     try {
-      const answers = await advisoryBatch(
-        batch.map((d) => ({ name: d.packageName, version: d.resolved! })),
-        stage(advisoryDeadline),
-      );
-      for (let i = 0; i < batch.length; i++) {
-        const ids = answers[i]!.map(({ id, modified }) => {
-          if (!advisoryIds.has(id)) advisoryIds.set(id, modified);
-          return id;
-        });
-        const candidate = batch[i]!;
-        for (const dep of candidates.filter(
-          (d) => d.packageName === candidate.packageName && d.resolved === candidate.resolved,
-        )) {
-          dep.advisoryStatus = "checked";
-          dep.advisoryIds = ids;
-        }
-      }
+      const answers = await advisoryBatch(batch, stage(advisoryDeadline));
+      for (let i = 0; i < batch.length; i++)
+        ids.set(
+          key(batch[i]!),
+          answers[i]!.map(({ id, modified }) => {
+            if (!advisoryIds.has(id)) advisoryIds.set(id, modified);
+            return id;
+          }),
+        );
     } catch {
-      result.errors.push(
+      errors.push(
         "Known-advisory lookup failed or returned incomplete data; this is not a clean result.",
       );
-      for (const candidate of batch) {
-        for (const dep of candidates.filter(
-          (d) => d.packageName === candidate.packageName && d.resolved === candidate.resolved,
-        )) {
-          dep.advisoryStatus = "failed";
-        }
-      }
+      for (const item of batch) failed.add(key(item));
     } finally {
       onProgress?.({
         stage: "advisories",
@@ -614,10 +639,6 @@ export async function lookupDependencies(
       });
     }
   }
-  if (candidates.length)
-    result.coverage.push(
-      `OSV npm version queries: ${candidates.filter((d) => d.advisoryStatus === "checked").length}/${candidates.length} resolved dependency records`,
-    );
   const details = new Map<string, Record<string, unknown>>();
   const detailIds = [...advisoryIds];
   const detailDeadline =
@@ -640,7 +661,7 @@ export async function lookupDependencies(
         // name one immutable version. Without a modified time the record is fetched every time.
         details.set(id, await (modified ? cache.advisories(`${id} ${modified}`, load) : load()));
       } catch {
-        result.errors.push(
+        errors.push(
           "Some advisory details are unavailable; affected IDs are retained with unknown severity.",
         );
       } finally {
@@ -653,53 +674,65 @@ export async function lookupDependencies(
     },
     signal,
   );
-  for (const dep of candidates) {
-    const advisories = dep.advisoryIds.map((id): Advisory => {
-      const data = details.get(id);
-      let fixed: string | null = null;
-      // OSV's malicious-package records (MAL-…) list no severity, and known malware is not "unknown".
-      let severity: Advisory["severity"] = id.startsWith("MAL-") ? "critical" : "unknown";
-      const severityValue = data
-        ? string(object(data.database_specific ?? {}).severity)?.toLowerCase()
-        : null;
-      if (severityValue && ["low", "moderate", "high", "critical"].includes(severityValue))
-        severity = severityValue as Advisory["severity"];
-      if (data && Array.isArray(data.affected)) {
-        const fixes: string[] = [];
-        for (const raw of data.affected) {
-          const affected = object(raw);
-          const pkg = object(affected.package ?? {});
-          if (
-            pkg.ecosystem !== "npm" ||
-            pkg.name !== dep.packageName ||
-            !Array.isArray(affected.ranges)
-          )
-            continue;
-          for (const rawRange of affected.ranges) {
-            const range = object(rawRange);
-            if (range.type !== "SEMVER" || !Array.isArray(range.events)) continue;
-            for (const rawEvent of range.events) {
-              const candidate = string(object(rawEvent).fixed);
-              if (candidate && semver.valid(candidate) && semver.gt(candidate, dep.resolved!))
-                fixes.push(candidate);
-            }
-          }
-        }
-        // These are provider-listed fixed boundaries, not a claim that installing one resolves every advisory.
-        fixed = fixes.sort(semver.compare)[0] ?? null;
-      }
-      return {
-        id,
-        summary: string(data?.summary) ?? `Known advisory ${id}`,
-        severity,
-        url: `https://osv.dev/vulnerability/${encodeURIComponent(id)}`,
-        fixed,
-        detailsUnavailable: !data,
-        ...(data ? advisoryFacts(data, dep.packageName) : {}),
-      };
-    });
-    result.advisories.set(dep.id, advisories);
+  const found = new Map<string, Advisory[]>();
+  for (const item of unique) {
+    const listed = ids.get(key(item));
+    if (listed)
+      found.set(
+        key(item),
+        listed.map((id) => advisoryOf(id, details.get(id), item.name, item.version)),
+      );
   }
+  return { found, failed, errors };
+}
+
+export async function lookupDependencies(
+  dependencies: readonly Dependency[],
+  fetcher: typeof fetch = fetch,
+  signal?: AbortSignal,
+  onProgress?: (progress: LookupProgress) => void,
+  nativeCheck?: () => Promise<NativeVersions>,
+  cache: SourceCache = createSourceCache(),
+): Promise<LookupResult> {
+  const result: Omit<LookupResult, "dependencies"> & { dependencies: CheckedDependency[] } = {
+    dependencies: dependencies.map((d) => ({
+      ...d,
+      advisoryIds: [...d.advisoryIds],
+      versionStatus: eligible(d) && d.role !== "transitive" ? "not-checked" : "unsupported",
+    })),
+    advisories: new Map(),
+    coverage: [],
+    errors: [],
+    versionChecked: new Set(),
+    signals: new Map(),
+  };
+  const candidates = result.dependencies.filter(eligible);
+  const versionKey = (dep: CheckedDependency) => `${dep.packageName}@${dep.resolved}`;
+  const looked = await lookupAdvisories(
+    candidates.map((dep) => ({ name: dep.packageName, version: dep.resolved! })),
+    fetcher,
+    signal,
+    cache,
+    onProgress,
+  );
+  result.errors.push(...looked.errors);
+  for (const dep of candidates) {
+    const advisories = looked.found.get(versionKey(dep));
+    if (advisories) {
+      dep.advisoryStatus = "checked";
+      dep.advisoryIds = advisories.map((advisory) => advisory.id);
+    } else if (looked.failed.has(versionKey(dep))) dep.advisoryStatus = "failed";
+    // Unanswered: the IDs known before stay, without details.
+    result.advisories.set(
+      dep.id,
+      advisories ??
+        dep.advisoryIds.map((id) => advisoryOf(id, undefined, dep.packageName, dep.resolved!)),
+    );
+  }
+  if (candidates.length)
+    result.coverage.push(
+      `OSV npm version queries: ${candidates.filter((d) => d.advisoryStatus === "checked").length}/${candidates.length} resolved dependency records`,
+    );
   if (nativeCheck) {
     const native = await nativeCheck();
     result.coverage.push(...native.coverage);

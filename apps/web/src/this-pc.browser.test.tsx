@@ -6,7 +6,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import "./index.css";
@@ -104,14 +104,18 @@ const snapshot: MonitoringSnapshot = {
   notifications: [],
   scanProgress: { active: null, queued: [] },
 };
-const host = document.body.appendChild(document.createElement("div"));
-const root = createRoot(host);
+// A fresh root for each test: one that was emptied does not render the page again.
+let host: HTMLElement;
+let root: Root;
 afterEach(() => {
-  root.render(null);
+  root.unmount();
+  host.remove();
   vi.restoreAllMocks();
 });
 
-test("This PC opens on every tool, grouped with updates first, and a click anywhere on a row opens it", async () => {
+function show(data: MonitoringSnapshot = snapshot) {
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
     const json = (body: unknown) =>
@@ -122,11 +126,11 @@ test("This PC opens on every tool, grouped with updates first, and a click anywh
     if (url.endsWith("/api/monitoring/progress"))
       return json({
         revision: "rev-1",
-        scanProgress: snapshot.scanProgress,
+        scanProgress: data.scanProgress,
         notificationSummary: null,
         notificationNextAt: null,
       });
-    if (url.endsWith("/api/monitoring")) return json(snapshot);
+    if (url.endsWith("/api/monitoring")) return json(data);
     return new Response("not found", { status: 404 });
   });
   const rootRoute = createRootRoute();
@@ -147,6 +151,46 @@ test("This PC opens on every tool, grouped with updates first, and a click anywh
       </SharedTooltipProvider>
     </Toaster>,
   );
+}
+
+test("a tool with a known advisory says so on its row, in its details, and in the line about what was checked", async () => {
+  const checked = {
+    ...evidence,
+    coverage: ["OSV npm version queries: 2/2 global tools"],
+  };
+  show({
+    ...snapshot,
+    inventory: { ...snapshot.inventory, evidence: checked, updateEvidence: checked },
+    findings: [
+      {
+        id: "flaw",
+        kind: "advisory",
+        severity: "high",
+        subjectId: "pc",
+        subjectLabel: "My PC",
+        name: "zeta",
+        packageName: "zeta",
+        installedVersion: "1.0.0",
+        availableVersion: "1.5.0",
+        source: "OSV",
+        description: "zeta leaks a secret",
+        advisoryUrl: "https://osv.dev/vulnerability/GHSA-zeta-0001",
+        detectedAt: at,
+        lastSeenAt: at,
+      },
+    ],
+  });
+  await expect.element(page.getByText("1 known advisory", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText(/2 npm and Bun tools were checked.*1 has a known advisory/))
+    .toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "zeta" }));
+  await expect.element(page.getByText("zeta leaks a secret")).toBeVisible();
+  await expect.element(page.getByRole("link", { name: /GHSA-zeta-0001/ })).toBeVisible();
+});
+
+test("This PC opens on every tool, grouped with updates first, and a click anywhere on a row opens it", async () => {
+  show();
   await expect.element(page.getByRole("button", { name: "Claude Code" })).toBeVisible();
   const names = () =>
     [...document.querySelectorAll(".tool-row .item-label")].map((item) => item.textContent);

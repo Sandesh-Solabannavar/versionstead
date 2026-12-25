@@ -7,7 +7,7 @@ import {
   CircleDashed,
   TriangleAlert,
 } from "lucide-react";
-import type { Installation, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
+import type { Finding, Installation, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { usePlaceState } from "../lib/place-state";
 import { ToolIcon } from "../components/tool-icons";
 import {
@@ -18,10 +18,14 @@ import {
 import {
   filterInstallations,
   globalToolSourceState,
+  advisoryName,
+  advisoryTone,
   groupInstallations,
+  installationAdvisories,
   installationCandidate,
   installationFindings,
   installationUpdate,
+  pcAdvisoryNote,
   pcHeadline,
   pcUpdateState,
   plural,
@@ -34,6 +38,7 @@ import {
   Evidence,
   Input,
   ReleaseFacts,
+  safeExternalUrl,
   StaleBadge,
   timestamp,
   UpdateKindBadge,
@@ -66,6 +71,15 @@ const toolDetail = (item: Installation) =>
       : item.source,
     ...(item.channel.toLowerCase() === "stable" ? [] : [item.channel]),
   ].join(" · ");
+
+/** How many known advisories a tool's installed version has, toned by the most severe. */
+function AdvisoryBadge({ advisories }: { advisories: readonly Finding[] }) {
+  return advisories.length > 0 ? (
+    <Badge tone={advisoryTone(advisories)}>
+      {plural(advisories.length, "known advisory", "known advisories")}
+    </Badge>
+  ) : null;
+}
 
 /** A PC's result, filters, and global tools, for This PC and for a connected PC's page. */
 export function ToolList({
@@ -133,8 +147,12 @@ export function ToolList({
           {installations.length > 0 && (
             // The headline is about updates alone, so "up to date" must not read as "safe".
             <p className="muted small">
-              Installed versions are not checked for known vulnerabilities; only the version an
-              update would install is.
+              {pcAdvisoryNote(
+                inventory,
+                installations.filter(
+                  (item) => installationAdvisories(findings, deviceId, item).length > 0,
+                ).length,
+              )}
             </p>
           )}
           {unverified > 0 && (
@@ -278,6 +296,9 @@ export function ToolList({
                             Up to date
                           </span>
                         )}
+                        <AdvisoryBadge
+                          advisories={installationAdvisories(findings, deviceId, item)}
+                        />
                         <PackageSignals
                           findings={installationFindings(findings, deviceId, item)}
                           cooldownDays={cooldownDays}
@@ -353,6 +374,7 @@ export function ToolSheet({
   const selectedDeprecation = installationFindings(findings, deviceId, selected).find(
     (finding) => finding.kind === "lifecycle",
   );
+  const selectedAdvisories = installationAdvisories(findings, deviceId, selected);
   return (
     <Dialog title="Installation evidence" onClose={close} drawer>
       <div className="tool-heading">
@@ -402,6 +424,37 @@ export function ToolSheet({
           <>
             <dt>Installed version deprecation</dt>
             <dd>{selectedDeprecation.description}</dd>
+          </>
+        )}
+        {selectedAdvisories.length > 0 && (
+          <>
+            <dt>Known advisories for the installed version</dt>
+            <dd>
+              <ul>
+                {selectedAdvisories.map((finding) => {
+                  const url = safeExternalUrl(finding.advisoryUrl);
+                  return (
+                    <li key={finding.id}>
+                      <span>{finding.description}</span>
+                      {finding.availableVersion && (
+                        <>
+                          {" · fixed in "}
+                          <span className="mono">{finding.availableVersion}</span>
+                        </>
+                      )}
+                      {url && (
+                        <>
+                          {" · "}
+                          <a href={url} target="_blank" rel="noreferrer">
+                            {advisoryName(url)}
+                          </a>
+                        </>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </dd>
           </>
         )}
       </dl>
