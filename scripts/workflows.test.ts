@@ -108,6 +108,34 @@ test("a release attests the files its checksum list names, after checking them a
   );
 });
 
+test("the Linux job updates an older build to a newer one, after the release's own files are kept", () => {
+  const { lines } = workflows.find(({ name }) => name === "release.yml")!;
+  const linux = lines.findIndex((line) => /^ {2}linux:\s*$/.test(line));
+  const job = block(lines, linux);
+  const at = (pattern: RegExp) => job.findIndex((line) => pattern.test(line));
+  const kept = at(/uses:\s*actions\/upload-artifact@/);
+  const older = at(/pnpm dist:linux --mock-updates/);
+  const raised = at(/node scripts\/set-version\.mjs/);
+  const smoke = at(/xvfb-run -a node scripts\/update-smoke\.mjs \S+ release-mock\s*$/);
+  // The version change must not reach the files a release publishes.
+  assert.ok(
+    kept >= 0 && older > kept && raised > older && smoke > raised,
+    "keep, build, raise, update",
+  );
+  assert.ok(
+    job.slice(raised, smoke).some((line) => /pnpm dist:linux --mock-updates/.test(line)),
+    "the newer version is built before the update",
+  );
+  // The draft waits for this job, so a failed update stops the release.
+  const release = lines.findIndex((line) => /^ {2}release:\s*$/.test(line));
+  assert.ok(block(lines, release).some((line) => /^ {4}needs:.*\blinux\b/.test(line)));
+  for (const script of ["update-smoke", "set-version", "mock-update-server"])
+    assert.ok(
+      lines.includes(`      - scripts/${script}.mjs`),
+      `a change to ${script}.mjs runs the job`,
+    );
+});
+
 for (const { name, lines } of workflows) {
   test(`${name}: every action is pinned to a full commit`, () => {
     for (const line of lines) {

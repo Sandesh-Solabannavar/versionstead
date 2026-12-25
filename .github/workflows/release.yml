@@ -14,7 +14,10 @@ on:
       - scripts/dist.mjs
       - scripts/installer-smoke.mjs
       - scripts/linux-smoke.mjs
+      - scripts/mock-update-server.mjs
       - scripts/run-as-node.cmd
+      - scripts/set-version.mjs
+      - scripts/update-smoke.mjs
       - scripts/versionstead.mjs
       - apps/server/src/installer-hooks.ts
       - apps/server/src/adapters/background-host.ts
@@ -82,7 +85,7 @@ jobs:
   linux:
     name: Linux packages
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 3
@@ -131,6 +134,19 @@ jobs:
             release/latest-linux.yml
             release/SHA256SUMS
           if-no-files-found: error
+      # The app's own update, from this commit's AppImage to a build one patch newer, served on loopback:
+      # download, SHA-512 check, the file's replacement and the restart. It comes after the upload because
+      # it raises the version in the checkout, and uses the display and FUSE the package smoke installed.
+      - name: Update smoke
+        timeout-minutes: 20
+        run: |
+          pnpm dist:linux --mock-updates
+          mkdir "$RUNNER_TEMP/older"
+          mv release-mock/Versionstead-x86_64.AppImage "$RUNNER_TEMP/older/"
+          node scripts/set-version.mjs "$(node -p "require('./package.json').version.replace(/^(\d+\.\d+\.)(\d+).*/, (all, head, patch) => head + (Number(patch) + 1))")"
+          pnpm build
+          pnpm dist:linux --mock-updates
+          xvfb-run -a node scripts/update-smoke.mjs "$RUNNER_TEMP/older/Versionstead-x86_64.AppImage" release-mock
 
   release:
     name: Draft release
