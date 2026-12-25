@@ -214,7 +214,11 @@ export const ChangeComputerAddress = Schema.Struct({
 });
 export const Invitation = Schema.Struct({ invitation: Schema.String, expiresAt: Schema.String });
 export const decodeInvitation = Schema.decodeUnknownSync(Invitation);
-export const ComputerAction = Schema.Struct({ id: Schema.String });
+export const ComputerAction = Schema.Struct({
+  id: Schema.String,
+  // For a scan: the one project of that PC to scan, in place of everything it monitors.
+  projectId: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+});
 export const RemoteEvidence = Schema.Struct({ nonce: Schema.String, snapshot: MonitoringSnapshot });
 export const decodeRemoteEvidence = Schema.decodeUnknownSync(RemoteEvidence);
 /** A host's answer to a reader that named the evidence it holds, when that evidence is current. */

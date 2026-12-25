@@ -536,7 +536,7 @@ export async function startServer(
                 await (action === "refresh"
                   ? application.refreshComputer(input.id)
                   : action === "scan"
-                    ? application.scanComputer(input.id)
+                    ? application.scanComputer(input.id, input.projectId)
                     : application.removeComputer(input.id)),
               );
               // A refresh records why it failed instead of throwing; whoever asked for it is told.

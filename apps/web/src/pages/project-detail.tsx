@@ -749,15 +749,17 @@ export function ProjectDetail({
   select,
   remove,
   remote,
+  scan,
 }: {
   project: Project;
   findings: readonly Finding[];
   search: string;
   select: (projectId: string, dependencyId: string) => void;
 } & (
-  | { remove: () => void; remote?: undefined }
-  // A paired PC's project is view-only here: its scans and settings belong to that PC.
-  | { remove?: undefined; remote: MonitoringSnapshot }
+  | { remove: () => void; remote?: undefined; scan?: undefined }
+  // A paired PC's project is view-only here: its settings belong to that PC, and a scan is asked
+  // of it (`scan`, absent while that PC cannot be asked).
+  | { remove?: undefined; remote: MonitoringSnapshot; scan: (() => void) | undefined }
 )) {
   const { connection, pending, mutate } = useMonitoring();
   const own = useLiveMonitoringSnapshot();
@@ -821,6 +823,11 @@ export function ProjectDetail({
           )}
           <RowActions label={`More actions for ${project.name}`}>
             <ProjectMenuItems project={project} remove={remove} />
+            {remote && (
+              <MenuItem disabled={!scan} onClick={scan}>
+                Scan this project now
+              </MenuItem>
+            )}
           </RowActions>
         </div>
       </div>

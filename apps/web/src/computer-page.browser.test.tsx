@@ -253,6 +253,13 @@ const mock = () =>
       });
       return refusal ? Response.json({ error: refusal }, { status: 400 }) : Response.json(app);
     }
+    if (url.endsWith("/computers/scan")) {
+      sent.push({
+        url: new URL(url, location.href).pathname,
+        body: JSON.parse(String(init?.body)),
+      });
+      return refusal ? Response.json({ error: refusal }, { status: 400 }) : Response.json(app);
+    }
     if (url.endsWith("/computers/refresh")) {
       refreshed.push(JSON.parse(String(init?.body)).id);
       return Response.json(app);
@@ -308,6 +315,24 @@ test("a connected PC lists its tools as This PC does, and its projects without t
   await expect.element(page.getByText("Use hono 5.")).toBeVisible();
   await expect.element(page.getByText("Runs a script when installed")).toBeVisible();
   await expect.element(page.getByText("MIT", { exact: true })).toBeVisible();
+});
+
+test("one project of a connected PC is scanned from its menu", async () => {
+  await page.viewport(1280, 1000);
+  render("/computers/work");
+  const project = page.getByRole("region", { name: "Projects on this PC" });
+  await userEvent.click(
+    project.getByRole("button", { name: "More actions for api-server" }).first(),
+  );
+  await userEvent.click(page.getByRole("menuitem", { name: "Scan this project now" }));
+  await expect
+    .poll(() => sent)
+    .toEqual([
+      { url: "/api/application/computers/scan", body: { id: "work", projectId: "api-server" } },
+    ]);
+  await expect
+    .element(page.getByText("Scan of api-server requested on Work-laptop."))
+    .toBeVisible();
 });
 
 test("a connected PC's project keeps its folder to itself", async () => {

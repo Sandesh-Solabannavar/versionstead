@@ -346,7 +346,8 @@ export async function startPeerServer(options: {
     back?: string,
   ) => PairAnswer | Promise<PairAnswer>;
   authenticate: (token: string) => string | null;
-  scan: () => void;
+  /** Everything this PC monitors, or the one project named; a refusal is thrown as `RemoteUpdateRefused`. */
+  scan: (projectId?: string) => void;
   revoke: (id: string) => void;
   /** Called with the authenticated client's id; the application checks its permission. */
   updates: {
@@ -446,13 +447,19 @@ export async function startPeerServer(options: {
           return;
         }
         if (request.url === "/scan" && request.method === "POST") {
-          await body(request);
+          const { projectId } = await body(request);
+          if (
+            projectId !== undefined &&
+            (typeof projectId !== "string" || !projectId || projectId.length > 200)
+          )
+            throw new InputError("Invalid project.");
           if ((lastScan.get(client) ?? 0) + 10000 > Date.now()) {
             reply({ error: "A scan was requested recently." }, 429);
             return;
           }
+          // Before the turn is taken: a request this PC refuses does not delay the next one.
+          options.scan(projectId);
           lastScan.set(client, Date.now());
-          options.scan();
           reply({ accepted: true }, 202);
           return;
         }
@@ -667,7 +674,11 @@ export async function peerRequest(
                   kind,
                   response.statusCode === 404 && options.notFound !== undefined
                     ? options.notFound
-                    : path === "/rules" || path === "/updates" || path.startsWith("/updates/")
+                    : path === "/rules" ||
+                        path === "/updates" ||
+                        path.startsWith("/updates/") ||
+                        // A scan of one project that the host no longer monitors.
+                        (path === "/scan" && response.statusCode === 409)
                       ? (hostError(chunks) ?? "The paired PC rejected access or is unavailable.")
                       : // The listener's per-client scan cooldown; the PC itself is reachable and paired.
                         response.statusCode === 429

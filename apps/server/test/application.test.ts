@@ -1384,6 +1384,29 @@ test("a PC adds the other one only when its own owner made the link for both way
   assert.equal(den.app.snapshot().computers.length, 0);
 });
 
+test("a connected PC is asked to scan one project, and a project it no longer has costs no turn", async (t) => {
+  const { desk, den } = await twoSharingPcs(t);
+  const folder = join(await temporary(t), "den-project");
+  await mkdir(folder);
+  await writeFile(join(folder, "package.json"), files["package.json"]);
+  await writeFile(join(folder, "package-lock.json"), files["package-lock.json"]);
+  const monitored = await den.core.addProject({ path: folder, mode: "maintained" });
+  const paired = await desk.app.pairComputer(den.app.createInvitation().invitation);
+  const [{ id }] = paired.computers;
+  const asked = t.mock.method(den.core, "requestScan");
+
+  await assert.rejects(desk.app.scanComputer(id, randomUUID()), {
+    message: `That project is no longer monitored on ${den.core.device.label}. Refresh to see its current projects.`,
+  });
+  await desk.app.scanComputer(id, monitored.id);
+  assert.deepEqual(asked.mock.calls.at(-1).arguments, [
+    { target: "projects", projectId: monitored.id },
+  ]);
+  // The accepted request is the one that counts against the ten seconds between scans.
+  await assert.rejects(desk.app.scanComputer(id), { message: /asked to scan recently/ });
+  assert.equal(asked.mock.callCount(), 2);
+});
+
 test("the certificate's expiry is told ahead, and a host still running when it passes stops serving it", async (t) => {
   const keyring = fakeKeyring();
   // Made 360 days ago, so it has just under five days left.

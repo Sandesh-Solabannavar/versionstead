@@ -880,6 +880,10 @@ test("environment endpoints require local authentication and validate fields", a
   );
   assert.equal((await call("/api/application/invitation", { mutual: "yes" })).status, 400);
   assert.equal(
+    (await call("/api/application/computers/scan", { id: randomUUID(), projectId: 5 })).status,
+    400,
+  );
+  assert.equal(
     (await call("/api/application/computers", { invitation: "invalid", back: "yes" })).status,
     400,
   );

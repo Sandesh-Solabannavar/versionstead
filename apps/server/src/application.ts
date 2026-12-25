@@ -1140,7 +1140,20 @@ export class ApplicationService {
       snapshot: () => this.coordinator.snapshot(),
       pair: (code, label, deviceId, back) => this.acceptPairing(code, label, deviceId, back),
       authenticate: (token) => this.authenticateClient(token),
-      scan: () => this.coordinator.requestScan({ target: "all" }),
+      scan: (projectId) => {
+        if (projectId === undefined) return this.coordinator.requestScan({ target: "all" });
+        try {
+          this.coordinator.requestScan({ target: "projects", projectId });
+        } catch (error) {
+          // The reader's list is as old as the evidence it last read.
+          if (error instanceof InputError)
+            throw new RemoteUpdateRefused(
+              409,
+              `That project is no longer monitored on ${this.coordinator.device.label}. Refresh to see its current projects.`,
+            );
+          throw error;
+        }
+      },
       revoke: (id) => this.revokeClient(id),
       // The client record is read on every request, so switching the permission off applies at once.
       updates: {
@@ -1654,7 +1667,11 @@ export class ApplicationService {
     }
     return this.snapshot();
   }
-  async scanComputer(id: string) {
+  /**
+   * Asks a paired PC for a read-only scan: of everything it monitors, or of one of its projects.
+   * A PC on a build from before one-project scans ignores the project and scans everything.
+   */
+  async scanComputer(id: string, projectId?: string) {
     const c = this.state.computers.find((computer) => computer.id === id);
     if (!c) throw new InputError("This PC is no longer connected.");
     if (c.enabled === false) throw new InputError("Enable this environment before scanning it.");
@@ -1662,7 +1679,7 @@ export class ApplicationService {
       await this.peer(c.origin, c.fingerprint, "/scan", {
         ...(await this.transport(c)),
         token: await this.secret(`computer:${id}`),
-        body: {},
+        body: projectId === undefined ? {} : { projectId },
         signal: this.shutdown.signal,
       }),
     );

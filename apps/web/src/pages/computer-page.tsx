@@ -46,7 +46,13 @@ import { SplitGroup, SplitView, useSplitView } from "./split-view";
 import { ToolCoverage, ToolList, ToolSheet } from "./tool-list";
 
 /** A paired PC's projects, as Projects shows this PC's own, to read only. */
-function ConnectedProjects({ snapshot }: { snapshot: MonitoringSnapshot }) {
+function ConnectedProjects({
+  snapshot,
+  scan,
+}: {
+  snapshot: MonitoringSnapshot;
+  scan: ScanProject;
+}) {
   const [selection, setSelection] = usePlaceState<string | null>("computer.selection", null);
   const [query, setQuery] = usePlaceState("computer.query", "");
   const search = useDeferredValue(query).trim().toLowerCase();
@@ -106,7 +112,14 @@ function ConnectedProjects({ snapshot }: { snapshot: MonitoringSnapshot }) {
                   setSelection(project.id);
                   split.show();
                 }}
-                menu={<ProjectMenuItems project={project} />}
+                menu={
+                  <>
+                    <ProjectMenuItems project={project} />
+                    <MenuItem disabled={!scan} onClick={() => scan?.(project)}>
+                      Scan this project now
+                    </MenuItem>
+                  </>
+                }
               />
             ))}
           </SplitGroup>
@@ -120,6 +133,7 @@ function ConnectedProjects({ snapshot }: { snapshot: MonitoringSnapshot }) {
             search={search}
             select={(_, id) => setDependencyId(id)}
             remote={snapshot}
+            scan={scan && (() => scan(current.project))}
           />
         ) : (
           <EmptyState
@@ -142,15 +156,20 @@ function ConnectedProjects({ snapshot }: { snapshot: MonitoringSnapshot }) {
   );
 }
 
+/** Asks the paired PC for a read-only scan of one of its projects; absent while it cannot be asked. */
+type ScanProject = ((project: MonitoringSnapshot["projects"][number]) => void) | undefined;
+
 /** What a paired PC last sent: its tools as This PC lists them, then its projects. */
 function ConnectedEvidence({
   snapshot,
   updater,
   retained,
+  scan,
 }: {
   snapshot: MonitoringSnapshot;
   updater: Updater;
   retained: boolean;
+  scan: ScanProject;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const projects = useRef<HTMLElement>(null);
@@ -217,7 +236,7 @@ function ConnectedEvidence({
           tabIndex={-1}
           aria-label="Projects on this PC"
         >
-          <ConnectedProjects snapshot={snapshot} />
+          <ConnectedProjects snapshot={snapshot} scan={scan} />
         </section>
       )}
       <ToolCoverage snapshot={snapshot} />
@@ -588,6 +607,18 @@ export function ComputerPage() {
             snapshot={snapshot}
             updater={updater}
             retained={Boolean(computer.error) || computer.enabled === false || latest === "failed"}
+            scan={
+              unavailable
+                ? undefined
+                : (project) =>
+                    void change(
+                      "computers/scan",
+                      { id: computer.id, projectId: project.id },
+                      `Scan of ${project.name} requested on ${computer.label}.`,
+                      "POST",
+                      { key },
+                    )
+            }
           />
         </>
       )}
