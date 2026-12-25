@@ -90,10 +90,18 @@ snapshots:
 async function paths(files: Record<string, string>) {
   const inputs = await inspectProjectFiles(read(files));
   assert.deepEqual(inputs.errors, []);
-  const path = fixPaths(inputs);
+  const full = fixPaths(inputs);
+  // Where the copy ends up is checked on its own, below.
+  const path = (...asked: Parameters<typeof full>) => {
+    const answer = full(...asked);
+    delete answer.developmentOnly;
+    return answer;
+  };
+  const developmentOnly = (name: string, version = "1.0.0") =>
+    full(copy(name, version), null).developmentOnly;
   const copy = (name: string, version: string) =>
     inputs.dependencies.find((d) => d.name === name && d.resolved === version)!;
-  return { path, copy };
+  return { path, copy, developmentOnly };
 }
 
 for (const [manager, files] of [
@@ -137,6 +145,74 @@ test("pnpm: an indirect package names the declared packages above it; the lockfi
     broughtInBy: { names: ["app"], total: 1 },
   });
   assert.deepEqual(path(copy("app", "1.0.0"), "1.0.1"), {});
+});
+
+const lockEntry = (name: string, dependencies: Record<string, string> = {}) => [
+  `node_modules/${name}`,
+  { version: "1.0.0", resolved: registry(name, "1.0.0"), dependencies },
+];
+
+test("a package reached only from development dependencies is development-only", async () => {
+  const declared = { dependencies: { app: "^1.0.0" }, devDependencies: { tester: "^1.0.0" } };
+  const project = (appNeeds: Record<string, string>) => ({
+    "package.json": JSON.stringify(declared),
+    "package-lock.json": JSON.stringify({
+      lockfileVersion: 3,
+      packages: Object.fromEntries([
+        ["", declared],
+        lockEntry("app", appNeeds),
+        lockEntry("tester", { helper: "^1.0.0", shared: "^1.0.0" }),
+        lockEntry("helper"),
+        lockEntry("shared"),
+      ]),
+    }),
+  });
+  const { developmentOnly } = await paths(project({ shared: "^1.0.0" }));
+  assert.equal(developmentOnly("helper"), true);
+  assert.equal(developmentOnly("tester"), true);
+  // app is shipped and needs it too.
+  assert.equal(developmentOnly("shared"), false);
+  assert.equal(developmentOnly("app"), false);
+  // A development dependency that a shipped package also needs is shipped, with all below it.
+  const shipped = await paths(project({ tester: "^1.0.0" }));
+  assert.equal(shipped.developmentOnly("tester"), false);
+  assert.equal(shipped.developmentOnly("helper"), false);
+});
+
+test("a package one workspace ships and another only develops with is not development-only", async () => {
+  const { developmentOnly } = await paths({
+    "package.json": JSON.stringify({ devDependencies: { tool: "^1.0.0", lint: "^1.0.0" } }),
+    "packages/a/package.json": JSON.stringify({ dependencies: { tool: "^1.0.0" } }),
+    "pnpm-lock.yaml": `lockfileVersion: '9.0'
+importers:
+  .:
+    devDependencies:
+      tool: {specifier: ^1.0.0, version: 1.0.0}
+      lint: {specifier: ^1.0.0, version: 1.0.0}
+  packages/a:
+    dependencies:
+      tool: {specifier: ^1.0.0, version: 1.0.0}
+packages:
+  tool@1.0.0: {resolution: {integrity: sha512-x}}
+  lint@1.0.0: {resolution: {integrity: sha512-x}}
+  leaf@1.0.0: {resolution: {integrity: sha512-x}}
+  rule@1.0.0: {resolution: {integrity: sha512-x}}
+snapshots:
+  tool@1.0.0:
+    dependencies:
+      leaf: 1.0.0
+  lint@1.0.0:
+    dependencies:
+      rule: 1.0.0
+  leaf@1.0.0: {}
+  rule@1.0.0: {}
+`,
+  });
+  // Whichever workspace's record is asked about.
+  assert.equal(developmentOnly("tool"), false);
+  assert.equal(developmentOnly("leaf"), false);
+  assert.equal(developmentOnly("lint"), true);
+  assert.equal(developmentOnly("rule"), true);
 });
 
 test("more than five declared packages above an indirect one are counted, and five are named", async () => {
@@ -233,9 +309,10 @@ test("an advisory finding in an indirect package carries its fix path; one in a 
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   const found = (name: string, version: string) => {
-    const { broughtInBy, refreshReachesFix } = findings().find(
+    const { broughtInBy, refreshReachesFix, developmentOnly } = findings().find(
       (f) => f.name === name && f.installedVersion === version,
     )!;
+    assert.equal(developmentOnly, false, `${name} is shipped`);
     return { broughtInBy, refreshReachesFix };
   };
   assert.deepEqual(found("leaf", "1.0.0"), {

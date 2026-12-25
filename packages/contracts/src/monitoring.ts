@@ -208,6 +208,11 @@ export const Finding = Schema.Struct({
   /** Update findings: present when deps.dev reports verified provenance for the candidate; absent is unknown, not unattested. */
   provenance: Schema.optional(Schema.Literal(true)),
   /**
+   * Project advisory findings: true when every declaration that leads to this copy, its own
+   * included, is a development dependency; false when one is shipped. Absent when not traced.
+   */
+  developmentOnly: Schema.optional(Schema.Boolean),
+  /**
    * Advisory findings in a package only other packages bring in: the packages the project declares
    * that lead to it (at most five named, all counted). Absent when the lockfile was not traced.
    */

@@ -3,6 +3,7 @@ import type { Finding, ScanEvidence } from "@versionstead/contracts/monitoring";
 import {
   installedCopies,
   onlyStale,
+  packageRole,
   type FindingSection,
   type PackageItem,
 } from "../attention-queue";
@@ -60,21 +61,6 @@ function TargetBadges({ group }: { group: AttentionGroup }) {
       {group.queued && <Badge tone="info">Queued</Badge>}
     </>
   );
-}
-
-const roleLabels = {
-  production: "Dependency",
-  development: "Dev dependency",
-  optional: "Optional dependency",
-  transitive: "Indirect dependency",
-} as const;
-
-/** "Dev dependency in 2 workspaces", or that another package brings it in. */
-export function packageRole(item: PackageItem): string {
-  const lead = item.direct[0];
-  if (!lead) return roleLabels.transitive;
-  const workspaces = new Set(item.direct.map((dependency) => dependency.importer)).size;
-  return `${roleLabels[lead.role]}${workspaces > 1 ? ` in ${workspaces} workspaces` : ""}`;
 }
 
 /** The advisory's title without the package name it repeats and its Markdown code marks. */

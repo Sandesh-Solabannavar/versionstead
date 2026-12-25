@@ -930,6 +930,7 @@ const fullFinding: Finding = finding({
   publishedAt: "2026-10-01T08:00:00.000Z",
   license: "Apache-2.0",
   provenance: true,
+  developmentOnly: false,
   broughtInBy: { names: ["express"], total: 1 },
   refreshReachesFix: false,
 });
@@ -956,6 +957,7 @@ test("JSON lists the finding fields it carries, and every contract field is carr
     "publishedAt",
     "license",
     "provenance",
+    "developmentOnly",
     "broughtInBy",
     "refreshReachesFix",
   ];
@@ -1005,6 +1007,7 @@ test("JSON lists the finding fields it carries, and every contract field is carr
     publishedAt: "2026-10-01T08:00:00.000Z",
     license: "Apache-2.0",
     provenance: true,
+    developmentOnly: false,
     broughtInBy: { names: ["express"], total: 1 },
     refreshReachesFix: false,
     summary: "Update available",

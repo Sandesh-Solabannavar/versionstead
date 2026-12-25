@@ -214,12 +214,20 @@ function dependency(
 export type Dependents = Map<string, { id: string; range: string | null }[]>;
 const linkSections = ["dependencies", "optionalDependencies", "peerDependencies"] as const;
 
-/** Records what `parent` depends on; `find` resolves a name the way the lockfile's layout does. */
+/** The records at each lockfile node: more than one when several workspaces declare the package. */
+type Nodes = Map<string, Dependency[]>;
+function place(at: Nodes, key: string, record: Dependency) {
+  const records = at.get(key);
+  if (!records) at.set(key, [record]);
+  else if (!records.some(({ id }) => id === record.id)) records.push(record);
+}
+
+/** Records what the package at `parents` depends on; `find` resolves a name as the lockfile's layout does. */
 function noteDependents(
   dependents: Dependents,
-  parent: Dependency,
+  parents: readonly Dependency[],
   metadata: unknown,
-  find: (name: string, value: unknown) => Dependency | undefined,
+  find: (name: string, value: unknown) => readonly Dependency[] | undefined,
   ranges = true,
 ) {
   if (typeof metadata !== "object" || metadata === null) return;
@@ -227,43 +235,75 @@ function noteDependents(
     const listed = (metadata as Record<string, unknown>)[section];
     // Read only to explain a fix; a section in another shape says nothing and fails nothing.
     if (typeof listed !== "object" || listed === null || Array.isArray(listed)) continue;
-    for (const [name, value] of Object.entries(listed)) {
-      const child = find(name, value);
-      if (!child || child.id === parent.id) continue;
-      const entry = { id: parent.id, range: ranges ? string(value) : null };
-      const known = dependents.get(child.id);
-      if (known) known.push(entry);
-      else dependents.set(child.id, [entry]);
-    }
+    for (const [name, value] of Object.entries(listed))
+      for (const child of find(name, value) ?? [])
+        for (const parent of parents) {
+          if (child.id === parent.id) continue;
+          const entry = { id: parent.id, range: ranges ? string(value) : null };
+          const known = dependents.get(child.id);
+          if (known) known.push(entry);
+          else dependents.set(child.id, [entry]);
+        }
   }
+}
+
+/** One package declared by several workspaces is one node: what reaches one record reaches the others. */
+function joinSiblings(dependents: Dependents, at: Nodes): Dependents {
+  for (const records of at.values())
+    for (const record of records.length > 1 ? records : [])
+      dependents.set(record.id, [
+        ...(dependents.get(record.id) ?? []),
+        ...records.filter(({ id }) => id !== record.id).map(({ id }) => ({ id, range: null })),
+      ]);
+  return dependents;
 }
 
 export type FixPath = {
   broughtInBy?: { names: string[]; total: number };
   refreshReachesFix?: boolean;
+  developmentOnly?: boolean;
 };
 
 /**
- * For an indirect package with an advisory: the declared packages that bring it in (five named,
- * all counted), and whether every package that depends on this copy accepts `fix`, so refreshing
- * the lockfile reaches it. A fact the lockfile does not give is left out, never guessed.
+ * What the lockfile says about how a package reaches the project. `developmentOnly`: whether every
+ * declaration that leads to this copy, its own included, is a development dependency. For an
+ * indirect package also the declared packages that bring it in (five named, all counted), and
+ * whether every package that depends on this copy accepts `fix`, so refreshing the lockfile reaches
+ * it. A fact the lockfile does not give is left out, never guessed.
  */
 export function fixPaths(inputs: Pick<ProjectInputs, "dependencies" | "dependents">) {
-  const records = new Map(inputs.dependencies.map((record) => [record.id, record]));
+  const { dependents } = inputs;
+  const names = new Map<string, string>();
+  // One id can be declared with several roles: npm keeps one record location for all workspaces.
+  const declared = new Map<string, Set<Dependency["role"]>>();
+  for (const record of inputs.dependencies) {
+    names.set(record.id, record.name);
+    if (record.role !== "transitive")
+      declared.set(record.id, (declared.get(record.id) ?? new Set()).add(record.role));
+  }
   return (copy: Dependency, fix: string | null): FixPath => {
-    const parents = inputs.dependents?.get(copy.id);
-    if (copy.role !== "transitive" || !parents?.length) return {};
-    const names = new Set<string>();
-    const seen = new Set([copy.id]);
-    const queue = [copy.id];
-    for (let id = queue.pop(); id !== undefined; id = queue.pop())
-      for (const parent of inputs.dependents?.get(id) ?? []) {
-        if (seen.has(parent.id)) continue;
-        seen.add(parent.id);
-        const record = records.get(parent.id);
-        if (record && record.role !== "transitive") names.add(record.name);
-        else if (record) queue.push(parent.id);
+    if (!dependents) return {};
+    const roles = new Set(declared.get(copy.id));
+    const via = new Set<string>();
+    // `passed`: a declared package already lies between the copy and this record, so those above
+    // it are not what brings the copy in, though their roles still count.
+    const seen = new Set<string>();
+    const queue: [id: string, passed: boolean][] = [[copy.id, roles.size > 0]];
+    for (let next = queue.pop(); next; next = queue.pop())
+      for (const parent of dependents.get(next[0]) ?? []) {
+        const parentRoles = declared.get(parent.id);
+        if (parentRoles && !next[1]) via.add(names.get(parent.id) ?? "");
+        const passed = next[1] || parentRoles !== undefined;
+        if (seen.has(`${passed} ${parent.id}`)) continue;
+        seen.add(`${passed} ${parent.id}`);
+        for (const role of parentRoles ?? []) roles.add(role);
+        queue.push([parent.id, passed]);
       }
+    const development = roles.size
+      ? { developmentOnly: [...roles].every((role) => role === "development") }
+      : {};
+    const parents = dependents.get(copy.id);
+    if (copy.role !== "transitive" || !parents?.length) return development;
     const ranges = parents.map(({ range }) => alias(range, "").range);
     const usable = (range: string | null): range is string =>
       range !== null && semver.validRange(range) !== null;
@@ -274,9 +314,8 @@ export function fixPaths(inputs: Pick<ProjectInputs, "dependencies" | "dependent
           ? false
           : ranges.every((range) => usable(range) && semver.satisfies(fix, range)) || undefined;
     return {
-      ...(names.size
-        ? { broughtInBy: { names: [...names].sort().slice(0, 5), total: names.size } }
-        : {}),
+      ...development,
+      ...(via.size ? { broughtInBy: { names: [...via].sort().slice(0, 5), total: via.size } } : {}),
       ...(reaches === undefined ? {} : { refreshReachesFix: reaches }),
     };
   };
@@ -343,7 +382,7 @@ async function npmInputs(
   }
   const dependencies: Dependency[] = [];
   // The record at each lockfile location, to tell which package depends on which.
-  const at = new Map<string, Dependency>();
+  const at: Nodes = new Map();
   const directlyResolved = new Set<string>();
   for (const [importer, declared] of importers) {
     const importerMetadata = packages[importer === "." ? "" : importer];
@@ -386,7 +425,7 @@ async function npmInputs(
         entry?.link === true,
       );
       dependencies.push(record);
-      if (entry) at.set(location, record);
+      if (entry) place(at, location, record);
       directlyResolved.add(location);
     }
   }
@@ -409,7 +448,7 @@ async function npmInputs(
       entry.link === true,
     );
     dependencies.push(record);
-    at.set(location, record);
+    place(at, location, record);
   }
   const dependents: Dependents = new Map();
   // Node resolves a name in the package's own node_modules, then in each folder above it.
@@ -430,7 +469,7 @@ async function npmInputs(
   }
   return {
     packageManager: "npm",
-    dependents,
+    dependents: joinSiblings(dependents, at),
     manifestPath: "package.json",
     lockfilePath: "package-lock.json",
     dependencies,
@@ -604,7 +643,7 @@ async function pnpmInputs(
     errors.push("The pnpm lockfile has no resolved snapshots.");
   const direct = new Set<string>();
   // The record for each snapshot, to tell which package depends on which.
-  const at = new Map<string, Dependency>();
+  const at: Nodes = new Map();
   for (const [importer, value] of Object.entries(importers)) {
     const importerPath = importer === "." ? "package.json" : `${importer}/package.json`;
     const manifest = await read(importerPath, 1024 * 1024);
@@ -651,7 +690,7 @@ async function pnpmInputs(
           ref.startsWith("link:"),
         );
         dependencies.push(record);
-        at.set(snapshotKey, record);
+        place(at, snapshotKey, record);
         direct.add(snapshotKey);
       }
     }
@@ -684,7 +723,7 @@ async function pnpmInputs(
     const resolution = entry?.resolution === undefined ? null : object(entry.resolution);
     const record = dependency(key, parsed.name, parsed.version, string(resolution?.tarball));
     dependencies.push(record);
-    at.set(key, record);
+    place(at, key, record);
   }
   const dependents: Dependents = new Map();
   for (const [key, value] of Object.entries(snapshots)) {
@@ -705,7 +744,7 @@ async function pnpmInputs(
   }
   return {
     packageManager: "pnpm",
-    dependents,
+    dependents: joinSiblings(dependents, at),
     // Every workspace package is an importer, even one that declares no dependencies.
     // ponytail: a pnpm-workspace.yaml whose patterns match no package yet still reads as no workspace.
     pnpmWorkspace: Object.keys(importers).length > 1,
@@ -820,12 +859,12 @@ async function bunInputs(
   const errors: string[] = [];
   const direct = new Set<string>();
   // The record at each lockfile location, to tell which package depends on which.
-  const at = new Map<string, Dependency>();
+  const at: Nodes = new Map();
   const add = (record: Dependency, location?: string) => {
     if (dependencies.length >= 10000)
       throw new InputError("The project exceeds 10,000 dependency records.", "unsupported");
     dependencies.push(record);
-    if (location !== undefined) at.set(location, record);
+    if (location !== undefined) place(at, location, record);
   };
   for (const [path, value] of workspaceEntries) {
     const importer = path || ".";
@@ -952,7 +991,7 @@ async function bunInputs(
   }
   return {
     packageManager: "bun",
-    dependents,
+    dependents: joinSiblings(dependents, at),
     manifestPath: "package.json",
     lockfilePath: "bun.lock",
     dependencies,

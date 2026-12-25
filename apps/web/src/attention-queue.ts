@@ -124,8 +124,34 @@ export function packageItems(
   });
 }
 
+/** Every advisory of the package says only development dependencies lead to it; unknown is not that. */
+const developmentOnly = (item: PackageItem) =>
+  item.advisories.every((finding) => finding.developmentOnly === true);
+
+const roleLabels = {
+  production: "Dependency",
+  development: "Dev dependency",
+  optional: "Optional dependency",
+  transitive: "Indirect dependency",
+} as const;
+
+/** "Dev dependency in 2 workspaces", or that another package brings it in, and where it ends up. */
+export function packageRole(item: PackageItem): string {
+  const lead = item.direct[0];
+  if (!lead) return `${roleLabels.transitive}${developmentOnly(item) ? ", development only" : ""}`;
+  const workspaces = new Set(item.direct.map((dependency) => dependency.importer)).size;
+  const shipped =
+    item.direct.every((dependency) => dependency.role === "development") &&
+    item.advisories.some((finding) => finding.developmentOnly === false);
+  return `${roleLabels[lead.role]}${workspaces > 1 ? ` in ${workspaces} workspaces` : ""}${
+    shipped ? ", also needed by shipped code" : ""
+  }`;
+}
+
+/** Most severe first; at the same severity, what ships before what only development uses. */
 export const comparePackages = (a: PackageItem, b: PackageItem) =>
   compareFindings({ ...a.advisories[0]!, name: "" }, { ...b.advisories[0]!, name: "" }) ||
+  Number(developmentOnly(a)) - Number(developmentOnly(b)) ||
   b.advisories.length - a.advisories.length ||
   a.name.localeCompare(b.name, "en") ||
   a.subjectLabel.localeCompare(b.subjectLabel, "en");

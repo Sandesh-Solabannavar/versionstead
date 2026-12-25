@@ -9,6 +9,7 @@ import type {
 import { attentionCounts } from "@versionstead/contracts/attention";
 import {
   attentionQueue,
+  comparePackages,
   gapSummary,
   highestVersion,
   installedCopies,
@@ -16,6 +17,7 @@ import {
   missedLookups,
   onlyStale,
   packageItems,
+  packageRole,
 } from "./attention-queue.ts";
 import { attentionGroups } from "./monitoring-view.ts";
 
@@ -212,6 +214,39 @@ test("the queue sorts findings by what can be done and always lists targets with
   assert.ok(stale, "an out-of-date target could hide a problem too");
   assert.equal(onlyStale(stale), true, "its checks did finish");
   assert.equal(onlyStale(queue.incomplete[0]!), false);
+});
+
+test("at the same severity a development-only package comes after shipped ones, and says so", () => {
+  const owner = project([
+    dependency("a-linter", { role: "development" }),
+    dependency("b-server"),
+    dependency("c-tester", { role: "development" }),
+  ]);
+  const listed = items(owner, [
+    advisory("a-linter", "A", { developmentOnly: true }),
+    advisory("b-server", "B", { developmentOnly: false }),
+    // Shipped through another package, although declared for development.
+    advisory("c-tester", "C", { developmentOnly: false }),
+    advisory("d-unknown", "D"),
+    advisory("e-critical", "E", { severity: "critical", developmentOnly: true }),
+    advisory("f-indirect", "F", { developmentOnly: true }),
+  ]).sort(comparePackages);
+  // Severity still decides first: a critical development-only package leads.
+  assert.deepEqual(
+    listed.map((item) => item.name),
+    ["e-critical", "b-server", "c-tester", "d-unknown", "a-linter", "f-indirect"],
+  );
+  assert.deepEqual(
+    listed.map((item) => packageRole(item)),
+    [
+      "Indirect dependency, development only",
+      "Dependency",
+      "Dev dependency, also needed by shipped code",
+      "Indirect dependency",
+      "Dev dependency",
+      "Indirect dependency, development only",
+    ],
+  );
 });
 
 test("the tray's counts are the lengths of Fix now and Not checked", () => {

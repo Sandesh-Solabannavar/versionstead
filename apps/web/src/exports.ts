@@ -347,6 +347,7 @@ const findingFields = [
   "publishedAt",
   "license",
   "provenance",
+  "developmentOnly",
   "broughtInBy",
   "refreshReachesFix",
 ] as const satisfies readonly (keyof Finding)[];
