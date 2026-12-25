@@ -3125,6 +3125,16 @@ input {
   top: 50%;
   transform: translate(-50%, -50%);
 }
+.history tbody tr:focus {
+  background: var(--hover);
+}
+button.timeline-point {
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
 .timeline-mark {
   display: grid;
   place-items: center;

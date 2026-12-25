@@ -507,13 +507,54 @@ test("a project's automatic scans can follow their own schedule, and the list sa
 
 test("the scan timeline says in words what each row shows, and plans nothing while paused", async () => {
   open("/service");
-  const row = page.getByRole("img", { name: /^shop\. Recent scans: .*, partial\./ });
+  const row = page.getByRole("group", { name: /^shop\. Recent scans: .*, partial\./ });
   await expect.element(row).toBeVisible();
   await expect.element(row).toHaveAccessibleName(/None planned in this period\.$/);
   await expect
     .element(page.getByText("Schedules are paused, so nothing is planned."))
     .toBeVisible();
   await expect.element(page.getByText("One lookup failed.")).toBeVisible();
+});
+
+test("a past mark on the timeline is a button that opens its attempt in the scan history", async () => {
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const attempt = (
+    id: string,
+    targetId: string,
+    minutes: number,
+    status: "complete" | "failed",
+  ) => ({
+    ...snapshot().history[0]!,
+    id,
+    targetId,
+    targetLabel: targetId,
+    startedAt: ago(minutes),
+    finishedAt: ago(minutes),
+    status,
+    errors: status === "failed" ? ["The lockfile could not be read."] : [],
+  });
+  open("/service", () => ({
+    ...snapshot(),
+    history: [
+      attempt("api-failed", "api", 30, "failed"),
+      attempt("shop-ok", "shop", 60, "complete"),
+    ],
+  }));
+  const mark = page.getByRole("button", { name: /^api: Failed, .* Show in scan history$/ });
+  await expect.element(mark).toBeVisible();
+  // Reached with the keyboard, not only the pointer.
+  mark.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => document.activeElement?.id).toBe("scan-api-failed");
+  const rows = page
+    .getByRole("region", { name: "Scan history" })
+    .element()
+    .querySelectorAll("tbody tr");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.textContent).toContain("The lockfile could not be read.");
+  await expect
+    .element(page.getByRole("combobox", { name: "Target shown in scan history" }))
+    .toHaveTextContent("api");
 });
 
 const failedProject = (id: string, errors: string[]): Project => ({

@@ -2,7 +2,13 @@ import { projectScanInterval } from "@versionstead/contracts/attention";
 import type { MonitoringSnapshot, Project, ScanRecord } from "@versionstead/contracts/monitoring";
 
 export type TimelineOutcome = "complete" | "partial" | "failed" | "cancelled" | "scanning";
-export type TimelineMark = { at: number; outcome: TimelineOutcome; count: number };
+export type TimelineMark = {
+  at: number;
+  outcome: TimelineOutcome;
+  count: number;
+  /** The attempt the outcome comes from, so the mark can open it in the history. */
+  scanId: string;
+};
 export type TimelineRow = {
   id: string;
   label: string;
@@ -74,7 +80,7 @@ export function scanTimeline(
   ): TimelineRow => {
     const scans = snapshot.history
       .filter((scan) => scan.targetId === id)
-      .map((scan) => ({ at: Date.parse(scan.startedAt), outcome: outcome(scan) }))
+      .map((scan) => ({ at: Date.parse(scan.startedAt), outcome: outcome(scan), id: scan.id }))
       .filter((scan) => !Number.isNaN(scan.at))
       .sort((a, b) => a.at - b.at);
     const marks: TimelineMark[] = [];
@@ -84,9 +90,11 @@ export function scanTimeline(
       if (previous && scan.at - previous.at < near) {
         previous.at = scan.at;
         previous.count += 1;
-        if (ranks.indexOf(scan.outcome) < ranks.indexOf(previous.outcome))
+        if (ranks.indexOf(scan.outcome) < ranks.indexOf(previous.outcome)) {
           previous.outcome = scan.outcome;
-      } else marks.push({ ...scan, count: 1 });
+          previous.scanId = scan.id;
+        }
+      } else marks.push({ at: scan.at, outcome: scan.outcome, count: 1, scanId: scan.id });
     }
     const planned: number[] = [];
     const last = lastAttempt ? Date.parse(lastAttempt) : Number.NaN;

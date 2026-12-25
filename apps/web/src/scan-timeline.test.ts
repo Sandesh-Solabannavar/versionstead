@@ -107,6 +107,11 @@ test("joining near scans never hides a failed one, and the latest scan keeps its
       [-10, "failed", 2],
     ],
   );
+  // A mark opens the attempt its outcome comes from: the failed one, not the clean one beside it.
+  assert.deepEqual(
+    rows[1]!.marks.map((mark) => mark.scanId),
+    ["app:-90", "app:-12"],
+  );
   assert.equal(rows[1]!.latest!.outcome, "complete");
   assert.deepEqual(rows[0]!.marks, []);
   assert.equal(rows[0]!.latest!.outcome, "partial");

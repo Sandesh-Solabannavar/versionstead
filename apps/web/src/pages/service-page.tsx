@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { flushSync } from "react-dom";
 import { LogIn } from "lucide-react";
 import { decodeMonitoringSettings } from "@versionstead/contracts/monitoring";
 import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
@@ -41,6 +42,7 @@ export function Service() {
   const { connection, pending, refreshing, refresh, mutate } = useMonitoring();
   const snapshot = useLiveMonitoringSnapshot();
   const now = useNow();
+  const [shown, setShown] = useState<ScansShown>({ target: "all", result: "any" });
   if (!snapshot)
     return (
       <>
@@ -170,7 +172,15 @@ export function Service() {
           </dd>
         </div>
       </dl>
-      <ScanTimeline snapshot={snapshot} connected={connected} />
+      <ScanTimeline
+        snapshot={snapshot}
+        connected={connected}
+        onOpen={(target, scanId) => {
+          // The target's attempts always fit the table's first page, so the row is there to focus.
+          flushSync(() => setShown({ target, result: "any" }));
+          document.getElementById(`scan-${scanId}`)?.focus();
+        }}
+      />
       <div className="settings-grid">
         <div>
           <section className="settings-section">
@@ -291,7 +301,7 @@ export function Service() {
         {snapshot.history.length === 0 ? (
           <p className="muted">No scans have been attempted yet.</p>
         ) : (
-          <ScanHistory history={snapshot.history} />
+          <ScanHistory history={snapshot.history} shown={shown} setShown={setShown} />
         )}
       </section>
     </>
@@ -317,14 +327,22 @@ const anyOutcome = [
   { value: "cancelled", label: "Cancelled" },
 ];
 
-function ScanHistory({ history }: { history: readonly Scan[] }) {
-  const [target, setTarget] = useState("all");
-  const [result, setResult] = useState("any");
+type ScansShown = { target: string; result: string };
+
+function ScanHistory({
+  history,
+  shown: { target, result },
+  setShown,
+}: {
+  history: readonly Scan[];
+  shown: ScansShown;
+  setShown: (shown: ScansShown) => void;
+}) {
   const targets = scanTargets(history);
   // A target whose attempts have all left the history shows every target again.
   const chosen = targets.some((item) => item.value === target) ? target : "all";
-  const shown = filterScans(history, chosen, result);
-  const sort = useTableSort("history", shown, scanSorts);
+  const scans = filterScans(history, chosen, result);
+  const sort = useTableSort("history", scans, scanSorts);
   return (
     <>
       <div className="action-row">
@@ -332,16 +350,16 @@ function ScanHistory({ history }: { history: readonly Scan[] }) {
           label="Target shown in scan history"
           value={chosen}
           items={[{ value: "all", label: "All targets" }, ...targets]}
-          onChange={setTarget}
+          onChange={(next) => setShown({ target: next, result })}
         />
         <SelectControl
           label="Outcome shown in scan history"
           value={result}
           items={anyOutcome}
-          onChange={setResult}
+          onChange={(next) => setShown({ target, result: next })}
         />
       </div>
-      {shown.length === 0 ? (
+      {scans.length === 0 ? (
         <p className="muted">No attempt matches.</p>
       ) : (
         <ScanTable sort={sort} />
@@ -363,7 +381,7 @@ function ScanTable({ sort }: { sort: ReturnType<typeof useTableSort<Scan>> }) {
       }
       rows={sort.rows}
       renderRow={(scan) => (
-        <tr key={scan.id}>
+        <tr key={scan.id} id={`scan-${scan.id}`} tabIndex={-1}>
           <td>
             {scan.targetLabel}
             <span className="table-subtext">{scan.kind === "pc" ? "This PC" : "Project"}</span>

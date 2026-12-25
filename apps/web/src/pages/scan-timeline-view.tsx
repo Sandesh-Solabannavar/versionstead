@@ -48,9 +48,12 @@ function describe(row: TimelineRow): string {
 export function ScanTimeline({
   snapshot,
   connected,
+  onOpen,
 }: {
   snapshot: MonitoringSnapshot;
   connected: boolean;
+  /** Shows one attempt of a target in the scan history. */
+  onOpen: (targetId: string, scanId: string) => void;
 }) {
   const now = useNow();
   const { snapshot: application } = useApplication();
@@ -130,18 +133,24 @@ export function ScanTimeline({
                 </span>
               </div>
             </div>
-            <div className="timeline-track" role="img" aria-label={describe(row)}>
+            <div className="timeline-track" role="group" aria-label={describe(row)}>
               <span className="timeline-now" style={place(now)} />
-              {row.marks.map((mark) => (
-                <span
-                  key={mark.at}
-                  className="timeline-point"
-                  style={place(mark.at)}
-                  title={`${outcomes[mark.outcome].label}, ${formats.exact.format(mark.at)}${mark.count > 1 ? ` (${mark.count} scans)` : ""}`}
-                >
-                  <Mark outcome={mark.outcome} />
-                </span>
-              ))}
+              {row.marks.map((mark) => {
+                const what = `${outcomes[mark.outcome].label}, ${formats.exact.format(mark.at)}${mark.count > 1 ? ` (${mark.count} scans)` : ""}`;
+                return (
+                  <button
+                    type="button"
+                    key={mark.at}
+                    className="timeline-point"
+                    style={place(mark.at)}
+                    title={`${what}. Show in scan history`}
+                    aria-label={`${row.label}: ${what}. Show in scan history`}
+                    onClick={() => onOpen(row.id, mark.scanId)}
+                  >
+                    <Mark outcome={mark.outcome} />
+                  </button>
+                );
+              })}
               {row.planned.map((at) => (
                 <span
                   key={at}
