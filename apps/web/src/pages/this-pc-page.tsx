@@ -30,7 +30,7 @@ export function ThisPc() {
     <>
       <PageHeading
         title="This PC"
-        description="Globally installed npm and Bun tools and AI coding CLIs, their installed versions, and available updates."
+        description="Globally installed npm, Bun and pnpm tools and AI coding CLIs, their installed versions, and available updates."
         actions={
           <>
             <UpdateAllButton updater={updater} />
@@ -81,8 +81,8 @@ export function ThisPc() {
           action={<ScanButton target="pc" label="Scan this PC" />}
         >
           <p>
-            Detect npm and Bun, read their global packages, find AI coding CLIs, and check public
-            versions. Scans do not install or upgrade anything.
+            Detect npm and Bun, read their and pnpm&apos;s global packages, find AI coding CLIs, and
+            check public versions. Scans do not install or upgrade anything.
           </p>
         </EmptyState>
       ) : snapshot ? (

@@ -8,6 +8,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import {
+  globalManagerNames,
   systemUpdaters,
   type Finding,
   type Installation,
@@ -58,7 +59,11 @@ const filters: { value: InventoryFilter; label: string }[] = [
   { value: "current", label: "Up to date" },
   { value: "unverified", label: "Unverified" },
 ];
-const groupNames = { vendor: "AI tools", npm: "npm", bun: "Bun", other: "Other tools" } as const;
+const groupNames = {
+  vendor: "AI tools",
+  ...globalManagerNames,
+  other: "Other tools",
+} as const;
 const headlineIcons = {
   success: CircleCheck,
   info: ArrowUpCircle,
@@ -269,6 +274,7 @@ export function ToolList({
             { value: "vendor", label: "AI tools" },
             { value: "npm", label: "npm" },
             { value: "bun", label: "Bun" },
+            { value: "pnpm", label: "pnpm" },
           ]}
         />
         <label className="search-control">
@@ -309,6 +315,7 @@ export function ToolList({
                   : manager?.status === "detected"
                     ? "No global tools installed"
                     : null}
+                {name === "pnpm" && " · read from pnpm's lockfiles"}
               </span>
               {state &&
                 (state.tone === "warning" ? (

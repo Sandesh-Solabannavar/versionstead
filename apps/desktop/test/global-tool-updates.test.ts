@@ -289,6 +289,9 @@ test("Update all refuses empty, repeated, and unverified packages before anythin
     () => runner.startAll([tool("tsx", "npm", { origin: "local" })]),
     /no verified update/,
   );
+  // pnpm's tools get a command to copy; the app runs only npm's and Bun's updates.
+  assert.throws(() => runner.startAll([tool("tsx", "pnpm")]), /no verified update/);
+  assert.throws(() => runner.start(tool("tsx", "pnpm")), /no verified update/);
   assert.equal(runner.readBatch(), null);
   assert.throws(() => decodeGlobalToolUpdateBatchRequest({ items: [] }));
   assert.throws(() =>

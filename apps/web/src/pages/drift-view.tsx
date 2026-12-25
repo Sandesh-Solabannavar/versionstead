@@ -89,8 +89,8 @@ export function VersionDriftTable({
           {coverage.compared > 0
             ? `${plural(coverage.compared, "package")} with more than one copy ${coverage.compared === 1 ? "resolves" : "each resolve"} to one version. `
             : "No package has more than one copy in collected evidence. "}
-          Only direct registry dependencies, and npm and Bun global tools, with SemVer versions are
-          compared.
+          Only direct registry dependencies, and npm, Bun and pnpm global tools, with SemVer
+          versions are compared.
         </p>
         {coverage.unchecked.length > 0 && (
           <p>Not compared, no successful scan yet: {coverage.unchecked.join(", ")}.</p>

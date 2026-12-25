@@ -6,7 +6,7 @@
 flowchart LR
   Desktop[Electron tray and notifier] --> Web[React interface]
   Web --> Server[Independent loopback Node coordinator]
-  Server --> Inventory[Owner npm and Bun global metadata, and vendor-installed AI coding CLIs]
+  Server --> Inventory[Owner npm and Bun global metadata, pnpm global lockfiles, and vendor-installed AI coding CLIs]
   Server --> Projects[Selected npm/pnpm/Bun lockfiles]
   Server --> Sources["Public npm, OSV, endoflife.date, deps.dev, CISA"]
   Server --> DB[(SQLite evidence and receipts)]

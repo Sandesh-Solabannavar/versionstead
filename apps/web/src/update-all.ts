@@ -1,5 +1,9 @@
 import type { GlobalToolUpdateBatch } from "@versionstead/contracts/global-tool-updates";
-import type { Installation, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
+import {
+  appUpdatesManager,
+  type Installation,
+  type MonitoringSnapshot,
+} from "@versionstead/contracts/monitoring";
 import { installationUpdate, ruleLabel } from "./monitoring-view.ts";
 import {
   candidateSeen,
@@ -41,7 +45,8 @@ export function updatableInstallations(installations: readonly Installation[]): 
     (item) =>
       item.updateStatus === "available" &&
       item.origin === "registry" &&
-      Boolean(item.rootId && item.packageId && item.manager && item.availableVersion),
+      appUpdatesManager(item.manager) &&
+      Boolean(item.rootId && item.packageId && item.availableVersion),
   );
 }
 

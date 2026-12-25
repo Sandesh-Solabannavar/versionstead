@@ -1,8 +1,9 @@
-import type {
-  Dependency,
-  Installation,
-  MonitoringSnapshot,
-  Project,
+import {
+  globalManagerNames,
+  type Dependency,
+  type Installation,
+  type MonitoringSnapshot,
+  type Project,
 } from "@versionstead/contracts/monitoring";
 import { findingsRetained, workspaceLabel } from "./monitoring-view.ts";
 import { dependencyUpgradeCommand, globalUpgradeCommand } from "./upgrade-commands.ts";
@@ -11,7 +12,7 @@ import { parseSemver, versionAtLeast } from "./versions.ts";
 export type DriftUsage = {
   subjectId: string;
   subjectLabel: string;
-  /** Where the copy lives: a workspace ("root", "packages/app"), or the global manager ("npm", "Bun"). */
+  /** Where the copy lives: a workspace ("root", "packages/app"), or the global manager ("npm", "Bun", "pnpm"). */
   where: string;
   /** The name it is installed under; an alias differs from its package. */
   name: string;
@@ -205,7 +206,7 @@ export function versionDrift(snapshot: Compared): DriftRow[] {
             subjectLabel: "This PC",
             // ponytail: two global locations of one manager read alike here and share one generic
             // command, which installs where that manager installs; name the locations if that misleads.
-            where: copy.manager === "bun" ? "Bun" : "npm",
+            where: globalManagerNames[copy.manager ?? "npm"],
             name: copy.name,
             version: copy.version,
             behind,

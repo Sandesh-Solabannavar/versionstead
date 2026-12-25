@@ -152,8 +152,8 @@ export type MonitoringOptions = {
   lookup?: boolean;
   dependencyLookup?: DependencyLookup;
   inventoryLookup?: typeof inspectInventory;
-  /** Finds the vendor-installed AI CLIs for the default inventory lookup; tests pass a stand-in. */
-  vendorLookup?: Parameters<typeof inspectInventory>[6];
+  /** What reads AI CLIs, system packages and pnpm's folder for the default inventory lookup; tests pass stand-ins. */
+  inventoryReaders?: Parameters<typeof inspectInventory>[6];
   nativeVersionLookup?: typeof checkNativeVersions | false;
   /** Fetch for endoflife.date and deps.dev; absent disables both (tests), and bin.ts passes fetch. */
   sourceFetch?: typeof fetch;
@@ -264,7 +264,7 @@ export class MonitoringCoordinator {
           progress,
           previous,
           sources,
-          options.vendorLookup,
+          options.inventoryReaders,
         ));
     this.sourceFetch = options.sourceFetch ?? null;
     this.state = stored

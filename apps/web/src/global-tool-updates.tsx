@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArrowUpCircle, Copy, Download, LoaderCircle } from "lucide-react";
 import type { ConnectedComputer } from "@versionstead/contracts/application";
 import {
+  appUpdatesManager,
   decodeAcceptedResponse,
   type Installation,
   type MonitoringSnapshot,
@@ -331,7 +332,11 @@ export function GlobalToolUpdateButton({
   const [asked, setAsked] = useState<{ update: string; warnings: string } | null>(null);
   const update = `${item.version} to ${item.availableVersion}`;
   // A system package is never updated from here: every client gets the system's own command to copy.
-  const copyOnly = !updater.desktop || item.system !== undefined;
+  // So does a tool of a manager the app does not run (pnpm).
+  const copyOnly =
+    !updater.desktop ||
+    item.system !== undefined ||
+    (item.manager !== undefined && !appUpdatesManager(item.manager));
   const available = canUpdateInstallation(item, updater.remote);
   // The question is about one update. If a scan changes the pair or takes the update away, the
   // question is dropped for good (it must not return if the pair does), and nothing is started.
@@ -466,11 +471,13 @@ export function GlobalToolUpdateDetails({
   const [error, setError] = useState<string | null>(null);
   const { id, version, availableVersion, updateStatus, origin } = item;
   const commandKey = `${id}:${version}:${availableVersion}`;
+  // Whether the desktop app runs this update itself: a vendor's updater, npm or Bun, never pnpm.
+  const appRuns = updater.desktop && (item.vendor !== undefined || appUpdatesManager(item.manager));
   // The desktop prepares the exact command for the observed location; a browser shows the generic
   // one. Neither is shown while the PC's results are unverified.
   const command = updater.blocked
     ? null
-    : updater.desktop && !item.vendor && !item.system
+    : appRuns && !item.vendor && !item.system
       ? prepared?.key === commandKey
         ? prepared.value
         : null
@@ -482,6 +489,7 @@ export function GlobalToolUpdateDetails({
       !availableVersion ||
       updateStatus !== "available" ||
       origin !== "registry" ||
+      !appRuns ||
       updater.remote ||
       updater.blocked
     )
@@ -516,6 +524,7 @@ export function GlobalToolUpdateDetails({
     availableVersion,
     updateStatus,
     origin,
+    appRuns,
     updater.remote,
     updater.blocked,
     commandKey,
@@ -540,9 +549,7 @@ export function GlobalToolUpdateDetails({
           Installed by your system as the Arch package {item.system.package}, so{" "}
           {item.vendor ? "its own updater" : "npm"} must not update it.{" "}
           {item.updateStatus !== "unknown" && item.updateCheckedAt ? (
-            <>
-              Compared with the package lists this PC last synced {timestamp(item.updateCheckedAt)}.
-            </>
+            <>Compared with pacman&apos;s package lists as of {timestamp(item.updateCheckedAt)}.</>
           ) : (
             "Its version was not checked. Packages from the AUR, local builds and held-back packages are updated the way you installed them."
           )}
@@ -561,17 +568,19 @@ export function GlobalToolUpdateDetails({
         Version {item.availableVersion} is available.
       </p>
       {/* A browser has the command block below to copy from, so it gets no second button. */}
-      {updater.desktop && <GlobalToolUpdateButton item={item} updater={updater} />}
+      {appRuns && <GlobalToolUpdateButton item={item} updater={updater} />}
       <p className="muted small">
-        {item.vendor
-          ? updater.remote
-            ? "Versionstead cannot start this update from another PC. Update it on that PC."
+        {item.manager === "pnpm"
+          ? "Versionstead does not run pnpm. Copy the command and run it yourself."
+          : item.vendor
+            ? updater.remote
+              ? "Versionstead cannot start this update from another PC. Update it on that PC."
+              : updater.desktop
+                ? `Updates run only when you launch them. ${item.name}'s own updater installs the newest release, which may be newer than the one shown. Quitting Versionstead does not stop it.`
+                : "Updates run in the Versionstead desktop app."
             : updater.desktop
-              ? `Updates run only when you launch them. ${item.name}'s own updater installs the newest release, which may be newer than the one shown. Quitting Versionstead does not stop it.`
-              : "Updates run in the Versionstead desktop app."
-          : updater.desktop
-            ? "Updates run only when you launch them. The package manager uses its normal installation and lifecycle-script settings."
-            : "Updates run in the Versionstead desktop app."}
+              ? "Updates run only when you launch them. The package manager uses its normal installation and lifecycle-script settings."
+              : "Updates run in the Versionstead desktop app."}
       </p>
       {!updater.desktop && updater.blocked && (
         <p className="muted small">{updater.blocked} before copying a command.</p>

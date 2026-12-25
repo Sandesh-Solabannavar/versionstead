@@ -306,8 +306,8 @@ export function Projects() {
                   <div>
                     <h2>Version drift</h2>
                     <p className="muted">
-                      Packages your projects use at different versions, and npm and Bun copies of
-                      the same global tool. Computed from collected evidence; it creates no
+                      Packages your projects use at different versions, and npm, Bun and pnpm copies
+                      of the same global tool. Computed from collected evidence; it creates no
                       notifications.
                     </p>
                   </div>

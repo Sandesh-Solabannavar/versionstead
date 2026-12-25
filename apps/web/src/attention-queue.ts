@@ -10,6 +10,7 @@ import type {
   Installation,
   Project,
 } from "@versionstead/contracts/monitoring";
+import { globalManagerNames } from "@versionstead/contracts/monitoring";
 import {
   compareFindings,
   dependencyFindings,
@@ -96,7 +97,7 @@ function packageFix(
   for (const tool of tools)
     add(
       globalToolFix(tool, advisories),
-      tool.manager === "bun" ? "Bun" : "npm",
+      globalManagerNames[tool.manager ?? "npm"],
       tool.availableVersion,
     );
   if (!commands.size) return null;

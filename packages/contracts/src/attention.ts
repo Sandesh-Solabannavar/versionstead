@@ -243,7 +243,9 @@ export function globalInstallCommand(
     return null;
   return tool.manager === "npm"
     ? `npm install --global ${name}@${version}`
-    : `bun add --global ${name}@${version}`;
+    : tool.manager === "bun"
+      ? `bun add --global ${name}@${version}`
+      : `pnpm add -g ${name}@${version}`;
 }
 
 /** A global tool's own advisories: about the published package and the version installed now. */

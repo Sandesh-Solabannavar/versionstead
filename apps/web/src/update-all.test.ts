@@ -343,6 +343,8 @@ test("only a verified public-registry update in a rooted, packaged, managed loca
     tool("rootless", { rootId: undefined }),
     tool("packageless", { packageId: undefined }),
     tool("unmanaged", { manager: undefined }),
+    // pnpm's tools get a command to copy: the app runs only npm's and Bun's updates.
+    tool("pnpm-tool", { manager: "pnpm" }),
     tool("claude", {
       manager: undefined,
       packageId: undefined,

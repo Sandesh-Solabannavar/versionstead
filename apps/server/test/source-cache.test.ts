@@ -924,8 +924,18 @@ test("one coordinator shares registry and advisory data between its project and 
     dataDir: join(base, "state"),
     mode: "background",
     nativeVersionLookup: false,
-    // No real vendor CLI is run or asked about.
-    vendorLookup: async () => ({ installations: [], unreadRoots: [], coverage: [], errors: [] }),
+    // No real vendor CLI, system package manager or pnpm folder of this machine is read.
+    inventoryReaders: {
+      vendors: async () => ({ installations: [], unreadRoots: [], coverage: [], errors: [] }),
+      system: async () => null,
+      pnpm: async () => ({
+        installations: [],
+        coverage: [],
+        errors: [],
+        rootId: "pnpm",
+        complete: true,
+      }),
+    },
   });
   coordinator.changeSettings({ paused: true });
   await coordinator.changeGlobalToolSources([

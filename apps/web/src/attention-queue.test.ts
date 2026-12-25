@@ -301,6 +301,7 @@ test("a global tool's advisory is fixed by installing the listed version globall
       installations: [
         tool(),
         tool({ id: "tool-bun", manager: "bun", source: "Bun global" }),
+        tool({ id: "tool-pnpm", manager: "pnpm", source: "pnpm global" }),
         tool({ id: "nofix", name: "nofix", packageId: "nofix" }),
         // Installed under another name: no command installs it safely.
         tool({ id: "renamed", name: "renamed", packageId: "real" }),
@@ -320,6 +321,7 @@ test("a global tool's advisory is fixed by installing the listed version globall
     [
       ["npm", "npm install --global tool@1.2.0"],
       ["Bun", "bun add --global tool@1.2.0"],
+      ["pnpm", "pnpm add -g tool@1.2.0"],
     ],
   );
   assert.equal(item.fix!.covered, 2);

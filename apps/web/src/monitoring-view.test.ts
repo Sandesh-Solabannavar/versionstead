@@ -354,6 +354,8 @@ test("global tool views combine update, manager, and search filters without trea
   };
   assert.equal(canUpdateInstallation(npm, false), true);
   assert.equal(canUpdateInstallation(npm, true), true);
+  // A pnpm tool's update is a command to copy, here and for a paired PC.
+  assert.equal(canUpdateInstallation({ ...npm, manager: "pnpm" }, true), true);
   assert.equal(canUpdateInstallation({ ...npm, origin: "local" }, false), false);
   const proven = { ...claude, rootId: "a".repeat(32) };
   assert.equal(canUpdateInstallation(proven, false), true);
@@ -495,13 +497,21 @@ test("global tools group by source with updates first, and only a full check say
   });
   const update = { availableVersion: "2.0.0", updateStatus: "available" as const };
   const vendor = row("codex", { manager: undefined, vendor: "codex" });
-  const rows = [row("b"), row("z", update), row("a"), row("bun-tool", { manager: "bun" }), vendor];
+  const rows = [
+    row("b"),
+    row("z", update),
+    row("a"),
+    row("bun-tool", { manager: "bun" }),
+    row("pnpm-tool", { manager: "pnpm" }),
+    vendor,
+  ];
   assert.deepEqual(
     groupInstallations(rows).map(({ source, items }) => [source, items.map((item) => item.id)]),
     [
       ["vendor", ["codex"]],
       ["npm", ["z", "a", "b"]],
       ["bun", ["bun-tool"]],
+      ["pnpm", ["pnpm-tool"]],
       ["other", []],
     ],
   );
@@ -622,15 +632,15 @@ test("This PC says how many tools were checked for known vulnerabilities, and th
   );
   assert.equal(
     note(["npm: installed metadata", "OSV npm version queries: 3/3 global tools"]),
-    "Installed versions of 3 npm and Bun tools were checked for known vulnerabilities; none has a known advisory. Tools installed another way are not checked.",
+    "Installed versions of 3 npm, Bun and pnpm tools were checked for known vulnerabilities; none has a known advisory. Tools installed another way are not checked.",
   );
   assert.equal(
     note(["OSV npm version queries: 1/1 global tools"], 1),
-    "The installed version of 1 npm or Bun tool was checked for known vulnerabilities; 1 has a known advisory. Tools installed another way are not checked.",
+    "The installed version of 1 npm, Bun or pnpm tool was checked for known vulnerabilities; 1 has a known advisory. Tools installed another way are not checked.",
   );
   assert.equal(
     note(["OSV npm version queries: 1/3 global tools"], 1),
-    "Installed versions of 1 of 3 npm and Bun tools were checked for known vulnerabilities; 1 has a known advisory, and the rest are unknown.",
+    "Installed versions of 1 of 3 npm, Bun and pnpm tools were checked for known vulnerabilities; 1 has a known advisory, and the rest are unknown.",
     "An unanswered check is never read as clean",
   );
 });
@@ -1149,10 +1159,15 @@ test("This PC commands are withheld while its update results are unverified or i
 
 test("This PC commands follow the installation behind a finding, one per manager", () => {
   const { tool, pc, pcUpdate } = upgradeFixture();
-  const both = pc([tool(), tool({ id: "tool-bun", manager: "bun", source: "bun" })]);
+  const both = pc([
+    tool(),
+    tool({ id: "tool-bun", manager: "bun", source: "bun" }),
+    tool({ id: "tool-pnpm", manager: "pnpm", source: "pnpm global" }),
+  ]);
   assert.deepEqual(findingUpgradeCommands(pcUpdate, null, both), [
     { where: "npm", command: "npm install --global tool@1.1.0", version: "1.1.0" },
     { where: "Bun", command: "bun add --global tool@1.1.0", version: "1.1.0" },
+    { where: "pnpm", command: "pnpm add -g tool@1.1.0", version: "1.1.0" },
   ]);
   assert.deepEqual(
     findingUpgradeCommands(

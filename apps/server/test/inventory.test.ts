@@ -13,6 +13,7 @@ import {
   pathNodeVersion,
   validateGlobalToolSources,
 } from "../dist/adapters/inventory.js";
+import type { PnpmGlobals } from "../dist/adapters/pnpm-globals.js";
 import { readSystemInventory, readSystemPackages } from "../dist/adapters/system-packages.js";
 import { createSourceCache } from "../dist/adapters/lookups.js";
 
@@ -731,6 +732,98 @@ test("a pacman that fails or prints something else is a failed read, never an em
   );
 });
 
+// What a pnpm read gives a PC scan: no install folder, or the tools named here.
+const pnpmRoot = "pnpm-root";
+const pnpmTools = (names: string[] = [], changes: Partial<PnpmGlobals> = {}): PnpmGlobals => ({
+  installations: names.map((name) => ({
+    id: `pnpm-${name}`,
+    name,
+    packageId: name,
+    manager: "pnpm",
+    rootId: pnpmRoot,
+    origin: "registry",
+    version: "1.0.0",
+    source: "pnpm global",
+    scope: "user",
+    channel: "Stable",
+    availableVersion: null,
+    updateStatus: "unknown",
+    updateCheckedAt: null,
+  })),
+  coverage: ["pnpm coverage"],
+  errors: [],
+  rootId: pnpmRoot,
+  complete: true,
+  ...changes,
+});
+const noPnpm = async () => pnpmTools();
+
+test("pnpm's global tools join the PC scan and get the same public version and advisory checks", async () => {
+  const calls = [];
+  const scan = (pnpm) =>
+    inspectGlobalSources(
+      [absent("npm"), absent("bun")],
+      undefined,
+      undefined,
+      registry(calls),
+      undefined,
+      async () => new Map(),
+      pnpm,
+    );
+  const result = await scan(pnpmTools(["tool"]));
+  assert.deepEqual(calls, ["tool"]);
+  const [tool] = result.installations;
+  assert.deepEqual(
+    [tool.manager, tool.updateStatus, tool.availableVersion],
+    ["pnpm", "available", "2.0.0"],
+  );
+  assert.deepEqual(result.advisories.get("pnpm-tool"), []);
+  assert.ok(
+    result.checkedRoots.includes(pnpmRoot),
+    "Read completely: a tool no longer listed is gone",
+  );
+  assert.ok(result.coverage.includes("pnpm coverage"));
+  assert.equal(result.inventoryChecks, "complete");
+  assert.equal(result.updateChecks, "complete");
+
+  const unread = await scan(pnpmTools(["tool"], { complete: false, errors: ["pnpm error"] }));
+  assert.equal(unread.checkedRoots.includes(pnpmRoot), false, "Earlier rows are kept");
+  assert.equal(unread.inventoryChecks, "partial");
+  assert.ok(unread.errors.includes("pnpm error"));
+});
+
+test("a PC scan reads pnpm's global folder once and hands its tools to the checks", async () => {
+  const result = await inspectInventory(
+    process.platform,
+    "background",
+    undefined,
+    undefined,
+    [absent("npm"), absent("bun")],
+    undefined,
+    {
+      vendors: async (listed) => ({
+        installations: [],
+        unreadRoots: [],
+        coverage: [`vendors saw ${listed.map((item) => item.name).join()}`],
+        errors: [],
+      }),
+      system: async () => null,
+      pnpm: async () =>
+        pnpmTools(["tool"], {
+          installations: pnpmTools(["tool"]).installations.map((item) => ({
+            ...item,
+            origin: "unknown",
+          })),
+        }),
+    },
+  );
+  assert.deepEqual(
+    result.installations.map((item) => [item.name, item.manager]),
+    [["tool", "pnpm"]],
+  );
+  assert.ok(result.coverage.includes("vendors saw tool"));
+});
+
 test("the system package list joins the PC scan; one that cannot be read is an error, not an empty list", async () => {
   const list = {
     updater: "pacman",
@@ -749,8 +842,11 @@ test("the system package list joins the PC scan; one that cannot be read is an e
       undefined,
       [absent("npm"), absent("bun")],
       undefined,
-      async () => ({ installations: [], unreadRoots: [], coverage: [], errors: [] }),
-      system,
+      {
+        vendors: async () => ({ installations: [], unreadRoots: [], coverage: [], errors: [] }),
+        system,
+        pnpm: noPnpm,
+      },
     );
   const read = await scan(async () => list);
   assert.deepEqual(read.system, list);
@@ -848,11 +944,14 @@ test("vendor-installed CLIs join the PC scan and soften a failed one", async () 
       undefined,
       previous,
       undefined,
-      async (listed) => {
-        calls.push([...listed]);
-        return { installations: [], unreadRoots: [], coverage: [], errors: [], ...vendor };
+      {
+        vendors: async (listed) => {
+          calls.push([...listed]);
+          return { installations: [], unreadRoots: [], coverage: [], errors: [], ...vendor };
+        },
+        system: async () => null,
+        pnpm: noPnpm,
       },
-      async () => null,
     );
     return { result, calls };
   };
@@ -918,16 +1017,11 @@ test("npm and Bun rows reach the vendor search, and a checked vendor row softens
     };
   const sources = [source("npm", npm), source("bun", bun)];
   const inspect = (updateStatus) =>
-    inspectInventory(
-      process.platform,
-      "background",
-      undefined,
-      undefined,
-      sources,
-      undefined,
-      vendor(updateStatus),
-      async () => null,
-    );
+    inspectInventory(process.platform, "background", undefined, undefined, sources, undefined, {
+      vendors: vendor(updateStatus),
+      system: async () => null,
+      pnpm: noPnpm,
+    });
   const checked = await inspect("current");
   assert.deepEqual(listed, [["bun:copied-local"]]);
   assert.equal(checked.updateChecks, "partial");

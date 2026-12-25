@@ -182,7 +182,7 @@ test("a tool with a known advisory says so on its row, in its details, and in th
   });
   await expect.element(page.getByText("1 known advisory", { exact: true })).toBeVisible();
   await expect
-    .element(page.getByText(/2 npm and Bun tools were checked.*1 has a known advisory/))
+    .element(page.getByText(/2 npm, Bun and pnpm tools were checked.*1 has a known advisory/))
     .toBeVisible();
   await userEvent.click(page.getByRole("button", { name: "zeta" }));
   await expect.element(page.getByText("zeta leaks a secret")).toBeVisible();

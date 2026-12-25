@@ -84,7 +84,7 @@ export const Installation = Schema.Struct({
   scope: Schema.Literals(["machine", "user", "unknown"]),
   channel: Schema.String,
   packageId: Schema.optional(Schema.String),
-  manager: Schema.optional(Schema.Literals(["npm", "bun"])),
+  manager: Schema.optional(Schema.Literals(["npm", "bun", "pnpm"])),
   /** Set instead of `manager` and `packageId`; `origin` is then absent only if the vendor's installer made it. */
   vendor: Schema.optional(VendorTool),
   /**
@@ -101,6 +101,16 @@ export const Installation = Schema.Struct({
   updateStatus: Schema.Literals(["unknown", "current", "available"]),
 });
 export type Installation = typeof Installation.Type;
+
+/** The package managers whose global tools are listed, as their makers write them. */
+export const globalManagerNames = { npm: "npm", bun: "Bun", pnpm: "pnpm" } as const;
+/**
+ * Whether the desktop app can run this manager's global updates itself.
+ * shortcut: pnpm's global tools are read from its lockfiles without running pnpm and get a command
+ * to copy; add a pnpm runner (and its owner-session discovery) when updating them in the app is wanted.
+ */
+export const appUpdatesManager = (manager: Installation["manager"]): manager is "npm" | "bun" =>
+  manager === "npm" || manager === "bun";
 
 /** Whether a vendor's own install has an update its updater may run; another copy never does. */
 export const vendorUpdatable = (item: Installation) =>

@@ -83,6 +83,30 @@ test("another copy says how to update it and has no button or command", async ()
   await expect.element(page.getByText("claude update")).not.toBeInTheDocument();
 });
 
+test("a pnpm tool offers pnpm's command to copy, never Update now, in the desktop app", async () => {
+  const tool: Installation = {
+    ...claude,
+    name: "tsx",
+    packageId: "tsx",
+    manager: "pnpm",
+    vendor: undefined,
+    origin: "registry",
+    source: "pnpm global",
+    version: "4.0.0",
+    availableVersion: "4.1.0",
+  };
+  root.render(
+    <>
+      <GlobalToolUpdateButton item={tool} updater={updater(false)} />
+      <GlobalToolUpdateDetails item={tool} updater={updater(false)} />
+    </>,
+  );
+  await expect.element(page.getByRole("button", { name: "Copy command for tsx" })).toBeVisible();
+  await expect.element(page.getByText("pnpm add -g tsx@4.1.0")).toBeVisible();
+  await expect.element(page.getByText(/Versionstead does not run pnpm/)).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /Update now/ })).not.toBeInTheDocument();
+});
+
 test("a system package offers the system's command to copy, never Update now, in the desktop app", async () => {
   const system: Installation = {
     ...claude,
@@ -117,7 +141,7 @@ test("a system package offers the system's command to copy, never Update now, in
       <GlobalToolUpdateDetails item={current} updater={updater(false)} />
     </>,
   );
-  await expect.element(page.getByText(/this PC last synced/)).toBeVisible();
+  await expect.element(page.getByText(/Compared with pacman's package lists as of/)).toBeVisible();
   await expect.element(page.getByRole("button")).not.toBeInTheDocument();
 
   root.render(

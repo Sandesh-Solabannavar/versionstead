@@ -6,6 +6,7 @@ import {
 } from "@versionstead/contracts/attention";
 import type { AppUpdateState } from "@versionstead/contracts/desktop";
 import {
+  globalManagerNames,
   vendorTools,
   vendorUpdatable,
   type ActiveScan,
@@ -781,9 +782,7 @@ export function findingUpgradeCommands(
             ? tool.source
             : tool.vendor
               ? vendorTools[tool.vendor].source
-              : tool.manager === "bun"
-                ? "Bun"
-                : "npm",
+              : globalManagerNames[tool.manager ?? "npm"],
           command,
           version: tool.availableVersion,
         });
@@ -1043,7 +1042,7 @@ export function filterInstallations(
 }
 
 export type InstallationGroup = {
-  source: "vendor" | "npm" | "bun" | "other";
+  source: "vendor" | "npm" | "bun" | "pnpm" | "other";
   items: Installation[];
 };
 
@@ -1053,6 +1052,7 @@ export function groupInstallations(installations: readonly Installation[]): Inst
     { source: "vendor", items: [] },
     { source: "npm", items: [] },
     { source: "bun", items: [] },
+    { source: "pnpm", items: [] },
     { source: "other", items: [] },
   ];
   for (const item of installations) {
@@ -1084,8 +1084,8 @@ export function pcAdvisoryNote(
     ? `${vulnerable} ${vulnerable === 1 ? "has" : "have"} a known advisory`
     : "";
   return checked < total
-    ? `Installed versions of ${checked} of ${total} npm and Bun tools were checked for known vulnerabilities; ${found ? `${found}, and ` : ""}the rest are unknown.`
-    : `${total === 1 ? "The installed version of 1 npm or Bun tool was" : `Installed versions of ${total} npm and Bun tools were`} checked for known vulnerabilities; ${found || "none has a known advisory"}. Tools installed another way are not checked.`;
+    ? `Installed versions of ${checked} of ${total} npm, Bun and pnpm tools were checked for known vulnerabilities; ${found ? `${found}, and ` : ""}the rest are unknown.`
+    : `${total === 1 ? "The installed version of 1 npm, Bun or pnpm tool was" : `Installed versions of ${total} npm, Bun and pnpm tools were`} checked for known vulnerabilities; ${found || "none has a known advisory"}. Tools installed another way are not checked.`;
 }
 
 /**

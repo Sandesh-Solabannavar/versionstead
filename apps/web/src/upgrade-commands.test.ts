@@ -265,7 +265,7 @@ test("a proven vendor CLI updates itself with its own command and nothing else i
 
 test("global commands install the exact version with the manager that owns the tool", () => {
   const tool = (changes = {}) => ({
-    manager: "npm" as "npm" | "bun" | undefined,
+    manager: "npm" as "npm" | "bun" | "pnpm" | undefined,
     name: "typescript",
     packageId: "typescript" as string | undefined,
     origin: "registry" as "registry" | "local" | "unknown" | undefined,
@@ -275,6 +275,10 @@ test("global commands install the exact version with the manager that owns the t
   assert.equal(
     globalUpgradeCommand(tool({ manager: "bun" }), "5.9.2"),
     "bun add --global typescript@5.9.2",
+  );
+  assert.equal(
+    globalUpgradeCommand(tool({ manager: "pnpm" }), "5.9.2"),
+    "pnpm add -g typescript@5.9.2",
   );
   assert.equal(
     globalUpgradeCommand(tool({ name: "@angular/cli", packageId: "@angular/cli" }), "20.0.0"),

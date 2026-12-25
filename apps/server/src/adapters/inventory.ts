@@ -25,6 +25,12 @@ import {
 } from "./lookups.ts";
 
 import { decodeBunConfiguration } from "./bun-config.ts";
+import {
+  pnpmGlobalDirectory,
+  pnpmRootId,
+  readPnpmGlobals,
+  type PnpmGlobals,
+} from "./pnpm-globals.ts";
 import { readSystemInventory, readSystemPackages } from "./system-packages.ts";
 import { inspectVendorTools } from "./vendor-tools.ts";
 import {
@@ -398,6 +404,63 @@ async function bunSource(directories?: readonly string[]): Promise<GlobalToolSou
 }
 
 /**
+ * pnpm's global tools, read from where its documented settings put them. pnpm is never run, so no
+ * shim or version manager can start an install, and its version is not known.
+ * shortcut: settings are read from this process's environment, not a new owner session, so a
+ * PNPM_HOME exported only in a shell profile is not seen by the background service; capture it with
+ * the npm and Bun sources if that leaves real installs unread.
+ */
+export async function inspectPnpmGlobals(signal?: AbortSignal): Promise<PnpmGlobals> {
+  const env = process.env;
+  const home = homedir();
+  const config =
+    env.PNPM_CONFIG_HOME ||
+    (env.XDG_CONFIG_HOME
+      ? join(env.XDG_CONFIG_HOME, "pnpm")
+      : process.platform === "win32"
+        ? join(env.LOCALAPPDATA ?? join(home, "AppData", "Local"), "pnpm", "config")
+        : process.platform === "darwin"
+          ? join(home, "Library", "Preferences", "pnpm")
+          : join(home, ".config", "pnpm"));
+  try {
+    const scopes = new Set<string>();
+    let unlisted = false;
+    let configured = env.npm_config_global_dir ?? env.pnpm_config_global_dir ?? null;
+    // pnpm 10 keeps every setting in these files; pnpm 11 and newer only registries and sign-in.
+    for (const path of [join(home, ".npmrc"), join(config, "rc"), join(config, "auth.ini")]) {
+      const text = (await metadataFile(path)) ?? "";
+      blockedNpmScopes(text, scopes);
+      const registry = /^\s*registry\s*=\s*(.*?)\s*$/im.exec(text);
+      if (registry && !publicUrl(registry[1]!)) unlisted = true;
+      configured ??= /^\s*global-dir\s*=\s*(.+?)\s*$/im.exec(text)?.[1] ?? null;
+    }
+    // pnpm 11 and newer keep the global folder setting in their own configuration file.
+    configured ??=
+      /^globalDir:\s*(.+?)\s*$/m
+        .exec((await metadataFile(join(config, "config.yaml"))) ?? "")?.[1]
+        ?.replace(/^(["'])(.*)\1$/, "$2") ?? null;
+    for (const [key, value] of Object.entries(env)) {
+      const scope = /^(?:npm|pnpm)_config_(@[a-z0-9._-]+):registry$/i.exec(key);
+      if (scope && value && !publicUrl(value)) scopes.add(scope[1]!);
+      if (/^(?:npm|pnpm)_config_registry$/i.test(key) && value && !publicUrl(value))
+        unlisted = true;
+    }
+    const directory = pnpmGlobalDirectory(configured);
+    if (!isAbsolute(directory)) throw new Error();
+    return await readPnpmGlobals(directory, { private: unlisted, scopes: [...scopes] }, signal);
+  } catch {
+    if (signal?.aborted) throw new InputError("The global tool scan was interrupted.");
+    return {
+      installations: [],
+      coverage: [],
+      errors: ["pnpm global location or registry configuration could not be checked."],
+      rootId: pnpmRootId,
+      complete: false,
+    };
+  }
+}
+
+/**
  * The version of the owner's Node.js (see ownerNode), from one bounded probe in an empty directory.
  * inspectNode only checks an x.y.z prefix, so the probe's answer is normalized with semver (build metadata
  * dropped) and anything that is not semver is unknown. What is recorded therefore always passes the source
@@ -546,6 +609,7 @@ export async function inspectGlobalSources(
   fetcher: typeof fetch = fetch,
   cache?: SourceCache,
   systemPackages: typeof readSystemPackages = readSystemPackages,
+  pnpm?: PnpmGlobals,
 ): Promise<InventoryResult> {
   const result: InventoryResult = {
     installations: [],
@@ -657,6 +721,13 @@ export async function inspectGlobalSources(
     }
     progress?.({ stage: "inventory", completed: result.managers.length, total: configured.length });
   }
+  if (pnpm) {
+    result.installations.push(...pnpm.installations);
+    result.coverage.push(...pnpm.coverage);
+    result.errors.push(...pnpm.errors);
+    if (pnpm.complete) result.checkedRoots.push(pnpm.rootId);
+    if (pnpm.installations.length) readable++;
+  }
   await applySystemPackages(result, systemPackages, signal);
   result.inventoryChecks = result.errors.length ? (readable ? "partial" : "failed") : "complete";
   const eligible = result.installations.filter(
@@ -761,8 +832,16 @@ export async function inspectInventory(
   progress?: (value: InventoryProgress) => void,
   previous: readonly GlobalToolSource[] = [],
   cache?: SourceCache,
-  vendors: typeof inspectVendorTools = inspectVendorTools,
-  system: (signal?: AbortSignal) => Promise<SystemPackages | null> = readSystemInventory,
+  // What else a PC holds, each replaceable so a test never reads the machine it runs on.
+  {
+    vendors = inspectVendorTools,
+    system = readSystemInventory,
+    pnpm = inspectPnpmGlobals,
+  }: {
+    vendors?: typeof inspectVendorTools;
+    system?: (signal?: AbortSignal) => Promise<SystemPackages | null>;
+    pnpm?: (signal?: AbortSignal) => Promise<PnpmGlobals>;
+  } = {},
 ): Promise<InventoryResult> {
   progress?.({ stage: "inventory", completed: null, total: null });
   const sources =
@@ -771,7 +850,15 @@ export async function inspectInventory(
     throw new InputError(
       "Owner global locations are not configured. Open Versionstead in the owner session before background scanning.",
     );
-  const result = await inspectGlobalSources(sources, signal, progress, undefined, cache);
+  const result = await inspectGlobalSources(
+    sources,
+    signal,
+    progress,
+    undefined,
+    cache,
+    undefined,
+    await pnpm(signal),
+  );
   for (const old of previous) {
     const current = result.managers.find((source) => source.manager === old.manager);
     if (

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  appUpdatesManager,
   vendorTools,
   vendorUpdatable,
   type Installation,
@@ -54,8 +55,9 @@ type BatchState = {
  * Whether an installation carries a verified public-registry update the runner may start. Update all
  * and paired PCs use this alone; only `start` also accepts a `vendorUpdatable` one.
  */
-const updatable = (item: Installation) =>
-  Boolean(item.rootId && item.packageId && item.manager && item.availableVersion) &&
+const updatable = (item: Installation): item is Installation & { manager: "npm" | "bun" } =>
+  Boolean(item.rootId && item.packageId && item.availableVersion) &&
+  appUpdatesManager(item.manager) &&
   item.updateStatus === "available" &&
   item.origin === "registry";
 
@@ -134,7 +136,7 @@ export class GlobalToolUpdateRunner {
     const state: GlobalToolUpdateRun = {
       installationId: item.id,
       rootId,
-      manager: item.manager ?? "vendor",
+      manager: appUpdatesManager(item.manager) ? item.manager : "vendor",
       name: item.name,
       packageId: item.packageId ?? item.vendor!,
       previousVersion: item.version,
