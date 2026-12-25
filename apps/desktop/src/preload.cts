@@ -49,6 +49,12 @@ const bridge = {
     ipcRenderer.invoke("versionstead:global-tool-update-stop"),
   globalToolUpdateBatch: (): Promise<unknown> =>
     ipcRenderer.invoke("versionstead:global-tool-update-batch"),
+  globalToolUpdateOutput: (installationId: string): Promise<unknown> =>
+    ipcRenderer.invoke("versionstead:global-tool-update-output", installationId),
+  globalToolUpdateHistory: (): Promise<unknown> =>
+    ipcRenderer.invoke("versionstead:global-tool-update-history"),
+  restoreGlobalTool: (input: unknown): Promise<unknown> =>
+    ipcRenderer.invoke("versionstead:global-tool-update-back", input),
   appUpdate: (): Promise<unknown> => ipcRenderer.invoke("versionstead:app-update"),
   downloadAppUpdate: (): Promise<unknown> => ipcRenderer.invoke("versionstead:app-update-download"),
   installAppUpdate: (): Promise<unknown> => ipcRenderer.invoke("versionstead:app-update-install"),

@@ -326,6 +326,93 @@ test("manual update subprocesses have sanitized failures, cancellation, output a
   await assert.rejects(running, /stopped/);
 });
 
+test("a failed update keeps the end of the installer's output with the failure, never in its message", async (t) => {
+  const f = await fixture(t);
+  const plan = {
+    executable: process.execPath,
+    args: [
+      "-e",
+      "process.stdout.write('first line\\n' + 'x'.repeat(20000) + '\\n'); process.stderr.write('\\x1b[31mnpm error\\x1b[0m code E404\\u0007\\n'); process.exit(1)",
+    ],
+    cwd: f.base,
+    env: { ...process.env, NODE_OPTIONS: "" },
+    command: "fixture",
+    source: f.source,
+  };
+  const error = await executeGlobalToolUpdate(plan, new AbortController().signal).then(
+    () => null,
+    (failure: Error & { output?: string }) => failure,
+  );
+  assert.match(error!.message, /exited with code 1/);
+  assert.equal(error!.message.includes("E404"), false);
+  // The newest 8 KiB, as text: no colour codes or other control characters.
+  assert.ok(
+    error!.output!.endsWith("npm error code E404\n"),
+    JSON.stringify(error!.output!.slice(-40)),
+  );
+  assert.equal(error!.output!.length, 8192);
+  assert.equal(error!.output!.includes("first line"), false);
+});
+
+test("one network failure is tried once more, and nothing else is", async (t) => {
+  const f = await fixture(t);
+  const count = join(f.base, "attempts");
+  const attempts = async () => (await readFile(count, "utf8")).length;
+  const script = (output: string, failures: number) =>
+    `const fs = require("node:fs"); fs.appendFileSync(${JSON.stringify(count)}, "x"); ` +
+    `if (fs.readFileSync(${JSON.stringify(count)}, "utf8").length <= ${failures}) { process.stderr.write(${JSON.stringify(output)}); process.exit(1); }`;
+  const run = (output: string, failures: number) =>
+    executeGlobalToolUpdate(
+      {
+        executable: process.execPath,
+        args: ["-e", script(output, failures)],
+        cwd: f.base,
+        env: { ...process.env, NODE_OPTIONS: "" },
+        command: "fixture",
+        source: f.source,
+      },
+      new AbortController().signal,
+      5 * 60_000,
+      10,
+    );
+  await run("npm error code ETIMEDOUT\n", 1);
+  assert.equal(await attempts(), 2, "The second attempt succeeded");
+  await rm(count);
+  await assert.rejects(run("error: ConnectionRefused downloading tarball\n", 5), /twice.*network/i);
+  assert.equal(await attempts(), 2, "A second network failure is the result");
+  await rm(count);
+  await assert.rejects(run("npm error code E404\n", 5), /exited with code 1/);
+  assert.equal(await attempts(), 1, "Another failure is not retried");
+  await rm(count);
+  await assert.rejects(run("EACCES and ETIMEDOUT\n", 5), /not writable/);
+  assert.equal(await attempts(), 1, "A location that is not writable is not retried");
+});
+
+test("a previous version is installed back only as a lower stable version of the same registry package", async (t) => {
+  const f = await fixture(t);
+  const back = { ...f.item, availableVersion: "0.9.0" };
+  const plan = await resolveGlobalToolUpdate(back, undefined, { ...f.options, back: true });
+  assert.equal(plan.args.at(-1), "@scope/tool@0.9.0");
+  await assert.rejects(resolveGlobalToolUpdate(back, undefined, f.options), /no supported/);
+  for (const availableVersion of ["2.0.0", "1.0.0", "0.9.0-rc.1", "0.9.0; touch x", null])
+    await assert.rejects(
+      resolveGlobalToolUpdate({ ...f.item, availableVersion }, undefined, {
+        ...f.options,
+        back: true,
+      }),
+      /no supported/,
+    );
+  await assert.rejects(
+    resolveGlobalToolUpdate({ ...back, origin: "local" }, undefined, { ...f.options, back: true }),
+  );
+  // The installed version must still be the one the owner saw.
+  await writeFile(f.manifest, JSON.stringify({ name: f.item.name, version: "1.1.0" }));
+  await assert.rejects(
+    resolveGlobalToolUpdate(back, undefined, { ...f.options, back: true }),
+    /changed/,
+  );
+});
+
 test(
   "a stopped update settles only after a grandchild that ignores SIGTERM is gone",
   { skip: process.platform === "win32", timeout: 15_000 },

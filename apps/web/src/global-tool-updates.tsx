@@ -12,12 +12,15 @@ import {
   decodeGlobalToolUpdateBatch,
   decodeGlobalToolUpdateBatchStatus,
   decodeGlobalToolUpdateCommand,
+  decodeGlobalToolUpdateHistory,
+  decodeGlobalToolUpdateOutput,
   decodeGlobalToolUpdateRun,
   decodeGlobalToolUpdateRuns,
   decodeRemoteUpdateStatus,
   globalToolUpdateActive,
   globalToolUpdateBatchActive,
   type GlobalToolUpdateBatch,
+  type GlobalToolUpdateRecord,
   type GlobalToolUpdateRun,
   type RemoteUpdateStatus,
 } from "@versionstead/contracts/global-tool-updates";
@@ -29,6 +32,8 @@ import {
   batchSummary,
   initialSelection,
   ipcMessage,
+  previousVersion,
+  toolUpdateRecords,
   updatableInstallations,
   updateAllEntries,
   updateRequest,
@@ -54,6 +59,7 @@ export function useGlobalToolUpdates() {
   const snapshot = useLiveMonitoringSnapshot();
   const [runs, setRuns] = useState<GlobalToolUpdateRun[]>([]);
   const [batch, setBatch] = useState<GlobalToolUpdateBatch | null>(null);
+  const [history, setHistory] = useState<readonly GlobalToolUpdateRecord[]>(noHistory);
   const [error, setError] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [pendingItem, setPendingItem] = useState<Installation | null>(null);
@@ -91,21 +97,51 @@ export function useGlobalToolUpdates() {
       clearTimeout(timer);
     };
   }, [api, polling]);
+  // The record on disk changes only when an update ends, so it is read then and when the page opens.
+  useEffect(() => {
+    if (!api?.globalToolUpdateHistory || polling) return;
+    let mounted = true;
+    void api
+      .globalToolUpdateHistory()
+      .then(decodeGlobalToolUpdateHistory)
+      .then(
+        (next) => mounted && setHistory(next),
+        () => {},
+      );
+    return () => {
+      mounted = false;
+    };
+  }, [api, polling]);
+  // `backTo`: install that earlier version again instead of the update.
   const start = useCallback(
-    async (item: Installation) => {
-      if (!api?.updateGlobalTool || !item.rootId || pending.current.has(item.rootId)) return;
+    async (item: Installation, backTo?: string) => {
+      const launch = backTo ? api?.restoreGlobalTool : api?.updateGlobalTool;
+      if (!launch || !item.rootId || pending.current.has(item.rootId)) return;
       pending.current.add(item.rootId);
       setPendingItem(item);
       setError(null);
       try {
-        const run = decodeGlobalToolUpdateRun(await api.updateGlobalTool(updateRequest(item)));
+        const run = decodeGlobalToolUpdateRun(
+          await launch(
+            backTo
+              ? { installationId: item.id, expectedVersion: item.version, targetVersion: backTo }
+              : updateRequest(item),
+          ),
+        );
         setRuns((previous) => [
           ...previous.filter((r) => r.rootId !== run.rootId || r.name !== run.name),
           run,
         ]);
         await refresh();
       } catch (failure) {
-        setError(ipcMessage(failure, "The update could not start. Scan this PC and retry."));
+        setError(
+          ipcMessage(
+            failure,
+            backTo
+              ? "The previous version could not be installed. Scan this PC and retry."
+              : "The update could not start. Scan this PC and retry.",
+          ),
+        );
       } finally {
         pending.current.delete(item.rootId);
         setPendingItem(null);
@@ -158,10 +194,20 @@ export function useGlobalToolUpdates() {
   // Unverified or in-flux PC results, or a lost connection, hold back updates and the commands
   // built from those results alike; the reason says which.
   const blocked = pcUpdateHold(connection === "connected", snapshot);
+  // The end of an installation's last failed installer run, while the desktop app still holds it.
+  const output = useCallback(
+    async (installationId: string) =>
+      api?.globalToolUpdateOutput
+        ? decodeGlobalToolUpdateOutput(await api.globalToolUpdateOutput(installationId))
+        : null,
+    [api],
+  );
   return {
     snapshot,
     runs,
     batch,
+    history,
+    output: api?.globalToolUpdateOutput ? output : null,
     start,
     startAll,
     stopAll,
@@ -176,6 +222,7 @@ export function useGlobalToolUpdates() {
 export type Updater = ReturnType<typeof useGlobalToolUpdates>;
 
 const noRuns: GlobalToolUpdateRun[] = [];
+const noHistory: readonly GlobalToolUpdateRecord[] = [];
 // The coordinator passes a paired PC's refusal on as a 400 with an owner-safe message.
 const refusal = (failure: unknown, fallback: string) =>
   failure instanceof RequestError && failure.status === 400 ? failure.message : fallback;
@@ -268,7 +315,8 @@ export function useRemoteGlobalToolUpdates(
     [post],
   );
   const start = useCallback(
-    async (item: Installation) => {
+    // A paired PC is never asked for a previous version back, so the second argument has no use here.
+    async (item: Installation, _backTo?: string) => {
       if (starting.current) return;
       starting.current = true;
       setPendingItem(item);
@@ -301,6 +349,8 @@ export function useRemoteGlobalToolUpdates(
     snapshot,
     runs: noRuns,
     batch,
+    history: noHistory,
+    output: null,
     start,
     startAll,
     stopAll,
@@ -596,6 +646,140 @@ export function GlobalToolUpdateDetails({
   );
 }
 
+/** Offers what the installer printed before it failed: the desktop app holds only the end of it, in memory. */
+export function UpdateOutputButton({
+  installationId,
+  name,
+  updater,
+}: {
+  installationId: string;
+  name: string;
+  updater: Updater;
+}) {
+  const [shown, setShown] = useState<{ text: string | null } | null>(null);
+  const read = updater.output;
+  if (!read) return null;
+  return (
+    <>
+      <Button
+        size="compact"
+        variant="ghost"
+        aria-label={`Show output of the failed update of ${name}`}
+        onClick={() =>
+          void read(installationId).then(
+            (text) => setShown({ text }),
+            () => setShown({ text: null }),
+          )
+        }
+      >
+        Show output
+      </Button>
+      {shown && (
+        <Dialog
+          title={`Failed update of ${name}`}
+          description="The end of what the package manager printed. Versionstead holds it in memory only and never writes it to a log."
+          onClose={() => setShown(null)}
+        >
+          {shown.text ? (
+            // Focusable, so the keyboard can scroll it.
+            <pre className="project-command-output" aria-label="Installer output" tabIndex={0}>
+              {shown.text}
+            </pre>
+          ) : (
+            <p className="muted small">
+              No output is held for this update: it printed nothing, or Versionstead restarted or
+              ran this tool again since.
+            </p>
+          )}
+          <div className="form-actions">
+            {shown.text && (
+              <Button onClick={() => void copyText(shown.text!, "Output copied.")}>
+                Copy output
+              </Button>
+            )}
+            <Button variant="primary" onClick={() => setShown(null)}>
+              Close
+            </Button>
+          </div>
+        </Dialog>
+      )}
+    </>
+  );
+}
+
+/**
+ * What the desktop app updated for this tool and when, and the way back from the newest update:
+ * the version it replaced, installed again by the same checked steps.
+ */
+export function GlobalToolUpdateHistory({
+  item,
+  updater,
+}: {
+  item: Installation;
+  updater: Updater;
+}) {
+  const [asking, setAsking] = useState(false);
+  const records = toolUpdateRecords(updater.history, item);
+  if (!records.length) return null;
+  const earlier = previousVersion(updater.history, item);
+  const run = updater.runs.find((r) => r.rootId === item.rootId && r.name === item.name);
+  const busy =
+    Boolean(run && globalToolUpdateActive(run)) ||
+    updater.pendingItem?.rootId === item.rootId ||
+    globalToolUpdateBatchActive(updater.batch);
+  const hold = updater.blocked ? `${updater.blocked} before installing a previous version.` : null;
+  return (
+    <section className="my-4 grid gap-3" aria-label="Updates made here">
+      <h4>Updates made here</h4>
+      <ul className="coverage-list flex-col">
+        {records.slice(0, 5).map((entry) => (
+          <li key={entry.at} className={entry.ok ? undefined : "error-text"}>
+            {timestamp(entry.at)}: {entry.from} → {entry.to}
+            {entry.ok ? "" : " (failed)"}
+          </li>
+        ))}
+      </ul>
+      {records.length > 5 && <p className="muted small">{records.length - 5} older not shown.</p>}
+      {earlier && updater.desktop && !updater.remote && (
+        <>
+          <Button
+            size="compact"
+            variant="outline"
+            className="justify-self-start"
+            aria-disabled={busy || hold ? true : undefined}
+            onClick={() => {
+              if (!busy && !hold) setAsking(true);
+            }}
+          >
+            Install {earlier} back
+          </Button>
+          {hold && <p className="muted small">{hold}</p>}
+        </>
+      )}
+      {asking && earlier && (
+        // Escape declines the question only; it must not also close the evidence sheet around it.
+        <div
+          className="contents"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") event.stopPropagation();
+          }}
+        >
+          <ConfirmDialog
+            title={`Install ${item.name} ${earlier} back?`}
+            description={`This replaces ${item.version} with the version it had before the last update here. An earlier version can have advisories the newer one fixed, and the next scan lists ${item.version} as an update again.`}
+            confirmLabel={`Install ${earlier}`}
+            onConfirm={() => {
+              setAsking(false);
+              void updater.start(item, earlier);
+            }}
+            onClose={() => setAsking(false)}
+          />
+        </div>
+      )}
+    </section>
+  );
+}
+
 const itemStatus: Record<GlobalToolUpdateBatch["items"][number]["status"], string> = {
   waiting: "Waiting",
   preparing: "Checking",
@@ -873,6 +1057,16 @@ export function UpdateAllProgress({ updater }: { updater: Updater }) {
                 {item.status === "failed" || item.status === "skipped"
                   ? ` — ${item.message.replace(/^Not started: /, "")}`
                   : ""}
+                {item.status === "failed" && (
+                  <>
+                    {" "}
+                    <UpdateOutputButton
+                      installationId={item.installationId}
+                      name={item.name}
+                      updater={updater}
+                    />
+                  </>
+                )}
               </li>
             ))}
           </ul>

@@ -1,7 +1,12 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useMonitoring } from "../monitoring";
-import { UpdateAllButton, UpdateAllProgress, useGlobalToolUpdates } from "../global-tool-updates";
+import {
+  UpdateAllButton,
+  UpdateAllProgress,
+  UpdateOutputButton,
+  useGlobalToolUpdates,
+} from "../global-tool-updates";
 import { restartAdvice } from "../monitoring-view";
 import { EmptyState, PageHeading, ScanProgress } from "../ui";
 import { CancelScanButton, ExportButton, ScanButton } from "./shared";
@@ -60,6 +65,16 @@ export function ThisPc() {
               className={run.status === "failed" ? "small error-text" : "small"}
             >
               {run.message}
+              {run.status === "failed" && (
+                <>
+                  {" "}
+                  <UpdateOutputButton
+                    installationId={run.installationId}
+                    name={run.name}
+                    updater={updater}
+                  />
+                </>
+              )}
             </p>
           ))}
         </div>

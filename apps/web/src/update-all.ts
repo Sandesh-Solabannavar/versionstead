@@ -1,4 +1,7 @@
-import type { GlobalToolUpdateBatch } from "@versionstead/contracts/global-tool-updates";
+import type {
+  GlobalToolUpdateBatch,
+  GlobalToolUpdateRecord,
+} from "@versionstead/contracts/global-tool-updates";
 import {
   appUpdatesManager,
   type Installation,
@@ -152,4 +155,31 @@ export function ipcMessage(failure: unknown, fallback: string): string {
       ? failure.message.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, "")
       : "";
   return message || fallback;
+}
+
+/** The updates the desktop app ran for one tool in its global location, newest first. */
+export const toolUpdateRecords = (
+  history: readonly GlobalToolUpdateRecord[],
+  item: Pick<Installation, "rootId" | "name">,
+) =>
+  history.filter((entry) => entry.rootId === item.rootId && entry.name === item.name).toReversed();
+
+/**
+ * The version the newest update of this tool replaced, when the app can install it back: that update
+ * was verified, it is still the installed version, and what it replaced was an earlier stable
+ * release. The desktop app checks the same against its own record before it runs anything.
+ */
+export function previousVersion(
+  history: readonly GlobalToolUpdateRecord[],
+  item: Installation,
+): string | null {
+  const last = toolUpdateRecords(history, item)[0];
+  return last?.ok &&
+    last.to === item.version &&
+    !item.system &&
+    appUpdatesManager(item.manager) &&
+    /^\d+\.\d+\.\d+$/.test(last.from) &&
+    updateKind(last.from, last.to) !== null
+    ? last.from
+    : null;
 }

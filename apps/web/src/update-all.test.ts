@@ -11,6 +11,8 @@ import {
   batchSummary,
   initialSelection,
   ipcMessage,
+  previousVersion,
+  toolUpdateRecords,
   updatableInstallations,
   updateAllEntries,
   updateAllGroups,
@@ -525,4 +527,40 @@ test("a refusal from the desktop reads as its own message, without Electron's ch
     ipcMessage(new Error(""), "Update all could not start."),
     "Update all could not start.",
   );
+});
+
+test("a tool's update record is its own, newest first, and only the newest verified update can be reversed", () => {
+  const installed = tool("tsx", { rootId: "root", version: "2.0.0" });
+  const made = {
+    at: "2026-12-25T10:00:00.000Z",
+    rootId: "root",
+    manager: "npm" as const,
+    name: "tsx",
+    packageId: "tsx",
+    from: "1.0.0",
+    to: "2.0.0",
+    ok: true,
+  };
+  const older = { ...made, at: "2026-12-01T10:00:00.000Z", from: "0.9.0", to: "1.0.0" };
+  const history = [older, { ...made, name: "other" }, { ...made, rootId: "elsewhere" }, made];
+  assert.deepEqual(toolUpdateRecords(history, installed), [made, older]);
+  assert.equal(previousVersion(history, installed), "1.0.0");
+  for (const [records, item, why] of [
+    [[], installed, "no record"],
+    [[{ ...made, ok: false }], installed, "the update failed"],
+    [[made], { ...installed, version: "2.1.0" }, "the tool moved on since"],
+    [
+      [made, { ...made, from: "2.0.0", to: "1.0.0" }],
+      installed,
+      "the newest record is itself a way back",
+    ],
+    [[{ ...made, from: "1.0.0-rc.1" }], installed, "the previous version was a prerelease"],
+    [[made], { ...installed, manager: "pnpm" as const }, "a manager the app does not run"],
+    [
+      [{ ...made, manager: "vendor" as const }],
+      { ...installed, manager: undefined, vendor: "claude" as const },
+      "a vendor's updater",
+    ],
+  ] as const)
+    assert.equal(previousVersion(records, item), null, why);
 });

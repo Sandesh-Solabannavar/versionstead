@@ -35,6 +35,26 @@ export type GlobalToolUpdateRun = typeof GlobalToolUpdateRun.Type;
 export const decodeGlobalToolUpdateRun = Schema.decodeUnknownSync(GlobalToolUpdateRun);
 export const GlobalToolUpdateRuns = Schema.Array(GlobalToolUpdateRun).check(Schema.isMaxLength(20));
 export const decodeGlobalToolUpdateRuns = Schema.decodeUnknownSync(GlobalToolUpdateRuns);
+/** The end of a failed installer run's output, kept in desktop memory; null when there is none. */
+export const decodeGlobalToolUpdateOutput = Schema.decodeUnknownSync(
+  Schema.NullOr(Schema.String.check(Schema.isMaxLength(8192))),
+);
+/** One update this PC's desktop app ran: what changed, when, and whether it was verified. */
+export const GlobalToolUpdateRecord = Schema.Struct({
+  at: Schema.String.check(Schema.isMaxLength(40)),
+  rootId: id,
+  manager: Schema.Literals(["npm", "bun", "vendor"]),
+  name: Schema.String.check(Schema.isMaxLength(214)),
+  packageId: Schema.String.check(Schema.isMaxLength(214)),
+  from: Schema.String.check(Schema.isMaxLength(100)),
+  to: version,
+  ok: Schema.Boolean,
+});
+export type GlobalToolUpdateRecord = typeof GlobalToolUpdateRecord.Type;
+/** Oldest first; the desktop keeps the newest 200 on disk. */
+export const decodeGlobalToolUpdateHistory = Schema.decodeUnknownSync(
+  Schema.Array(GlobalToolUpdateRecord).check(Schema.isMaxLength(200)),
+);
 export const globalToolUpdateActive = (run: GlobalToolUpdateRun) =>
   run.status === "preparing" || run.status === "updating" || run.status === "verifying";
 

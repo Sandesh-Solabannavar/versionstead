@@ -20,6 +20,7 @@ import { ToolIcon } from "../components/tool-icons";
 import {
   GlobalToolUpdateButton,
   GlobalToolUpdateDetails,
+  GlobalToolUpdateHistory,
   type Updater,
 } from "../global-tool-updates";
 import {
@@ -470,6 +471,7 @@ export function ToolSheet({
         <h3>{selected.name}</h3>
       </div>
       <GlobalToolUpdateDetails key={selected.id} item={selected} updater={updater} />
+      <GlobalToolUpdateHistory item={selected} updater={updater} />
       <dl className="details-list">
         <dt>Installation identity</dt>
         <dd className="mono">{selected.id}</dd>

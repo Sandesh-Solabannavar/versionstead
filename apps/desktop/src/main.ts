@@ -59,6 +59,8 @@ import {
   decodeGlobalToolUpdateBatch,
   decodeGlobalToolUpdateBatchRequest,
   decodeGlobalToolUpdateBatchStatus,
+  decodeGlobalToolUpdateHistory,
+  decodeGlobalToolUpdateOutput,
   decodeGlobalToolUpdateRequest,
   decodeGlobalToolUpdateRun,
   decodeGlobalToolUpdateRuns,
@@ -67,7 +69,9 @@ import {
   currentUpdateItems,
   GlobalToolUpdateRunner,
   globalToolUpdateDependencies,
+  previousVersionItem,
 } from "./global-tool-updates.js";
+import { readUpdateHistory, recordUpdate } from "./update-history.js";
 import { runRemoteUpdates } from "./remote-updates.js";
 import { AppUpdateController, createUpdater, relaunchAppImage } from "./app-updater.js";
 import {
@@ -171,6 +175,7 @@ const notifications = new Map<string, Notification>();
 export const projectActionRunner = new ProjectActionRunner();
 export const globalToolUpdateRunner = new GlobalToolUpdateRunner({
   ...globalToolUpdateDependencies,
+  record: (entry) => recordUpdate(app.getPath("userData"), entry),
   refresh: async () => {
     const connected = await readyCoordinator();
     if (!connected) throw new Error("Monitoring is unavailable.");
@@ -906,6 +911,31 @@ if (!app.requestSingleInstanceLock()) {
       ipcMain.handle(desktopChannels.globalToolUpdateStatus, (event) => {
         assertActionSender(event);
         return decodeGlobalToolUpdateRuns(globalToolUpdateRunner.read());
+      });
+      ipcMain.handle(desktopChannels.globalToolUpdateOutput, (event, input: unknown) => {
+        assertActionSender(event);
+        return decodeGlobalToolUpdateOutput(
+          typeof input === "string" ? globalToolUpdateRunner.readOutput(input) : null,
+        );
+      });
+      ipcMain.handle(desktopChannels.globalToolUpdateHistory, async (event) => {
+        assertActionSender(event);
+        return decodeGlobalToolUpdateHistory(await readUpdateHistory(app.getPath("userData")));
+      });
+      ipcMain.handle(desktopChannels.globalToolUpdateBack, async (event, input: unknown) => {
+        assertActionSender(event);
+        const request = decodeGlobalToolUpdateRequest(input);
+        // The version asked for must be the one this app's own record says the last update replaced.
+        return decodeGlobalToolUpdateRun(
+          globalToolUpdateRunner.start(
+            previousVersionItem(
+              (await readyCoordinator())?.snapshot ?? null,
+              request,
+              await readUpdateHistory(app.getPath("userData")),
+            ),
+            true,
+          ),
+        );
       });
       ipcMain.handle(desktopChannels.runProjectAction, async (event, input: unknown) => {
         assertActionSender(event);

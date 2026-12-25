@@ -3,7 +3,12 @@ import type { ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, test } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import { GlobalToolUpdateButton, GlobalToolUpdateDetails } from "./global-tool-updates";
+import {
+  GlobalToolUpdateButton,
+  GlobalToolUpdateDetails,
+  GlobalToolUpdateHistory,
+  UpdateOutputButton,
+} from "./global-tool-updates";
 
 type Updater = ComponentProps<typeof GlobalToolUpdateButton>["updater"];
 const updater = (remote: boolean): Updater =>
@@ -11,6 +16,8 @@ const updater = (remote: boolean): Updater =>
     snapshot: null,
     runs: [],
     batch: null,
+    history: [],
+    output: null,
     start: async () => undefined,
     startAll: async () => true,
     stopAll: async () => undefined,
@@ -151,4 +158,91 @@ test("a system package offers the system's command to copy, never Update now, in
     />,
   );
   await expect.element(page.getByText(/Its version was not checked/)).toBeVisible();
+});
+
+test("a tool's details list the updates made here, and the newest one can be reversed after a question", async () => {
+  const tsx: Installation = {
+    id: "tsx",
+    name: "tsx",
+    version: "2.0.0",
+    source: "npm global",
+    scope: "user",
+    channel: "stable",
+    manager: "npm",
+    packageId: "tsx",
+    origin: "registry",
+    rootId: "a".repeat(32),
+    availableVersion: null,
+    updateStatus: "current",
+  };
+  const made = {
+    at: "2026-12-20T10:00:00.000Z",
+    rootId: tsx.rootId!,
+    manager: "npm" as const,
+    name: "tsx",
+    packageId: "tsx",
+    from: "1.0.0",
+    to: "2.0.0",
+    ok: true,
+  };
+  const started: unknown[] = [];
+  const withHistory = {
+    ...updater(false),
+    history: [
+      { ...made, at: "2026-12-01T10:00:00.000Z", from: "0.9.0", to: "1.0.0", ok: false },
+      made,
+    ],
+    start: async (...call: unknown[]) => void started.push(call),
+  } as Updater;
+  root.render(<GlobalToolUpdateHistory item={tsx} updater={withHistory} />);
+  const section = page.getByRole("region", { name: "Updates made here" });
+  await expect.element(section).toBeVisible();
+  expect(section.element().textContent).toContain("1.0.0 → 2.0.0");
+  expect(section.element().textContent).toContain("0.9.0 → 1.0.0 (failed)");
+  await page.getByRole("button", { name: "Install 1.0.0 back" }).click();
+  await expect
+    .poll(() => page.getByRole("dialog").element().textContent)
+    .toContain("can have advisories");
+  expect(started).toEqual([]);
+  await page.getByRole("button", { name: "Install 1.0.0", exact: true }).click();
+  expect(started).toEqual([[tsx, "1.0.0"]]);
+
+  // A paired PC's tool, and a tool that moved on since, have the record and no way back.
+  root.render(
+    <GlobalToolUpdateHistory item={{ ...tsx, version: "2.1.0" }} updater={withHistory} />,
+  );
+  await expect.element(section).toBeVisible();
+  await expect.element(page.getByRole("button")).not.toBeInTheDocument();
+  // No record, no section.
+  root.render(<GlobalToolUpdateHistory item={tsx} updater={updater(false)} />);
+  await expect.element(section).not.toBeInTheDocument();
+});
+
+test("a failed update offers the installer's output while the desktop app holds it, and says when it does not", async () => {
+  let held: string | null = "npm error code E404\nnpm error 404 Not Found";
+  const asked: string[] = [];
+  const withOutput = {
+    ...updater(false),
+    output: async (id: string) => {
+      asked.push(id);
+      return held;
+    },
+  } as Updater;
+  root.render(<UpdateOutputButton installationId="tsx" name="tsx" updater={withOutput} />);
+  const show = page.getByRole("button", { name: "Show output of the failed update of tsx" });
+  await show.click();
+  await expect
+    .element(page.getByLabelText("Installer output"))
+    .toHaveTextContent("npm error code E404 npm error 404 Not Found");
+  expect(asked).toEqual(["tsx"]);
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  held = null;
+  await show.click();
+  await expect
+    .poll(() => page.getByRole("dialog").element().textContent)
+    .toContain("No output is held");
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  // A browser, and a paired PC's page, have no output to offer.
+  root.render(<UpdateOutputButton installationId="tsx" name="tsx" updater={updater(true)} />);
+  await expect.element(show).not.toBeInTheDocument();
 });

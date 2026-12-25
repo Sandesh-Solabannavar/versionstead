@@ -95,6 +95,9 @@ export const desktopChannels = {
   globalToolUpdateAll: "versionstead:global-tool-update-all",
   globalToolUpdateStop: "versionstead:global-tool-update-stop",
   globalToolUpdateBatch: "versionstead:global-tool-update-batch",
+  globalToolUpdateOutput: "versionstead:global-tool-update-output",
+  globalToolUpdateHistory: "versionstead:global-tool-update-history",
+  globalToolUpdateBack: "versionstead:global-tool-update-back",
   appUpdate: "versionstead:app-update",
   appUpdateDownload: "versionstead:app-update-download",
   appUpdateInstall: "versionstead:app-update-install",
@@ -131,6 +134,12 @@ export interface DesktopBridge {
   updateAllGlobalTools: (input: unknown) => Promise<unknown>;
   stopGlobalToolUpdates: () => Promise<unknown>;
   globalToolUpdateBatch: () => Promise<unknown>;
+  /** The end of an installation's last failed installer run, while the desktop app still holds it. */
+  globalToolUpdateOutput?: (installationId: string) => Promise<unknown>;
+  /** The updates the desktop app ran on this PC, oldest first. */
+  globalToolUpdateHistory?: () => Promise<unknown>;
+  /** Installs the version the newest recorded update of a tool replaced. */
+  restoreGlobalTool?: (input: unknown) => Promise<unknown>;
   // Only the installed Windows app updates itself; elsewhere these report `unsupported`.
   appUpdate?: () => Promise<unknown>;
   downloadAppUpdate?: () => Promise<unknown>;
