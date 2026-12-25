@@ -517,6 +517,10 @@ export class MonitoringCoordinator {
   get mode() {
     return this.state.runtime.mode;
   }
+  /** The kept scan attempts, newest first, for a reader that must not pay for a whole snapshot. */
+  get history(): readonly ScanRecord[] {
+    return this.state.history;
+  }
   get device(): MonitoringSnapshot["device"] {
     return { ...this.state.device };
   }

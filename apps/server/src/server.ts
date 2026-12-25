@@ -33,6 +33,7 @@ import { getStatus } from "./status.ts";
 import { damagedWhileRunning, isDamaged } from "./storage.ts";
 import { ApplicationService } from "./application.ts";
 import { inQuietHours } from "./notification-policy.ts";
+import { recordEvents } from "./events.ts";
 import type { CoordinatorLogger } from "./logger.ts";
 import { readWebFile, responseHeaders } from "./web-files.ts";
 import {
@@ -228,6 +229,10 @@ export async function startServer(
   };
   const unsubMonitoring = options.monitoring?.subscribe((kind) => scheduleSse(kind));
   const unsubApplication = application?.subscribe(() => scheduleSse("application"));
+  const stopEvents =
+    options.logger && options.monitoring && application
+      ? recordEvents(options.logger, options.monitoring, application)
+      : undefined;
   const sseKeepalive = setInterval(() => {
     if (!closing && sseClients.size > 0) writeSse(": keepalive\n\n");
   }, 20_000);
@@ -246,6 +251,7 @@ export async function startServer(
     pendingProgress = false;
     unsubMonitoring?.();
     unsubApplication?.();
+    stopEvents?.();
     for (const client of sseClients) {
       if (!client.destroyed && !client.writableEnded) client.end();
     }

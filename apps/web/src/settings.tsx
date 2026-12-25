@@ -699,7 +699,7 @@ function DiagnosticsSettings({
       {openLogsFolder && (
         <SettingRow
           label="Logs folder"
-          description="Logs record starts, stops and errors, without access codes or full paths."
+          description="Logs record starts, stops, failed scans, connection changes and errors, without access codes or full paths."
         >
           <Button
             onClick={() =>
