@@ -104,6 +104,9 @@ export const Sharing = Schema.Struct({
   // Set when turning sharing on had to create a new certificate, so paired PCs must pair again; absent
   // from older coordinators and from sharing that has never done so.
   notice: Schema.optional(NullableString),
+  // When the certificate being served stops being accepted by paired PCs; null while none is served
+  // or its date cannot be read. Absent from older coordinators.
+  certificateExpiresAt: Schema.optional(NullableString),
   clients: Schema.Array(PairedClient),
 });
 export const AppUpdate = Schema.Struct({

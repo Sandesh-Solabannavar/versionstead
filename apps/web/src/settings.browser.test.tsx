@@ -908,6 +908,35 @@ test("every page gives a screen reader a name for each control, one main heading
   expect(problems).toEqual([]);
 });
 
+test("Network access warns in the last 30 days of this PC's certificate, and not before", async () => {
+  await page.viewport(1280, 900);
+  const sharing = (days: number) => ({
+    ...application,
+    sharing: {
+      ...application.sharing,
+      enabled: true,
+      address: "192.168.1.5",
+      fingerprint: "a".repeat(64),
+      certificateExpiresAt: new Date(Date.now() + days * 86_400_000).toISOString(),
+    },
+  });
+  const warning = page.getByText(/HTTPS certificate of this PC expires/);
+  render("/settings/connections", sharing(200));
+  await expect.element(page.getByText(/192\.168\.1\.5:4389 · Paired devices only/)).toBeVisible();
+  await expect.element(warning).not.toBeInTheDocument();
+  root?.unmount();
+  container?.remove();
+  vi.restoreAllMocks();
+
+  render("/settings/connections", sharing(10.5));
+  await expect.element(warning).toBeVisible();
+  await expect
+    .element(warning)
+    .toHaveTextContent(
+      "The HTTPS certificate of this PC expires in 10 days. Paired PCs cannot read this PC after that until you turn Network access off and on, and they must then pair again.",
+    );
+});
+
 test("a connected PC's address is changed from its menu, and a refusal stays in the dialog", async () => {
   await page.viewport(1280, 900);
   const den = {

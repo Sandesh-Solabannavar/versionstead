@@ -47,6 +47,7 @@ import {
   networkAddresses,
   peerCertificate,
   peerCertificateExpired,
+  peerCertificateExpiry,
   peerOrigin,
   evidenceDigest,
   peerRequest,
@@ -182,6 +183,8 @@ export class ApplicationService {
   private update: AppUpdate;
   private localOrigin: string | null = null;
   private peerServer: Awaited<ReturnType<typeof startPeerServer>> | null = null;
+  // When the certificate `peerServer` serves ends (epoch ms), or null when it has no readable date.
+  private certificateExpiry: number | null = null;
   private readonly tunnels = new Map<string, Promise<Awaited<ReturnType<typeof startSshTunnel>>>>();
   private invitation: { code: string; expires: number; attempts: number } | null = null;
   private readonly shutdown = new AbortController();
@@ -703,6 +706,10 @@ export class ApplicationService {
         : "Checking protected credential storage on this monitoring host.",
       sharing: {
         ...this.state.sharing,
+        certificateExpiresAt:
+          this.peerServer && this.certificateExpiry !== null
+            ? new Date(this.certificateExpiry).toISOString()
+            : null,
         error:
           this.state.sharing.enabled && !this.peerServer
             ? (this.state.sharing.error ?? "The sharing listener is unavailable.")
@@ -1171,6 +1178,7 @@ export class ApplicationService {
         }
       },
     });
+    this.certificateExpiry = peerCertificateExpiry(certificate);
     this.state.sharing = {
       ...this.state.sharing,
       enabled: true,
@@ -1681,6 +1689,17 @@ export class ApplicationService {
       await this.checkUpdate().catch(() => {});
     // A listener that could not start (for example, a keyring still locked at boot) is retried here.
     await this.serializeSharing(async () => {
+      // Paired PCs refuse a certificate past its date. A PC left running would go on serving it and
+      // say nothing, so it stops here, and the retry below reports it as a restart would.
+      if (
+        this.peerServer &&
+        this.certificateExpiry !== null &&
+        this.certificateExpiry <= Date.now()
+      ) {
+        await this.peerServer.close();
+        this.peerServer = null;
+        this.invitation = null;
+      }
       if (!this.state.sharing.enabled || this.peerServer || this.shutdown.signal.aborted) return;
       try {
         await this.enableSharing(this.state.sharing.address, this.state.sharing.port);

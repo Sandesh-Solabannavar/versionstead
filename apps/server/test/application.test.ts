@@ -7,7 +7,7 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer, request as httpsRequest } from "node:https";
 import { connect as connectTcp, type AddressInfo } from "node:net";
 import { connect as connectTls } from "node:tls";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID, X509Certificate } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import * as Schema from "effect/Schema";
 import { MonitoringSnapshot, type Project } from "@versionstead/contracts/monitoring";
@@ -1265,6 +1265,48 @@ test("an expired certificate is replaced only when the owner turns sharing on", 
     error: expiredCertificate,
     notice: expiredNotice,
   });
+});
+
+test("the certificate's expiry is told ahead, and a host still running when it passes stops serving it", async (t) => {
+  const keyring = fakeKeyring();
+  // Made 360 days ago, so it has just under five days left.
+  const ageing = createPeerCertificate("127.0.0.1", new Date(Date.now() - 360 * day));
+  const expiresAt = new X509Certificate(ageing.cert).validToDate.toISOString();
+  const { app, core, port } = await restartedSharing(t, keyring, {
+    pin: ageing.fingerprint,
+    item: JSON.stringify(ageing),
+  });
+  const served = decodeApplicationSnapshot(app.snapshot()).sharing;
+  assert.equal(served.error, null);
+  assert.equal(served.certificateExpiresAt, expiresAt);
+  assert.equal(await servedFingerprint(port), ageing.fingerprint);
+
+  // The PC stays on past the date: nothing restarts it, so the poll is what notices.
+  t.mock.timers.setTime(Date.parse(expiresAt) + 1000);
+  t.mock.timers.tick(30_000);
+  await (app as any).polling;
+  const lapsed = decodeApplicationSnapshot(app.snapshot()).sharing;
+  assert.equal(lapsed.error, expiredCertificate);
+  assert.equal(lapsed.certificateExpiresAt, null);
+  assert.throws(() => app.createInvitation(), /Enable HTTPS sharing on this PC first/);
+  await assert.rejects(servedFingerprint(port), "Nothing answers on the port any more");
+  assert.equal((core.readApplication() as StoredApplication).sharing.error, expiredCertificate);
+
+  const renewed = decodeApplicationSnapshot(await app.changeSharing(true, "127.0.0.1", port));
+  assert.equal(renewed.sharing.error, null);
+  assert.equal(renewed.sharing.notice, expiredNotice);
+  assert.ok(Date.parse(renewed.sharing.certificateExpiresAt!) > Date.now() + 300 * day);
+});
+
+test("sharing that is off, or that could not start, names no certificate expiry", async (t) => {
+  const keyring = fakeKeyring();
+  const certificate = createPeerCertificate("127.0.0.1");
+  const { app } = await restartedSharing(t, keyring, {
+    pin: certificate.fingerprint,
+    item: JSON.stringify(certificate),
+    enabled: false,
+  });
+  assert.equal(decodeApplicationSnapshot(app.snapshot()).sharing.certificateExpiresAt, null);
 });
 
 test("a renewal whose listener could not start keeps its notice until the new certificate is served", async (t) => {

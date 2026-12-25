@@ -30,7 +30,7 @@ import { credentialStorageMessage } from "./source-control-status";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./components/ui/menu";
 import { Switch } from "./components/ui/switch";
 import { RefreshIcon } from "./components/ui/refresh-icon";
-import { Button, ConfirmDialog, Dialog, Input, timestamp, useFailure } from "./ui";
+import { Button, ConfirmDialog, Dialog, Input, timestamp, useFailure, useNow } from "./ui";
 import { cn } from "./lib/utils";
 
 const credentialNoteId = "credential-storage-note";
@@ -559,6 +559,7 @@ export function ConnectionsSettings() {
   const [invite, setInvite] = useState<ReturnType<typeof decodeInvitation> | null>(null);
   const [copyMessage, setCopyMessage] = useState<string | null>(null);
   const [clock, setClock] = useState(() => Date.now());
+  const now = useNow();
   // A dialog shows why its own action failed, since a toast cannot be reached from a modal dialog.
   // If a dialog has closed by the time the answer arrives, a toast says it instead.
   const [networkError, failNetwork, clearNetworkError] = useFailure(networkOpen);
@@ -603,6 +604,13 @@ export function ConnectionsSettings() {
   const tailnetAddress =
     liveTailscaleIp ?? app.networkAddresses.find((a) => isTailscalePeerAddress(a));
   const origin = app.sharing.enabled ? `https://${app.sharing.address}:${app.sharing.port}` : null;
+  // Paired PCs refuse the certificate after this, and only a new pairing follows a new one: said a
+  // month ahead, so the owner can choose the day.
+  const certificateEnds = app.sharing.certificateExpiresAt ?? null;
+  const certificateEnding =
+    !app.sharing.error &&
+    certificateEnds !== null &&
+    Date.parse(certificateEnds) - now < 30 * 86_400_000;
   const remaining = invite
     ? Math.max(0, Math.ceil((Date.parse(invite.expiresAt) - clock) / 1000))
     : 0;
@@ -701,6 +709,16 @@ export function ConnectionsSettings() {
                 <>
                   {" "}
                   <span role="status">{app.sharing.notice}</span>
+                </>
+              )}
+              {certificateEnding && (
+                <>
+                  {" "}
+                  <span role="status">
+                    The HTTPS certificate of this PC expires {timestamp(certificateEnds)}. Paired
+                    PCs cannot read this PC after that until you turn Network access off and on, and
+                    they must then pair again.
+                  </span>
                 </>
               )}
             </>

@@ -131,17 +131,18 @@ export function peerCertificate(value: unknown): PeerCertificate {
 }
 
 /**
- * True once a PEM certificate's validity has ended, which paired PCs refuse; a certificate that cannot
+ * When a PEM certificate's validity ends, after which paired PCs refuse it; a certificate that cannot
  * be parsed throws.
  *
- * ponytail: a legacy PFX certificate cannot be dated here without a PKCS#12 reader, so it is never
- * reported expired; read its expiry too if hosts from earlier Windows builds are seen to expire.
+ * ponytail: a legacy PFX certificate cannot be dated here without a PKCS#12 reader, so it has no date
+ * and is never reported expired; read its expiry too if hosts from earlier Windows builds are seen to expire.
  */
+export function peerCertificateExpiry(certificate: PeerCertificate) {
+  return "cert" in certificate ? new X509Certificate(certificate.cert).validToDate.getTime() : null;
+}
 export function peerCertificateExpired(certificate: PeerCertificate) {
-  return (
-    "cert" in certificate &&
-    new X509Certificate(certificate.cert).validToDate.getTime() <= Date.now()
-  );
+  const expiry = peerCertificateExpiry(certificate);
+  return expiry !== null && expiry <= Date.now();
 }
 
 // The header a paired client declares its feature marker in; clients older than Wave 4 send none.
