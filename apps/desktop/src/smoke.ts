@@ -382,18 +382,18 @@ export async function runSmoke() {
   } else {
     // The owner's real tools: open Update all and decline it. Nothing may start.
     const pc = (await waitForPc(60_000)).snapshot.inventory;
-    const checkFailed = pc.evidence.status === "failed" || pc.updateEvidence?.status === "failed";
-    const eligible = checkFailed
-      ? []
-      : pc.installations.filter(
-          (i) =>
-            i.updateStatus === "available" &&
-            i.origin === "registry" &&
-            i.availableVersion !== null &&
-            i.rootId &&
-            i.packageId &&
-            i.manager,
-        );
+    // "no-updates" must not pass for a check that failed.
+    if (pc.evidence.status === "failed" || pc.updateEvidence?.status === "failed")
+      throw new Error("The PC scan or its update check failed, so Update all could not be checked");
+    const eligible = pc.installations.filter(
+      (i) =>
+        i.updateStatus === "available" &&
+        i.origin === "registry" &&
+        i.availableVersion !== null &&
+        i.rootId &&
+        i.packageId &&
+        i.manager,
+    );
     if (eligible.length > 0) {
       await window.loadURL("versionstead://app/pc");
       await clickButton(`Update all (${eligible.length})`);
@@ -412,12 +412,7 @@ export async function runSmoke() {
       )
         throw new Error("Declining Update all must close it without starting any update");
       nativeUpdateAll = "declined";
-    } else {
-      // "no-updates" must not pass for a check that failed: say which it was.
-      console.log(
-        `Desktop smoke: Update all not exercised (${checkFailed ? "the PC scan or its update check failed" : "no verified update on this PC"})`,
-      );
-    }
+    } else console.log("Desktop smoke: Update all not exercised (no verified update on this PC)");
   }
   // The queue's updates row is selected, or the page says there are none; never another finding.
   const updatesOpen =
@@ -1514,44 +1509,50 @@ export async function runSmoke() {
   window.webContents.sendInputEvent({ type: "keyUp", keyCode: "Escape" });
   await waitSettings("!document.querySelector('[data-slot=\"sheet-popup\"]')");
   // Cancel scan: a running PC scan offers it, and a cancelled attempt says so while This PC keeps the
-  // evidence it had. A scan that finishes or starts writing first is reported, not failed.
+  // evidence it had. A scan that finishes or starts writing first is tried again, and three of those
+  // fail: a button that never appeared would look the same.
   await window.loadURL("versionstead://app/pc");
   await waitSettings(
     "document.querySelector('[data-testid=\"connection-state\"]')?.dataset.state==='online'",
   );
-  const evidenceBeforeCancel = JSON.stringify(
-    (await readyCoordinator())?.snapshot.inventory.evidence,
-  );
-  let nativeCancelScan: unknown = await window.webContents.executeJavaScript(`(async () => {
-    await fetch('/api/scans', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'pc' }) });
-    const deadline = Date.now() + 8000;
-    while (Date.now() < deadline) {
-      const button = [...document.querySelectorAll('button')].find(item => item.textContent.trim() === 'Cancel scan' && !item.disabled);
-      if (button) { button.click(); return 'clicked'; }
-      const progress = await (await fetch('/api/monitoring/progress')).json();
-      if (!progress.scanProgress.active && !progress.scanProgress.queued.length) return 'finished-first';
-      await new Promise(resolve => setTimeout(resolve, 100));
+  let nativeCancelScan: unknown = "finished-first";
+  for (let tries = 0; tries < 3 && nativeCancelScan !== "cancelled"; tries++) {
+    const evidenceBeforeCancel = JSON.stringify(
+      (await readyCoordinator())?.snapshot.inventory.evidence,
+    );
+    nativeCancelScan = await window.webContents.executeJavaScript(`(async () => {
+      await fetch('/api/scans', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ target: 'pc' }) });
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline) {
+        const button = [...document.querySelectorAll('button')].find(item => item.textContent.trim() === 'Cancel scan' && !item.disabled);
+        if (button) { button.click(); return 'clicked'; }
+        const progress = await (await fetch('/api/monitoring/progress')).json();
+        if (!progress.scanProgress.active && !progress.scanProgress.queued.length) return 'finished-first';
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      return 'missing';
+    })()`);
+    if (nativeCancelScan === "missing") throw new Error("A running PC scan must offer Cancel scan");
+    for (const deadline = Date.now() + 30000; Date.now() < deadline;) {
+      const current = (await readyCoordinator())?.snapshot;
+      const attempt = current?.history.find((item) => item.kind === "pc");
+      if (attempt && attempt.status !== "scanning") {
+        if (attempt.cancelled === true) {
+          if (
+            attempt.errors[0] !== "Cancelled by you" ||
+            JSON.stringify(current?.inventory.evidence) !== evidenceBeforeCancel
+          )
+            throw new Error("A cancelled PC scan must say so and keep the previous evidence");
+          nativeCancelScan = "cancelled";
+        } else nativeCancelScan = "finished-first";
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
     }
-    return 'missing';
-  })()`);
-  if (nativeCancelScan === "missing") throw new Error("A running PC scan must offer Cancel scan");
-  for (const deadline = Date.now() + 30000; Date.now() < deadline;) {
-    const current = (await readyCoordinator())?.snapshot;
-    const attempt = current?.history.find((item) => item.kind === "pc");
-    if (attempt && attempt.status !== "scanning") {
-      if (attempt.cancelled === true) {
-        if (
-          attempt.errors[0] !== "Cancelled by you" ||
-          JSON.stringify(current?.inventory.evidence) !== evidenceBeforeCancel
-        )
-          throw new Error("A cancelled PC scan must say so and keep the previous evidence");
-        nativeCancelScan = "cancelled";
-      } else nativeCancelScan = "finished-first";
-      break;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    if (nativeCancelScan === "clicked") throw new Error("Cancel scan did not end the PC scan");
   }
-  if (nativeCancelScan === "clicked") throw new Error("Cancel scan did not end the PC scan");
+  if (nativeCancelScan !== "cancelled")
+    throw new Error("Three PC scans finished before Cancel scan could end one");
   console.log(`Desktop smoke: Cancel scan ${String(nativeCancelScan)}`);
   // The command palette: its shortcut opens a combobox over a listbox, Enter runs the active option,
   // the shortcut does nothing over another dialog, and a project link opens that project.
@@ -1841,44 +1842,16 @@ export async function runSmoke() {
   await waitSettings(
     "document.querySelector('[aria-label=\"Notify about new findings\"]')?.getAttribute('aria-checked')==='false' && !document.querySelector('[aria-label=\"Notify about new findings\"]').disabled",
   );
+  // Every check above threw if it failed. The report holds the outcomes that were measured, and
+  // `finished` says this line was reached.
   console.log(
     JSON.stringify({
       ...(result as Record<string, unknown>),
-      trayClose: true,
-      trayReopen: true,
-      independentCoordinator: true,
-      nativePauseResume: true,
-      nativeDialogEscape: true,
-      nativeDialogFocusReturn: true,
-      nativePcFilters: true,
-      nativeGlobalToolManagers: true,
-      nativeScanProgress: true,
-      nativeSummaryDestination: true,
-      nativeThemeSpacing: true,
+      finished: true,
+      nativeCancelScan,
+      nativeUpdateAll,
       nativeGroupedProjects,
       nativeEvidenceSheet,
-      nativeSettings: true,
-      nativeSourceControl: true,
-      nativeProjectSources: true,
-      nativeAppearanceSync: true,
-      nativeConnectionsFlow: true,
-      nativeProjectSettings: true,
-      nativeProjectActions: true,
-      nativeKeybindings: true,
-      nativePalette: true,
-      nativeCancelScan,
-      nativeUpdatePanel: true,
-      nativeTitleBar: true,
-      nativeSettingsSearch: true,
-      nativeSettingsBack: true,
-      nativeDeviceDefaults: true,
-      nativeWindowPreferences: true,
-      nativeToasts: true,
-      nativeClosedAccordions: true,
-      nativeLogo: true,
-      nativeUpdateAll,
-      nativeClipboard: true,
-      nativeExport: true,
       nativeUpgradeCommands,
       nativeVersionDrift,
     }),
