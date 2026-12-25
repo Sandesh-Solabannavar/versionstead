@@ -712,6 +712,9 @@ async function pnpmInputs(
   const importers = object(lock.importers);
   const packages = object(lock.packages ?? {});
   const snapshots = object(lock.snapshots ?? {});
+  // The range each catalog entry had at the last install (https://pnpm.io/catalogs).
+  // shortcut: pnpm-workspace.yaml is not read, so a catalog edited since then goes unnoticed; compare the two when scans read that file.
+  const catalogs = object(lock.catalogs ?? {});
   if (
     Object.keys(importers).length > 100 ||
     Object.keys(snapshots).length > 10000 ||
@@ -742,7 +745,19 @@ async function pnpmInputs(
         const specifier = string(entry.specifier);
         const ref = string(entry.version);
         if (!specifier || !ref) throw new InputError("A pnpm importer dependency is malformed.");
-        const actual = alias(specifier, name);
+        const catalog = specifier.startsWith("catalog:");
+        const effective = catalog
+          ? string(
+              object(
+                object(catalogs[specifier.slice("catalog:".length).trim() || "default"] ?? {})[
+                  name
+                ] ?? {},
+              ).specifier,
+            )
+          : specifier;
+        if (!effective)
+          errors.push("A pnpm catalog dependency is missing from the lockfile's catalogs.");
+        const actual = alias(effective, name);
         const refIdentity = pnpmIdentity(ref);
         const actualName = refIdentity?.name ?? actual.packageName;
         const version = (refIdentity?.version ?? ref).replace(/\(.*/, "");
@@ -768,10 +783,17 @@ async function pnpmInputs(
             name,
             version,
             string(resolution?.tarball),
-            declaration,
+            { ...declaration, requested: effective ?? specifier },
             actualName,
             ref.startsWith("link:"),
           ),
+          requested: specifier,
+          ...(catalog
+            ? {
+                requestedRange:
+                  actual.range && semver.validRange(actual.range) ? actual.range : null,
+              }
+            : {}),
           ...lockFacts(locked),
         };
         dependencies.push(record);
