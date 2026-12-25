@@ -528,6 +528,55 @@ export function findingCounts(findings: readonly Finding[], deviceId: string) {
   };
 }
 
+export interface FindingTrend {
+  days: number;
+  opened: number;
+  resolved: number;
+  /** The median time from detection to resolution, in words; null when nothing was resolved. */
+  fix: string | null;
+}
+
+/**
+ * Findings first detected, and findings resolved, in the last 7 and 30 days, with the usual time to
+ * fix. Counts the problems the coordinator records as resolved (updates, advisories, lifecycle), not
+ * coverage gaps.
+ */
+// shortcut: reads the 30 days and 500 resolved findings the coordinator keeps, and it forgets one
+// whose problem came back; keep counts per day on the coordinator when a longer view is wanted.
+export function findingTrends(
+  snapshot: Pick<MonitoringSnapshot, "findings" | "resolvedFindings">,
+  now: number,
+): FindingTrend[] {
+  const resolved = snapshot.resolvedFindings ?? [];
+  const tracked = [...snapshot.findings, ...resolved].filter(
+    (finding) =>
+      finding.kind === "update" || finding.kind === "advisory" || finding.kind === "lifecycle",
+  );
+  return [7, 30].map((days) => {
+    const since = now - days * 24 * 60 * minute;
+    const spans = resolved
+      .filter((finding) => Date.parse(finding.resolvedAt) >= since)
+      .map((finding) => Date.parse(finding.resolvedAt) - Date.parse(finding.detectedAt))
+      .filter((span) => span >= 0)
+      .sort((a, b) => a - b);
+    const middle = spans.length >> 1;
+    const median = spans.length % 2 ? spans[middle] : (spans[middle - 1]! + spans[middle]!) / 2;
+    const hours = Math.floor((median ?? 0) / (60 * minute));
+    return {
+      days,
+      opened: tracked.filter((finding) => Date.parse(finding.detectedAt) >= since).length,
+      resolved: resolved.filter((finding) => Date.parse(finding.resolvedAt) >= since).length,
+      fix: !spans.length
+        ? null
+        : hours >= 24
+          ? plural(Math.floor(hours / 24), "day")
+          : hours >= 1
+            ? plural(hours, "hour")
+            : "under an hour",
+    };
+  });
+}
+
 /** A tab's badge for the findings it lists: unique package findings plus incomplete checks. */
 export function findingTotal(findings: readonly Finding[], deviceId: string): number {
   const counts = findingCounts(findings, deviceId);

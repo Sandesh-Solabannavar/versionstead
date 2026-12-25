@@ -25,6 +25,7 @@ import { AddProjectDialog } from "../add-project";
 import { ToolIcon } from "../components/tool-icons";
 import {
   attentionGroups,
+  findingTrends,
   findingsRetained,
   findingTotal,
   localOnlyFilter,
@@ -130,6 +131,7 @@ export function Attention() {
   const [bulkBusy, setBulkBusy] = useState(false);
   const findings = snapshot?.findings ?? [];
   const cooldownDays = snapshot?.settings.releaseCooldownDays ?? 3;
+  const trends = snapshot ? findingTrends(snapshot, now) : [];
   // These tabs count what they list, from the same views.
   const changes = useMemo(() => {
     if (!snapshot) return { new: 0, resolved: 0 };
@@ -666,6 +668,20 @@ export function Attention() {
             </div>
           </div>
           {view === "suppressed" && <PatternRules />}
+          {view === "resolved" && trends.some((trend) => trend.opened || trend.resolved) && (
+            <section className="notice group-coverage" aria-label="Trends">
+              <strong>Trends</strong>
+              <ul>
+                {trends.map((trend) => (
+                  <li key={trend.days}>
+                    Last {trend.days} days: {trend.opened || "none"} opened,{" "}
+                    {trend.resolved || "none"} resolved.
+                    {trend.fix && ` Typical time to fix: ${trend.fix}.`}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {activeSelection.length > 0 && (
             <section className="bulk-triage-bar" aria-label="Bulk finding actions">
               <span

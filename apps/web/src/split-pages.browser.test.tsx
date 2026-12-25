@@ -690,6 +690,24 @@ test("a dialog opened from a row's menu returns focus to that row", async () => 
   await expect.element(row("vite")).toHaveFocus();
 });
 
+test("Resolved gives what opened and resolved lately, and the usual time to fix, as plain numbers", async () => {
+  const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+  open("/", () => ({
+    ...snapshot(),
+    findings: [finding("a", "shop", "vite", { detectedAt: ago(2) })],
+    resolvedFindings: [
+      { ...finding("r", "shop", "ws", { detectedAt: ago(13) }), resolvedAt: ago(10) },
+    ],
+  }));
+  await page.getByRole("button", { name: /^Resolved/ }).click();
+  const trends = page.getByRole("region", { name: "Trends" });
+  await expect.element(trends).toBeVisible();
+  expect(trends.element().textContent).toContain("Last 7 days: 1 opened, none resolved.");
+  expect(trends.element().textContent).toContain(
+    "Last 30 days: 2 opened, 1 resolved. Typical time to fix: 3 days.",
+  );
+});
+
 test("ignoring an update can cover a pattern of packages, and a rule by pattern is listed with its way out", async () => {
   open("/?filter=updates", () => ({
     ...snapshot(),

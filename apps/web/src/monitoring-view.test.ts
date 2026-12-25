@@ -39,6 +39,7 @@ import {
   findingCounts,
   findingSummary,
   findingTotal,
+  findingTrends,
   findingsRetained,
   findingUpgradeCommands,
   firewallName,
@@ -2585,6 +2586,72 @@ test("New since last scan compares detection with each target's previous success
     attentionGroups(gaps, filter).map((group) => group.id);
   assert.deepEqual(gapGroups("new"), ["pc", "compared", "first"]);
   assert.deepEqual(gapGroups("resolved"), ["compared"]);
+});
+
+test("trends count what opened and resolved in the last 7 and 30 days, and the usual time to fix", () => {
+  const now = Date.parse("2026-10-31T00:00:00Z");
+  const found = (detectedAt: string, kind: Finding["kind"] = "update"): Finding => ({
+    id: detectedAt + kind,
+    kind,
+    subjectId: "pc",
+    subjectLabel: "This PC",
+    name: "zod",
+    packageName: "zod",
+    installedVersion: "1.0.0",
+    availableVersion: "1.1.0",
+    severity: "info",
+    source: "npm registry",
+    description: "",
+    advisoryUrl: null,
+    detectedAt,
+    lastSeenAt: detectedAt,
+  });
+  const fixed = (detectedAt: string, resolvedAt: string) => ({ ...found(detectedAt), resolvedAt });
+  assert.deepEqual(
+    findingTrends(
+      {
+        findings: [
+          found("2026-10-29T00:00:00Z"),
+          found("2026-09-01T00:00:00Z"),
+          // A coverage gap is not a problem that gets fixed, and an unreadable time claims nothing.
+          found("2026-10-30T00:00:00Z", "coverage"),
+          found("not a time"),
+        ],
+        resolvedFindings: [
+          fixed("2026-09-20T00:00:00Z", "2026-10-28T00:00:00Z"),
+          fixed("2026-10-20T00:00:00Z", "2026-10-22T00:00:00Z"),
+          fixed("2026-10-10T00:00:00Z", "2026-10-11T00:00:00Z"),
+        ],
+      },
+      now,
+    ),
+    [
+      { days: 7, opened: 1, resolved: 1, fix: "38 days" },
+      { days: 30, opened: 3, resolved: 3, fix: "2 days" },
+    ],
+  );
+  // Two fixes: the middle of 3 and 9 hours. None: no time to fix is claimed.
+  assert.deepEqual(
+    findingTrends(
+      {
+        findings: [],
+        resolvedFindings: [
+          fixed("2026-10-30T00:00:00Z", "2026-10-30T03:00:00Z"),
+          fixed("2026-10-30T00:00:00Z", "2026-10-30T09:00:00Z"),
+        ],
+      },
+      now,
+    ).map((trend) => trend.fix),
+    ["6 hours", "6 hours"],
+  );
+  assert.deepEqual(
+    findingTrends(
+      { findings: [], resolvedFindings: [fixed("2026-10-30T00:00:00Z", "2026-10-30T00:20:00Z")] },
+      now,
+    )[0],
+    { days: 7, opened: 1, resolved: 1, fix: "under an hour" },
+  );
+  assert.equal(findingTrends({ findings: [] }, now)[1]?.fix, null);
 });
 
 test("a connected PC's evidence fills neither Snoozed & ignored nor Resolved", () => {
