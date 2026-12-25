@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
-import { access, open } from "node:fs/promises";
+import { access, open, readFile } from "node:fs/promises";
 import { closeSync, constants, existsSync, openSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -27,7 +27,14 @@ import {
 } from "@versionstead/contracts/monitoring";
 import { decodeStatus } from "@versionstead/contracts/status";
 import { appImageScript, ownAppImage } from "@versionstead/server/appimage";
-import { runBackgroundHost, runCommand } from "@versionstead/server/adapters/background-host";
+import {
+  agentDataDir,
+  hostFile,
+  runBackgroundHost,
+  runCommand,
+  unitDataDir,
+  type HostContext,
+} from "@versionstead/server/adapters/background-host";
 import { discoverGlobalToolSources } from "@versionstead/server/adapters/inventory";
 import {
   inspectNode,
@@ -379,25 +386,76 @@ export function restartCoordinator() {
   return connectOnce(true);
 }
 
+/** How this app asks the service manager about the background host, as the app that would run it. */
+const hostContext = (appImage: string | null): HostContext => ({
+  platform: process.platform,
+  home: homedir(),
+  uid: process.getuid?.() ?? -1,
+  user: userInfo().username,
+  node: appImage ?? process.execPath,
+  workspace: fileURLToPath(new URL("../../..", import.meta.url)),
+  electron: true,
+  appImage: appImage !== null,
+  linger: false,
+  run: runCommand,
+  out: () => {},
+});
+
 /** After an update: the coordinator still runs the old version (for an AppImage, from the old file), so
  * its service, or the one the old app started, starts again from this app. */
 export async function restartUpdatedCoordinator(appImage: string | null) {
   const host = (await readRuntime(dataDir))?.host;
   if (host === "session") await restartCoordinator();
-  else if (host === "boot-task")
-    await runBackgroundHost("restart", {
-      platform: process.platform,
-      home: homedir(),
-      uid: process.getuid?.() ?? -1,
-      user: userInfo().username,
-      node: appImage ?? process.execPath,
-      workspace: fileURLToPath(new URL("../../..", import.meta.url)),
-      electron: true,
-      appImage: appImage !== null,
-      linger: false,
-      run: runCommand,
-      out: () => {},
-    });
+  else if (host === "boot-task") await runBackgroundHost("restart", hostContext(appImage));
+}
+
+/**
+ * Starts the background service installed for this data directory, and returns its coordinator; null
+ * when there is none, or it could not be started, and the app must start its own. Without this the
+ * app and the service race at sign-in: when the app's coordinator takes the lock first, the service
+ * exits cleanly, is not retried on macOS and Linux, and monitoring ends with the session.
+ * Windows is left out: its sign-in task starts again every minute, and asking Task Scheduler
+ * whether one is installed means starting PowerShell at every launch.
+ */
+export async function startInstalledHost({
+  platform = process.platform,
+  home = homedir(),
+  configHome = process.env.XDG_CONFIG_HOME,
+  dataDir: directory = dataDir,
+  read = (path: string) => readFile(path, "utf8"),
+  start = () =>
+    runBackgroundHost("start", {
+      ...hostContext(ownAppImage(process.env, process.execPath)),
+      dataDir: directory,
+    }),
+  ready = readyCoordinator,
+  report = (line: string) => console.error(line),
+}: {
+  platform?: NodeJS.Platform;
+  home?: string;
+  configHome?: string | undefined;
+  dataDir?: string;
+  read?: (path: string) => Promise<string>;
+  start?: () => Promise<void>;
+  ready?: typeof readyCoordinator;
+  report?: (line: string) => void;
+} = {}) {
+  if (platform !== "darwin" && platform !== "linux") return null;
+  const definition = await read(hostFile(platform, home, configHome)).catch(() => null);
+  const pinned =
+    definition && (platform === "darwin" ? agentDataDir(definition) : unitDataDir(definition));
+  if (!pinned || resolve(pinned) !== resolve(directory)) return null;
+  try {
+    await start();
+    const connected = await ready();
+    if (connected) return connected;
+  } catch {
+    // Reported below without the reason, which can name a path.
+  }
+  report(
+    "The background service could not be started, so the app is running its own monitoring. Run versionstead service status.",
+  );
+  return null;
 }
 
 function startConnect(restart: boolean): ReturnType<typeof connectCoordinator> {
@@ -468,6 +526,10 @@ async function connectCoordinator(restart: boolean) {
     const current = currentBuild(existing.snapshot);
     if (!restart && (current || !session)) return existing;
     if (!session) throw new StartupError(backgroundRestartMessage());
+  }
+  if (!existing) {
+    const hosted = await startInstalledHost();
+    if (hosted) return hosted;
   }
   if (process.platform === "win32") await checkWindowsStartup(dataDir);
   const launch = await coordinatorLaunch(packaged);
