@@ -253,7 +253,8 @@ export function ParentFolderForm({
           {found.unsupported.length > 0 && (
             <p className="muted small">
               Not listed, because they have a package.json but not exactly one supported lockfile,
-              or use links for them: {nameList(found.unsupported)}.
+              or use links for them: {nameList(found.unsupported)}. A folder with several lockfiles
+              can be added on its own when its package.json names the package manager.
             </p>
           )}
           {found.unreadable.length > 0 && (

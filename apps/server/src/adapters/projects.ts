@@ -1458,28 +1458,50 @@ export async function inspectProjectFiles(
       "unsupported",
     );
   const manifest = parseJson(manifestText);
-  const npm = await read("package-lock.json");
-  const pnpm = await read("pnpm-lock.yaml");
-  const bun = await read("bun.lock");
-  const yarn = await read("yarn.lock");
-  if ([npm, pnpm, bun, yarn].filter((text) => text !== null).length > 1)
-    throw new InputError(
-      "Multiple package-manager lockfiles exist; select one package manager.",
-      "unsupported",
-    );
-  if (npm === null && pnpm === null && bun === null && yarn === null)
+  const found: { manager: "npm" | "pnpm" | "yarn" | "bun"; file: string; text: string }[] = [];
+  for (const [manager, file] of [
+    ["npm", "package-lock.json"],
+    ["pnpm", "pnpm-lock.yaml"],
+    ["bun", "bun.lock"],
+    ["yarn", "yarn.lock"],
+  ] as const) {
+    const text = await read(file);
+    if (text !== null) found.push({ manager, file, text });
+  }
+  if (!found.length)
     throw new InputError(
       "No supported lockfile (package-lock.json, pnpm-lock.yaml, yarn.lock, or bun.lock) was found. Binary bun.lockb is not supported. A manifest alone cannot establish resolved dependencies.",
       "unsupported",
     );
+  // Several lockfiles: the manager package.json names decides. Corepack's field first, which the
+  // package managers act on, then devEngines.
+  const devEngines = manifest.devEngines;
+  const named = (
+    string(manifest.packageManager) ??
+    (devEngines && typeof devEngines === "object"
+      ? string((devEngines as { packageManager?: { name?: unknown } }).packageManager?.name)
+      : null)
+  )?.match(/^(npm|pnpm|yarn|bun)(?:@|$)/)?.[1];
+  const chosen = found.length === 1 ? found[0] : found.find((lock) => lock.manager === named);
+  if (!chosen)
+    throw new InputError(
+      "Multiple package-manager lockfiles exist and package.json's packageManager field does not name one of them; remove the unused lockfile or set that field.",
+      "unsupported",
+    );
   const inputs =
-    npm !== null
-      ? await npmInputs(read, manifest, npm)
-      : pnpm !== null
-        ? await pnpmInputs(read, pnpm, signal)
-        : yarn !== null
-          ? await yarnInputs(read, manifest, yarn)
-          : await bunInputs(read, manifest, bun!);
+    chosen.manager === "npm"
+      ? await npmInputs(read, manifest, chosen.text)
+      : chosen.manager === "pnpm"
+        ? await pnpmInputs(read, chosen.text, signal)
+        : chosen.manager === "yarn"
+          ? await yarnInputs(read, manifest, chosen.text)
+          : await bunInputs(read, manifest, chosen.text);
+  if (found.length > 1) {
+    const unread = found.filter((lock) => lock !== chosen).map((lock) => lock.file);
+    inputs.coverage.push(
+      `package.json names ${chosen.manager} as the package manager, so ${chosen.file} was read and ${unread.join(", ")} ${unread.length > 1 ? "were" : "was"} not.`,
+    );
+  }
   const npmrc = await read(".npmrc", 100 * 1024);
   // A lockfile need not record a registry address (pnpm omits it for the standard layout), so a scope
   // the owner routes elsewhere is private here too, unless the project's own .npmrc names it, which
@@ -1570,7 +1592,7 @@ export async function inspectProjectFiles(
     .update(
       JSON.stringify([
         manifestText,
-        npm ?? pnpm ?? bun ?? yarn,
+        chosen.text,
         npmrc,
         nvmrc,
         nodeVersion,
