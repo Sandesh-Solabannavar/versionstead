@@ -113,6 +113,7 @@ import {
   titleBarOptions,
   trayAttention,
   monitorIsOlder,
+  notificationShown,
   staleMonitoringAdvice,
   trayCanRestart,
   traySignature,
@@ -612,6 +613,7 @@ const showUpdates = () =>
   })().catch(reopenFailed);
 // Kept so the notification is not collected before it is clicked.
 let releaseNotice: Notification | null = null;
+let testNotice: Notification | null = null;
 // shortcut: a release is announced again after each start of the app, keep the version on disk if that nags.
 let announcedRelease: string | null = null;
 
@@ -857,6 +859,21 @@ if (!app.requestSingleInstanceLock()) {
         // openPath answers with the reason it failed, which can name the path.
         if (await shell.openPath(join(dataDir, "logs")))
           throw new Error("The logs folder could not be opened.");
+      });
+      ipcMain.handle(desktopChannels.testNotification, async (event) => {
+        assertActionSender(event);
+        if (!Notification.isSupported())
+          throw new Error("This system does not show desktop notifications.");
+        // Asked for by hand, so quiet hours and Notify about do not hold it.
+        testNotice = new Notification({
+          id: "versionstead-test",
+          groupId: "monitoring",
+          title: "Versionstead test notification",
+          body: "New findings are announced like this.",
+          icon: trayIcon(),
+          silent: true,
+        });
+        await notificationShown(testNotice);
       });
       ipcMain.handle(desktopChannels.commandItemSet, async (event, input: unknown) => {
         assertActionSender(event);

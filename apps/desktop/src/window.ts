@@ -282,6 +282,28 @@ export const trayCanRestart = (runtime: RunningAs): boolean =>
   runtime?.host === "session" && runtime.mode === "interactive";
 
 /**
+ * Shows `notification` and resolves once the system reports it shown. Rejects with a plain sentence
+ * when the system refuses it (its own reason can name a path) or says nothing within `timeoutMs`.
+ */
+export function notificationShown(
+  notification: { once(event: "show" | "failed", listener: () => void): unknown; show(): void },
+  timeoutMs = 5_000,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const silent = setTimeout(
+      () => reject(new Error("The system did not confirm the notification.")),
+      timeoutMs,
+    );
+    notification.once("show", () => (clearTimeout(silent), resolve()));
+    notification.once(
+      "failed",
+      () => (clearTimeout(silent), reject(new Error("The system refused the notification."))),
+    );
+    notification.show();
+  });
+}
+
+/**
  * Whether the running monitor is an older Versionstead than this app, as after a package upgrade:
  * the old monitor keeps running under the new window. False when either version cannot be read.
  */

@@ -210,6 +210,7 @@ test("the project command bridge is exposed on every desktop platform, and Updat
     "restoreGlobalTool",
     "runProjectAction",
     "selectProjectDirectory",
+    "sendTestNotification",
     "setCommandItem",
     "setLoginItem",
     "setWindowTheme",

@@ -65,6 +65,13 @@ test("the desktop rows follow the bridge methods they need", (t) => {
   assert.deepEqual(desktopSettingRows(), ["Open Versionstead at login"]);
   bridge({ ...login, openLogsFolder: () => {} });
   assert.deepEqual(desktopSettingRows(), ["Open Versionstead at login", "Logs folder"]);
+  bridge({ sendTestNotification: () => {} });
+  assert.deepEqual(desktopSettingRows(), ["Test notification"]);
+  assert.equal(
+    searchSettings("test notification", desktopSettingRows())[0]?.path,
+    "/settings/notifications",
+  );
+  assert.deepEqual(searchSettings("test notification"), [], "a browser has no such row");
 });
 
 test("Back keeps the last workspace filter and remote PC while rejecting utility and external URLs", () => {

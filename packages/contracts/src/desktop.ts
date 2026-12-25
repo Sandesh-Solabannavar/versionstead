@@ -92,6 +92,7 @@ export const desktopChannels = {
   commandItem: "versionstead:command-item",
   commandItemSet: "versionstead:command-item-set",
   openLogsFolder: "versionstead:open-logs-folder",
+  testNotification: "versionstead:test-notification",
   openProject: "versionstead:open-project",
   globalToolUpdateStart: "versionstead:global-tool-update-start",
   globalToolUpdateCommand: "versionstead:global-tool-update-command",
@@ -132,6 +133,8 @@ export interface DesktopBridge {
   commandItem?: () => Promise<unknown>;
   setCommandItem?: (installed: boolean) => Promise<unknown>;
   openLogsFolder?: () => Promise<void>;
+  /** Shows one native notification; rejects when the system refuses or does not confirm it. */
+  sendTestNotification?: () => Promise<void>;
   openProject?: (projectId: string, target: OpenProjectTarget) => Promise<void>;
   updateGlobalTool: (input: unknown) => Promise<unknown>;
   globalToolUpdateCommand: (input: unknown) => Promise<unknown>;

@@ -58,6 +58,7 @@ import {
   reportError,
   timestamp,
 } from "./ui";
+import { toast } from "./components/ui/toast";
 import { hostLabel } from "./monitoring-view";
 import { scanIntervalMinutes } from "./project-rows";
 import { settingsSections } from "./settings-navigation";
@@ -331,6 +332,8 @@ function ScanningSettings() {
 
 function NotificationSettings() {
   const { snapshot, connection, pending, unavailable, update } = useSettingsSaves();
+  // Only the desktop app can show a native notification, and an older one has no such channel.
+  const sendTest = window.versionstead?.sendTestNotification;
   if (!snapshot) return null;
   const quiet = snapshot.settings.quietHours ?? null;
   const digestAt = snapshot.settings.digestAt ?? null;
@@ -472,6 +475,33 @@ function NotificationSettings() {
             />
           </div>
         </SettingRow>
+        {sendTest && (
+          <SettingRow
+            label="Test notification"
+            description="Shows one desktop notification now, whatever Notify about and quiet hours say, so you can check that your system lets Versionstead through."
+          >
+            <Button
+              onClick={() =>
+                void sendTest().then(
+                  () =>
+                    toast.add({
+                      id: "action-feedback",
+                      title:
+                        "A test notification was sent. If you did not see it, check Do Not Disturb and your system's notification settings.",
+                      type: "success",
+                    }),
+                  // The system's own reason can name a path, so it is not repeated here.
+                  () =>
+                    reportError(
+                      "The system did not show the test notification. Check that notifications are allowed for Versionstead.",
+                    ),
+                )
+              }
+            >
+              Send a test notification
+            </Button>
+          </SettingRow>
+        )}
       </SettingGroup>
       <OutboundAddress />
     </>

@@ -575,6 +575,40 @@ test("the desktop app opens the logs folder from Settings, and says when it cann
   }
 });
 
+test("the desktop app sends a test notification from Settings, and says when the system did not show it", async () => {
+  await page.viewport(1280, 900);
+  const sendTestNotification = vi
+    .fn()
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error("Error invoking remote method: C:\\Users\\me"));
+  window.versionstead = {
+    sendTestNotification,
+    setWindowTheme: async () => {},
+  } as unknown as DesktopBridge;
+  try {
+    render("/settings/notifications");
+    const send = page.getByRole("button", { name: "Send a test notification" });
+    await send.click();
+    await expect.element(page.getByText(/^A test notification was sent\./)).toBeVisible();
+    await send.click();
+    await expect
+      .element(page.getByText(/^The system did not show the test notification\./))
+      .toBeVisible();
+    expect(sendTestNotification).toHaveBeenCalledTimes(2);
+  } finally {
+    delete window.versionstead;
+  }
+});
+
+test("a browser has no test notification to send", async () => {
+  await page.viewport(1280, 900);
+  render("/settings/notifications");
+  await expect
+    .element(page.getByRole("switch", { name: "Notify when a runtime reaches end of life" }))
+    .toBeVisible();
+  expect(document.body.textContent).not.toContain("Send a test notification");
+});
+
 test("the end-of-life notice is a switch under Notifications, off until turned on", async () => {
   await page.viewport(1280, 900);
   const patched: unknown[] = [];

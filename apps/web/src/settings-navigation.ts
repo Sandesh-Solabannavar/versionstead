@@ -102,6 +102,7 @@ const entries: readonly [SettingsPath, readonly string[]][] = [
 // Rows only the desktop app renders; a browser search must not land on a row that is not there.
 const desktopEntries: readonly [SettingsPath, readonly string[]][] = [
   ["/settings/general", ["Open Versionstead at login", "Logs folder"]],
+  ["/settings/notifications", ["Test notification"]],
 ];
 const rows = (list: readonly [SettingsPath, readonly string[]][]) =>
   list.flatMap(([path, labels]) =>
@@ -144,6 +145,7 @@ export function desktopSettingRows(): string[] {
   return [
     ...(app?.loginItem && app.setLoginItem ? ["Open Versionstead at login"] : []),
     ...(app?.openLogsFolder ? ["Logs folder"] : []),
+    ...(app?.sendTestNotification ? ["Test notification"] : []),
   ];
 }
 /** `desktop`: the desktop-only rows to include (see desktopSettingRows). */

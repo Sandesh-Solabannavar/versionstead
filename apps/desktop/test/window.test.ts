@@ -21,6 +21,7 @@ import {
   titleBarOptions,
   traySignature,
   monitorIsOlder,
+  notificationShown,
   staleMonitoringAdvice,
   trayCanRestart,
   trayTooltip,
@@ -396,4 +397,26 @@ test("a monitor is older only when both versions are read and the app's is the n
   // A version that cannot be read is no reason to restart monitoring.
   assert.equal(monitorIsOlder("", "0.4.22"), false);
   assert.equal(monitorIsOlder("0.4.21", "dev"), false);
+});
+
+test("a test notification is confirmed only when the system shows it", async () => {
+  const notice = () => {
+    const events = new EventEmitter();
+    let shows = 0;
+    return Object.assign(events, { show: () => void shows++, shows: () => shows });
+  };
+  const shown = notice();
+  const confirmed = notificationShown(shown, 1_000);
+  assert.equal(shown.shows(), 1, "it is asked to appear");
+  shown.emit("show");
+  await confirmed;
+  const refused = notice();
+  const failing = notificationShown(refused, 1_000);
+  refused.emit("failed", {}, "access denied for C:\\Users\\me");
+  // The system's own reason can name a path; the page gets a plain sentence.
+  await assert.rejects(failing, { message: "The system refused the notification." });
+  // A system that neither shows nor refuses must not leave the button waiting.
+  await assert.rejects(notificationShown(notice(), 10), {
+    message: "The system did not confirm the notification.",
+  });
 });
