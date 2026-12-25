@@ -40,6 +40,9 @@ const bridge = {
   loginItem: (): Promise<unknown> => ipcRenderer.invoke("versionstead:login-item"),
   setLoginItem: (openAtLogin: unknown): Promise<unknown> =>
     ipcRenderer.invoke("versionstead:login-item-set", openAtLogin),
+  showShortcut: (): Promise<unknown> => ipcRenderer.invoke("versionstead:show-shortcut"),
+  setShowShortcut: (enabled: unknown): Promise<unknown> =>
+    ipcRenderer.invoke("versionstead:show-shortcut-set", enabled),
   commandItem: (): Promise<unknown> => ipcRenderer.invoke("versionstead:command-item"),
   setCommandItem: (installed: unknown): Promise<unknown> =>
     ipcRenderer.invoke("versionstead:command-item-set", installed),

@@ -114,7 +114,13 @@ const entries: readonly [SettingsPath, readonly string[]][] = [
 const desktopEntries: readonly [SettingsPath, readonly string[]][] = [
   [
     "/settings/general",
-    ["Open Versionstead at login", "Editor for projects", "Terminal for projects", "Logs folder"],
+    [
+      "Open Versionstead at login",
+      "Show Versionstead from any app",
+      "Editor for projects",
+      "Terminal for projects",
+      "Logs folder",
+    ],
   ],
   ["/settings/notifications", ["Test notification"]],
 ];
@@ -150,6 +156,7 @@ const pageKeywords: Partial<Record<SettingsPath, string>> = {
 const rowKeywords: Readonly<Record<string, string>> = {
   "Notification delivery": "digest daily",
   "Open Versionstead at login": "startup autostart",
+  "Show Versionstead from any app": "global shortcut hotkey keyboard",
   "Editor for projects": "open vs code cursor zed sublime ide",
   "Terminal for projects": "open shell console ghostty iterm kitty",
   "Health checks": "diagnostics doctor database log report troubleshoot",
@@ -160,6 +167,7 @@ export function desktopSettingRows(): string[] {
   const app = globalThis.window?.versionstead;
   return [
     ...(app?.loginItem && app.setLoginItem ? ["Open Versionstead at login"] : []),
+    ...(app?.showShortcut && app.setShowShortcut ? ["Show Versionstead from any app"] : []),
     ...(app?.openProject && openerChoices("editor", app.platform)
       ? ["Editor for projects", "Terminal for projects"]
       : []),

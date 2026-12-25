@@ -72,6 +72,12 @@ test("the desktop rows follow the bridge methods they need", (t) => {
   bridge({ openProject: () => {}, platform: "linux" });
   assert.deepEqual(desktopSettingRows(), ["Editor for projects", "Terminal for projects"]);
   assert.equal(searchSettings("vs code", desktopSettingRows())[0]?.label, "Editor for projects");
+  bridge({ showShortcut: () => {}, setShowShortcut: () => {} });
+  assert.deepEqual(desktopSettingRows(), ["Show Versionstead from any app"]);
+  assert.equal(
+    searchSettings("global hotkey", desktopSettingRows())[0]?.label,
+    "Show Versionstead from any app",
+  );
   bridge({ openProject: () => {}, platform: "win32" });
   assert.deepEqual(desktopSettingRows(), [], "Windows has no choice of either yet");
   bridge({ sendTestNotification: () => {} });

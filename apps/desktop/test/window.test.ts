@@ -5,6 +5,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
+  SHOW_SHORTCUT,
+  applyShowShortcut,
+  dockMenu,
+  showShortcutAvailable,
+  taskbarTasks,
   windowRoute,
   applicationMenu,
   buildContextMenuTemplate,
@@ -34,7 +39,12 @@ import {
   windowBoundsFit,
   wireWindowReveal,
 } from "../dist/window.js";
-import { decodeWindowPreferences, decodeWindowTheme } from "@versionstead/contracts/desktop";
+import {
+  decodeShowShortcutState,
+  decodeWindowPreferences,
+  decodeWindowTheme,
+  openAddressPath,
+} from "@versionstead/contracts/desktop";
 
 test("a crashed renderer reloads, but not after a clean exit or past 3 crashes in a minute", () => {
   assert.equal(rendererRecovery("clean-exit", [], 0), "ignore");
@@ -597,4 +607,77 @@ test("an open window is told where to go, and its page is loaded again only when
   // A page still loading, or one that is not the app (an error page), hears nothing: load it.
   assert.equal(windowRoute("/?filter=all", false, false), "load");
   assert.equal(windowRoute("/", true, false), "load");
+});
+
+test("the shortcut that shows the window from any app is taken only when asked, and says when another app holds it", () => {
+  const held = new Map<string, () => void>();
+  let taken = false;
+  const shortcuts = {
+    register: (keys: string, show: () => void) => (taken ? false : (held.set(keys, show), true)),
+    unregister: (keys: string) => void held.delete(keys),
+    isRegistered: (keys: string) => held.has(keys),
+  };
+  let shown = 0;
+  const apply = (wanted: boolean, available = true) =>
+    decodeShowShortcutState(applyShowShortcut(shortcuts, wanted, available, () => shown++));
+  assert.deepEqual(apply(false), { available: true, enabled: false, registered: false });
+  assert.equal(held.size, 0);
+  assert.deepEqual(apply(true), { available: true, enabled: true, registered: true });
+  held.get(SHOW_SHORTCUT)!();
+  assert.equal(shown, 1);
+  // Asked again (each read of the setting does): still one registration.
+  assert.deepEqual(apply(true), { available: true, enabled: true, registered: true });
+  assert.equal(held.size, 1);
+  assert.deepEqual(apply(false), { available: true, enabled: false, registered: false });
+  assert.equal(held.size, 0);
+  // Another application has the keys: the choice is kept and the state says it does not work.
+  taken = true;
+  assert.deepEqual(apply(true), { available: true, enabled: true, registered: false });
+  // Where it cannot be offered nothing is registered, whatever was saved.
+  taken = false;
+  assert.deepEqual(apply(true, false), { available: false, enabled: false, registered: false });
+  assert.equal(held.size, 0);
+});
+
+test("the shortcut is offered on Windows, macOS and X11, not in a Wayland session", () => {
+  assert.equal(showShortcutAvailable("win32", {}), true);
+  assert.equal(showShortcutAvailable("darwin", {}), true);
+  assert.equal(showShortcutAvailable("linux", { XDG_SESSION_TYPE: "x11", DISPLAY: ":0" }), true);
+  assert.equal(showShortcutAvailable("linux", { XDG_SESSION_TYPE: "wayland" }), false);
+  assert.equal(showShortcutAvailable("linux", { WAYLAND_DISPLAY: "wayland-1" }), false);
+});
+
+test("the taskbar and Dock entries open the pages an outside address may name", () => {
+  const program = "C:\\Program Files\\Versionstead\\Versionstead.exe";
+  const tasks = taskbarTasks(program);
+  const opened: string[] = [];
+  const menu = dockMenu((path) => opened.push(path));
+  assert.deepEqual(
+    tasks.map((task) => task.title),
+    ["Needs attention", "This PC", "Projects", "Find a package"],
+  );
+  assert.deepEqual(
+    menu.map((item) => item.label),
+    tasks.map((task) => task.title),
+  );
+  for (const item of menu) (item.click as () => void)();
+  // Each task starts this program with an address the app accepts, for the page the Dock opens.
+  assert.deepEqual(
+    tasks.map((task) => openAddressPath(task.arguments)),
+    opened,
+  );
+  assert.deepEqual(opened, ["/", "/pc", "/projects", "/find"]);
+  for (const task of tasks) {
+    assert.equal(task.program, program);
+    assert.equal(task.iconPath, program);
+    assert.equal(task.iconIndex, 0);
+    assert.match(task.description, /^Open .+ in Versionstead$/);
+  }
+});
+
+test("older window settings without the shortcut choice still load, and the choice is kept", () => {
+  const saved = { theme: "system", bounds: null, maximized: false };
+  assert.deepEqual(decodeWindowPreferences(saved), saved);
+  assert.equal(decodeWindowPreferences({ ...saved, showShortcut: true }).showShortcut, true);
+  assert.throws(() => decodeWindowPreferences({ ...saved, showShortcut: "yes" }));
 });

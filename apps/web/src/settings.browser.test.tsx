@@ -767,6 +767,53 @@ test("a notification click in the desktop app changes the page in place, and an 
   }
 });
 
+test("the desktop app's Settings turn on a shortcut that shows the window from any app", async () => {
+  await page.viewport(1280, 900);
+  let state = { available: true, enabled: false, registered: false };
+  const setShowShortcut = vi.fn(async (enabled: boolean) => {
+    // Another application holds the keys: the choice is kept, and it does not work.
+    state = { available: true, enabled, registered: false };
+    return state;
+  });
+  window.versionstead = {
+    showShortcut: async () => state,
+    setShowShortcut,
+    setWindowTheme: async () => {},
+  } as unknown as DesktopBridge;
+  try {
+    render("/settings/general");
+    const toggle = page.getByRole("switch", { name: "Show Versionstead from any app" });
+    await expect.element(toggle).not.toBeChecked();
+    await expect
+      .element(page.getByText(/Ctrl\+Alt\+Shift\+V shows this window from any application\./))
+      .toBeVisible();
+    await toggle.click();
+    expect(setShowShortcut).toHaveBeenCalledWith(true);
+    await expect.element(toggle).toBeChecked();
+    await expect.element(page.getByText(/Another application holds/)).toBeVisible();
+  } finally {
+    delete window.versionstead;
+  }
+});
+
+test("a Wayland session is told why the shortcut is not offered", async () => {
+  await page.viewport(1280, 900);
+  window.versionstead = {
+    showShortcut: async () => ({ available: false, enabled: false, registered: false }),
+    setShowShortcut: async () => ({ available: false, enabled: false, registered: false }),
+    setWindowTheme: async () => {},
+  } as unknown as DesktopBridge;
+  try {
+    render("/settings/general");
+    await expect.element(page.getByText(/Not offered in a Wayland session/)).toBeVisible();
+    await expect
+      .element(page.getByRole("switch", { name: "Show Versionstead from any app" }))
+      .toBeDisabled();
+  } finally {
+    delete window.versionstead;
+  }
+});
+
 test("the desktop app's Settings choose the editor and terminal that projects open in", async () => {
   await page.viewport(1280, 900);
   window.versionstead = {

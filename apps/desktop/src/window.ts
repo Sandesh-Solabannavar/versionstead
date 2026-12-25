@@ -3,8 +3,10 @@ import { join } from "node:path";
 import type {
   BrowserWindow,
   BrowserWindowConstructorOptions,
+  GlobalShortcut,
   MenuItemConstructorOptions,
   MessageBoxOptions,
+  Task,
 } from "electron";
 import {
   decodeWindowPreferences,
@@ -430,6 +432,57 @@ export function trayScan(
 }
 
 type RunningAs = { host: string; mode: string } | null;
+
+/** Shows the window from any application, when the owner turned it on. */
+export const SHOW_SHORTCUT = "CommandOrControl+Alt+Shift+V";
+/**
+ * Whether that shortcut can be offered. A Wayland compositor does not let an application take a key;
+ * the owner binds one to `versionstead open` in the desktop's own settings instead.
+ */
+// shortcut: Electron can ask the Wayland GlobalShortcuts portal, which needs the installed .desktop
+// identity and a desktop that has the portal; offer it there once it can be tried on such a desktop.
+export const showShortcutAvailable = (platform: NodeJS.Platform, env: NodeJS.ProcessEnv) =>
+  platform !== "linux" || !(env.XDG_SESSION_TYPE === "wayland" || env.WAYLAND_DISPLAY);
+/**
+ * Takes or releases the shortcut and says what holds now. Registering keys that another application
+ * holds fails silently, so `registered` is read back and can be false while `enabled` is true.
+ */
+export function applyShowShortcut(
+  shortcuts: Pick<GlobalShortcut, "register" | "unregister" | "isRegistered">,
+  wanted: boolean,
+  available: boolean,
+  show: () => void,
+) {
+  if (!available) return { available, enabled: false, registered: false };
+  shortcuts.unregister(SHOW_SHORTCUT);
+  if (wanted) shortcuts.register(SHOW_SHORTCUT, show);
+  return {
+    available,
+    enabled: wanted,
+    registered: wanted && shortcuts.isRegistered(SHOW_SHORTCUT),
+  };
+}
+
+// The pages the Windows taskbar and the macOS Dock offer: an outside address and the page it names.
+const quickPages = [
+  ["Needs attention", "versionstead://open/", "/"],
+  ["This PC", "versionstead://open/pc", "/pc"],
+  ["Projects", "versionstead://open/projects", "/projects"],
+  ["Find a package", "versionstead://open/find", "/find"],
+] as const;
+/** Windows Jump List tasks: each starts this program with an address, which the running app opens. */
+export const taskbarTasks = (program: string): Task[] =>
+  quickPages.map(([title, address]) => ({
+    program,
+    arguments: address,
+    title,
+    description: `Open ${title} in Versionstead`,
+    iconPath: program,
+    iconIndex: 0,
+  }));
+/** The macOS Dock menu's entries for the same pages. */
+export const dockMenu = (open: (path: string) => void): MenuItemConstructorOptions[] =>
+  quickPages.map(([label, , path]) => ({ label, click: () => open(path) }));
 
 /**
  * How an open window reaches a page: kept as it is, told to go there (`ready`: its app is loaded and

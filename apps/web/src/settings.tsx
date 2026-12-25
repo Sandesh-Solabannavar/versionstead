@@ -8,6 +8,8 @@ import {
 import {
   decodeCommandItemState,
   decodeLoginItemState,
+  decodeShowShortcutState,
+  type ShowShortcutState,
   type CommandItemState,
 } from "@versionstead/contracts/desktop";
 import {
@@ -70,6 +72,7 @@ import { scanIntervalMinutes } from "./project-rows";
 import { settingsSections } from "./settings-navigation";
 import { SettingsSearchTargets } from "./components/settings-controls";
 import { openerChoices, readOpener, saveOpener } from "./project-openers";
+import { showShortcutNote } from "./show-shortcut";
 
 // These route pages load on demand; the always-visible settings chrome lives in router.tsx.
 
@@ -199,6 +202,55 @@ function CommandItemRow({
   );
 }
 
+/** Desktop only: a shortcut that shows the window from any application, read back from the app. */
+function ShowShortcutRow() {
+  const api = window.versionstead;
+  const [state, setState] = useState<ShowShortcutState | null>(null);
+  const [pending, setPending] = useState(false);
+  useEffect(() => {
+    if (!api?.showShortcut) return;
+    let active = true;
+    void api
+      .showShortcut()
+      .then((value) => {
+        if (active) setState(decodeShowShortcutState(value));
+      })
+      .catch(() => {
+        if (active) reportError("The shortcut setting could not be read.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [api]);
+  const change = api?.setShowShortcut;
+  if (!api?.showShortcut || !change) return null;
+  return (
+    <SettingRow
+      label="Show Versionstead from any app"
+      description={
+        state && (
+          <span role={state.enabled && !state.registered ? "status" : undefined}>
+            {showShortcutNote(state, isMac())}
+          </span>
+        )
+      }
+    >
+      <Switch
+        aria-label="Show Versionstead from any app"
+        checked={state?.enabled ?? false}
+        disabled={!state?.available || pending}
+        onCheckedChange={(value) => {
+          setPending(true);
+          void change(value)
+            .then((result) => setState(decodeShowShortcutState(result)))
+            .catch(() => reportError("The shortcut setting could not be changed."))
+            .finally(() => setPending(false));
+        }}
+      />
+    </SettingRow>
+  );
+}
+
 /** Desktop on Linux and macOS: which editor or terminal Open in editor and Open terminal here start. */
 function OpenerRow({ kind }: { kind: "editor" | "terminal" }) {
   const platform = window.versionstead?.platform;
@@ -248,10 +300,11 @@ function DesktopAppSettings() {
     };
   }, [api]);
   const openers = api?.openProject && openerChoices("editor", api.platform);
-  if (!api?.loginItem && !command?.available && !openers) return null;
+  if (!api?.loginItem && !command?.available && !openers && !api?.showShortcut) return null;
   return (
     <SettingGroup title="Desktop app">
       <LoginItemRow />
+      <ShowShortcutRow />
       {command && <CommandItemRow state={command} onChange={setCommand} />}
       <OpenerRow kind="editor" />
       <OpenerRow kind="terminal" />

@@ -3,6 +3,7 @@ import {
   BrowserWindow,
   clipboard,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
@@ -86,6 +87,8 @@ import {
   decodeLoginItemState,
   desktopChannels,
   decodeWindowTheme,
+  decodeShowShortcutChange,
+  decodeShowShortcutState,
   decodeWindowPreferences,
   type WindowPreferences,
 } from "@versionstead/contracts/desktop";
@@ -104,6 +107,10 @@ import {
   initialWindowBounds,
   keypadZoomAction,
   loadWindowPreferences,
+  applyShowShortcut,
+  dockMenu,
+  showShortcutAvailable,
+  taskbarTasks,
   windowRoute,
   makeAltMenuTap,
   maximizedToSave,
@@ -839,6 +846,23 @@ if (!app.requestSingleInstanceLock()) {
       windowPreferences = await loadWindowPreferences(app.getPath("userData"));
       windowPreferencesLoaded = true;
       await projectActionRunner.keep(app.getPath("userData"));
+      // The owner's shortcut from any app, and the taskbar's and Dock's own entries for the pages.
+      const showShortcut = () =>
+        decodeShowShortcutState(
+          applyShowShortcut(
+            globalShortcut,
+            windowPreferences.showShortcut === true,
+            showShortcutAvailable(process.platform, process.env),
+            () => void showWindow().catch(reopenFailed),
+          ),
+        );
+      if (windowPreferences.showShortcut) showShortcut();
+      app.once("will-quit", () => globalShortcut.unregisterAll());
+      if (process.platform === "win32" && app.isPackaged)
+        app.setUserTasks(taskbarTasks(process.execPath));
+      app.dock?.setMenu(
+        Menu.buildFromTemplate(dockMenu((path) => void showWindow(path, true).catch(reopenFailed))),
+      );
       if (commandAvailable())
         void (async () => {
           const directory = app.getPath("userData");
@@ -912,6 +936,16 @@ if (!app.requestSingleInstanceLock()) {
         return decodeLoginItemState(
           await changeLoginItem(loginContext(), decodeLoginItemChange(input)),
         );
+      });
+      ipcMain.handle(desktopChannels.showShortcut, (event) => {
+        assertActionSender(event);
+        return showShortcut();
+      });
+      ipcMain.handle(desktopChannels.showShortcutSet, async (event, input: unknown) => {
+        assertActionSender(event);
+        windowPreferences = { ...windowPreferences, showShortcut: decodeShowShortcutChange(input) };
+        await persistWindowPreferences();
+        return showShortcut();
       });
       ipcMain.handle(desktopChannels.commandItem, async (event) => {
         assertActionSender(event);

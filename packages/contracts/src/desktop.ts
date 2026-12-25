@@ -15,9 +15,23 @@ export const WindowPreferences = Schema.Struct({
   theme: WindowTheme,
   bounds: Schema.NullOr(WindowBounds),
   maximized: Schema.Boolean,
+  /** Whether the owner asked for the shortcut that shows the window from any application. */
+  showShortcut: Schema.optional(Schema.Boolean),
 });
 export type WindowPreferences = typeof WindowPreferences.Type;
 export const decodeWindowPreferences = Schema.decodeUnknownSync(WindowPreferences);
+/**
+ * The shortcut that shows the window from any application: whether this session can offer one, whether
+ * the owner asked for it, and whether the system gave it to this app (another one can hold the keys).
+ */
+export const ShowShortcutState = Schema.Struct({
+  available: Schema.Boolean,
+  enabled: Schema.Boolean,
+  registered: Schema.Boolean,
+});
+export type ShowShortcutState = typeof ShowShortcutState.Type;
+export const decodeShowShortcutState = Schema.decodeUnknownSync(ShowShortcutState);
+export const decodeShowShortcutChange = Schema.decodeUnknownSync(Schema.Boolean);
 /** What the OS has registered to open this app at login, read back after every change. */
 export const LoginItemState = Schema.Struct({ openAtLogin: Schema.Boolean });
 export type LoginItemState = typeof LoginItemState.Type;
@@ -110,6 +124,8 @@ export const desktopChannels = {
   appUpdateState: "versionstead:app-update-state",
   navigate: "versionstead:navigate",
   windowSandbox: "versionstead:window-sandbox",
+  showShortcut: "versionstead:show-shortcut",
+  showShortcutSet: "versionstead:show-shortcut-set",
 } as const;
 
 /** What the desktop preload exposes as `window.versionstead`; a browser has no bridge. Replies stay
@@ -138,6 +154,8 @@ export interface DesktopBridge {
   projectActionShell?: () => Promise<unknown>;
   loginItem?: () => Promise<unknown>;
   setLoginItem?: (openAtLogin: boolean) => Promise<unknown>;
+  showShortcut?: () => Promise<unknown>;
+  setShowShortcut?: (enabled: boolean) => Promise<unknown>;
   commandItem?: () => Promise<unknown>;
   setCommandItem?: (installed: boolean) => Promise<unknown>;
   openLogsFolder?: () => Promise<void>;
