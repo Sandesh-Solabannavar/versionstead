@@ -729,6 +729,14 @@ function GeneralSettings() {
           />
         </SettingRow>
         <SettingRow
+          label="Setup checklist"
+          description="The first steps again: check monitoring, choose what to watch, and run a scan."
+        >
+          <Button variant="ghost" render={<Link to="/welcome" />}>
+            Open checklist
+          </Button>
+        </SettingRow>
+        <SettingRow
           label="Open source notices"
           description="Licenses for the code and icons Versionstead adapted from other projects."
         >

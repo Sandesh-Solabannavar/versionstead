@@ -36,6 +36,7 @@ test("settings search finds actual controls across sections, ignores case, and m
   assert.equal(searchSettings("digest")[0]?.target, "setting-notification-delivery");
   assert.equal(searchSettings("daily digest")[0]?.target, "setting-notification-delivery");
   assert.equal(searchSettings("diagnostics")[0]?.target, "setting-database-and-log");
+  assert.equal(searchSettings("checklist")[0]?.target, "setting-setup-checklist");
 });
 
 test("desktop-only settings are found only where the desktop app shows them", () => {

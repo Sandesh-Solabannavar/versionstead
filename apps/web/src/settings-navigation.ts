@@ -80,7 +80,13 @@ const entries: readonly [SettingsPath, readonly string[]][] = [
   ],
   [
     "/settings/general",
-    ["Version", "Check for Versionstead releases", "Open source notices", "Database and log"],
+    [
+      "Version",
+      "Check for Versionstead releases",
+      "Setup checklist",
+      "Open source notices",
+      "Database and log",
+    ],
   ],
   [
     "/settings/appearance",

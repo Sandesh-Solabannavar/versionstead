@@ -325,6 +325,16 @@ test("a gh sign-in shows as signed in, and the switch connects with it without a
     .not.toBeInTheDocument();
 });
 
+test("Settings keeps a way back to the setup checklist after the first run", async () => {
+  await page.viewport(1280, 900);
+  render("/settings/general");
+  await router.load();
+  await userEvent.click(page.getByRole("link", { name: "Open checklist" }));
+  await expect
+    .element(page.getByRole("heading", { name: "Welcome to Versionstead", level: 1 }))
+    .toBeVisible();
+});
+
 test("Back and Forward move between pages of the app and stop at its first page", async () => {
   await page.viewport(1280, 900);
   render("/settings/general");
