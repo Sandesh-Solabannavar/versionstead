@@ -350,6 +350,7 @@ export function ReleaseFacts({
     | "publishedAt"
     | "license"
     | "provenance"
+    | "sourceRepository"
   >;
   cooldownDays: number;
 }) {
@@ -397,6 +398,24 @@ export function ReleaseFacts({
       <dd>{licenseText(finding.license)}</dd>
       <dt>Provenance</dt>
       <dd>{provenanceText(finding.provenance)}</dd>
+      {finding.sourceRepository && (
+        <>
+          <dt>What changed</dt>
+          <dd>
+            {/* The contract admits only a plain GitHub or GitLab project path here. */}
+            <a
+              className="text-link"
+              href={`https://${finding.sourceRepository}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {finding.sourceRepository}
+            </a>{" "}
+            · see its releases or changelog. The package's metadata names this repository; it is not
+            verified.
+          </dd>
+        </>
+      )}
     </>
   );
 }

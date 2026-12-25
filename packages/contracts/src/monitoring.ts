@@ -147,6 +147,15 @@ export const Dependency = Schema.Struct({
 });
 export type Dependency = typeof Dependency.Type;
 
+/**
+ * A project as deps.dev names it, `github.com/owner/repo` or `gitlab.com/group[/subgroup]/project`,
+ * made of plain path parts only, so `https://` in front of it is that repository's page.
+ */
+export const isSourceRepository = (value: string) =>
+  value.length <= 200 &&
+  /^(?:github\.com\/[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*|gitlab\.com(?:\/[A-Za-z0-9][\w.-]*){2,})$/.test(
+    value,
+  );
 export const Project = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -258,6 +267,16 @@ export const Finding = Schema.Struct({
   license: Schema.optional(Schema.String),
   /** Update findings: present when deps.dev reports verified provenance for the candidate; absent is unknown, not unattested. */
   provenance: Schema.optional(Schema.Literal(true)),
+  /**
+   * Update findings: the source repository deps.dev relates to the candidate, where its releases or
+   * changelog say what changed. The package's own metadata usually names it, so it is not verified.
+   * Absent when unknown.
+   */
+  sourceRepository: Schema.optional(
+    Schema.String.check(
+      Schema.makeFilter(isSourceRepository, { expected: "a GitHub or GitLab project" }),
+    ),
+  ),
   /** Advisory findings: the record's other IDs, such as its CVE number. Absent when it lists none or was not read. */
   aliases: Schema.optional(
     Schema.Array(Schema.String.check(Schema.isMaxLength(100))).check(Schema.isMaxLength(20)),

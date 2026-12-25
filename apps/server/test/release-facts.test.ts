@@ -154,6 +154,88 @@ test("deps.dev facts are parsed, cached for good, and only names and versions ar
   assert.deepEqual(offlineProgress, [[0, 1]], "and nothing is asked");
 });
 
+// The related projects deps.dev API v3 GetVersion returned for four public packages on 2026-12-25.
+const related = (id, relationType = "SOURCE_REPO", relationProvenance = "UNVERIFIED_METADATA") => ({
+  projectKey: { id },
+  relationProvenance,
+  relationType,
+});
+
+test("the source repository deps.dev relates to a release is kept when it is a plain GitHub or GitLab project, an attested one first", async () => {
+  const answers = {
+    plain: [
+      related("github.com/facebook/react", "ISSUE_TRACKER"),
+      related("github.com/facebook/react"),
+    ],
+    attested: [
+      related("github.com/claimed/elsewhere"),
+      related("github.com/sigstore/sigstore-js", "SOURCE_REPO", "SLSA_ATTESTATION"),
+    ],
+    gitlab: [related("gitlab.com/group/sub/project")],
+    tracker: [related("github.com/only/issues", "ISSUE_TRACKER")],
+    none: undefined,
+    bitbucket: [related("bitbucket.org/user/repo")],
+    other: [related("example.com/user/repo")],
+    short: [related("github.com/user")],
+    deep: [related("github.com/user/repo/tree")],
+    dots: [related("github.com/user/..")],
+    query: [related("github.com/user/repo?tab=x")],
+    scheme: [related("https://github.com/user/repo")],
+    space: [related("github.com/user/re po")],
+    dash: [related("gitlab.com/group/-/project")],
+    long: [related(`github.com/user/${"r".repeat(200)}`)],
+  };
+  const cache = memoryCache();
+  let asked = 0;
+  const fetcher = async (url) => {
+    asked += 1;
+    const name = requested(url);
+    return Response.json(depsDev(name, "1.0.0", { relatedProjects: answers[name] }));
+  };
+  const candidates = Object.keys(answers).map((name) => ({ name, version: "1.0.0" }));
+  const repositories = (result) =>
+    Object.fromEntries(
+      [...result.facts].flatMap(([key, fact]) =>
+        "repository" in fact ? [[key.split("@")[0], fact.repository]] : [],
+      ),
+    );
+  const expected = {
+    plain: "github.com/facebook/react",
+    attested: "github.com/sigstore/sigstore-js",
+    gitlab: "gitlab.com/group/sub/project",
+  };
+  const first = await lookupReleaseFacts(candidates, cache, fetcher);
+  assert.deepEqual(repositories(first), expected);
+  assert.deepEqual([first.checked, asked], [candidates.length, candidates.length]);
+  // An odd repository is left out; the rest of the answer is still used.
+  assert.equal(first.facts.get("query@1.0.0").license, "MIT");
+  assert.deepEqual(repositories(await lookupReleaseFacts(candidates, cache, fetcher)), expected);
+  assert.equal(asked, candidates.length, "A cached repository is not asked again");
+
+  // An answer cached before repositories were kept is asked once more, so its link arrives.
+  const row = cache.rows.get("deps.dev:npm:plain@1.0.0");
+  delete row.value.repository;
+  // A cached repository is read as strictly as a fresh one.
+  cache.rows.get("deps.dev:npm:gitlab@1.0.0").value.repository = "example.com/a/b";
+  assert.deepEqual(repositories(await lookupReleaseFacts(candidates, cache, fetcher)), expected);
+  assert.equal(asked, candidates.length + 2);
+  await lookupReleaseFacts(candidates, cache, fetcher);
+  assert.equal(asked, candidates.length + 2);
+
+  // More related projects than any real answer has refuses the whole answer, like the other lists.
+  const many = await lookupReleaseFacts(
+    [{ name: "many", version: "1.0.0" }],
+    memoryCache(),
+    async () =>
+      Response.json(
+        depsDev("many", "1.0.0", {
+          relatedProjects: Array.from({ length: 101 }, () => related("github.com/a/b")),
+        }),
+      ),
+  );
+  assert.equal(many.facts.size, 0);
+});
+
 test("deps.dev 404s, other identities, outages and odd names stay unknown and are asked again", async () => {
   const cache = memoryCache();
   const sent = [];
@@ -553,7 +635,11 @@ test("update findings carry deps.dev facts once, and the Settings switch stops t
     sourceFetch: async (url, options) => {
       assert.equal(options.redirect, "error");
       sent.push(url);
-      return Response.json(depsDev("public-example", "1.5.0"));
+      return Response.json(
+        depsDev("public-example", "1.5.0", {
+          relatedProjects: [related("github.com/example/example")],
+        }),
+      );
     },
   });
   t.after(() => coordinator.close());
@@ -571,6 +657,7 @@ test("update findings carry deps.dev facts once, and the Settings switch stops t
   const known = ["2026-10-08T06:00:00.000Z", "MIT", true];
   assert.deepEqual(facts(updateOf(coordinator)), known);
   assert.deepEqual(facts(wireUpdate(coordinator)), known, "and the API sends them");
+  assert.equal(wireUpdate(coordinator).sourceRepository, "github.com/example/example");
   assert.deepEqual(sent, [releaseUrl("public-example", "1.5.0")]);
   assert.ok(coordinator.snapshot().projects[0].evidence.coverage.includes(coverageNote(1, 1)));
   await scan();
@@ -579,6 +666,7 @@ test("update findings carry deps.dev facts once, and the Settings switch stops t
   await scan();
   const off = coordinator.snapshot();
   assert.deepEqual(facts(updateOf(coordinator)), [undefined, undefined, undefined]);
+  assert.equal(updateOf(coordinator).sourceRepository, undefined);
   assert.ok(
     off.projects[0].evidence.coverage.includes(
       "deps.dev lookups are off; release age, license and provenance are unknown.",

@@ -2049,6 +2049,7 @@ export class MonitoringCoordinator {
         ...(fact?.publishedAt ? { publishedAt: fact.publishedAt } : {}),
         ...(fact?.license ? { license: fact.license } : {}),
         ...(fact?.provenance ? { provenance: true as const } : {}),
+        ...(fact?.repository ? { sourceRepository: fact.repository } : {}),
         ...(finding.latest && latestAt
           ? { latest: { ...finding.latest, publishedAt: latestAt } }
           : {}),
