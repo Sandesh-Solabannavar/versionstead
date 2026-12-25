@@ -254,6 +254,31 @@ export function globalInstallCommand(
       : `pnpm add -g ${name}@${version}`;
 }
 
+/**
+ * The release cooldown a candidate is still inside: when it counts from, when it ends, and whether
+ * the release date itself is known. Null when the cooldown is off or has passed; "unknown" when
+ * neither the release date nor the time the release was first seen is known. Without a release
+ * date the first sighting counts: the release is at least that old.
+ */
+export function releaseCooldown(
+  publishedAt: string | undefined,
+  cooldownDays: number,
+  now: number,
+  firstSeenAt?: string,
+): { since: number; until: number; dated: boolean } | "unknown" | null {
+  if (cooldownDays <= 0) return null;
+  const instant = (value: string | undefined) =>
+    value === undefined ? Number.NaN : Date.parse(value);
+  const published = instant(publishedAt);
+  const dated = Number.isFinite(published);
+  const from = dated ? published : instant(firstSeenAt);
+  if (!Number.isFinite(from)) return "unknown";
+  // A clock ahead of ours is not a release in the future: it was released, or seen, just now.
+  const since = Math.min(from, now);
+  const until = since + cooldownDays * 86_400_000;
+  return until <= now ? null : { since, until, dated };
+}
+
 /** A global tool's own advisories: about the published package and the version installed now. */
 export function toolAdvisories(tool: Installation, findings: readonly Finding[]): Finding[] {
   return findings.filter(

@@ -84,6 +84,7 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
   const dataDir = join(root, "state");
   const projectRoot = join(root, "project");
   await workspace(projectRoot, "1.0.0");
+  let candidateAdvisories = ["GHSA-next"];
   const coordinator = new MonitoringCoordinator({
     dataDir,
     sourceFetch: () => Promise.reject(new Error("offline")),
@@ -103,7 +104,7 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
             deprecated: undefined,
             installScript: null,
             candidateDeprecated: undefined,
-            candidateAdvisories: ["GHSA-next"],
+            candidateAdvisories,
           },
         ]),
       ),
@@ -201,15 +202,42 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
           item.kind === "advisory" && finding.address === `versionstead://open/finding/${item.id}`,
       ),
   );
+  // Each manifest that declares the package comes with the command that moves it to the listed fix.
   assert.deepEqual(finding.declaredIn, [
-    { importer: ".", role: "production", requested: "^1.0.0" },
-    { importer: "apps/web", role: "development", requested: "^1.0.0" },
+    {
+      importer: ".",
+      role: "production",
+      requested: "^1.0.0",
+      command: "pnpm add example@1.0.1 -w",
+    },
+    {
+      importer: "apps/web",
+      role: "development",
+      requested: "^1.0.0",
+      command: "pnpm --filter ./apps/web add example@1.0.1 -D",
+    },
   ]);
+  assert.equal((await read({ kind: "other" })).structuredContent.total, 0);
 
   // An agent about to run the update is told its target version is itself affected.
   const [update] = (await read({ kind: "update" })).structuredContent.findings;
   assert.deepEqual([update.availableVersion, update.candidateAdvisories], ["1.0.1", ["GHSA-next"]]);
   assert.equal(update.latest.version, "2.0.0", "The newer major is named with what is known of it");
+  // So no command for it is handed over, as in the window; nor for a release inside the cooldown.
+  const commands = (item) => [item.commandWithheld, item.declaredIn.map((d) => d.command)];
+  assert.deepEqual(commands(update), ["candidate-advisory", [undefined, undefined]]);
+  candidateAdvisories = [];
+  const again = (await agent.tool("versionstead_rescan", { target: project.id })).structuredContent;
+  // An advisory and an update for each of the two workspaces; nothing new, nothing resolved.
+  assert.deepEqual(again.scan.findings, { open: 4, opened: 0, resolved: 0 });
+  const waiting = (await read({ kind: "update" })).structuredContent.findings[0];
+  assert.deepEqual(commands(waiting), ["release-cooldown", [undefined, undefined]]);
+  coordinator.changeSettings({ releaseCooldownDays: 0 });
+  const ready = (await read({ kind: "update" })).structuredContent.findings[0];
+  assert.deepEqual(commands(ready), [
+    undefined,
+    ["pnpm add example@1.0.1 -w", "pnpm --filter ./apps/web add example@1.0.1 -D"],
+  ]);
 
   // What the owner hid is counted, and shown with the reason only when asked for.
   const advisory = coordinator.snapshot().findings.find((f) => f.kind === "advisory");
@@ -218,6 +246,11 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
   assert.deepEqual([quiet.total, quiet.hiddenByOwner], [0, 1]);
   const shown = (await read({ kind: "advisory", includeHidden: true })).structuredContent;
   assert.deepEqual(shown.findings[0].hiddenByOwner, { mode: "ignore", reason: "Not reachable" });
+  assert.deepEqual(
+    shown.findings[0].declaredIn.map((d) => d.command),
+    [undefined, undefined],
+    "What the owner set aside comes without a command",
+  );
 
   await workspace(projectRoot, "1.0.1");
   const fixed = (await agent.tool("versionstead_rescan", { target: project.id })).structuredContent;
@@ -239,4 +272,43 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
 
   agent.child.stdin.end();
   assert.equal(await agent.exited, 0);
+});
+
+test("a global tool's finding carries its install command only when one command fits", async () => {
+  const { describe } = await import("../dist/mcp.js");
+  const tool = (manager: string) => ({
+    name: "example-cli",
+    packageId: "example-cli",
+    version: "1.0.0",
+    manager,
+    origin: "registry",
+  });
+  const finding = {
+    id: "f1",
+    kind: "update",
+    subjectId: "pc",
+    name: "example-cli",
+    packageName: "example-cli",
+    installedVersion: "1.0.0",
+    availableVersion: "1.1.0",
+    publishedAt: "2020-01-01T00:00:00.000Z",
+    detectedAt: "2020-01-02T00:00:00.000Z",
+  };
+  const read = (installations: unknown[], change = {}) =>
+    describe(
+      {
+        settings: { releaseCooldownDays: 3 },
+        findings: [],
+        inventory: { installations },
+      } as never,
+      null,
+      { ...finding, ...change } as never,
+      Date.parse("2026-12-26T00:00:00.000Z"),
+    );
+  assert.equal(read([tool("npm")]).command, "npm install --global example-cli@1.1.0");
+  // Two managers each have a copy: which one the finding means is not known, so no command.
+  assert.equal(read([tool("npm"), tool("bun")]).command, undefined);
+  assert.equal(read([{ ...tool("npm"), origin: "local" }]).command, undefined);
+  const young = read([tool("npm")], { publishedAt: "2026-12-25T00:00:00.000Z" });
+  assert.deepEqual([young.command, young.commandWithheld], [undefined, "release-cooldown"]);
 });

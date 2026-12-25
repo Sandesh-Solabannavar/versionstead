@@ -1,7 +1,6 @@
 import type { Finding, Project } from "@versionstead/contracts/monitoring";
+import { releaseCooldown } from "@versionstead/contracts/attention";
 import { dependencyFindings, relativeTime } from "./monitoring-view.ts";
-
-const day = 86_400_000;
 
 /** How an update's install-script evidence reads: it adds one, it does not, or it was not checked. */
 export function installScriptText(value: boolean | undefined): string {
@@ -90,17 +89,10 @@ export function releaseAge(
   now: number,
   firstSeenAt?: string,
 ): ReleaseAge | null {
-  if (cooldownDays <= 0) return null;
-  const instant = (value: string | undefined) =>
-    value === undefined ? Number.NaN : Date.parse(value);
-  const published = instant(publishedAt);
-  const known = Number.isFinite(published);
-  const from = known ? published : instant(firstSeenAt);
-  if (!Number.isFinite(from)) return { kind: "unknown", label: "Release age unknown" };
-  // A clock ahead of ours is not a release in the future: it was released, or seen, just now.
-  const since = Math.min(from, now);
-  const until = since + cooldownDays * day;
-  if (until <= now) return null;
+  const wait = releaseCooldown(publishedAt, cooldownDays, now, firstSeenAt);
+  if (wait === null) return null;
+  if (wait === "unknown") return { kind: "unknown", label: "Release age unknown" };
+  const { since, until, dated: known } = wait;
   // Built for each label, not once: a window left open follows the viewer's time zone as it is now.
   const untilLabel = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).format(
     until,
