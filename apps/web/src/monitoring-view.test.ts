@@ -58,6 +58,7 @@ import {
   lifecycleNote,
   lifecycleRows,
   localOnlyFilter,
+  notificationHistory,
   noun,
   pcHeadline,
   pcUpdateState,
@@ -2624,6 +2625,35 @@ test("New since last scan compares detection with each target's previous success
     attentionGroups(gaps, filter).map((group) => group.id);
   assert.deepEqual(gapGroups("new"), ["pc", "compared"]);
   assert.deepEqual(gapGroups("resolved"), ["compared"]);
+});
+
+test("notification history is what was announced, newest first, and says which findings are still open", () => {
+  const event = (id: string, findingId: string, deliveredAt: string | null) => ({
+    id,
+    findingId,
+    title: `shop: ${id}`,
+    body: `${id} body`,
+    createdAt: "2026-10-08T10:00:00Z",
+    deliveredAt,
+  });
+  assert.deepEqual(
+    notificationHistory({
+      notifications: [
+        event("old", "gone", "2026-10-08T10:05:00Z"),
+        // Not announced yet: it is waiting, not history.
+        event("waiting", "a", null),
+        event("new", "a", "2026-10-09T10:05:00Z"),
+        // A time that cannot be read is listed last, not lost.
+        event("unread", "a", "not a time"),
+      ],
+      findings: [{ id: "a" }],
+    }).map((item) => [item.id, item.open]),
+    [
+      ["new", true],
+      ["old", false],
+      ["unread", true],
+    ],
+  );
 });
 
 test("trends count what opened and resolved in the last 7 and 30 days, and the usual time to fix", () => {

@@ -557,6 +557,32 @@ test("a past mark on the timeline is a button that opens its attempt in the scan
     .toHaveTextContent("api");
 });
 
+test("Background service keeps what was announced, with a way back to a finding that is still open", async () => {
+  const announced = (id: string, findingId: string, name: string) => ({
+    id,
+    findingId,
+    title: `shop: ${name}`,
+    body: `${name}: problem ${findingId}`,
+    createdAt: scanned,
+    deliveredAt: scanned,
+  });
+  open("/service", () => ({
+    ...snapshot(),
+    notifications: [
+      announced("n1", "c", "ws"),
+      announced("n2", "fixed-since", "tar"),
+      { ...announced("n3", "a", "vite"), deliveredAt: null },
+    ],
+  }));
+  const region = page.getByRole("region", { name: "Notification history" });
+  await expect.element(region).toBeVisible();
+  const rows = [...region.element().querySelectorAll("tbody tr")].map((row) => row.textContent);
+  expect(rows).toHaveLength(2);
+  expect(rows.find((row) => row?.includes("shop: tar"))).toContain("No longer open");
+  await region.getByRole("link", { name: "shop: ws" }).click();
+  await expect.element(page.getByRole("dialog", { name: "Finding evidence" })).toBeVisible();
+});
+
 test("Background service offers twelve hours for projects as it does for This PC", async () => {
   open("/service");
   for (const label of ["PC scan interval", "Project scan interval"]) {

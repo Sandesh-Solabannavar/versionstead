@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { flushSync } from "react-dom";
 import { LogIn } from "lucide-react";
+import { Link } from "@tanstack/react-router";
 import { decodeMonitoringSettings } from "@versionstead/contracts/monitoring";
 import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { useLiveMonitoringSnapshot, useMonitoring } from "../monitoring";
@@ -8,6 +9,7 @@ import { actionKeys } from "../monitoring-actions";
 import { Switch } from "../components/ui/switch";
 import {
   deliveryStatus,
+  notificationHistory,
   lifecycleNote,
   lifecycleRows,
   plural,
@@ -75,6 +77,7 @@ export function Service() {
   const settings = snapshot.settings;
   const connected = connection === "connected";
   const delivery = deliveryStatus(snapshot);
+  const announced = notificationHistory(snapshot);
   // Each setting waits only for its own save, so changing one never holds back another.
   const changeSetting = (field: string, value: boolean | number, message: string) => {
     void mutate("/api/settings", { [field]: value }, decodeMonitoringSettings, message, "PATCH", {
@@ -302,6 +305,45 @@ export function Service() {
           <p className="muted">No scans have been attempted yet.</p>
         ) : (
           <ScanHistory history={snapshot.history} shown={shown} setShown={setShown} />
+        )}
+      </section>
+      <section className="history">
+        <div className="section-head">
+          <h2>Notification history</h2>
+          <span className="small muted">{plural(announced.length, "announced finding")}</span>
+        </div>
+        {announced.length === 0 ? (
+          <p className="muted">Nothing has been announced yet.</p>
+        ) : (
+          <PagedTable
+            label="Notification history"
+            head={
+              <tr>
+                <th scope="col">Finding</th>
+                <th scope="col">Announced</th>
+                <th scope="col">What it said</th>
+              </tr>
+            }
+            rows={announced}
+            renderRow={(event) => (
+              <tr key={event.id}>
+                <td>
+                  {event.open ? (
+                    <Link to="/" search={{ finding: event.findingId }}>
+                      {event.title}
+                    </Link>
+                  ) : (
+                    <>
+                      {event.title}
+                      <span className="table-subtext">No longer open</span>
+                    </>
+                  )}
+                </td>
+                <td>{timestamp(event.deliveredAt)}</td>
+                <td className="wrap-cell">{event.body}</td>
+              </tr>
+            )}
+          />
         )}
       </section>
     </>

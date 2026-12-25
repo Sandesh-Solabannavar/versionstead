@@ -1057,6 +1057,26 @@ function ruleEnd(
 export const suppressedCount = (snapshot: Pick<MonitoringSnapshot, "findings">) =>
   snapshot.findings.filter((finding) => finding.ruleId !== undefined).length;
 
+/**
+ * The findings that were announced, newest first: the events a shown summary covered, each with
+ * whether its finding is still open. The coordinator keeps the newest 200.
+ */
+export function notificationHistory(snapshot: {
+  notifications: MonitoringSnapshot["notifications"];
+  findings: readonly Pick<Finding, "id">[];
+}) {
+  const open = new Set(snapshot.findings.map((finding) => finding.id));
+  // A time that cannot be read sorts last instead of dropping its event.
+  const at = (value: string) => Date.parse(value) || 0;
+  return snapshot.notifications
+    .flatMap((event) =>
+      event.deliveredAt === null
+        ? []
+        : [{ ...event, deliveredAt: event.deliveredAt, open: open.has(event.findingId) }],
+    )
+    .sort((a, b) => at(b.deliveredAt) - at(a.deliveredAt));
+}
+
 /** What the Background service page says about notifications waiting to be delivered, and whether a summary is pending. */
 export function deliveryStatus(
   snapshot: Pick<
