@@ -1226,7 +1226,9 @@ export class ApplicationService {
           "Release information could not be verified. Check the network or GitHub rate limit and retry.",
       };
     }
-    this.nextUpdate = Date.now() + 86400000;
+    // An answer holds for a day. A check that failed (offline, a rate limit) is tried again in an
+    // hour, or a PC that was asleep at the wrong minute would show yesterday's release until tomorrow.
+    this.nextUpdate = Date.now() + (this.update.status === "failed" ? 3_600_000 : 86_400_000);
     this.emitChange();
     return this.snapshot();
   }

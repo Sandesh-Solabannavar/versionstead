@@ -1306,6 +1306,43 @@ test("a failing app update check never rejects the poll", async (t) => {
   assert.equal(checks, 1);
 });
 
+test("a release check that failed is tried again within the hour, and a good answer holds for a day", async (t) => {
+  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  core.changeSettings({ paused: true });
+  seedApplication(core, { automaticAppUpdateChecks: true });
+  t.mock.timers.enable({ apis: ["setInterval", "Date"] });
+  let offline = true;
+  let checks = 0;
+  const fetcher = (async (url: string | URL | Request) => {
+    if (!String(url).endsWith("/releases/latest")) return new Response("{}", { status: 404 });
+    checks++;
+    if (offline) throw new Error("offline");
+    return Response.json({
+      tag_name: "v0.0.1",
+      html_url: "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.0.1",
+    });
+  }) as typeof fetch;
+  const app = await ApplicationService.create(core, fetcher);
+  t.after(async () => {
+    await app.close();
+    await core.close();
+    await cleanupTemporary(t);
+  });
+  const hour = 3_600_000;
+  const after = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await (app as any).polling;
+    return [checks, app.snapshot().update.status];
+  };
+  assert.deepEqual(await after(30_000), [1, "failed"]);
+  // Not at every poll: an offline PC asks once an hour, far under GitHub's limit.
+  assert.deepEqual(await after(30 * 60_000), [1, "failed"]);
+  offline = false;
+  assert.deepEqual(await after(31 * 60_000), [2, "current"]);
+  assert.deepEqual(await after(23 * hour), [2, "current"]);
+  assert.deepEqual(await after(2 * hour), [3, "current"]);
+});
+
 test("a keyring locked when monitoring starts is rechecked a minute later: paired PCs say why, then recover", async (t) => {
   const keyring = fakeKeyring({ locked: true });
   const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
