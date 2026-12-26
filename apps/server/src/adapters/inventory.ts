@@ -230,9 +230,13 @@ async function run(executablePath: string, args: string[], signal?: AbortSignal)
 }
 
 // npm's global root belongs to the Node that runs it, so npm runs on the owner's Node, as its launcher would.
+// VERSIONSTEAD_NODE_EXECUTABLE names the Node the coordinator runs on, which can be another one with
+// another global folder, so it stands in only where the owner's Node is not found.
 async function npmRuntime(directories?: readonly string[]) {
   const configured = process.env.VERSIONSTEAD_NODE_EXECUTABLE;
-  return (await (configured ? inspectNode(configured) : ownerNode(directories)))?.execPath;
+  return (
+    (await ownerNode(directories)) ?? (configured ? await inspectNode(configured) : null)
+  )?.execPath;
 }
 
 /** `fallback` runs npm when the owner's Node cannot be verified: this process, unless it is Electron. */

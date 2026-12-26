@@ -629,8 +629,23 @@ test(
       process.env.VERSIONSTEAD_NODE_EXECUTABLE = join(shims, "node");
       assert.equal(await npmGlobalCommand([], null), null);
       assert.equal((await npmGlobalCommand([shims], null)).executable, realNode);
+      // The variable names the Node the coordinator runs on. npm's global folder belongs to the
+      // Node that runs npm, so the owner's own Node still runs it when the two differ.
+      const other = join(base, "other");
+      await installNpm(other, ["lib", "node_modules"]);
+      const otherReply = JSON.stringify({ version: "24.9.0", execPath: join(other, "bin", "node") });
+      await executableFile(join(other, "bin", "node"), `#!/bin/sh\nprintf '%s' '${otherReply}'\n`);
+      process.env.VERSIONSTEAD_NODE_EXECUTABLE = join(other, "bin", "node");
+      assert.equal((await npmGlobalCommand([shims], null)).executable, realNode);
+      // It stands in only where the owner has no Node on the search path.
+      const launcherOnly = join(base, "launcher-only");
+      await executableFile(join(launcherOnly, "npm"));
+      assert.equal(
+        (await npmGlobalCommand([launcherOnly], null)).executable,
+        join(other, "bin", "node"),
+      );
       process.env.VERSIONSTEAD_NODE_EXECUTABLE = "relative/node";
-      await assert.rejects(npmGlobalCommand([shims], null), /could not be verified/);
+      await assert.rejects(npmGlobalCommand([launcherOnly], null), /could not be verified/);
     } finally {
       if (previous === undefined) delete process.env.VERSIONSTEAD_NODE_EXECUTABLE;
       else process.env.VERSIONSTEAD_NODE_EXECUTABLE = previous;
