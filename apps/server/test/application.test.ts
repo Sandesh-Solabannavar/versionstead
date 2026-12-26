@@ -900,7 +900,10 @@ test("two HTTPS coordinators pair once, retain remote evidence offline, and revo
   assert(!JSON.stringify(evidence()).includes(folder));
   assert.equal(host.snapshot().sharing.clients.length, 1);
   // Replaying an already-used one-time invitation still fails on the host.
-  await assert.rejects(client.pairComputer(invitation.invitation), /rejected access/);
+  await assert.rejects(
+    client.pairComputer(invitation.invitation),
+    /did not accept the pairing link/,
+  );
   // Re-pairing the same device with a fresh invitation updates credentials in place and retains evidence.
   const freshInvitation = host.createInvitation();
   const repaired = await client.pairComputer(freshInvitation.invitation);
@@ -912,7 +915,7 @@ test("two HTTPS coordinators pair once, retain remote evidence offline, and revo
     peerRequest(decoded.origin, decoded.fingerprint, "/pair", {
       body: { code: decoded.code, label: "Replay", deviceId: randomUUID() },
     }),
-    /rejected access/,
+    /did not accept the pairing link/,
   );
   await client.scanComputer(remote.id);
   await waitFor(
