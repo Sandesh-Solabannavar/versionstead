@@ -92,6 +92,10 @@ const TargetSummary = Schema.Struct({
     other: Schema.Number,
     hiddenByOwner: Schema.Number,
   }),
+  /** Packages from Git or a private registry, which no public source can check: unknown, not clean. */
+  outsidePublicChecks: Schema.optional(Schema.Number),
+  /** True when the project has packages and none could be checked. */
+  nothingChecked: Schema.optional(Schema.Boolean),
 });
 const Overview = Schema.Struct({
   automaticScansPaused: Schema.Boolean,
@@ -344,7 +348,7 @@ type Selection = NonNullable<ReturnType<typeof select>>;
 
 function summarize(
   snapshot: MonitoringSnapshot,
-  { project, visible, hidden }: Selection,
+  { project, visible, hidden, outsidePublicChecks, nothingChecked }: Selection,
 ): typeof TargetSummary.Type {
   const count = (kind: Finding["kind"]) => visible.filter((f) => f.kind === kind).length;
   const { inventory } = snapshot;
@@ -368,6 +372,7 @@ function summarize(
       other: count("other"),
       hiddenByOwner: hidden.length,
     },
+    ...(outsidePublicChecks > 0 && { outsidePublicChecks, nothingChecked }),
   };
 }
 

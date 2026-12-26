@@ -37,9 +37,16 @@ export function select(snapshot: MonitoringSnapshot, target: string) {
   if (!project && target !== THIS_PC) return null;
   const subjectId = project?.id ?? snapshot.device.id;
   const all = snapshot.findings.filter((finding) => finding.subjectId === subjectId);
+  // Git and private packages: no public source can check them, so they are counted, never called clean.
+  const outside = (project?.dependencies ?? []).filter(
+    (item) => item.origin === "git" || item.origin === "unknown",
+  );
   return {
     project,
     subjectId,
+    outsidePublicChecks: new Set(outside.map((item) => item.packageName)).size,
+    /** The project has packages and none could be checked: its lack of findings says nothing. */
+    nothingChecked: outside.length > 0 && outside.length === project!.dependencies.length,
     visible: distinct(
       all.filter((finding) => finding.ruleId === undefined),
       project,

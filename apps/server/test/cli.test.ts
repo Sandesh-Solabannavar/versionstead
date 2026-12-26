@@ -798,6 +798,19 @@ snapshots:
   assert.equal(clean.code, 0);
   assert.match(clean.out, /No open findings/);
 
+  // A project whose own settings name a private registry: none of its packages can be checked
+  // against public sources, and nothing checked is not a clean result.
+  await writeFile(join(projectRoot, ".npmrc"), "registry=https://npm.example.test/\n");
+  const unchecked = await run(scanCommand, { target: project.id, wait: true });
+  assert.equal(unchecked.code, 3);
+  assert.match(
+    unchecked.out,
+    /1 package is outside public checks \(Git or a private registry\), so nothing here was checked/,
+  );
+  const uncheckedJson = await run(findingsCommand, { target: project.id, json: true });
+  assert.equal(JSON.parse(uncheckedJson.out).targets[0].outsidePublicChecks, 1);
+  await rm(join(projectRoot, ".npmrc"));
+
   const queued = await run(scanCommand, { target: project.id });
   assert.equal(queued.code, 0);
   assert.match(queued.out, /Scan requested/);
