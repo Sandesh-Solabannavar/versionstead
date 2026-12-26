@@ -196,7 +196,8 @@ export async function runSmoke() {
       if (!window) throw new Error("Smoke window unavailable");
       return (await window.webContents.executeJavaScript(`(() => ({
         filter: document.querySelector('[aria-label="Global tool update filter"] [aria-pressed="true"]')?.textContent.trim() ?? '',
-        checks: [...document.querySelectorAll('.tool-group tbody tr')].map(row => row.cells[2].textContent.trim()),
+        // The System packages table (pacman's pending updates) is not a table of tools.
+        checks: [...document.querySelectorAll('.tool-group:not([aria-labelledby="system-packages"]) tbody tr')].map(row => row.cells[2].textContent.trim()),
         groups: [...document.querySelectorAll('.tool-group')].map(group => ({ name: group.querySelector('h2')?.textContent, text: group.textContent })),
       }))()`)) as {
         filter: string;
