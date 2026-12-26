@@ -893,6 +893,8 @@ test("with the end-of-life notice on, a runtime that has reached end of life is 
     }),
   });
   t.after(() => coordinator.close());
+  // The title shortens a long name, and a macOS runner's host name is long.
+  coordinator.renameDevice("Study");
   assert.equal(coordinator.snapshot().settings.notifyEndOfLife, false, "off until asked for");
   coordinator.changeSettings({ paused: true, notifyEndOfLife: true });
   await finishScan(coordinator, { target: "pc" });

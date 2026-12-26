@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:net";
 import test from "node:test";
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { HostError, ServiceUnavailable } from "../dist/adapters/background-host.js";
@@ -664,6 +664,11 @@ snapshots:
   );
   assert.ok(!first.out.includes("\u001b"));
   assert.doesNotMatch(first.out + first.err, new RegExp(token));
+  // A folder reached through a link is the same project: macOS's temporary folder is one.
+  if (process.platform !== "win32") {
+    await symlink(projectRoot, join(root, "link"));
+    assert.equal((await run(findingsCommand, { target: join(root, "link") })).code, 1);
+  }
 
   assert.equal((await run(findingsCommand, { target: project.id, only: "update" })).code, 0);
   // Every target: the open advisory decides, though This PC was never scanned.
@@ -679,7 +684,7 @@ snapshots:
       item.evidence.status,
       item.findings.map((f) => f.packageName),
     ]),
-    [[project.id, projectRoot, "complete", ["example"]]],
+    [[project.id, project.path, "complete", ["example"]]],
   );
 
   // Each target and finding carries the address that opens the app at it.
@@ -939,7 +944,6 @@ test("the restore a damaged database's message names puts a backup in its place"
 
 test("a restore never brings back a paired client or Network access that this PC no longer has", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "versionstead-restore-access-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
   const quiet = (dataDir: string) => ({ dataDir, out: () => {}, err: () => {} });
   const keyring = fakeKeyring().options;
   const open = async (dataDir: string, credentials = keyring) => {
@@ -964,9 +968,13 @@ test("a restore never brings back a paired client or Network access that this PC
   const hostDir = join(root, "host");
   let host = await open(hostDir);
   const reader = await open(join(root, "reader"), fakeKeyring().options);
+  let moved: Awaited<ReturnType<typeof open>> | undefined;
+  // Everything is closed before the folder goes: Windows cannot delete an open database.
   t.after(async () => {
     await reader.close();
     await host.close();
+    await moved?.close();
+    await rm(root, { recursive: true, force: true });
   });
   const listener = createServer();
   await new Promise((resolve) => listener.listen(0, "127.0.0.1", () => resolve(undefined)));
@@ -1016,8 +1024,7 @@ test("a restore never brings back a paired client or Network access that this PC
   // On a PC with no data of its own there is nobody paired and nothing listening.
   const fresh = await mkdtemp(join(root, "fresh-"));
   assert.equal(await restoreCommand(quiet(fresh), { file }), 0);
-  const moved = await open(fresh, fakeKeyring().options);
-  t.after(() => moved.close());
+  moved = await open(fresh, fakeKeyring().options);
   assert.equal(moved.service.snapshot().sharing.enabled, false);
   assert.deepEqual(moved.service.snapshot().sharing.clients, []);
 });

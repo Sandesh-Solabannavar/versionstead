@@ -2375,8 +2375,10 @@ test("an address where another PC answers is refused", async (t) => {
   await app.refreshComputer(computer.id);
   const before = app.snapshot().computers[0].origin;
   const other = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
-  t.after(() => other.close());
-  peer.answer = (options) => ({ nonce: options.nonce, snapshot: sharedEvidence(other.snapshot()) });
+  const evidence = sharedEvidence(other.snapshot());
+  // Closed here: Windows cannot delete its database while it is open.
+  await other.close();
+  peer.answer = (options) => ({ nonce: options.nonce, snapshot: evidence });
   await assert.rejects(
     app.changeComputerAddress(computer.id, "https://192.168.1.78:4389"),
     /so its address was not changed/,
@@ -3571,11 +3573,10 @@ test("a readable connections record is never set aside", async (t) => {
     await core.close();
   }
   const reader = new DatabaseSync(join(dataDir, DATABASE_FILE));
-  t.after(() => reader.close());
-  assert.equal(
-    reader
-      .prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='application_state_unreadable'")
-      .get()!.n,
-    0,
-  );
+  const { n } = reader
+    .prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='application_state_unreadable'")
+    .get()!;
+  // Closed before the folder is removed: Windows cannot delete an open database.
+  reader.close();
+  assert.equal(n, 0);
 });

@@ -1,4 +1,5 @@
 import { existsSync, statSync, writeFileSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -417,8 +418,9 @@ async function monitored(context: CliContext, target: string | undefined) {
   if (target === undefined)
     return { snapshot, ids: [THIS_PC, ...snapshot.projects.map((project) => project.id)] };
   if (target === THIS_PC) return { snapshot, ids: [THIS_PC] };
-  // A project is also named by its folder, so a Git hook needs no id.
-  const folder = resolve(target);
+  // A project is also named by its folder, so a Git hook needs no id. A project's path is saved
+  // with its links resolved, so the folder is read the same way.
+  const folder = await realpath(resolve(target)).catch(() => resolve(target));
   const project = snapshot.projects.find(
     (item) => item.id === target || (!item.repository && item.path === folder),
   );

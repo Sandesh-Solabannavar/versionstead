@@ -34,9 +34,19 @@ import {
 import { ApplicationService } from "../dist/application.js";
 import { inspectRepository } from "../dist/adapters/repositories.js";
 
-async function temporary(t) {
+// Windows cannot delete a SQLite database that is still open. The directories are removed once,
+// after every test has run its own `t.after` hooks and closed its coordinators and storage.
+const directories: string[] = [];
+test.after(() =>
+  Promise.all(
+    directories.map((path) =>
+      rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }),
+    ),
+  ),
+);
+async function temporary(_t?: unknown) {
   const path = await selectDirectory(await mkdtemp(join(tmpdir(), "versionstead-monitoring-")));
-  t.after(() => rm(path, { recursive: true, force: true }));
+  directories.push(path);
   return path;
 }
 

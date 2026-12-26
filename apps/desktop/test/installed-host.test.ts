@@ -11,6 +11,8 @@ import {
 // Set before the module loads: it resolves its data directory once.
 const dataDir = join(tmpdir(), "vs-installed-host", "data");
 process.env.VERSIONSTEAD_DATA_DIR = dataDir;
+// Where the service file is looked for follows it, and GitHub's Linux runners set it.
+delete process.env.XDG_CONFIG_HOME;
 const { startInstalledHost } = await import("../dist/coordinator.js");
 
 const home = "/home/owner";
