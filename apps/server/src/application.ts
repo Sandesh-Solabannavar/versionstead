@@ -1283,6 +1283,7 @@ export class ApplicationService {
   private async forgetUnusedCertificate() {
     if (this.state.sharing.enabled || this.state.sharing.clients.length) return;
     const forgetting = this.forgetSecret("certificate");
+    this.state.sharing = { ...this.state.sharing, fingerprint: null };
     this.save();
     await forgetting;
   }

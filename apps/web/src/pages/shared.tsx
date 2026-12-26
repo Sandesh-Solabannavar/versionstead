@@ -906,7 +906,7 @@ export function ExportDialog({
   return (
     <Dialog
       title="Export findings"
-      description="Built in this window from the evidence it holds, with each target's scan times, coverage, and incomplete checks. Snoozed and ignored findings are included and marked. Local folder paths, global tool locations, and this PC's name are left out; project and package names are not, so read it before you share it."
+      description="Built in this window from the evidence it holds, with each target's scan times, coverage, and incomplete checks. Snoozed and ignored findings are included and marked. Local folder paths, global tool locations, and this PC's name are left out; project and package names are not, nor is the reason of a snooze or ignore rule, which names the paired PC that made it, so read it before you share it."
       onClose={close}
     >
       <div className="grid gap-3">

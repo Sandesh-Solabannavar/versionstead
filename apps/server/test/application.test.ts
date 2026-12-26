@@ -1796,6 +1796,7 @@ test("Network access turned off keeps its certificate only while a paired PC dep
   for (let tries = 0; saved() && tries < 100; tries++)
     await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(saved(), false, "Removed with the last paired PC");
+  assert.equal(den.app.snapshot().sharing.fingerprint, null, "No pin is shown for a removed one");
   await den.app.changeSharing(true);
   assert.notEqual(den.app.snapshot().sharing.fingerprint, pin);
   await den.app.changeSharing(false);
