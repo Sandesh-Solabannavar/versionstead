@@ -1245,6 +1245,7 @@ export class ApplicationService {
       if (!enabled) {
         this.state.sharing = { ...this.state.sharing, enabled: false, error: null, notice: null };
         this.save();
+        await this.forgetUnusedCertificate();
         return this.snapshot();
       }
       try {
@@ -1268,6 +1269,16 @@ export class ApplicationService {
       }
       return this.snapshot();
     });
+  }
+  /**
+   * With Network access off and no paired PC left, nothing holds this PC's certificate pin, so its
+   * key leaves the keychain. While a PC is paired it stays, or that PC would have to pair again.
+   */
+  private async forgetUnusedCertificate() {
+    if (this.state.sharing.enabled || this.state.sharing.clients.length) return;
+    const forgetting = this.forgetSecret("certificate");
+    this.save();
+    await forgetting;
   }
   private async enableSharing(address: string, port: number, renew = false) {
     // Validate against all non-internal private host addresses so Hyper-V external switches or Linux
@@ -1525,6 +1536,8 @@ export class ApplicationService {
       clients: this.state.sharing.clients.filter((c) => c.id !== id),
     };
     this.save();
+    // In turn with the switch, so a listener that is starting keeps the certificate it read.
+    void this.serializeSharing(() => this.forgetUnusedCertificate());
   }
   changeClientUpdates(id: string, allowed: boolean) {
     return this.#clientPermission(id, { canUpdate: allowed });
