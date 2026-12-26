@@ -868,7 +868,12 @@ export function ConnectionsSettings() {
                   description={
                     <>
                       Paired {timestamp(client.createdAt)} ·{" "}
-                      {client.canUpdate === true ? "Can start updates" : "Cannot start updates"}
+                      {client.lastReadAt ? (
+                        <>Last read {timestamp(client.lastReadAt)}</>
+                      ) : (
+                        "Not read since Versionstead started"
+                      )}{" "}
+                      · {client.canUpdate === true ? "Can start updates" : "Cannot start updates"}
                     </>
                   }
                 >

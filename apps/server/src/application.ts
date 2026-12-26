@@ -279,6 +279,8 @@ export class ApplicationService {
   // would otherwise run the keychain tool, a Linux probe or DPAPI for it every 30 seconds.
   private readonly unreadable = new Map<string, number>();
   private readonly listeners = new Set<() => void>();
+  // shortcut: kept in memory, so a restart forgets it until that PC reads again (30 seconds), save it if a PC that stopped reading must be told apart after a restart.
+  private readonly clientReads = new Map<string, string>();
   /**
    * Told what a paired PC did through the listener, and each pairing code refused: nothing in a
    * snapshot shows those. The event recorder writes them to the log; by client id, never by name.
@@ -798,6 +800,10 @@ export class ApplicationService {
         : "Checking protected credential storage on this monitoring host.",
       sharing: {
         ...this.state.sharing,
+        clients: this.state.sharing.clients.map((client) => {
+          const lastReadAt = this.clientReads.get(client.id);
+          return lastReadAt ? { ...client, lastReadAt } : client;
+        }),
         certificateExpiresAt:
           this.peerServer && this.certificateExpiry !== null
             ? new Date(this.certificateExpiry).toISOString()
@@ -1527,7 +1533,9 @@ export class ApplicationService {
   }
   private authenticateClient(token: string) {
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
-    return this.state.clientHashes.find((c) => equal(c.hash, hash(token)))?.id ?? null;
+    const id = this.state.clientHashes.find((c) => equal(c.hash, hash(token)))?.id ?? null;
+    if (id) this.clientReads.set(id, now());
+    return id;
   }
   revokeClient(id: string) {
     this.state.clientHashes = this.state.clientHashes.filter((c) => c.id !== id);

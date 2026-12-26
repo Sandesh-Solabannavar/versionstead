@@ -1701,6 +1701,8 @@ test("a connected PC is asked to scan one project, and a project it no longer ha
   const logged: { event: string; fields: Record<string, unknown> }[] = [];
   den.app.audit = (event) => logged.push(event);
   const [reader] = den.app.snapshot().sharing.clients;
+  // The den says when each paired PC last read it: pairing ends with a first read.
+  assert.ok(Date.now() - Date.parse(reader.lastReadAt ?? "") < 60_000, "Last read just now");
 
   await assert.rejects(desk.app.scanComputer(id, randomUUID()), {
     message: `That project is no longer monitored on ${den.core.device.label}. Refresh to see its current projects.`,

@@ -103,6 +103,8 @@ export const PairedClient = Schema.Struct({
   canUpdate: Schema.optional(Schema.Boolean),
   // Absent until the owner allows this client to snooze and ignore this PC's findings.
   canTriage: Schema.optional(Schema.Boolean),
+  // When this client last made a request this PC accepted; absent until it has since this PC started.
+  lastReadAt: Schema.optional(Schema.String),
 });
 export const Sharing = Schema.Struct({
   enabled: Schema.Boolean,

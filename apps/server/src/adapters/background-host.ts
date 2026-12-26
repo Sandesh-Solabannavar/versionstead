@@ -614,6 +614,8 @@ const tryStop = (control: CoordinatorControl, dataDir: string): Promise<Error | 
   );
 
 const handBack = "Run restart to hand monitoring to the background host.";
+// A coordinator that is not the background host: its descriptor does not say who started it.
+const another = "another coordinator (the desktop app's, or one started by hand)";
 
 async function afterStart(
   context: HostContext,
@@ -626,7 +628,7 @@ async function afterStart(
   const serving = await control.ready(dataDir, context.platform === "win32" ? 65_000 : 45_000);
   if (serving === "other")
     throw new HostError(
-      `The desktop's own coordinator serves this data directory, so the background host stayed stopped. ${handBack}`,
+      `A${another.slice(1)} serves this data directory, so the background host stayed stopped. ${handBack}`,
     );
   if (serving !== "host")
     throw new HostError(
@@ -645,7 +647,7 @@ async function readiness(context: HostContext, control: CoordinatorControl, data
       serving === "host"
         ? "ready (background host)"
         : serving === "other"
-          ? `served by the desktop's own coordinator, so the background host stayed stopped. ${handBack}`
+          ? `served by ${another}, so the background host stayed stopped. ${handBack}`
           : "not running as the background host"
     }`,
   );
