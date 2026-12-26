@@ -588,7 +588,7 @@ function pinnedDataDir(
     path === win32 ? win32.resolve(dir).toLowerCase() : posix.resolve(dir);
   if (explicit !== undefined && key(explicit) !== key(installed.dataDir))
     throw new HostError(
-      "The background host is installed for a different data directory. Run install with the data directory you want.",
+      "The background host is installed for a different data directory, so this command leaves it alone. Run install with the data directory you want it to serve.",
     );
   return installed.dataDir;
 }

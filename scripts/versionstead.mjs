@@ -215,7 +215,8 @@ try {
         dataDir: resolveData(),
         out,
         err: (line) => console.error(line),
-        service: (sink, report) => service("status", { sink, report }),
+        // With this command's data directory, so a service installed for another one is not reported as this one's.
+        service: (sink, report) => service("status", { sink, report, dataDir: context.dataDir }),
       };
       if (command.kind === "pair") process.exitCode = await cli.pairCommand(context);
       else if (command.kind === "mcp")
