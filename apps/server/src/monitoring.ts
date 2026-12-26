@@ -810,7 +810,13 @@ export class MonitoringCoordinator {
           );
         ({ result, checked } = await ask(checked.latestVersion));
       }
-      const deprecated = result.signals?.get(checked.id)?.deprecated;
+      const signals = result.signals?.get(checked.id);
+      const deprecated = signals?.deprecated;
+      // The registry answered and does not list this release: there is nothing to call checked.
+      if (signals && deprecated === undefined)
+        throw new InputError(
+          `The public npm registry lists no release ${checked.resolved!} of this package, so nothing was checked. Ask without a version for the latest release.`,
+        );
       return {
         name,
         version: checked.resolved!,
