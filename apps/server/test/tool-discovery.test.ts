@@ -539,10 +539,11 @@ test("global npm and Bun discovery runs with mise's auto-install off, and asks B
   const base = await temporary(t);
   const root = join(base, "global", "lib", "node_modules");
   const cli = await installNpm(base, ["node_modules"]);
-  // npm's script answers only when mise's auto-install is off; otherwise its root is not a path.
+  // npm's script answers only when mise's auto-install is off and its debug logs go to a folder of
+  // Versionstead's own, not the owner's ~/.npm/_logs; otherwise its root is not a path.
   await writeFile(
     cli,
-    `const off = ${JSON.stringify(Object.keys(autoInstallOn))}.every((key) => process.env[key] === "false");
+    `const off = ${JSON.stringify(Object.keys(autoInstallOn))}.every((key) => process.env[key] === "false") && /versionstead-npm-logs-/.test(process.env.npm_config_logs_dir ?? "");
 const [command, , key] = process.argv.slice(2);
 const answers = { root: ${JSON.stringify(root)}, registry: "https://registry.npmjs.org/", userconfig: ${JSON.stringify(join(base, "user.npmrc"))}, globalconfig: ${JSON.stringify(join(base, "global.npmrc"))} };
 process.stdout.write(off ? answers[command === "root" ? "root" : key] : "auto-install is on");

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readdir, realpath, stat } from "node:fs/promises";
+import { mkdtemp, readdir, realpath, rm, stat } from "node:fs/promises";
 import { type Dirent } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -207,6 +207,8 @@ function blockedNpmScopes(text: string, blocked: Set<string>) {
 }
 
 async function run(executablePath: string, args: string[], signal?: AbortSignal) {
+  // npm writes a debug log on every run and removes the owner's oldest past ten; keep both out of ~/.npm/_logs.
+  const logs = await mkdtemp(join(tmpdir(), "versionstead-npm-logs-"));
   const env = {
     ...process.env,
     ...noAutoInstall,
@@ -214,19 +216,24 @@ async function run(executablePath: string, args: string[], signal?: AbortSignal)
     npm_config_update_notifier: "false",
     npm_config_ignore_scripts: "true",
     npm_config_loglevel: "error",
+    npm_config_logs_dir: logs,
   };
-  const { stdout } = await execute(executablePath, args, {
-    cwd: tmpdir(),
-    env,
-    timeout: 15000,
-    maxBuffer: 1024 * 1024,
-    encoding: "utf8",
-    windowsHide: true,
-    ...(signal ? { signal } : {}),
-  });
-  return stripVTControlCharacters(stdout)
-    .replace(/^\uFEFF/, "")
-    .trim();
+  try {
+    const { stdout } = await execute(executablePath, args, {
+      cwd: tmpdir(),
+      env,
+      timeout: 15000,
+      maxBuffer: 1024 * 1024,
+      encoding: "utf8",
+      windowsHide: true,
+      ...(signal ? { signal } : {}),
+    });
+    return stripVTControlCharacters(stdout)
+      .replace(/^\uFEFF/, "")
+      .trim();
+  } finally {
+    await rm(logs, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 // npm's global root belongs to the Node that runs it, so npm runs on the owner's Node, as its launcher would.

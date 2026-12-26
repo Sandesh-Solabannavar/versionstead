@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import test from "node:test";
 import type { Dependency } from "@versionstead/contracts/monitoring";
 import {
@@ -97,6 +97,9 @@ test("pnpm checks each workspace and obtains compatible/latest separately, prese
         "MISE_NOT_FOUND_AUTO_INSTALL",
       ])
         assert.equal(env[key], "false", `${key}: a shim must not install during a scan`);
+      // npm's debug logs (which name the project's folder) and Bun's cache go to the run's own folder.
+      for (const key of ["npm_config_logs_dir", "BUN_INSTALL_CACHE_DIR"])
+        assert.equal(dirname(env[key]), dirname(env.npm_config_userconfig), key);
       assert.ok(args.includes("--config.ignore-pnpmfile=true"));
       assert.ok(args.includes("--config.manage-package-manager-versions=false"));
       assert.ok(!args.includes("--recursive"));
