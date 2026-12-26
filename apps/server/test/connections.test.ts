@@ -563,12 +563,28 @@ test("a scan requested again within the peer's cooldown reads as recent, not as 
     message: "This PC was asked to scan recently. Try again in a minute.",
   });
   assert.equal(scans, 1, "The cooldown must not start a second scan");
+  // An ended pairing reads the same whatever was asked, and says what to do about it.
+  for (const path of ["/scan", "/rules", "/updates/stop"] as const)
+    await assert.rejects(
+      peerRequest(`https://127.0.0.1:${peer.port}`, certificate.fingerprint, path, {
+        token: "revoked-token",
+        body: {},
+      }),
+      {
+        kind: "unauthorized",
+        message:
+          "The paired PC revoked or removed this PC's access. Create a pairing link there and add it here.",
+      },
+    );
+  // A pairing link that PC refuses is not "unavailable": it says what can be wrong with the link.
   await assert.rejects(
-    peerRequest(`https://127.0.0.1:${peer.port}`, certificate.fingerprint, "/scan", {
-      token: "revoked-token",
-      body: {},
+    peerRequest(`https://127.0.0.1:${peer.port}`, certificate.fingerprint, "/pair", {
+      body: { code: "x".repeat(43), label: "Desk", deviceId: randomUUID() },
     }),
-    /rejected access or is unavailable/,
+    {
+      message:
+        "That PC did not accept the pairing link. A link works once and for five minutes, and a PC lists at most 16 paired PCs. Create a new link there.",
+    },
   );
 });
 
@@ -638,7 +654,10 @@ test("the peer update routes pass the host's refusal and its reason to the reque
   assert.deepEqual(calls, ["start fixture-client 1", "read fixture-client", "stop fixture-client"]);
   await assert.rejects(
     request("/updates", { token: "revoked-token", body: { items: [updateItem] } }),
-    { message: "This pairing is missing or revoked." },
+    {
+      message:
+        "The paired PC revoked or removed this PC's access. Create a pairing link there and add it here.",
+    },
   );
   assert.equal(calls.length, 3, "An unauthenticated client never reaches the app");
 });

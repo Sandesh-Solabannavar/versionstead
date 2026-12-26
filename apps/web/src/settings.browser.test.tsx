@@ -1485,7 +1485,7 @@ test("removing a connected PC says when the other PC could not be told", async (
     page.getByRole("dialog").getByRole("button", { name: "Remove environment" }),
   );
   await expect
-    .element(page.getByText("Environment removed, and Den no longer lists this PC."))
+    .element(page.getByText("Environment removed. Den does not list this PC."))
     .toBeVisible();
 });
 

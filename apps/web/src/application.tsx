@@ -303,7 +303,8 @@ export function ApplicationProvider({ children }: { children: ReactNode }) {
       else
         toast.add({
           id: "action-feedback",
-          title: `Environment removed, and ${label} no longer lists this PC.`,
+          // True either way: it dropped this PC now, or had ended the pairing itself before.
+          title: `Environment removed. ${label} does not list this PC.`,
           type: "success",
         });
       return true;

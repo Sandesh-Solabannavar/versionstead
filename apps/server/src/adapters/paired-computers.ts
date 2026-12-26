@@ -669,21 +669,28 @@ export async function peerRequest(
                     : response.statusCode === 429
                       ? "rate-limited"
                       : "rejected";
+              // It answered, so it is not unavailable: each cause has one message, whatever was asked.
+              const refused = "The paired PC answered but did not accept the request.";
               reject(
                 new PeerRequestError(
                   kind,
-                  response.statusCode === 404 && options.notFound !== undefined
-                    ? options.notFound
-                    : path === "/rules" ||
-                        path === "/updates" ||
-                        path.startsWith("/updates/") ||
-                        // A scan of one project that the host no longer monitors.
-                        (path === "/scan" && response.statusCode === 409)
-                      ? (hostError(chunks) ?? "The paired PC rejected access or is unavailable.")
-                      : // The listener's per-client scan cooldown; the PC itself is reachable and paired.
-                        response.statusCode === 429
-                        ? "This PC was asked to scan recently. Try again in a minute."
-                        : "The paired PC rejected access or is unavailable.",
+                  response.statusCode === 401
+                    ? "The paired PC revoked or removed this PC's access. Create a pairing link there and add it here."
+                    : response.statusCode === 404 && options.notFound !== undefined
+                      ? options.notFound
+                      : path === "/pair" && response.statusCode === 400
+                        ? // That PC does not tell a stranger which it was.
+                          "That PC did not accept the pairing link. A link works once and for five minutes, and a PC lists at most 16 paired PCs. Create a new link there."
+                        : path === "/rules" ||
+                            path === "/updates" ||
+                            path.startsWith("/updates/") ||
+                            // A scan of one project that the host no longer monitors.
+                            (path === "/scan" && response.statusCode === 409)
+                          ? (hostError(chunks) ?? refused)
+                          : // The listener's per-client scan cooldown; the PC itself is reachable and paired.
+                            response.statusCode === 429
+                            ? "This PC was asked to scan recently. Try again in a minute."
+                            : refused,
                 ),
               );
               return;
