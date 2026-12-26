@@ -490,13 +490,20 @@ export async function runSmoke() {
   await window.loadURL("versionstead://app/projects");
   await showWindow();
   await clickButton("Add project");
-  const centered: unknown = await window.webContents
-    .executeJavaScript(`new Promise(resolve => setTimeout(() => {
-    const dialog = document.querySelector('.form-dialog[open]');
-    const rect = dialog?.getBoundingClientRect();
-    resolve(Boolean(rect && Math.abs(rect.x + rect.width / 2 - innerWidth / 2) <= 1 && Math.abs(rect.y + rect.height / 2 - innerHeight / 2) <= 1));
-  }, 100))`);
-  if (centered !== true) throw new Error("Native Add Project dialog is not centered");
+  // Waited for: on a slow PC the dialog is not open, or still moving into place, after 100 ms.
+  const centered: unknown = await window.webContents.executeJavaScript(`new Promise(resolve => {
+    const deadline = Date.now() + 5000;
+    const check = () => {
+      const rect = document.querySelector('.form-dialog[open]')?.getBoundingClientRect();
+      const off = rect && [rect.x + rect.width / 2 - innerWidth / 2, rect.y + rect.height / 2 - innerHeight / 2];
+      if (off && Math.abs(off[0]) <= 1 && Math.abs(off[1]) <= 1) resolve(true);
+      else if (Date.now() > deadline) resolve(off ? 'off by ' + off.join(', ') + ' px' : 'it did not open');
+      else setTimeout(check, 100);
+    };
+    setTimeout(check, 100);
+  })`);
+  if (centered !== true)
+    throw new Error(`Native Add Project dialog is not centered: ${String(centered)}`);
   window.webContents.focus();
   window.webContents.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
   window.webContents.sendInputEvent({ type: "keyUp", keyCode: "Escape" });
