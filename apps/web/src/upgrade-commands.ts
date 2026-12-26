@@ -1,6 +1,8 @@
 import {
   addCommand,
   dependencyUpgradeCommand,
+  globalInstallCommand,
+  highestVersion,
   upgradeSpec,
   validName,
   type Role,
@@ -8,10 +10,12 @@ import {
 import {
   systemUpdaters,
   vendorTools,
+  type Finding,
   type Installation,
   type Project,
 } from "@versionstead/contracts/monitoring";
-import { parseSemver, updateKind, versionAtLeast } from "./versions.ts";
+import { updateKind, versionAtLeast } from "./versions.ts";
+import type { HeldReleases } from "./release-signals.ts";
 
 // Commands for the owner to copy and run themselves; nothing in Versionstead runs them.
 // Every value that reaches one is validated here, because it came from a lockfile.
@@ -23,7 +27,8 @@ export const npmPackageUrl = (name: string) =>
 
 /**
  * The command that shows which packages bring a dependency in, or null for a name or package manager
- * it is not known for. Read-only: it prints the installed tree. bun why needs Bun 1.2.19 or newer.
+ * it is not known for. Read-only: it prints the installed tree. bun why needs Bun 1.2.19 or newer;
+ * yarn why was tried on Yarn 1.22 and Yarn 4.9.
  */
 export function dependencyWhyCommand(
   project: Pick<Project, "packageManager">,
@@ -37,9 +42,96 @@ export function dependencyWhyCommand(
       return `pnpm why -r ${packageName}`;
     case "bun":
       return `bun why ${packageName}`;
+    case "yarn":
+      return `yarn why ${packageName}`;
     default:
       return null;
   }
+}
+
+export type IndirectFix = {
+  /** The highest fixed version the advisories list for any installed copy. */
+  to: string;
+  /** The override moves some installed copy to another major version. */
+  major: boolean;
+  /** Re-resolves the package where it sits, within what the packages that depend on it accept. */
+  update: string;
+  /** The file the override goes in. */
+  file: string;
+  override: string;
+};
+
+/**
+ * How to move a package that only other packages bring in to a listed fix, or null when no safe
+ * text can be built: no listed fix, an alias, an invalid name, an unknown package manager, or a
+ * package the project also declares itself (npm refuses that override, and it would move that copy).
+ * Tried against npm 12, pnpm 10, and Bun 1.5; pnpm 9 and older read overrides from package.json.
+ */
+export function indirectFix(
+  project: Pick<Project, "packageManager"> & {
+    dependencies: readonly Pick<Project["dependencies"][number], "role" | "packageName">[];
+  },
+  name: string,
+  packageName: string | null,
+  copies: readonly { version: string | null; fix: string | null }[],
+): IndirectFix | null {
+  const to = highestVersion(copies.map((copy) => copy.fix));
+  if (
+    to === null ||
+    packageName !== name ||
+    !validName(name) ||
+    project.dependencies.some((item) => item.role !== "transitive" && item.packageName === name)
+  )
+    return null;
+  const entry = `{ "${name}": "^${to}" }`;
+  const major = copies.some((copy) => updateKind(copy.version, to) === "major");
+  const json = { to, major, file: "the root package.json", override: `"overrides": ${entry}` };
+  switch (project.packageManager) {
+    case "npm":
+      return { ...json, update: `npm update ${name}` };
+    case "bun":
+      return { ...json, update: `bun update ${name}` };
+    case "pnpm":
+      return {
+        to,
+        major,
+        update: `pnpm update -r ${name}`,
+        file: "pnpm-workspace.yaml",
+        override: `overrides: ${entry}`,
+      };
+    default:
+      return null;
+  }
+}
+
+/**
+ * For a package only other packages bring in, from its advisory findings: the declared packages
+ * above it, as text, and whether refreshing the lockfile reaches every listed fix. One copy that a
+ * refresh cannot fix decides; a copy with a fix and no answer leaves it unknown (null).
+ */
+export function indirectPath(
+  advisories: readonly Pick<Finding, "availableVersion" | "broughtInBy" | "refreshReachesFix">[],
+): { via: string | null; refresh: boolean | null } {
+  const paths = advisories.flatMap((finding) => finding.broughtInBy ?? []);
+  const names = [...new Set(paths.flatMap((path) => path.names))].sort();
+  const shown = names.slice(0, 3);
+  // The server names five of each copy's; beyond three here, or five there, the rest are "others".
+  const others = names.length > 3 || paths.some((path) => path.total > path.names.length);
+  const answers = advisories
+    .filter((finding) => finding.availableVersion !== null)
+    .map((finding) => finding.refreshReachesFix);
+  return {
+    via: !shown.length
+      ? null
+      : others
+        ? `${shown.join(", ")} and others`
+        : [shown.slice(0, -1).join(", "), shown.at(-1)].filter(Boolean).join(" and "),
+    refresh: answers.includes(false)
+      ? false
+      : answers.length > 0 && answers.every((answer) => answer === true)
+        ? true
+        : null,
+  };
 }
 
 export type UpgradeScope = "compatible" | "major";
@@ -55,6 +147,8 @@ export type ProjectUpgradePlan = {
   unsupported: number;
   /** Packages a snooze or ignore rule hides. */
   held: number;
+  /** Packages whose release has a known advisory of its own: left out. */
+  affected: number;
   /** Packages whose release is younger than the release cooldown: left out until it is old enough. */
   tooNew: number;
   /** Direct registry packages whose version lookup did not finish: no candidate is known, which is not "up to date". */
@@ -77,18 +171,22 @@ const roleLabels: Record<Role, string> = {
  * candidate: compatible updates only (never a major version), or the latest release when majors are
  * included. The save flag applies to a whole command, so each dependency type gets its own. Packages
  * a command cannot name safely, packages the owner snoozed or ignored, releases younger than the
- * release cooldown (`young`: dependency id to the release whose age is known), and packages whose
- * lookup did not finish are counted instead.
+ * release cooldown (`young`: dependency id to those releases), releases with a known advisory of
+ * their own (`affected`, likewise), and packages whose lookup did not finish are counted instead.
+ * ponytail: a package whose latest release is left out is left out of the major commands whole, even
+ * when its compatible update is fine; fall back to that update if owners miss it.
  */
 export function projectUpgradeCommands(
   project: Pick<Project, "packageManager" | "pnpmWorkspace" | "dependencies">,
   scope: UpgradeScope,
   held: ReadonlySet<string> = new Set(),
-  young: ReadonlyMap<string, string> = new Map(),
+  young: HeldReleases = new Map(),
+  affected: HeldReleases = new Map(),
 ): ProjectUpgradePlan {
   const groups = new Map<string, { importer: string; role: Role; specs: Set<string> }>();
   let unsupported = 0;
   let heldCount = 0;
+  let affectedCount = 0;
   let tooNew = 0;
   let unchecked = 0;
   for (const dependency of project.dependencies) {
@@ -109,7 +207,11 @@ export function projectUpgradeCommands(
       heldCount += 1;
       continue;
     }
-    if (young.get(dependency.id) === version) {
+    if (affected.get(dependency.id)?.has(version)) {
+      affectedCount += 1;
+      continue;
+    }
+    if (young.get(dependency.id)?.has(version)) {
       tooNew += 1;
       continue;
     }
@@ -146,7 +248,7 @@ export function projectUpgradeCommands(
         packages: specs.length,
       });
   }
-  return { commands, unsupported, held: heldCount, tooNew, unchecked };
+  return { commands, unsupported, held: heldCount, affected: affectedCount, tooNew, unchecked };
 }
 
 /**
@@ -174,27 +276,15 @@ export function globalUpgradeCommand(
   },
   version: string | null,
 ): string | null {
+  // What the system installed is the system's to update, an AI CLI included.
+  if (installation.system)
+    return installation.updateStatus === "available"
+      ? systemUpdaters[installation.system.updater]
+      : null;
   // A proven vendor install updates itself; the command takes no version, so it is not validated.
   if (installation.vendor)
     return installation.origin === undefined && installation.updateStatus === "available"
       ? vendorTools[installation.vendor].command
       : null;
-  if (installation.system)
-    return installation.updateStatus === "available"
-      ? systemUpdaters[installation.system.updater]
-      : null;
-  const name = installation.packageId ?? installation.name;
-  if (
-    !installation.manager ||
-    installation.origin !== "registry" ||
-    // A package identity that differs from the installed name is an alias.
-    name !== installation.name ||
-    !validName(name) ||
-    version === null ||
-    !parseSemver(version)
-  )
-    return null;
-  return installation.manager === "npm"
-    ? `npm install --global ${name}@${version}`
-    : `bun add --global ${name}@${version}`;
+  return globalInstallCommand(installation, version);
 }

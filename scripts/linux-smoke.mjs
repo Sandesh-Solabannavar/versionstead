@@ -2,7 +2,7 @@
 // End-to-end check of a Linux package, for CI or a throwaway Linux machine only (after pnpm build):
 //   node scripts/linux-smoke.mjs /usr/bin/versionstead-desktop                 (the installed .deb)
 //   node scripts/linux-smoke.mjs release/Versionstead-x86_64.AppImage
-// It needs a display (xvfb-run) and a systemd user session. It launches the app, uses the command, quits the
+// It needs a display (xvfb-run) and a systemd user session. It launches the app, reads its window's page, uses the command, quits the
 // app, runs the background service and removes what it made. It refuses to run where the command or the
 // service already exists. Messages name the step, never a full path.
 import { spawn, spawnSync } from "node:child_process";
@@ -11,6 +11,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { debugPort, windowShowsApp } from "./window-page.mjs";
 
 const repo = resolve(import.meta.dirname, "..");
 const dist = (path) => pathToFileURL(resolve(repo, path)).href;
@@ -121,13 +122,23 @@ try {
     });
 
   await step("first launch", async () => {
-    app = spawn(program, ["--hidden"], { stdio: "inherit" });
+    app = spawn(program, ["--hidden", `--remote-debugging-port=${debugPort}`], {
+      stdio: "inherit",
+    });
     check(await waitFor(60_000, () => existsSync(command)), "no command appeared within 60 s.");
     check(
       await waitFor(60_000, async () => (await readRuntime(appData).catch(() => null)) !== null),
       "no coordinator started within 60 s.",
     );
     await serves(appData);
+  });
+
+  // A hidden start still loads the window; this is the packaged page itself, read from inside it.
+  await step("window page", async () => {
+    check(
+      await waitFor(60_000, () => windowShowsApp(debugPort)),
+      "the window did not show the app within 60 s.",
+    );
   });
 
   await step("versionstead help", () => {

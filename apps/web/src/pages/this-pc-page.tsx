@@ -1,15 +1,26 @@
 import { useEffect, useState } from "react";
+import type { Finding } from "@versionstead/contracts/monitoring";
 import { useNavigate, useSearch } from "@tanstack/react-router";
+import { decodeFindingRule } from "@versionstead/contracts/monitoring";
 import { useMonitoring } from "../monitoring";
-import { UpdateAllButton, UpdateAllProgress, useGlobalToolUpdates } from "../global-tool-updates";
+import { actionKeys } from "../monitoring-actions";
+import {
+  UpdateAllButton,
+  UpdateAllProgress,
+  UpdateOutputButton,
+  useGlobalToolUpdates,
+} from "../global-tool-updates";
 import { restartAdvice } from "../monitoring-view";
 import { EmptyState, PageHeading, ScanProgress } from "../ui";
-import { CancelScanButton, ExportButton, ScanButton } from "./shared";
+import { SnoozeUntilDialog } from "./finding-views";
+import { CancelScanButton, ExportButton, IgnoreFindingDialog, ScanButton } from "./shared";
 import { ToolCoverage, ToolList, ToolSheet } from "./tool-list";
 
 export function ThisPc() {
-  const { snapshot, connection } = useMonitoring();
+  const { snapshot, connection, pending, mutate } = useMonitoring();
   const updater = useGlobalToolUpdates();
+  const [ignoring, setIgnoring] = useState<Finding | null>(null);
+  const [snoozing, setSnoozing] = useState<Finding | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // A link to one installation (the command palette) opens its evidence sheet once, then the address
   // goes back to plain /pc.
@@ -30,7 +41,7 @@ export function ThisPc() {
     <>
       <PageHeading
         title="This PC"
-        description="Globally installed npm and Bun tools and AI coding CLIs, their installed versions, and available updates."
+        description="Globally installed npm, Bun and pnpm tools and AI coding CLIs, their installed versions, and available updates."
         actions={
           <>
             <UpdateAllButton updater={updater} />
@@ -60,6 +71,16 @@ export function ThisPc() {
               className={run.status === "failed" ? "small error-text" : "small"}
             >
               {run.message}
+              {run.status === "failed" && (
+                <>
+                  {" "}
+                  <UpdateOutputButton
+                    installationId={run.installationId}
+                    name={run.name}
+                    updater={updater}
+                  />
+                </>
+              )}
             </p>
           ))}
         </div>
@@ -81,8 +102,8 @@ export function ThisPc() {
           action={<ScanButton target="pc" label="Scan this PC" />}
         >
           <p>
-            Detect npm and Bun, read their global packages, find AI coding CLIs, and check public
-            versions. Scans do not install or upgrade anything.
+            Detect npm and Bun, read their and pnpm&apos;s global packages, find AI coding CLIs, and
+            check public versions. Scans do not install or upgrade anything.
           </p>
         </EmptyState>
       ) : snapshot ? (
@@ -91,6 +112,10 @@ export function ThisPc() {
             snapshot={snapshot}
             updater={updater}
             scan={<ScanButton target="pc" />}
+            rules={{
+              snoozeUntil: ([finding]) => setSnoozing(finding ?? null),
+              ignore: setIgnoring,
+            }}
             select={setSelectedId}
           />
           <ToolCoverage snapshot={snapshot} />
@@ -106,6 +131,26 @@ export function ThisPc() {
           updater={updater}
           id={selectedId}
           close={() => setSelectedId(null)}
+        />
+      )}
+      {ignoring && <IgnoreFindingDialog finding={ignoring} close={() => setIgnoring(null)} />}
+      {snoozing && (
+        <SnoozeUntilDialog
+          findings={[snoozing]}
+          saving={pending.has(actionKeys.findingRule(snoozing.id))}
+          close={() => setSnoozing(null)}
+          onSubmit={(until, fail) =>
+            void mutate(
+              "/api/findings/rules",
+              { findingId: snoozing.id, mode: "snooze", until },
+              decodeFindingRule,
+              "Finding snoozed. It is listed under Snoozed & ignored.",
+              "POST",
+              { key: actionKeys.findingRule(snoozing.id), onError: fail },
+            ).then((result) => {
+              if (result) setSnoozing(null);
+            })
+          }
         />
       )}
     </>

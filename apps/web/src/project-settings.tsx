@@ -35,17 +35,22 @@ import { actionKeys } from "./monitoring-actions";
 import { useApplication } from "./application";
 import { useAppearance } from "./theme";
 import { commandModifiers, formatShortcut, isMac, keyChord } from "./keybindings";
-import { Button, Dialog, Input, EmptyState, hasOpenModal, useFailure } from "./ui";
+import { Button, Dialog, Input, EmptyState, hasOpenModal, timestamp, useFailure } from "./ui";
 import { cn } from "./lib/utils";
 import { Choice, SettingGroup, SettingRow } from "./components/settings-controls";
+import { maintenanceItems } from "./pages/shared";
 import { SplitGroup, SplitRow, SplitView, useSplitView } from "./pages/split-view";
+import { scheduleChange, scheduleChoices, scheduleValue } from "./project-rows";
 import { ProjectBadge, projectIdentity, iconComponents, readProjectIcon } from "./project-icons";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./components/ui/menu";
 import {
+  commandOutputNote,
   commandRunnerNote,
   commandSyntaxNote,
+  commandTimeLimit,
   commandsNote,
   groupSettingsProjects,
+  repositoryKey,
   actionForChord,
   actionShortcutConflict,
   actionShortcutProblem,
@@ -94,9 +99,7 @@ export function ProjectCommands({ project }: { project: Project }) {
         className="text-link"
         to="/settings/project"
         search={{
-          project: project.repository
-            ? `${project.repository.provider}:${project.repository.repositoryId}`
-            : `local:${project.id}`,
+          project: project.repository ? repositoryKey(project.repository) : `local:${project.id}`,
           environment: "local",
         }}
       >
@@ -233,9 +236,10 @@ export function ProjectActionOutput({
           ? `${run.status}${run.exitCode !== null ? ` · Exit ${run.exitCode}` : ""}`
           : "Ready to run"}
       </p>
+      {run?.finishedAt && <p className="muted small">Finished {timestamp(run.finishedAt)}.</p>}
       {run && (
         <pre className="project-command-output" aria-label="Command output">
-          {run.output || "Waiting for output…"}
+          {run.output || commandOutputNote(run.status)}
         </pre>
       )}
       {(error || run?.error) && (
@@ -261,8 +265,10 @@ export function ProjectActionOutput({
         )}
       </div>
       <p className="muted small">
-        Commands run only when you launch them. Output stays in this desktop session. Stop, output
-        limits, the ten-minute deadline, and Quit UI end tracked commands.
+        Commands run only when you launch them. Output stays in this desktop session, and only its
+        last part is kept when there is a lot of it. Each command's last result is kept on this PC
+        without its output. Stop, the time limit of {action.timeoutMinutes ?? "ten"} minutes, and
+        Quit UI end tracked commands.
       </p>
     </Dialog>
   );
@@ -456,6 +462,7 @@ function ActionEditor({
   const [command, setCommand] = useState(action?.command ?? "");
   const [icon, setIcon] = useState<ProjectAction["icon"]>(action?.icon ?? "play");
   const [shortcut, setShortcut] = useState(action?.shortcut ?? "");
+  const [limit, setLimit] = useState(String(action?.timeoutMinutes ?? ""));
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -463,12 +470,14 @@ function ActionEditor({
     setError(null);
     try {
       const others = (project.actions ?? []).filter((a) => a.id !== id);
+      const timeoutMinutes = remove ? undefined : commandTimeLimit(limit);
       const edited = {
         id,
         name: name.trim(),
         command: command.trim(),
         icon,
         shortcut: shortcut || null,
+        ...(timeoutMinutes ? { timeoutMinutes } : {}),
       };
       const next = remove
         ? others
@@ -565,6 +574,22 @@ function ActionEditor({
           />
         </label>
         <p className="muted small">{commandSyntaxNote(window.versionstead?.platform)}</p>
+        <label className="field-label">
+          Time limit in minutes
+          <Input
+            aria-describedby="action-limit-help"
+            inputMode="numeric"
+            value={limit}
+            maxLength={4}
+            placeholder="10"
+            onChange={(e) => setLimit(e.target.value)}
+            disabled={pending}
+          />
+        </label>
+        <p id="action-limit-help" className="muted small">
+          The command is stopped when it runs longer. Leave empty for ten minutes; at most 1440, a
+          day.
+        </p>
         {error && (
           <p role="alert" className="error-text">
             {error}
@@ -596,7 +621,7 @@ function ActionEditor({
 
 function ProjectDetail({ members }: { members: Member[] }) {
   const project = members[0]!.project;
-  const { mutate, pending, connection } = useMonitoring();
+  const { snapshot, mutate, pending, connection } = useMonitoring();
   // Why the last change failed. If this page is gone when the answer arrives, a toast says it.
   const [error, fail, clearError] = useFailure();
   const [iconOpen, setIconOpen] = useState(false);
@@ -762,6 +787,36 @@ function ProjectDetail({ members }: { members: Member[] }) {
               e.target.value = "";
               if (file) void chooseFile(file);
             }}
+          />
+        </SettingRow>
+      </SettingGroup>
+      {/* The same two settings as on the project's own page, so a project is set up in one place. */}
+      <SettingGroup title="Monitoring">
+        <SettingRow
+          label="Maintenance intent"
+          description="Watch only keeps the evidence; its findings notify only when notifications for watch-only projects are on."
+        >
+          <Choice
+            label="Maintenance intent"
+            value={project.mode}
+            items={maintenanceItems}
+            disabled={disabled}
+            onChange={(mode) => void change({ mode })}
+          />
+        </SettingRow>
+        <SettingRow
+          label="Automatic scans"
+          description="Follow the interval shared by all projects, its own interval, or none."
+        >
+          <Choice
+            label="Automatic scans"
+            value={scheduleValue(project.schedule)}
+            items={scheduleChoices(
+              project.schedule,
+              snapshot?.settings.projectIntervalMinutes ?? 60,
+            )}
+            disabled={disabled}
+            onChange={(value) => void change({ schedule: scheduleChange(value) })}
           />
         </SettingRow>
       </SettingGroup>
@@ -1025,6 +1080,8 @@ export function ProjectSettings() {
 
 function projectLocation(project: Project) {
   return project.repository
-    ? `${project.repository.provider === "github" ? "GitHub" : "GitLab"} · ${project.repository.name}`
+    ? `${project.repository.provider === "github" ? "GitHub" : "GitLab"} · ${project.repository.name}${
+        project.repository.directory ? `/${project.repository.directory}` : ""
+      }`
     : project.path;
 }

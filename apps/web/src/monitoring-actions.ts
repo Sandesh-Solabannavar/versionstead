@@ -21,6 +21,7 @@ export const actionKeys = {
   client: (clientId: string) => `client:${clientId}`,
   environment: (computerId: string) => `environment:${computerId}`,
   sharing: "sharing",
+  outbound: "outbound",
   invitation: "invitation",
   update: "update",
 };

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { MonitoringSnapshot, Project, ScanRecord } from "@versionstead/contracts/monitoring";
-import { scanTimeline } from "./scan-timeline.ts";
+import { filterScans, scanFindings, scanTargets, scanTimeline } from "./scan-timeline.ts";
 
 const now = Date.parse("2026-12-20T12:00:00Z");
 const at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
@@ -75,6 +75,16 @@ test("planned scans follow each target's last attempt, move to now when overdue,
   );
 });
 
+test("a project with its own schedule is planned by it, and a paused one not at all", () => {
+  const own = { ...project("app", at(-20)), schedule: 30 };
+  // The window is sized by the shortest interval any target has: two steps ahead, an hour here.
+  const timeline = scanTimeline(snapshot({ projects: [own] }), now);
+  assert.equal(timeline.step, 1_800_000);
+  assert.deepEqual(minutes(timeline.rows[1]!.planned), [10, 40]);
+  const paused = { ...own, schedule: "paused" as const };
+  assert.deepEqual(scanTimeline(snapshot({ projects: [paused] }), now).rows[1]!.planned, []);
+});
+
 test("joining near scans never hides a failed one, and the latest scan keeps its own outcome", () => {
   const { rows } = scanTimeline(
     snapshot({
@@ -97,6 +107,11 @@ test("joining near scans never hides a failed one, and the latest scan keeps its
       [-10, "failed", 2],
     ],
   );
+  // A mark opens the attempt its outcome comes from: the failed one, not the clean one beside it.
+  assert.deepEqual(
+    rows[1]!.marks.map((mark) => mark.scanId),
+    ["app:-90", "app:-12"],
+  );
   assert.equal(rows[1]!.latest!.outcome, "complete");
   assert.deepEqual(rows[0]!.marks, []);
   assert.equal(rows[0]!.latest!.outcome, "partial");
@@ -108,4 +123,39 @@ test("an interval of zero ends instead of looping", () => {
     now,
   );
   assert.equal(step, 60_000);
+});
+
+test("scan history is filtered by target and by outcome, and names each target once", () => {
+  const history = [
+    scan("app", -10, { status: "failed" }),
+    scan("pc", -20),
+    scan("app", -30, { status: "partial", targetLabel: "app (old name)" }),
+    scan("app", -40, { status: "failed", cancelled: true }),
+    scan("app", -50),
+  ];
+  const ids = (target: string, outcome: string) =>
+    filterScans(history, target, outcome).map((item) => item.id);
+  assert.deepEqual(
+    ids("all", "any"),
+    history.map((item) => item.id),
+  );
+  assert.deepEqual(ids("app", "any"), ["app:-10", "app:-30", "app:-40", "app:-50"]);
+  assert.deepEqual(ids("all", "failed"), ["app:-10"], "a cancelled attempt is not a failed one");
+  assert.deepEqual(ids("app", "cancelled"), ["app:-40"]);
+  assert.deepEqual(ids("pc", "partial"), []);
+  // Each target once, under its newest name, in the order of its newest attempt.
+  assert.deepEqual(scanTargets(history), [
+    { value: "app", label: "app" },
+    { value: "pc", label: "pc" },
+  ]);
+});
+
+test("an attempt's findings read as open, new and resolved, or as not recorded", () => {
+  assert.equal(scanFindings(scan("app", -10)), null);
+  const counts = (open: number, opened: number, resolved: number) =>
+    scanFindings(scan("app", -10, { findings: { open, opened, resolved } }));
+  assert.deepEqual(counts(3, 0, 0), { open: "3 open", change: null });
+  assert.deepEqual(counts(3, 2, 0), { open: "3 open", change: "2 new" });
+  assert.deepEqual(counts(0, 0, 1), { open: "None open", change: "1 resolved" });
+  assert.deepEqual(counts(4, 1, 2), { open: "4 open", change: "1 new · 2 resolved" });
 });

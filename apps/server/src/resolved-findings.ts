@@ -9,7 +9,7 @@ const day = 86_400_000;
  * the same problem; an update whose installed version moved, a fixed advisory, or a runtime line no
  * longer in use is not. Copies of one problem (two workspaces) resolve together.
  */
-function problem(finding: Finding) {
+export function problem(finding: Finding) {
   return JSON.stringify([
     finding.subjectId,
     finding.kind,

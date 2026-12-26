@@ -1,8 +1,19 @@
 import * as Schema from "effect/Schema";
+import semver from "semver";
 import type { SourceStore } from "../storage.ts";
 import { json, pause } from "./lookups.ts";
 
-const Product = Schema.Literals(["nodejs", "bun", "electron", "pnpm"]);
+const Product = Schema.Literals([
+  "nodejs",
+  "bun",
+  "electron",
+  "pnpm",
+  "nextjs",
+  "nuxt",
+  "angular",
+  "react",
+  "vue",
+]);
 /** The endoflife.date products checked; fixed names, never taken from scanned input. */
 export type LifecycleProduct = typeof Product.Type;
 export const lifecycleLabels: Record<LifecycleProduct, string> = {
@@ -10,6 +21,11 @@ export const lifecycleLabels: Record<LifecycleProduct, string> = {
   bun: "Bun",
   electron: "Electron",
   pnpm: "pnpm",
+  nextjs: "Next.js",
+  nuxt: "Nuxt",
+  angular: "Angular",
+  react: "React",
+  vue: "Vue",
 };
 
 /** A runtime line a PC runs or a project declares, with where it was found. */
@@ -23,7 +39,7 @@ export type DeclaredRuntime = {
 };
 
 // A real calendar day: the shape alone would pass 2026-02-31, which Date.UTC rolls into March.
-const Day = Schema.String.check(
+export const Day = Schema.String.check(
   Schema.makeFilter(
     (value: string) =>
       /^\d{4}-\d{2}-\d{2}$/.test(value) &&
@@ -35,7 +51,7 @@ const Day = Schema.String.check(
 );
 // An ISO time exactly as toISOString writes it: it can be aged, and its first ten characters are
 // a real day.
-const Instant = Schema.String.check(
+export const Instant = Schema.String.check(
   Schema.makeFilter(
     (value: string) => {
       const time = Date.parse(value);
@@ -54,14 +70,17 @@ const StoredLifecycle = Schema.Struct({
       eolFrom: Schema.NullOr(Day),
       isEoas: Schema.NullOr(Schema.Boolean),
       eoasFrom: Schema.NullOr(Day),
+      // The newest release of the line; absent in a copy saved before it was kept.
+      latest: Schema.optional(Schema.NullOr(Schema.String)),
     }),
   ),
 });
 export type LifecycleData = typeof StoredLifecycle.Type;
 const decodeStored = Schema.decodeUnknownSync(StoredLifecycle);
-// endoflife.date API v1, schema 1.2.1 (checked against all four products on 2026-10-10): `isEoas`
-// and `eoasFrom` are omitted for products without an active-support phase, dates may be null, and
-// unknown fields are ignored.
+// endoflife.date API v1, schema 1.2.1 (checked against all four products on 2026-10-10, `latest`
+// on 2026-12-25): `isEoas` and `eoasFrom` are omitted for products without an active-support phase,
+// dates may be null, and unknown fields are ignored. `latest` is `{ name, date, link }` or null; it
+// is read loosely, so a line whose latest release cannot be read keeps its dates.
 const decodeProduct = Schema.decodeUnknownSync(
   Schema.Struct({
     result: Schema.Struct({
@@ -74,11 +93,18 @@ const decodeProduct = Schema.decodeUnknownSync(
           eolFrom: Schema.NullOr(Day),
           isEoas: Schema.optional(Schema.Boolean),
           eoasFrom: Schema.optional(Schema.NullOr(Day)),
+          latest: Schema.optional(Schema.Unknown),
         }),
       ).check(Schema.isMinLength(1), Schema.isMaxLength(500)),
     }),
   }),
 );
+
+// The version in a release's `latest`, when it is one that can be compared and repeated in a note.
+function latestName(latest: unknown): string | null {
+  const name = (latest as { name?: unknown } | null)?.name;
+  return typeof name === "string" && name.length <= 40 && semver.valid(name) === name ? name : null;
+}
 
 const hour = 3_600_000;
 const day = 24 * hour;
@@ -140,6 +166,7 @@ export async function loadLifecycle(
               eolFrom: release.eolFrom,
               isEoas: release.isEoas ?? null,
               eoasFrom: release.eoasFrom ?? null,
+              latest: latestName(release.latest),
             })),
           };
           attempts.delete(product);
@@ -170,6 +197,23 @@ export async function loadLifecycle(
   return load;
 }
 
+// Declared by an engines range alone: the lowest version allowed, which nothing says is the one in use.
+export const isFloor = (runtime: DeclaredRuntime) =>
+  runtime.sources.length === 1 && runtime.sources[0]!.startsWith("engines.");
+
+/**
+ * A note that a runtime is behind the newest release of its own line ("Node.js 24.11.0 ... 24.13.1").
+ * Said only when the exact version is known and older: a range, a bare major, an engines.node floor
+ * or a line with no known latest release says nothing, which is not a claim of being current.
+ */
+export function patchNote(runtime: DeclaredRuntime, data: LifecycleData): string | null {
+  const latest = data.releases.find((item) => item.cycle === runtime.cycle)?.latest;
+  if (!latest || isFloor(runtime) || !semver.valid(runtime.version)) return null;
+  if (!semver.lt(runtime.version, latest)) return null;
+  const label = lifecycleLabels[runtime.product];
+  return `${label} ${runtime.version} is behind its line: ${latest} is the latest ${label} ${runtime.cycle} release (endoflife.date, checked ${data.fetchedAt.slice(0, 10)}). Source: ${runtime.sources.join(", ")}.`;
+}
+
 export type LifecycleVerdict =
   | {
       kind: "finding";
@@ -189,17 +233,19 @@ export function lifecycleVerdict(
   data: LifecycleData,
   now: number,
 ): LifecycleVerdict | null {
-  const label = `${lifecycleLabels[runtime.product]} ${runtime.cycle}`;
+  const name = `${lifecycleLabels[runtime.product]} ${runtime.cycle}`;
+  const floor = isFloor(runtime);
+  const label = floor ? `${name}, the lowest version ${runtime.sources[0]} allows,` : name;
   const checkedOn = data.fetchedAt.slice(0, 10);
   const release = data.releases.find((item) => item.cycle === runtime.cycle);
   if (!release)
     return {
       kind: "note",
-      text: `${label} is not listed by endoflife.date (checked ${checkedOn}); its lifecycle is unknown.`,
+      text: `${name} is not listed by endoflife.date (checked ${checkedOn}); its lifecycle is unknown.`,
     };
   const today = new Date(now).toISOString().slice(0, 10);
   const daysUntil = (date: string) => Math.round((Date.parse(date) - Date.parse(today)) / day);
-  const evidence = `(endoflife.date, checked ${checkedOn}). Source: ${runtime.sources.join(", ")}.`;
+  const evidence = `(endoflife.date, checked ${checkedOn}). Source: ${runtime.sources.join(", ")}.${floor ? ` Name the version in use in ${runtime.product === "nodejs" ? ".nvmrc or .node-version" : ".tool-versions"} to check that one instead.` : ""}`;
   const ended = release.eolFrom !== null ? release.eolFrom <= today : release.isEol;
   if (ended)
     return {

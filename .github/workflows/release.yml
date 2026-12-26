@@ -1,30 +1,26 @@
 name: Release
 
-# A v*.*.* tag builds, smoke-tests and drafts a release. Pull requests that touch packaging run the
-# build and smoke only: workflow_dispatch cannot run a workflow that is not yet on main.
+# A v*.*.* tag builds, smoke-tests and drafts a release. Pull requests that change anything a package
+# holds (the app, the coordinator, the web pages, the shared schemas, the scripts) run the build and
+# smoke only: workflow_dispatch cannot run a workflow that is not yet on main.
 on:
   push:
     tags: ["v*.*.*"]
   workflow_dispatch:
   pull_request:
     paths:
-      - apps/desktop/build/**
-      - apps/desktop/src/**
-      - apps/desktop/package.json
-      - scripts/dist.mjs
-      - scripts/installer-smoke.mjs
-      - scripts/linux-smoke.mjs
-      - scripts/run-as-node.cmd
-      - scripts/versionstead.mjs
-      - apps/server/src/installer-hooks.ts
-      - apps/server/src/adapters/background-host.ts
-      - apps/server/src/adapters/command-launcher.ts
-      - apps/server/src/appimage.ts
-      - apps/server/src/cli.ts
+      - apps/desktop/**
+      - apps/server/**
+      - apps/web/**
+      - packages/contracts/**
+      - scripts/**
       - package.json
       - pnpm-workspace.yaml
       - pnpm-lock.yaml
       - .github/workflows/release.yml
+      # Tests ship in no package. Exclusions come last: a later match wins.
+      - "!**/*.test.ts"
+      - "!**/*.test.tsx"
 
 permissions:
   contents: read
@@ -82,7 +78,7 @@ jobs:
   linux:
     name: Linux packages
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 3
@@ -97,9 +93,10 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
         timeout-minutes: 5
-      # The Windows job runs the full check; this one needs only the build.
-      - run: pnpm build
-        timeout-minutes: 5
+      # The Windows job runs the full check. Formatting, lint and types are the same on both systems, so
+      # this one adds the tests, as the Checks workflow runs them on Linux.
+      - run: pnpm build && pnpm run test:run
+        timeout-minutes: 12
       - name: Build the AppImage and .deb
         timeout-minutes: 10
         run: |
@@ -131,6 +128,19 @@ jobs:
             release/latest-linux.yml
             release/SHA256SUMS
           if-no-files-found: error
+      # The app's own update, from this commit's AppImage to a build one patch newer, served on loopback:
+      # download, SHA-512 check, the file's replacement and the restart. It comes after the upload because
+      # it raises the version in the checkout, and uses the display and FUSE the package smoke installed.
+      - name: Update smoke
+        timeout-minutes: 20
+        run: |
+          pnpm dist:linux --mock-updates
+          mkdir "$RUNNER_TEMP/older"
+          mv release-mock/Versionstead-x86_64.AppImage "$RUNNER_TEMP/older/"
+          node scripts/set-version.mjs "$(node -p "require('./package.json').version.replace(/^(\d+\.\d+\.)(\d+).*/, (all, head, patch) => head + (Number(patch) + 1))")"
+          pnpm build
+          pnpm dist:linux --mock-updates
+          xvfb-run -a node scripts/update-smoke.mjs "$RUNNER_TEMP/older/Versionstead-x86_64.AppImage" release-mock
 
   release:
     name: Draft release
@@ -141,6 +151,9 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      # For the build attestation: the run's identity token, and storing the attestation.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 2
@@ -159,6 +172,13 @@ jobs:
           cat linux/SHA256SUMS >> release/SHA256SUMS
           mv linux/Versionstead-* linux/latest-linux.yml release/
           cd release && sha256sum --check SHA256SUMS
+      # The packages are not code-signed. This records, signed by GitHub, that each file in the list
+      # was built by this workflow from this commit: `gh attestation verify FILE -R OWNER/REPO`.
+      - name: Attest the packages
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        timeout-minutes: 2
+        with:
+          subject-checksums: release/SHA256SUMS
       - name: Write the release notes
         timeout-minutes: 1
         run: |
@@ -177,6 +197,10 @@ jobs:
           - **.deb**, Debian 13, Ubuntu 22.04 or newer: \`sudo apt install ./Versionstead-$version-amd64.deb\`, then open Versionstead from the app menu.
 
           The AppImage updates itself from the app's update drawer, starting with 0.4.14. Update the .deb, or an older AppImage, by installing a newer release the same way. \`SHA256SUMS\` lists every file's SHA-256.
+
+          ## Checking a download
+
+          Each file has a build attestation: a record signed by GitHub that this repository's release workflow built it from the tagged commit. With the GitHub CLI: \`gh attestation verify FILE -R $GITHUB_REPOSITORY\`.
           EOF
       # The notes file comes first; GitHub appends its generated notes after it.
       - name: Draft the release

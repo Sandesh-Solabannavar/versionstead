@@ -217,9 +217,15 @@ test("inspectRepository uses commit ETag 304 and immutable commit cache to skip 
   const sha = "a".repeat(40);
   let commitRequests = 0;
   let contentRequests = 0;
+  let alertRequests = 0;
   const fetcher: typeof fetch = async (input, init) => {
     const url = String(input);
     const headers = new Headers(init?.headers);
+    // Alerts change without a commit, so they are no part of what the commit cache saves.
+    if (url.includes("/dependabot/alerts")) {
+      alertRequests++;
+      return Response.json([]);
+    }
     if (url.includes("/commits/")) {
       commitRequests++;
       if (headers.get("if-none-match") === '"commit-etag-1"') {
@@ -292,4 +298,10 @@ test("inspectRepository uses commit ETag 304 and immutable commit cache to skip 
   assert.equal(second.dependencies.length, 1);
   assert.equal(commitRequests, 2);
   assert.equal(contentRequests, firstContents);
+  assert.equal(alertRequests, 2, "Each scan reads the repository's alerts again");
+  assert.deepEqual(second.providerAlerts, {
+    source: "GitHub Dependabot alerts",
+    note: null,
+    alerts: [],
+  });
 });

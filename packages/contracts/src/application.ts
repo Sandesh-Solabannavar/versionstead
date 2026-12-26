@@ -1,6 +1,11 @@
 import * as Schema from "effect/Schema";
 import { MonitoringSnapshot } from "./monitoring.ts";
 
+/** This application's own repository on GitHub, as `owner/name`. Written here only. */
+export const REPOSITORY = "Sandesh-Solabannavar/versionstead";
+/** Its page: the address every release and pull request of it starts with. */
+export const REPOSITORY_URL = `https://github.com/${REPOSITORY}`;
+
 const NullableString = Schema.NullOr(Schema.String);
 export const ProviderKind = Schema.Literals(["github", "gitlab"]);
 export type ProviderKind = typeof ProviderKind.Type;
@@ -8,6 +13,8 @@ export const ApplicationPreferences = Schema.Struct({
   gitEnabled: Schema.Boolean,
   automaticRepositoryScans: Schema.Boolean,
   automaticAppUpdateChecks: Schema.Boolean,
+  /** A Versionstead release the owner chose not to be offered; a newer one is offered again. */
+  skippedAppVersion: Schema.optional(NullableString),
 });
 export type ApplicationPreferences = typeof ApplicationPreferences.Type;
 export const ToolStatus = Schema.Struct({
@@ -34,8 +41,12 @@ export const Repository = Schema.Struct({
   private: Schema.Boolean,
 });
 export type Repository = typeof Repository.Type;
+/** Which account of a provider: absent for the first, 2 for the second. */
+export const ProviderSlot = Schema.optional(Schema.Literal(2));
+export type ProviderSlot = typeof ProviderSlot.Type;
 export const ProviderConnection = Schema.Struct({
   kind: ProviderKind,
+  slot: ProviderSlot,
   enabled: Schema.Boolean,
   account: NullableString,
   checkedAt: NullableString,
@@ -90,6 +101,8 @@ export const PairedClient = Schema.Struct({
   createdAt: Schema.String,
   // Absent until the owner allows this client to start updates on this PC.
   canUpdate: Schema.optional(Schema.Boolean),
+  // Absent until the owner allows this client to snooze and ignore this PC's findings.
+  canTriage: Schema.optional(Schema.Boolean),
 });
 export const Sharing = Schema.Struct({
   enabled: Schema.Boolean,
@@ -100,6 +113,9 @@ export const Sharing = Schema.Struct({
   // Set when turning sharing on had to create a new certificate, so paired PCs must pair again; absent
   // from older coordinators and from sharing that has never done so.
   notice: Schema.optional(NullableString),
+  // When the certificate being served stops being accepted by paired PCs; null while none is served
+  // or its date cannot be read. Absent from older coordinators.
+  certificateExpiresAt: Schema.optional(NullableString),
   clients: Schema.Array(PairedClient),
 });
 export const AppUpdate = Schema.Struct({
@@ -110,6 +126,8 @@ export const AppUpdate = Schema.Struct({
   notes: NullableString,
   checkedAt: NullableString,
   error: NullableString,
+  /** The release on offer is the one the owner skipped. Absent from older coordinators. */
+  skipped: Schema.optional(Schema.Boolean),
 });
 export type AppUpdate = typeof AppUpdate.Type;
 export const ApplicationSnapshot = Schema.Struct({
@@ -131,30 +149,83 @@ export const ApplicationSnapshot = Schema.Struct({
   sharing: Sharing,
   computers: Schema.Array(ConnectedComputer),
   update: AppUpdate,
+  /**
+   * When this monitor found its saved connections unreadable and started without them: accounts,
+   * connected PCs, paired clients, Network access and the notification address are then as on a new
+   * install, and the unreadable record is kept aside. Null once the owner has read that, and when it
+   * never happened; absent from older coordinators.
+   */
+  connectionsLostAt: Schema.optional(NullableString),
+  /**
+   * The owner's notification address (ntfy or a webhook that takes a plain POST). The address is a
+   * credential and is never sent here: only whether one is set, when a message last went out, and
+   * why the last one did not. Absent from older coordinators.
+   */
+  outbound: Schema.optional(
+    Schema.Struct({
+      configured: Schema.Boolean,
+      lastSentAt: NullableString,
+      error: NullableString,
+    }),
+  ),
 });
 export type ApplicationSnapshot = typeof ApplicationSnapshot.Type;
 export const decodeApplicationSnapshot = Schema.decodeUnknownSync(ApplicationSnapshot);
+/**
+ * What pairing with another PC answers. `backError` is why that PC could not be given the way back
+ * that was asked for; null when it was given, or not asked for.
+ */
+export const PairedComputer = Schema.Struct({
+  ...ApplicationSnapshot.fields,
+  backError: Schema.optional(NullableString),
+});
+export const decodePairedComputer = Schema.decodeUnknownSync(PairedComputer);
+/**
+ * What removing a connected PC answers. `revokeError` is why that PC could not be told to end this
+ * PC's access, so it still lists this PC; null when it was told, or had ended the pairing already.
+ */
+export const RemovedComputer = Schema.Struct({
+  ...ApplicationSnapshot.fields,
+  revokeError: Schema.optional(NullableString),
+});
+export const decodeRemovedComputer = Schema.decodeUnknownSync(RemovedComputer);
 export const decodeRepositoryList = Schema.decodeUnknownSync(Schema.Array(Repository));
+export const FindRepository = Schema.Struct({
+  kind: ProviderKind,
+  slot: ProviderSlot,
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
+});
+/** One repository looked up by name, or null when the provider shows none to this account. */
+export const decodeFoundRepository = Schema.decodeUnknownSync(Schema.NullOr(Repository));
 export const ConnectProvider = Schema.Struct({
   kind: ProviderKind,
+  slot: ProviderSlot,
   token: Schema.optional(Schema.String),
   useCli: Schema.optional(Schema.Boolean),
 });
 export const ChangeProvider = Schema.Struct({
   kind: ProviderKind,
+  slot: ProviderSlot,
   enabled: Schema.Boolean,
   disconnect: Schema.optional(Schema.Boolean),
 });
 export const SelectRepository = Schema.Struct({
   kind: ProviderKind,
+  slot: ProviderSlot,
   repositoryId: Schema.String,
   ref: Schema.optional(Schema.String),
+  /** The folder inside the repository that holds the project; absent or empty for the root. */
+  directory: Schema.optional(Schema.String),
   mode: Schema.Literals(["maintained", "watch"]),
 });
+/** Sets the notification address, or removes it with null. */
+export const ChangeOutbound = Schema.Struct({ address: Schema.NullOr(Schema.String) });
 export const ChangeApplicationPreferences = Schema.Struct({
   gitEnabled: Schema.optional(Schema.Boolean),
   automaticRepositoryScans: Schema.optional(Schema.Boolean),
   automaticAppUpdateChecks: Schema.optional(Schema.Boolean),
+  /** A release version to skip, or null to be offered it again. */
+  skippedAppVersion: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(100)))),
 });
 export const ChangeSharing = Schema.Struct({
   enabled: Schema.Boolean,
@@ -164,14 +235,33 @@ export const ChangeSharing = Schema.Struct({
 export const PairComputer = Schema.Struct({
   invitation: Schema.String,
   ssh: Schema.optional(SshTarget),
+  // Also let the PC that made the invitation read this one, which its link must have asked for.
+  back: Schema.optional(Schema.Boolean),
 });
+/** `mutual`: this PC also wants to read the one that uses the link. */
+export const CreateInvitation = Schema.Struct({ mutual: Schema.optional(Schema.Boolean) });
 export const ChangeClientUpdates = Schema.Struct({ id: Schema.String, allowed: Schema.Boolean });
 export const ChangeComputer = Schema.Struct({ id: Schema.String, enabled: Schema.Boolean });
+/** A connected PC's new address, as typed: an HTTPS origin, or an address and port. */
+export const ChangeComputerAddress = Schema.Struct({
+  id: Schema.String,
+  address: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)),
+});
 export const Invitation = Schema.Struct({ invitation: Schema.String, expiresAt: Schema.String });
 export const decodeInvitation = Schema.decodeUnknownSync(Invitation);
-export const ComputerAction = Schema.Struct({ id: Schema.String });
+export const ComputerAction = Schema.Struct({
+  id: Schema.String,
+  // For a scan: the one project of that PC to scan, in place of everything it monitors.
+  projectId: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+});
 export const RemoteEvidence = Schema.Struct({ nonce: Schema.String, snapshot: MonitoringSnapshot });
 export const decodeRemoteEvidence = Schema.decodeUnknownSync(RemoteEvidence);
+/** A host's answer to a reader that named the evidence it holds, when that evidence is current. */
+export const UnchangedEvidence = Schema.Struct({
+  nonce: Schema.String,
+  unchanged: Schema.Literal(true),
+});
+export const isUnchangedEvidence = Schema.is(UnchangedEvidence);
 
 const PairingIdentity = Schema.Struct({
   version: Schema.Literal(1),
@@ -180,6 +270,8 @@ const PairingIdentity = Schema.Struct({
   deviceId: Schema.String,
   label: Schema.String,
   code: Schema.String,
+  // The PC that made the link also wants to read the one that uses it. Absent from one-way links.
+  mutual: Schema.optional(Schema.Boolean),
 });
 
 /** Shared by the native host and renderer. The opaque code includes the certificate pin. */

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { Autocomplete } from "@base-ui/react/autocomplete";
 import {
@@ -19,6 +19,7 @@ import {
   type SshTarget,
   type ConnectedComputer,
 } from "@versionstead/contracts/application";
+import { decodeDevice } from "@versionstead/contracts/monitoring";
 import { useApplication } from "./application";
 import { request, useMonitoring } from "./monitoring";
 import { actionKeys } from "./monitoring-actions";
@@ -30,7 +31,7 @@ import { credentialStorageMessage } from "./source-control-status";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./components/ui/menu";
 import { Switch } from "./components/ui/switch";
 import { RefreshIcon } from "./components/ui/refresh-icon";
-import { Button, ConfirmDialog, Dialog, Input, timestamp, useFailure } from "./ui";
+import { Button, ConfirmDialog, Dialog, Input, timestamp, useFailure, useNow } from "./ui";
 import { cn } from "./lib/utils";
 
 const credentialNoteId = "credential-storage-note";
@@ -90,7 +91,7 @@ function sshFields(host: string, username: string, port: string): SshTarget {
 }
 
 export function AddEnvironmentDialog({ close }: { close: () => void }) {
-  const { connectComputer } = useApplication();
+  const { connectComputer, snapshot: app } = useApplication();
   const { connection } = useMonitoring();
   const [mode, setMode] = useState<"remote" | "ssh">("remote");
   const [host, setHost] = useState("");
@@ -102,6 +103,19 @@ export function AddEnvironmentDialog({ close }: { close: () => void }) {
   const [discovery, setDiscovery] = useState<ReturnType<typeof decodeSshHostList> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [back, setBack] = useState(false);
+  const backNote = useId();
+  // The PC whose link is in the fields, when that link asks to read this PC too.
+  const asking = useMemo(() => {
+    try {
+      const { identity } = parsePairingInvitation(remotePairingFields(host, code));
+      return identity.mutual ? identity.label : null;
+    } catch {
+      return null;
+    }
+  }, [host, code]);
+  const sharingHere = !!app?.sharing.enabled && !app.sharing.error;
+  const giveBack = back && mode === "remote" && asking !== null && sharingHere;
   const autocompleteContainer = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (mode !== "ssh") return;
@@ -133,7 +147,11 @@ export function AddEnvironmentDialog({ close }: { close: () => void }) {
       }
       const invitation = remotePairingFields(host, code);
       setPending(true);
-      await connectComputer(invitation, mode === "ssh" ? (target ?? undefined) : undefined);
+      await connectComputer(
+        invitation,
+        mode === "ssh" ? (target ?? undefined) : undefined,
+        giveBack,
+      );
       close();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "The environment could not connect.");
@@ -311,6 +329,27 @@ export function AddEnvironmentDialog({ close }: { close: () => void }) {
             <p className="muted small">
               Paste a full pairing URL into Host to fill both fields automatically.
             </p>
+            {mode === "remote" && asking !== null && (
+              <label className="repository-choice">
+                <input
+                  type="checkbox"
+                  // The name is the visible label alone; the line under it reads as its description.
+                  aria-label={`Let ${asking} read this PC too`}
+                  aria-describedby={backNote}
+                  checked={giveBack}
+                  disabled={pending || !sharingHere}
+                  onChange={(event) => setBack(event.target.checked)}
+                />
+                <span>
+                  Let {asking} read this PC too
+                  <span id={backNote} className="muted small block">
+                    {sharingHere
+                      ? `${asking} asked for it. It gets the same read access a pairing link made here would give.`
+                      : "Turn on Network access on this PC first."}
+                  </span>
+                </span>
+              </label>
+            )}
           </div>
         )}
         {error && (
@@ -346,7 +385,7 @@ function SavedEnvironment({
   computer: ConnectedComputer;
   connected: boolean;
 }) {
-  const { change } = useApplication();
+  const { change, removeComputer } = useApplication();
   const { pending } = useMonitoring();
   // Every action on this environment waits for the one running on it, and no other.
   const key = actionKeys.environment(computer.id);
@@ -355,6 +394,9 @@ function SavedEnvironment({
   const status = computerStatus(computer);
   const [removing, setRemoving] = useState(false);
   const [removeError, failRemove, clearRemoveError] = useFailure(removing);
+  // The address being typed, or null while its dialog is closed.
+  const [address, setAddress] = useState<string | null>(null);
+  const [addressError, failAddress, clearAddressError] = useFailure(address !== null);
   return (
     <div className="saved-environment">
       <div className="saved-environment-main">
@@ -425,6 +467,17 @@ function SavedEnvironment({
             >
               Scan selected sources
             </MenuItem>
+            {!computer.ssh && (
+              <MenuItem
+                disabled={disabled || !enabled}
+                onClick={() => {
+                  clearAddressError();
+                  setAddress(computer.origin);
+                }}
+              >
+                Change address…
+              </MenuItem>
+            )}
             <MenuItem
               disabled={disabled || removing}
               className="error-text"
@@ -442,10 +495,58 @@ function SavedEnvironment({
       {computer.checkedAt && (
         <p className="saved-environment-received">Last received {timestamp(computer.checkedAt)}</p>
       )}
+      {address !== null && (
+        <Dialog
+          title="Change address"
+          description={`Where ${computer.label} answers now, for example after its router gave it a new address. The pairing and what this PC may do there are kept.`}
+          dismissible={!pending.has(key)}
+          onClose={() => setAddress(null)}
+        >
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              clearAddressError();
+              void change(
+                "computers/address",
+                { id: computer.id, address: address.trim() },
+                "Address changed.",
+                "PATCH",
+                { key, onError: failAddress },
+              ).then((result) => {
+                if (result) setAddress(null);
+              });
+            }}
+          >
+            <Input
+              aria-label={`Address of ${computer.label}`}
+              value={address}
+              onChange={(event) => setAddress(event.target.value)}
+              placeholder="192.168.1.20:4389"
+              autoComplete="off"
+              maxLength={300}
+              spellCheck={false}
+              disabled={pending.has(key)}
+            />
+            {addressError && (
+              <p className="error-text mt-3" role="alert">
+                {addressError}
+              </p>
+            )}
+            <div className="row-actions mt-3">
+              <Button onClick={() => setAddress(null)} disabled={pending.has(key)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" disabled={disabled || !address.trim()}>
+                Change address
+              </Button>
+            </div>
+          </form>
+        </Dialog>
+      )}
       {removing && (
         <Dialog
           title="Remove environment?"
-          description="Saved evidence and this connection will be removed. If the PC is offline, revoke this client's access there as well."
+          description="Saved evidence and this connection will be removed, and the other PC is told to stop listing this one. You are told if it could not be reached."
           dismissible={!pending.has(key)}
           onClose={() => setRemoving(false)}
         >
@@ -463,14 +564,8 @@ function SavedEnvironment({
               disabled={disabled}
               onClick={() => {
                 clearRemoveError();
-                void change(
-                  "computers/remove",
-                  { id: computer.id },
-                  "Environment removed. Revoke access on the other PC if it was offline.",
-                  "POST",
-                  { key, onError: failRemove },
-                ).then((result) => {
-                  if (result) setRemoving(false);
+                void removeComputer(computer, { key, onError: failRemove }).then((removed) => {
+                  if (removed) setRemoving(false);
                 });
               }}
             >
@@ -497,9 +592,15 @@ export function ConnectionsSettings() {
   const [invite, setInvite] = useState<ReturnType<typeof decodeInvitation> | null>(null);
   const [copyMessage, setCopyMessage] = useState<string | null>(null);
   const [clock, setClock] = useState(() => Date.now());
+  // Whether the pairing link on show was made for both ways. A link made from the row starts one way.
+  const [bothWays, setBothWays] = useState(false);
+  const now = useNow();
   // A dialog shows why its own action failed, since a toast cannot be reached from a modal dialog.
   // If a dialog has closed by the time the answer arrives, a toast says it instead.
   const [networkError, failNetwork, clearNetworkError] = useFailure(networkOpen);
+  // The name being typed for this PC, or null while its dialog is closed.
+  const [naming, setNaming] = useState<string | null>(null);
+  const [nameError, failName, clearNameError] = useFailure(naming !== null);
   const [inviteError, failInvite, clearInviteError] = useFailure(invite !== null);
   const revokingOpen = app?.sharing.clients.some((client) => client.id === revoking) ?? false;
   const [revokeError, failRevoke, clearRevokeError] = useFailure(revokingOpen);
@@ -515,6 +616,7 @@ export function ConnectionsSettings() {
   const connected = connection === "connected";
   // Each control waits only for its own action, so a slow one never holds back the rest.
   const waiting = (key: string) => !connected || pending.has(key);
+  const renameKey = "device:rename";
   const applying = pending.has(actionKeys.sharing);
   // Network access, pairing, and saved environments all keep a protected credential. Where there is
   // no protected storage they stay off, and the note explains why.
@@ -541,6 +643,13 @@ export function ConnectionsSettings() {
   const tailnetAddress =
     liveTailscaleIp ?? app.networkAddresses.find((a) => isTailscalePeerAddress(a));
   const origin = app.sharing.enabled ? `https://${app.sharing.address}:${app.sharing.port}` : null;
+  // Paired PCs refuse the certificate after this, and only a new pairing follows a new one: said a
+  // month ahead, so the owner can choose the day.
+  const certificateEnds = app.sharing.certificateExpiresAt ?? null;
+  const certificateEnding =
+    !app.sharing.error &&
+    certificateEnds !== null &&
+    Date.parse(certificateEnds) - now < 30 * 86_400_000;
   const remaining = invite
     ? Math.max(0, Math.ceil((Date.parse(invite.expiresAt) - clock) / 1000))
     : 0;
@@ -552,11 +661,11 @@ export function ConnectionsSettings() {
     );
   };
   // `onError` is for a dialog that shows the failure itself; from a menu or button it is a toast.
-  const makeInvitation = (onError?: (message: string) => void) => {
+  const makeInvitation = (onError?: (message: string) => void, mutual = bothWays) => {
     clearInviteError();
     void mutate(
       "/api/application/invitation",
-      {},
+      mutual ? { mutual } : {},
       decodeInvitation,
       "Pairing link created.",
       "POST",
@@ -564,6 +673,7 @@ export function ConnectionsSettings() {
     ).then((result) => {
       if (result) {
         setInvite(result);
+        setBothWays(mutual);
         setClock(Date.now());
         setCopyMessage(null);
       }
@@ -612,10 +722,19 @@ export function ConnectionsSettings() {
                 Refresh connections
               </MenuItem>
               <MenuItem
+                disabled={!connected}
+                onClick={() => {
+                  clearNameError();
+                  setNaming(snapshot.device.label);
+                }}
+              >
+                Rename this PC…
+              </MenuItem>
+              <MenuItem
                 disabled={
                   waiting(actionKeys.invitation) || !app.sharing.enabled || !!app.sharing.error
                 }
-                onClick={() => makeInvitation()}
+                onClick={() => makeInvitation(undefined, false)}
               >
                 Create pairing link
               </MenuItem>
@@ -641,6 +760,16 @@ export function ConnectionsSettings() {
                   <span role="status">{app.sharing.notice}</span>
                 </>
               )}
+              {certificateEnding && (
+                <>
+                  {" "}
+                  <span role="status">
+                    The HTTPS certificate of this PC expires {timestamp(certificateEnds)}. Paired
+                    PCs cannot read this PC after that until you turn Network access off and on, and
+                    they must then pair again.
+                  </span>
+                </>
+              )}
             </>
           }
         >
@@ -649,7 +778,7 @@ export function ConnectionsSettings() {
               <Button
                 variant="ghost"
                 disabled={waiting(actionKeys.invitation)}
-                onClick={() => makeInvitation()}
+                onClick={() => makeInvitation(undefined, false)}
               >
                 Pair device
               </Button>
@@ -726,45 +855,68 @@ export function ConnectionsSettings() {
                 disabled={
                   waiting(actionKeys.invitation) || !app.sharing.enabled || !!app.sharing.error
                 }
-                onClick={() => makeInvitation()}
+                onClick={() => makeInvitation(undefined, false)}
               >
                 Create pairing link
               </Button>
             </SettingRow>
             {app.sharing.clients.map((client) => (
-              <SettingRow
-                key={client.id}
-                label={client.label}
-                searchable={false}
-                description={
-                  <>
-                    Paired {timestamp(client.createdAt)} ·{" "}
-                    {client.canUpdate === true ? "Can start updates" : "Cannot start updates"}
-                  </>
-                }
-              >
-                <Switch
-                  aria-label={`Allow updates from ${client.label}`}
-                  checked={client.canUpdate === true}
-                  disabled={waiting(actionKeys.client(client.id))}
-                  onCheckedChange={(value) => {
-                    if (value) {
-                      clearAllowError();
-                      setAllowing(client.id);
-                    } else void setClientUpdates(client.id, false);
-                  }}
-                />
-                <Button
-                  variant="ghost"
-                  disabled={waiting(actionKeys.client(client.id))}
-                  onClick={() => {
-                    clearRevokeError();
-                    setRevoking(client.id);
-                  }}
+              <Fragment key={client.id}>
+                <SettingRow
+                  label={client.label}
+                  searchable={false}
+                  description={
+                    <>
+                      Paired {timestamp(client.createdAt)} ·{" "}
+                      {client.canUpdate === true ? "Can start updates" : "Cannot start updates"}
+                    </>
+                  }
                 >
-                  Revoke access
-                </Button>
-              </SettingRow>
+                  <Switch
+                    aria-label={`Allow updates from ${client.label}`}
+                    checked={client.canUpdate === true}
+                    disabled={waiting(actionKeys.client(client.id))}
+                    onCheckedChange={(value) => {
+                      if (value) {
+                        clearAllowError();
+                        setAllowing(client.id);
+                      } else void setClientUpdates(client.id, false);
+                    }}
+                  />
+                  <Button
+                    variant="ghost"
+                    disabled={waiting(actionKeys.client(client.id))}
+                    onClick={() => {
+                      clearRevokeError();
+                      setRevoking(client.id);
+                    }}
+                  >
+                    Revoke access
+                  </Button>
+                </SettingRow>
+                <SettingRow
+                  label={`Snooze and ignore from ${client.label}`}
+                  searchable={false}
+                  description="Lets that PC hide this PC's findings. Each rule it makes is listed under Snoozed & ignored with its name."
+                >
+                  <Switch
+                    aria-label={`Allow ${client.label} to snooze and ignore this PC's findings`}
+                    checked={client.canTriage === true}
+                    disabled={waiting(actionKeys.client(client.id))}
+                    onCheckedChange={(allowed) => {
+                      void change(
+                        "clients/triage",
+                        { id: client.id, allowed },
+                        allowed
+                          ? "Snooze and ignore allowed."
+                          : "Snooze and ignore no longer allowed.",
+                        "PATCH",
+                        { key: actionKeys.client(client.id) },
+                      );
+                    }}
+                  />
+                </SettingRow>
+              </Fragment>
             ))}
           </div>
         </details>
@@ -957,6 +1109,57 @@ export function ConnectionsSettings() {
           </form>
         </Dialog>
       )}
+      {naming !== null && (
+        <Dialog
+          title="Rename this PC"
+          description="The name this PC goes by here and on the PCs connected to it, which pick it up the next time they read this one. Pairings are not affected."
+          dismissible={!pending.has(renameKey)}
+          onClose={() => setNaming(null)}
+        >
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              clearNameError();
+              void mutate(
+                "/api/device",
+                { label: naming },
+                decodeDevice,
+                "This PC was renamed.",
+                "PATCH",
+                { key: renameKey, onError: failName },
+              ).then((result) => {
+                if (result) setNaming(null);
+              });
+            }}
+          >
+            <Input
+              aria-label="Name of this PC"
+              value={naming}
+              onChange={(event) => setNaming(event.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={pending.has(renameKey)}
+            />
+            {nameError && (
+              <p className="error-text mt-3" role="alert">
+                {nameError}
+              </p>
+            )}
+            <div className="row-actions mt-3">
+              <Button onClick={() => setNaming(null)} disabled={pending.has(renameKey)}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={waiting(renameKey) || !naming.trim()}
+              >
+                Rename
+              </Button>
+            </div>
+          </form>
+        </Dialog>
+      )}
       {invite && pairing && app.sharing.enabled && (
         <Dialog
           title="Pair another device"
@@ -990,6 +1193,21 @@ export function ConnectionsSettings() {
               Create new link
             </Button>
           </div>
+          <label className="field-label flex-row items-center justify-between gap-3">
+            <span>
+              Also read that PC from here
+              <span className="muted small block">
+                The other PC is asked to let this one read it in the same step. Changing this makes
+                a new link.
+              </span>
+            </span>
+            <Switch
+              aria-label="Also read that PC from here"
+              checked={bothWays}
+              disabled={waiting(actionKeys.invitation)}
+              onCheckedChange={(value) => makeInvitation(failInvite, value)}
+            />
+          </label>
           {inviteError && (
             <p className="connection-form-error" role="alert">
               {inviteError}

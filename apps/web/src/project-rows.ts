@@ -29,23 +29,35 @@ export type DependencyRow = {
   views: ReadonlySet<DependencyView>;
 };
 
-/** "41 advisories · 106 updates", from the findings no rule hides; without any, what that rests on. */
+/**
+ * "41 advisories · 106 updates", from the findings no rule hides; without any, what that rests on.
+ * Git and private packages, which no public source can check, are counted after it.
+ */
 export function projectSummary(
   evidence: Pick<ScanEvidence, "status" | "lastSuccess">,
   findings: readonly Finding[],
   deviceId: string,
+  dependencies: readonly Pick<Dependency, "origin" | "packageName">[] = [],
 ): string {
+  const outside = new Set(
+    dependencies
+      .filter((item) => item.origin === "git" || item.origin === "unknown")
+      .map((item) => item.packageName),
+  ).size;
+  const limit = outside ? ` · ${plural(outside, "package")} outside public checks` : "";
   const counts = findingCounts(findings, deviceId);
   const found = [
     counts.advisories && plural(counts.advisories, "advisory", "advisories"),
     counts.updates && plural(counts.updates, "update"),
     counts.lifecycle && plural(counts.lifecycle, "lifecycle notice"),
   ].filter(Boolean);
-  if (found.length) return found.join(" · ");
+  if (found.length) return found.join(" · ") + limit;
   if (evidence.lastSuccess === null) return "No successful scan yet";
-  return findingsRetained(evidence.status)
-    ? "No findings in earlier evidence"
-    : "No recorded findings";
+  return (
+    (findingsRetained(evidence.status)
+      ? "No findings in earlier evidence"
+      : "No recorded findings") + limit
+  );
 }
 
 /** A lookup that failed or never ran for a dependency it applies to: its result is unknown, not clean. */
@@ -98,21 +110,24 @@ export function dependencyRows(
       views.add("security");
     if (candidate)
       views.add(updateKind(lead.resolved, candidate) === "major" ? "major" : "compatible");
-    if (related.some((finding) => finding.kind === "lifecycle")) views.add("deprecated");
+    // A deprecation finding, or the lockfile's own word for a package no lookup read.
+    if (lead.deprecated !== undefined || related.some((finding) => finding.kind === "lifecycle"))
+      views.add("deprecated");
     if (items.some(unchecked)) views.add("unchecked");
     return { key, items, findings: related, views };
   });
 }
 
-/** The project with the worst open advisory first; among equals, the one with most findings. */
+/** Pinned projects first; then the project with the worst open advisory, and among equals the one with most findings. */
 export function compareProjects(
-  a: { project: Pick<Project, "name">; open: readonly Finding[] },
-  b: { project: Pick<Project, "name">; open: readonly Finding[] },
+  a: { project: Pick<Project, "name" | "pinned">; open: readonly Finding[] },
+  b: { project: Pick<Project, "name" | "pinned">; open: readonly Finding[] },
 ): number {
   const worst = (findings: readonly Finding[]) =>
     findings.filter((finding) => finding.kind === "advisory").sort(compareFindings)[0];
   const [left, right] = [worst(a.open), worst(b.open)];
   return (
+    Number(b.project.pinned === true) - Number(a.project.pinned === true) ||
     (left && right
       ? compareFindings({ ...left, name: "" }, { ...right, name: "" })
       : Number(right !== undefined) - Number(left !== undefined)) ||
@@ -120,3 +135,42 @@ export function compareProjects(
     a.project.name.localeCompare(b.project.name, "en")
   );
 }
+
+const every = (minutes: number) =>
+  minutes === 10080
+    ? "every week"
+    : minutes === 1440
+      ? "every day"
+      : minutes === 60
+        ? "every hour"
+        : minutes % 60 === 0
+          ? `every ${minutes / 60} hours`
+          : `every ${minutes} min`;
+const sentence = (text: string) => text[0]!.toUpperCase() + text.slice(1);
+
+/** The intervals every schedule control offers, in minutes, with the one in use among them. */
+export const scanIntervalMinutes = (current?: number): number[] =>
+  [...new Set([15, 60, 360, 720, 1440, ...(current === undefined ? [] : [current])])].sort(
+    (a, b) => a - b,
+  );
+
+/** What one project's automatic scans can follow: the shared interval, its own, or none. */
+export function scheduleChoices(
+  schedule: Project["schedule"],
+  sharedMinutes: number,
+): { value: string; label: string }[] {
+  const own = typeof schedule === "number" ? schedule : undefined;
+  return [
+    { value: "shared", label: `With the other projects (${every(sharedMinutes)})` },
+    // A project that rarely changes can also wait a week.
+    ...[...new Set([...scanIntervalMinutes(own), 10080])]
+      .sort((a, b) => a - b)
+      .map((minutes) => ({ value: String(minutes), label: sentence(every(minutes)) })),
+    { value: "paused", label: "No automatic scans" },
+  ];
+}
+export const scheduleValue = (schedule: Project["schedule"]): string =>
+  schedule === undefined ? "shared" : String(schedule);
+/** The change a chosen value asks for; null follows the shared interval again. */
+export const scheduleChange = (value: string): "paused" | number | null =>
+  value === "shared" ? null : value === "paused" ? "paused" : Number(value);

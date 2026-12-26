@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { WAIT_FOR_TOOL_UPDATE } from "@versionstead/contracts/desktop";
 import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
@@ -90,12 +91,15 @@ export async function runRemoteUpdates(options: {
     }
     await reportApp();
   };
+  // Names this run of the app, so the coordinator can tell a relaunched app from the one before:
+  // that one's batch went with it, and must not keep this PC busy for paired PCs.
+  const poll = { headers: { "X-Versionstead-App": randomUUID() } };
   let backoff = 1000;
   while (!signal.aborted) {
     await reportApp();
     let delivery;
     try {
-      const response = await request("/api/remote-updates/next");
+      const response = await request("/api/remote-updates/next", poll);
       if (response.status === 204) delivery = null;
       else if (response.ok) delivery = decodeRemoteUpdateDelivery(await response.json());
       else {

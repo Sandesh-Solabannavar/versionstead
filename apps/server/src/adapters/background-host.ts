@@ -459,6 +459,20 @@ export const coordinatorControl: CoordinatorControl = {
   },
 };
 
+/** A background service's state as values; `status` reports them beside the lines it prints. */
+export type HostStatus = {
+  /** Whether the unit file, LaunchAgent or sign-in task is installed. */
+  installed: boolean;
+  /** The service manager's own word: systemd's is-active, launchd's state, Task Scheduler's status in Windows' language. */
+  manager: string;
+  /** systemd only: is-enabled's word. */
+  enabled?: string;
+  /** Linux only: whether lingering is on. Absent when it could not be checked. */
+  lingering?: boolean;
+  /** Who serves the data directory. Absent when no data directory is known. */
+  coordinator?: "host" | "other" | "none";
+};
+
 export type HostContext = Omit<HostPaths, "dataDir"> & {
   platform: NodeJS.Platform;
   home: string;
@@ -478,6 +492,8 @@ export type HostContext = Omit<HostPaths, "dataDir"> & {
   /** Windows PowerShell, which reads the data directory's access list and the task's XML; tests stand in for it. */
   powershell?: PowerShellRunner;
   out: (line: string) => void;
+  /** Given what `status` found, once, after its lines. */
+  report?: (status: HostStatus) => void;
   coordinator?: CoordinatorControl;
   /** Fixed tool locations; tests name them, real runs look in /usr/bin and /bin, or System32 on Windows. */
   tools?: {
@@ -633,6 +649,7 @@ async function readiness(context: HostContext, control: CoordinatorControl, data
           : "not running as the background host"
     }`,
   );
+  return { coordinator: serving === "host" || serving === "other" ? serving : ("none" as const) };
 }
 
 async function launchd(action: HostAction, context: HostContext, control: CoordinatorControl) {
@@ -657,8 +674,11 @@ async function launchd(action: HostAction, context: HostContext, control: Coordi
   };
   const status = async (isInstalled: boolean, dataDir: string | undefined) => {
     context.out(`LaunchAgent: ${isInstalled ? "installed" : "not installed"}`);
-    context.out(`launchd: ${await state()}`);
-    if (dataDir) await readiness(context, control, dataDir);
+    const manager = await state();
+    context.out(`launchd: ${manager}`);
+    // Read first: the lines it prints are owed with or without someone to report to.
+    const serving = dataDir ? await readiness(context, control, dataDir) : {};
+    context.report?.({ installed: isInstalled, manager, ...serving });
   };
   if (action === "install") {
     const paths = installPaths(context);
@@ -755,10 +775,20 @@ async function systemd(action: HostAction, context: HostContext, control: Coordi
   };
   const status = async (isInstalled: boolean, dataDir: string | undefined) => {
     context.out(`Unit file: ${isInstalled ? "installed" : "not installed"}`);
-    context.out(`Enabled: ${(await user("is-enabled", SYSTEMD_UNIT)).stdout.trim() || "unknown"}`);
-    context.out(`Active: ${(await user("is-active", SYSTEMD_UNIT)).stdout.trim() || "unknown"}`);
-    await linger(context, false);
-    if (dataDir) await readiness(context, control, dataDir);
+    const enabled = (await user("is-enabled", SYSTEMD_UNIT)).stdout.trim() || "unknown";
+    const manager = (await user("is-active", SYSTEMD_UNIT)).stdout.trim() || "unknown";
+    context.out(`Enabled: ${enabled}`);
+    context.out(`Active: ${manager}`);
+    const lingering = await linger(context, false);
+    // Read first: the lines it prints are owed with or without someone to report to.
+    const serving = dataDir ? await readiness(context, control, dataDir) : {};
+    context.report?.({
+      installed: isInstalled,
+      manager,
+      enabled,
+      ...(lingering !== undefined && { lingering }),
+      ...serving,
+    });
   };
   if (action === "install") {
     const paths = installPaths(context);
@@ -848,14 +878,14 @@ async function schtasks(action: HostAction, context: HostContext, control: Coord
   const status = async (isInstalled: boolean, dataDir: string | undefined) => {
     context.out(`Sign-in task: ${isInstalled ? "installed" : "not installed"}`);
     const query = await task("/Query", "/FO", "CSV", "/NH", "/TN", name);
-    context.out(
-      `Task Scheduler: ${
-        query.code !== 0
-          ? "not registered"
-          : (/"([^"]*)"\s*$/.exec(query.stdout.trim())?.[1] ?? "unknown")
-      }`,
-    );
-    if (dataDir) await readiness(context, control, dataDir);
+    const manager =
+      query.code !== 0
+        ? "not registered"
+        : (/"([^"]*)"\s*$/.exec(query.stdout.trim())?.[1] ?? "unknown");
+    context.out(`Task Scheduler: ${manager}`);
+    // Read first: the lines it prints are owed with or without someone to report to.
+    const serving = dataDir ? await readiness(context, control, dataDir) : {};
+    context.report?.({ installed: isInstalled, manager, ...serving });
   };
   if (action === "install") {
     // The old boot task ran as LocalService on the same data directory; only an administrator can remove it.
@@ -984,11 +1014,13 @@ async function linger(context: HostContext, install: boolean) {
     return;
   }
   const shown = await context.run(loginctl, ["show-user", context.user, "--property=Linger"]);
+  const on = /^Linger=yes$/m.test(shown.stdout);
   context.out(
-    /^Linger=yes$/m.test(shown.stdout)
+    on
       ? `Lingering: on (runs before login and after logout). ${keyringNote}`
       : "Lingering: off. Monitoring stops when you log out. Run install again with --linger to monitor before login and after logout.",
   );
+  return on;
 }
 
 /** Installs or operates the Windows sign-in task, macOS LaunchAgent or Linux systemd user service that hosts the coordinator. */

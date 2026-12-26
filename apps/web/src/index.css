@@ -447,6 +447,33 @@
 .settings-switch-thumb[data-checked] {
   transform: translateX(12px);
 }
+/* A high-contrast mode drops every background colour except the system's own, and these states are
+   shown by a background: without this an on switch looks like an off one, and the chosen page, tab,
+   mode, and theme look like the rest. */
+@media (forced-colors: active) {
+  .settings-switch-thumb {
+    background: ButtonText;
+  }
+  .settings-switch[data-checked] {
+    background: Highlight;
+    border-color: Highlight;
+  }
+  .settings-switch[data-checked] > .settings-switch-thumb {
+    background: HighlightText;
+  }
+  nav a[aria-current="page"],
+  .tab[aria-pressed="true"],
+  .tabs [data-slot="button"][aria-pressed="true"],
+  .appearance-mode-card[aria-pressed="true"],
+  .theme-orb-button[aria-pressed="true"],
+  .settings-search-results button[aria-selected="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .appearance-range input::-webkit-slider-runnable-track {
+    border: 1px solid ButtonText;
+  }
+}
 .row-actions,
 .sidebar-utilities {
   display: flex;
@@ -1537,6 +1564,25 @@ th {
   font-weight: 500;
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
+}
+.sort-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.sort-heading:hover,
+th[aria-sort] .sort-heading {
+  color: var(--foreground);
+}
+.sort-heading svg {
+  width: 11px;
+  height: 11px;
 }
 td {
   padding: 13px 9px;
@@ -2667,6 +2713,10 @@ input {
 .tool-row:hover {
   background: var(--hover);
 }
+/* These rows open nothing, so they do not light up like the tools above them. */
+.system-package-row:hover {
+  background: none;
+}
 .tool-row-name > * {
   display: inline-block;
   vertical-align: middle;
@@ -3101,6 +3151,16 @@ input {
   position: absolute;
   top: 50%;
   transform: translate(-50%, -50%);
+}
+.history tbody tr:focus {
+  background: var(--hover);
+}
+button.timeline-point {
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
 }
 .timeline-mark {
   display: grid;

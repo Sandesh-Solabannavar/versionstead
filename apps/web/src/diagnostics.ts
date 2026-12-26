@@ -1,3 +1,4 @@
+import { healthLines, type HealthCheck } from "@versionstead/contracts/health";
 import type { Diagnostics, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { hostLabel } from "./monitoring-view.ts";
 
@@ -11,7 +12,7 @@ export function databaseText({ status, sizeBytes }: Diagnostics["database"]): st
     case "ok":
       return `The database passed its check (${fileSize(sizeBytes)}).`;
     case "damaged":
-      return "The database is damaged, so changes may not be saved. Quit Versionstead, then restore it from a backup or move it aside to start fresh.";
+      return "The database is damaged, so changes may not be saved. Quit Versionstead, then run versionstead restore FILE with a backup made by versionstead backup, or move the database aside to start fresh.";
     case "unreadable":
       return "The database could not be opened, so it was not checked. Check its file permissions.";
     case "missing":
@@ -25,6 +26,7 @@ export function diagnosticsReport(
   runtime: MonitoringSnapshot["runtime"],
   version: string,
   desktop: boolean,
+  checks: readonly HealthCheck[] = [],
 ): string {
   return [
     "Versionstead diagnostics",
@@ -40,5 +42,6 @@ export function diagnosticsReport(
         : ""
     }`,
     `Log: ${logBytes === null ? "not read" : fileSize(logBytes)}`,
+    ...healthLines(checks),
   ].join("\n");
 }

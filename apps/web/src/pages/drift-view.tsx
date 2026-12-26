@@ -7,7 +7,7 @@ import { pcUpdateHold, plural, uniqueRowLabels } from "../monitoring-view";
 import { behindFirst, usageAction, type driftCoverage, type DriftRow } from "../version-drift";
 import { parseSemver } from "../versions";
 import { CommandBlock, Dialog, EmptyState, UpdateKindBadge } from "../ui";
-import { PagedTable } from "./shared";
+import { byText, PagedTable, useTableSort } from "./shared";
 
 /** One target's versions of a package: aligned, behind, or a newer prerelease the row leaves alone. */
 function DriftCell({ row, subjectId }: { row: DriftRow; subjectId: string }) {
@@ -48,6 +48,7 @@ export function VersionDriftTable({
   coverage,
   projects,
   deviceId,
+  computers,
   search,
   select,
 }: {
@@ -55,6 +56,8 @@ export function VersionDriftTable({
   coverage: ReturnType<typeof driftCoverage>;
   projects: readonly Project[];
   deviceId: string;
+  /** The connected PCs, each a column when one of its global tools is in a row. */
+  computers: readonly { id: string; label: string }[];
   search: string;
   select: (key: string) => void;
 }) {
@@ -67,6 +70,7 @@ export function VersionDriftTable({
       ),
     [rows, search],
   );
+  const sort = useTableSort("drift", visible, driftSorts);
   if (!visible.length)
     return rows.length > 0 ? (
       <EmptyState level={3} title="No drifting packages match this search">
@@ -88,8 +92,8 @@ export function VersionDriftTable({
           {coverage.compared > 0
             ? `${plural(coverage.compared, "package")} with more than one copy ${coverage.compared === 1 ? "resolves" : "each resolve"} to one version. `
             : "No package has more than one copy in collected evidence. "}
-          Only direct registry dependencies, and npm and Bun global tools, with SemVer versions are
-          compared.
+          Only direct registry dependencies, and npm, Bun and pnpm global tools, with SemVer
+          versions are compared.
         </p>
         {coverage.unchecked.length > 0 && (
           <p>Not compared, no successful scan yet: {coverage.unchecked.join(", ")}.</p>
@@ -111,6 +115,7 @@ export function VersionDriftTable({
   const columns = [
     ...projects.map((project) => ({ id: project.id, label: labels.get(project.id) })),
     { id: deviceId, label: "This PC" },
+    ...computers.map((computer) => ({ id: computer.id, label: computer.label })),
   ].filter((column) => inUse.has(column.id));
   return (
     <PagedTable
@@ -118,7 +123,7 @@ export function VersionDriftTable({
       label="Version drift"
       head={
         <tr>
-          <th scope="col">Package</th>
+          {sort.th("Package")}
           {columns.map((column) => (
             <th scope="col" key={column.id}>
               {column.label}
@@ -129,7 +134,7 @@ export function VersionDriftTable({
           </th>
         </tr>
       }
-      rows={visible}
+      rows={sort.rows}
       renderRow={(row) => (
         <tr key={row.key}>
           <td>
@@ -222,6 +227,10 @@ export function VersionDriftDetails({ row, close }: { row: DriftRow; close: () =
               </div>
               {action === "unchanged" ? (
                 <span className="muted small">No change needed</span>
+              ) : action === "elsewhere" ? (
+                <span className="small">
+                  No command here: update it on that PC, or from its page in Versionstead.
+                </span>
               ) : action === "none" ? (
                 <span className="small">
                   No safe command (an alias, a source that is not the registry, or a workspace path
@@ -242,3 +251,5 @@ export function VersionDriftDetails({ row, close }: { row: DriftRow; close: () =
     </Dialog>
   );
 }
+
+const driftSorts = { Package: byText((row: DriftRow) => row.packageName) };

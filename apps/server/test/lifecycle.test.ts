@@ -8,7 +8,7 @@ import { decodeRemoteEvidence } from "@versionstead/contracts/application";
 import { decodeMonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { MonitoringCoordinator } from "../dist/monitoring.js";
 import { MonitoringStorage } from "../dist/storage.js";
-import { lifecycleVerdict, loadLifecycle } from "../dist/adapters/lifecycle.js";
+import { lifecycleVerdict, loadLifecycle, patchNote } from "../dist/adapters/lifecycle.js";
 import type { InventoryResult } from "../dist/adapters/inventory.js";
 import { selectDirectory } from "../dist/adapters/projects.js";
 
@@ -28,7 +28,7 @@ async function temporary() {
   return path;
 }
 
-test("lifecycle findings with an effective date survive storage, and the coordinator reports v10", async (t) => {
+test("lifecycle findings with an effective date survive storage, and the coordinator reports v11", async (t) => {
   const dataDir = join(await temporary(), "state");
   let coordinator = new MonitoringCoordinator({ dataDir, lookup: false });
   const device = coordinator.snapshot().device;
@@ -61,7 +61,7 @@ test("lifecycle findings with an effective date survive storage, and the coordin
   coordinator = new MonitoringCoordinator({ dataDir, lookup: false });
   t.after(() => coordinator.close());
   const snapshot = coordinator.snapshot();
-  assert.equal(snapshot.features, "settings-repositories-connections-v10");
+  assert.equal(snapshot.features, "settings-repositories-connections-v11");
   const finding = snapshot.findings.find((item) => item.id === "lifecycle-fixture");
   assert.equal(finding.kind, "lifecycle");
   assert.equal(finding.effectiveDate, "2026-04-30");
@@ -192,7 +192,15 @@ const nodejs = {
         latest: { name: "24.21.0", date: "2026-09-08", link: "https://nodejs.org/" },
         custom: null,
       },
-      { name: "20", isEoas: true, eoasFrom: "2024-10-22", isEol: true, eolFrom: "2026-04-30" },
+      {
+        name: "20",
+        isEoas: true,
+        eoasFrom: "2024-10-22",
+        isEol: true,
+        eolFrom: "2026-04-30",
+        // Not a version: the line's dates still count, its latest release is unknown.
+        latest: { name: "twenty", date: 7 },
+      },
     ],
   },
 };
@@ -236,13 +244,16 @@ test("endoflife.date data is fetched once per product per day and cached with it
     eolFrom: "2028-04-30",
     isEoas: false,
     eoasFrom: "2026-10-20",
+    latest: "24.21.0",
   });
+  assert.equal(first.data.get("nodejs").releases[1].latest, null);
   assert.deepEqual(first.data.get("electron").releases[1], {
     cycle: "42",
     isEol: false,
     eolFrom: "2026-10-20",
     isEoas: null,
     eoasFrom: null,
+    latest: null,
   });
   await loadLifecycle(["nodejs"], cache, fetcher, attempts, fixedNow + 23 * 3_600_000);
   assert.equal(calls.length, 2, "A copy younger than 24 hours is used without a request");
@@ -341,16 +352,39 @@ test("lifecycle verdicts follow end of life, the 90-day window, and active suppo
   // Every cycle the test reads a severity from is a finding.
   const verdict = (cycle) =>
     lifecycleVerdict(
-      { product: "nodejs", cycle, version: `${cycle}.1.0`, sources: ["engines.node"] },
+      { product: "nodejs", cycle, version: `${cycle}.1.0`, sources: [".nvmrc"] },
       data,
       fixedNow,
     ) as Extract<import("../dist/adapters/lifecycle.js").LifecycleVerdict, { kind: "finding" }>;
+  // Only the engines floor: the lowest version allowed, which is not said to be the one in use.
+  const floor = lifecycleVerdict(
+    { product: "nodejs", cycle: "20", version: ">=20", sources: ["engines.node"] },
+    data,
+    fixedNow,
+  ) as typeof verdict extends (cycle: string) => infer R ? R : never;
+  assert.deepEqual(floor, {
+    kind: "finding",
+    severity: "high",
+    effectiveDate: "2026-04-30",
+    description:
+      "Node.js 20, the lowest version engines.node allows, reached end of life on 2026-04-30 (endoflife.date, checked 2026-10-08). Source: engines.node. Name the version in use in .nvmrc or .node-version to check that one instead.",
+  });
+  assert.equal(
+    (
+      lifecycleVerdict(
+        { product: "bun", cycle: "20", version: ">=20", sources: ["engines.bun"] },
+        data,
+        fixedNow,
+      ) as typeof floor
+    ).description,
+    "Bun 20, the lowest version engines.bun allows, reached end of life on 2026-04-30 (endoflife.date, checked 2026-10-08). Source: engines.bun. Name the version in use in .tool-versions to check that one instead.",
+  );
   assert.deepEqual(verdict("24"), {
     kind: "finding",
     severity: "low",
     effectiveDate: "2026-10-20",
     description:
-      "Node.js 24 leaves active support on 2026-10-20; security support ends 2028-04-30 (endoflife.date, checked 2026-10-08). Source: engines.node.",
+      "Node.js 24 leaves active support on 2026-10-20; security support ends 2028-04-30 (endoflife.date, checked 2026-10-08). Source: .nvmrc.",
   });
   assert.equal(verdict("22").severity, "low");
   assert.match(
@@ -369,6 +403,73 @@ test("lifecycle verdicts follow end of life, the 90-day window, and active suppo
     kind: "note",
     text: "Node.js 27 is not listed by endoflife.date (checked 2026-10-08); its lifecycle is unknown.",
   });
+});
+
+test("a framework's lifecycle is fetched, cached and judged like a runtime's", async () => {
+  const cache = memoryCache();
+  const calls = [];
+  const fetcher = async (url) => {
+    calls.push(url);
+    return Response.json({
+      result: {
+        name: "vue",
+        releases: [{ name: "3.4", isEol: true, eolFrom: "2024-09-03", latest: { name: "3.4.38" } }],
+      },
+    });
+  };
+  const attempts = new Map();
+  await loadLifecycle(["vue"], cache, fetcher, attempts, fixedNow);
+  const again = await loadLifecycle(["vue"], cache, fetcher, attempts, fixedNow + 1000);
+  assert.deepEqual(calls, ["https://endoflife.date/api/v1/products/vue/"], "The copy is reused");
+  const vue = {
+    product: "vue" as const,
+    cycle: "3.4",
+    version: "3.4.21",
+    sources: ["vue in the lockfile"],
+  };
+  assert.match(
+    (lifecycleVerdict(vue, again.data.get("vue"), fixedNow) as { description: string }).description,
+    /^Vue 3\.4 reached end of life on 2024-09-03/,
+  );
+  assert.match(patchNote(vue, again.data.get("vue")), /^Vue 3\.4\.21 is behind its line: 3\.4\.38/);
+});
+
+test("a runtime behind the latest release of its line gets a note, only when its exact version is known", () => {
+  const data: import("../dist/adapters/lifecycle.js").LifecycleData = {
+    product: "nodejs",
+    fetchedAt: "2026-10-08T09:00:00.000Z",
+    releases: [
+      {
+        cycle: "24",
+        isEol: false,
+        eolFrom: "2028-04-30",
+        isEoas: false,
+        eoasFrom: "2026-10-20",
+        latest: "24.13.1",
+      },
+      // A copy saved before the latest release was kept.
+      { cycle: "22", isEol: false, eolFrom: "2027-04-30", isEoas: true, eoasFrom: "2025-10-21" },
+    ],
+  };
+  const note = (version, sources = [".nvmrc"], cycle = "24") =>
+    patchNote({ product: "nodejs", cycle, version, sources }, data);
+  assert.equal(
+    note("24.11.0", [".nvmrc", "engines.node"]),
+    "Node.js 24.11.0 is behind its line: 24.13.1 is the latest Node.js 24 release (endoflife.date, checked 2026-10-08). Source: .nvmrc, engines.node.",
+  );
+  assert.match(note("24.13.1-rc.1"), /^Node\.js 24\.13\.1-rc\.1 is behind/);
+  assert.equal(note("24.13.1"), null, "The latest release is not behind");
+  assert.equal(note("24.14.0"), null, "A release newer than the copy knows is not behind");
+  assert.equal(note("24"), null, "A major alone names no release");
+  assert.equal(note("24.11"), null);
+  assert.equal(note(">=24.11.0", ["engines.node"]), null);
+  assert.equal(
+    note("24.11.0", ["engines.node"]),
+    null,
+    "A floor is what is allowed, not what runs",
+  );
+  assert.equal(note("22.1.0", [".nvmrc"], "22"), null, "No latest release known: nothing is said");
+  assert.equal(note("9.1.0", [".nvmrc"], "9"), null, "An unlisted line has no latest release");
 });
 
 test("endoflife.date days must be real calendar days, or the product's data is unusable", async () => {
@@ -661,14 +762,17 @@ test("a project's declared runtimes become lifecycle findings that never notify 
       f.packageName,
       f.source,
     ]),
-    [
-      ["Node.js 20", "high", isoDay(-30), ">=20", null, "endoflife.date"],
-      ["Node.js 24", "low", isoDay(12), "24.1.0", null, "endoflife.date"],
-    ],
+    // .nvmrc names the version in use; the end-of-life floor engines.node allows is a note.
+    [["Node.js 24", "low", isoDay(12), "24.1.0", null, "endoflife.date"]],
   );
   assert.match(
-    lifecycle[1].description,
+    lifecycle[0].description,
     /^Node\.js 24 leaves active support on .* Source: \.nvmrc\.$/,
+  );
+  assert.ok(
+    snapshot.projects[0].evidence.coverage.includes(
+      "engines.node allows Node.js 20 and later; .nvmrc names the version in use, so only that is checked for end of life.",
+    ),
   );
   assert.equal(snapshot.notifications.length, 0, "Lifecycle findings do not notify");
   assert.ok(
@@ -701,14 +805,21 @@ test("This PC's Node.js and Bun get lifecycle findings, and unreachable endoflif
     lookup: false,
     inventoryLookup,
     sourceFetch: endoflife(calls, {
-      nodejs: [{ name: "20", isEol: true, eolFrom: isoDay(-30) }],
-      bun: [{ name: "1", isEol: false, eolFrom: null }],
+      nodejs: [{ name: "20", isEol: true, eolFrom: isoDay(-30), latest: { name: "20.20.2" } }],
+      bun: [{ name: "1", isEol: false, eolFrom: null, latest: { name: "1.4.0" } }],
     }),
   });
   t.after(() => coordinator.close());
   coordinator.changeSettings({ paused: true });
   await finishScan(coordinator, { target: "pc" });
   const snapshot = coordinator.snapshot();
+  assert.deepEqual(
+    snapshot.inventory.evidence.coverage.filter((line) => / is behind its line: /.test(line)),
+    [
+      `Node.js 20.11.1 is behind its line: 20.20.2 is the latest Node.js 20 release (endoflife.date, checked ${isoDay(0)}). Source: Node.js on the owner's PATH.`,
+    ],
+    "Bun runs its line's latest release, so only Node.js is named",
+  );
   assert.deepEqual(
     lifecycleOf(coordinator).map((f) => [f.subjectId, f.name, f.severity]),
     [[snapshot.device.id, "Node.js 20", "high"]],
@@ -763,6 +874,65 @@ test("This PC's Node.js and Bun get lifecycle findings, and unreachable endoflif
       ),
     "Without a source fetch nothing is requested, and the gap is said",
   );
+});
+
+test("with the end-of-life notice on, a runtime that has reached end of life is announced", async (t) => {
+  const root = await temporary();
+  let nodeVersion = "24.3.0";
+  let clock = Date.now();
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    lookup: false,
+    now: () => clock,
+    inventoryLookup: inventoryOf(() => pcSources(root, nodeVersion)),
+    sourceFetch: endoflife([], {
+      nodejs: [
+        { name: "24", isEol: false, eolFrom: isoDay(600), isEoas: false, eoasFrom: isoDay(300) },
+        { name: "20", isEol: true, eolFrom: isoDay(-30) },
+      ],
+    }),
+  });
+  t.after(() => coordinator.close());
+  // The title shortens a long name, and a macOS runner's host name is long.
+  coordinator.renameDevice("Study");
+  assert.equal(coordinator.snapshot().settings.notifyEndOfLife, false, "off until asked for");
+  coordinator.changeSettings({ paused: true, notifyEndOfLife: true });
+  await finishScan(coordinator, { target: "pc" });
+  nodeVersion = "20.11.1";
+  await finishScan(coordinator, { target: "pc" });
+  const [finding] = lifecycleOf(coordinator);
+  assert.deepEqual([finding.name, finding.severity], ["Node.js 20", "high"]);
+  clock += 2_000;
+  const summary = coordinator.snapshot().notificationSummary;
+  assert.deepEqual(
+    [summary.title, summary.body, summary.filter, summary.endOfLifeCount],
+    [
+      `End of life: Node.js 20 in ${finding.subjectLabel}`,
+      "1 runtime reached end of life. Across this PC. Click to review.",
+      "all",
+      1,
+    ],
+  );
+  // Turning the notice off withdraws what was not shown yet.
+  coordinator.changeSettings({ notifyEndOfLife: false });
+  assert.equal(coordinator.snapshot().notificationSummary, null);
+});
+
+test("turning the end-of-life notice on does not announce a runtime that was already past it", async (t) => {
+  const root = await temporary();
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    lookup: false,
+    inventoryLookup: inventoryOf(() => pcSources(root, "20.11.1")),
+    sourceFetch: endoflife([], { nodejs: [{ name: "20", isEol: true, eolFrom: isoDay(-30) }] }),
+  });
+  t.after(() => coordinator.close());
+  coordinator.changeSettings({ paused: true });
+  await finishScan(coordinator, { target: "pc" });
+  assert.equal(lifecycleOf(coordinator)[0].severity, "high");
+  coordinator.changeSettings({ notifyEndOfLife: true });
+  await finishScan(coordinator, { target: "pc" });
+  assert.equal(coordinator.snapshot().notifications.length, 0);
 });
 
 test("a PC scan that cannot capture Node.js keeps its Node.js finding, and one that can replaces it", async (t) => {

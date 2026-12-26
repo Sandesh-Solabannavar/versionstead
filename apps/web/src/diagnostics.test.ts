@@ -21,7 +21,10 @@ test("a file that holds something never reads as 0 KB, nor as 1000 KB", () => {
 
 test("each database result says what it means, and only a passed check says so", () => {
   assert.equal(databaseText(checked("ok").database), "The database passed its check (5.3 MB).");
-  assert.match(databaseText(checked("damaged").database), /damaged.*Quit Versionstead/);
+  assert.match(
+    databaseText(checked("damaged").database),
+    /damaged.*Quit Versionstead, then run versionstead restore FILE with a backup made by versionstead backup/,
+  );
   assert.match(databaseText(checked("unreadable").database), /could not be opened, so it was not/);
   assert.match(databaseText(checked("missing").database), /file is missing/);
 });
@@ -52,4 +55,12 @@ test("the report holds versions, platform and results, and nothing that names th
   const report = diagnosticsReport(empty, runtime, "0.4.20", false);
   assert.match(report, /Window: browser\n/);
   assert.match(report, /Database: damaged\nLog: not read$/);
+  // What else was checked follows, a problem said in words.
+  assert.match(
+    diagnosticsReport(empty, runtime, "0.4.20", false, [
+      { id: "network-access", state: "problem", title: "Network access", detail: "Not listening." },
+      { id: "scans", state: "ok", title: "Last scans", detail: "No target's last scan failed." },
+    ]),
+    /Log: not read\nNetwork access: problem\. Not listening\.\nLast scans: No target's last scan failed\.$/,
+  );
 });

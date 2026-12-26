@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { access, constants, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, delimiter } from "node:path";
 import { tmpdir } from "node:os";
+import { setTimeout as pause } from "node:timers/promises";
 import semver from "semver";
 import {
   vendorTools,
@@ -61,13 +62,21 @@ const stableUpdate = (item: Installation) =>
   !semver.prerelease(item.version) &&
   semver.gt(item.availableVersion, item.version);
 
-function updateSpec(item: Installation) {
+/** The way back after an update: an earlier stable version, named by the caller from its own record. */
+const earlierStable = (item: Installation) =>
+  item.availableVersion !== null &&
+  semver.valid(item.availableVersion) !== null &&
+  !semver.prerelease(item.availableVersion) &&
+  semver.valid(item.version) !== null &&
+  semver.lt(item.availableVersion, item.version);
+
+function updateSpec(item: Installation, back = false) {
   if (
     !packageName(item.name) ||
     !item.packageId ||
     !packageName(item.packageId) ||
     item.origin !== "registry" ||
-    !stableUpdate(item)
+    !(back ? earlierStable(item) : stableUpdate(item))
   )
     throw new InputError(noStableUpdate);
   return item.name === item.packageId
@@ -130,10 +139,12 @@ export async function resolveGlobalToolUpdate(
     npm?: typeof npmGlobalCommand;
     executable?: typeof toolExecutable;
     vendor?: VendorHost;
+    /** `availableVersion` is an earlier version to install back. A vendor's updater has no such way. */
+    back?: boolean;
   } = {},
 ): Promise<GlobalToolUpdatePlan> {
   if (item.vendor) return resolveVendorUpdate(item.vendor, item, options.vendor ?? vendorHost());
-  const spec = updateSpec(item);
+  const spec = updateSpec(item, options.back);
   const sources = await (options.discover ?? discoverGlobalToolSources)(signal);
   const source = sources.find((s) => s.manager === item.manager);
   if (!source || source.status !== "detected" || !source.root || source.registry !== "public")
@@ -266,20 +277,56 @@ function executeVendorUpdate(plan: GlobalToolUpdatePlan, signal: AbortSignal) {
   });
 }
 
+/** A failed installer run. `output` is the end of what it printed, for the owner to read on request. */
+export class UpdateFailure extends InputError {
+  readonly output: string;
+  constructor(message: string, output: string) {
+    super(message);
+    this.output = output;
+  }
+}
+
+const outputKept = 8192;
+const networkFailure =
+  /\b(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ERR_SOCKET_TIMEOUT|ConnectionRefused|ConnectionClosed|FailedToOpenSocket|socket hang up)\b/;
+const stoppedMessage = "The update was stopped. Scan this PC before retrying.";
+// Terminal colour and cursor sequences: Escape, "[", then parameters and a final letter.
+const colourCodes = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[ -/]*[@-~]`, "g");
+
 /**
  * Runs a resolved plan. A package manager is a bounded, cancellable process tree; its raw output is
- * never logged or persisted. A vendor's updater is neither bounded nor stopped.
+ * never logged or persisted, and only the end of a failed run's is handed back, in memory. One
+ * network failure is tried once more: installing an exact version again is safe. A vendor's updater
+ * is neither bounded nor stopped.
  */
 export async function executeGlobalToolUpdate(
   plan: GlobalToolUpdatePlan,
   signal: AbortSignal,
   timeoutMs = 5 * 60_000,
+  retryDelayMs = 2000,
 ) {
-  if (signal.aborted) throw new InputError("The update was stopped. Scan this PC before retrying.");
+  if (signal.aborted) throw new InputError(stoppedMessage);
   if (plan.source === null) return executeVendorUpdate(plan, signal);
   if (!isAbsolute(plan.executable) || !(await stat(plan.executable)).isFile())
     throw new InputError("The package manager is unavailable.");
-  await new Promise<void>((resolve, reject) => {
+  const first = await runInstaller(plan, signal, timeoutMs);
+  if (!first) return;
+  if (!first.network) throw new UpdateFailure(first.message, first.output);
+  await pause(retryDelayMs, undefined, { signal }).catch(() => {});
+  if (signal.aborted) throw new InputError(stoppedMessage);
+  const second = await runInstaller(plan, signal, timeoutMs);
+  if (second)
+    throw new UpdateFailure(
+      second.network
+        ? "The package manager failed twice with a network error. Check network access and scan this PC before retrying."
+        : second.message,
+      second.output,
+    );
+}
+
+/** One installer run: null once it exits with code 0, else why it failed. */
+function runInstaller(plan: GlobalToolUpdatePlan, signal: AbortSignal, timeoutMs: number) {
+  return new Promise<{ message: string; output: string; network: boolean } | null>((resolve) => {
     const child = spawn(plan.executable, plan.args, {
       cwd: plan.cwd,
       env: plan.env,
@@ -291,6 +338,7 @@ export async function executeGlobalToolUpdate(
     let failure: string | null = null;
     let bytes = 0;
     let permission = false;
+    let tail = "";
     let stopped: Promise<void> | undefined;
     const exited = new Promise((settle) => child.once("close", settle));
     const stop = (message: string) => {
@@ -298,7 +346,7 @@ export async function executeGlobalToolUpdate(
       failure = message;
       stopped = stopProcessTree(child, exited, 5000);
     };
-    const abort = () => stop("The update was stopped. Scan this PC before retrying.");
+    const abort = () => stop(stoppedMessage);
     const timer = setTimeout(
       () => stop("The update exceeded five minutes. Scan this PC before retrying."),
       timeoutMs,
@@ -307,8 +355,10 @@ export async function executeGlobalToolUpdate(
     if (signal.aborted) abort();
     const output = (chunk: Buffer) => {
       bytes += chunk.length;
-      if (/\b(?:EACCES|EPERM|permission denied|access is denied)\b/i.test(chunk.toString()))
-        permission = true;
+      const text = chunk.toString();
+      // Room for the colour codes that are dropped at the end.
+      tail = (tail + text).slice(-4 * outputKept);
+      if (/\b(?:EACCES|EPERM|permission denied|access is denied)\b/i.test(text)) permission = true;
       if (bytes > 1024 * 1024)
         stop("The update exceeded its output limit. Scan this PC before retrying.");
     };
@@ -322,16 +372,21 @@ export async function executeGlobalToolUpdate(
       signal.removeEventListener("abort", abort);
       // Settle only once the group is gone: Quit exits right after, which would drop a pending SIGKILL.
       await stopped;
-      if (failure || code !== 0)
-        reject(
-          new InputError(
-            failure ??
-              (permission
-                ? "The global location is not writable. Update this package in an authorized terminal, then scan this PC."
-                : `The package manager exited with code ${code ?? "unknown"}. Check network access and scan this PC before retrying.`),
-          ),
-        );
-      else resolve();
+      if (!failure && code === 0) return resolve(null);
+      resolve({
+        message:
+          failure ??
+          (permission
+            ? "The global location is not writable. Update this package in an authorized terminal, then scan this PC."
+            : `The package manager exited with code ${code ?? "unknown"}. Check network access and scan this PC before retrying.`),
+        // Plain text for a window: no colour codes, no control characters but line ends and tabs,
+        // and no invisible or direction-changing ones.
+        output: tail
+          .replace(colourCodes, "")
+          .replace(/[^\P{Cc}\n\t]|\p{Cf}/gu, "")
+          .slice(-outputKept),
+        network: !failure && !permission && networkFailure.test(tail),
+      });
     });
   });
 }

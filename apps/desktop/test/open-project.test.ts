@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
 import type { Project } from "@versionstead/contracts/monitoring";
-import { openProject, openTerminal, terminalCommand } from "../dist/open-project.js";
+import { decodeOpenProjectRequest } from "@versionstead/contracts/project-settings";
+import { editorCommand, openProject, openTerminal, terminalCommand } from "../dist/open-project.js";
 import { loginShell, projectDirectory } from "../dist/project-actions.js";
 
 // A name that a shell would split, expand or run.
@@ -123,4 +124,73 @@ test("a terminal starts in the project's folder, and one that does not start is 
   await assert.rejects(openTerminal(folder, { file: "/bin/sh", args: ["-c", "exit 1"] }));
   await assert.rejects(openTerminal(folder, { file: join(root, "none"), args: [] }));
   await assert.rejects(openTerminal(folder, null));
+});
+
+test("the owner's chosen terminal is used, and one that is unknown or not installed opens nothing", async (t) => {
+  const { root } = await fixture(t);
+  for (const name of ["xdg-terminal-exec", "xterm", "rm"])
+    await writeFile(join(root, name), "#!/bin/sh\n", { mode: 0o755 });
+  const linux = (chosen?: string) => terminalCommand("linux", {}, [root], chosen);
+  assert.deepEqual(await linux("xterm"), { file: join(root, "xterm"), args: [] });
+  assert.equal(await linux("kitty"), null, "not installed: never another one in its place");
+  assert.equal(await linux("rm"), null, "only a terminal known by name");
+  assert.equal(await linux("xdg-terminal-exec"), null, "the desktop's own choice is Automatic");
+  assert.deepEqual(await terminalCommand("darwin", {}, [], "iTerm"), {
+    file: "/usr/bin/open",
+    args: ["-a", "iTerm", "."],
+  });
+  assert.equal(await terminalCommand("darwin", {}, [], "Calculator"), null);
+});
+
+test("an editor is a known program found on this PC, given only the folder it starts in", async (t) => {
+  const { root } = await fixture(t);
+  const find = (chosen?: string, platform: NodeJS.Platform = "linux") =>
+    editorCommand(chosen, platform, {}, [root]);
+  assert.equal(await find(), null, "none installed");
+  // Zed's package names its program zeditor on some systems.
+  for (const name of ["zeditor", "rm"])
+    await writeFile(join(root, name), "#!/bin/sh\n", { mode: 0o755 });
+  assert.deepEqual(await find(), { file: join(root, "zeditor"), args: ["."] });
+  assert.deepEqual(await find("zed"), { file: join(root, "zeditor"), args: ["."] });
+  assert.equal(await find("code"), null, "the chosen one is not installed");
+  assert.equal(await find("rm"), null, "only an editor known by name");
+  await writeFile(join(root, "code"), "#!/bin/sh\n", { mode: 0o755 });
+  assert.deepEqual(await find(), { file: join(root, "code"), args: ["."] }, "VS Code first");
+  assert.deepEqual(await find(undefined, "darwin"), { file: join(root, "code"), args: ["."] });
+  assert.equal(await find(undefined, "win32"), null, "not offered on Windows yet");
+});
+
+test(
+  "Open in editor starts the chosen editor in the project's folder",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { root, folder } = await fixture(t);
+    const file = join(root, "where.txt");
+    const bin = join(root, "bin");
+    await mkdir(bin);
+    await writeFile(join(bin, "codium"), `#!/bin/sh\necho "$PWD $*" > '${file}'\n`, {
+      mode: 0o755,
+    });
+    const path = process.env.PATH;
+    t.after(() => void (process.env.PATH = path));
+    process.env.PATH = `${bin}:${path}`;
+    const shell = { openPath: async () => "", showItemInFolder: () => {} };
+    await openProject({ path: folder } as Project, "editor", shell, process.platform, "codium");
+    assert.equal(await written(file), `${folder} .`);
+    await assert.rejects(
+      openProject({ path: folder } as Project, "editor", shell, process.platform, "rm"),
+      /The project's editor could not be opened\./,
+    );
+  },
+);
+
+test("an open request names an editor or terminal only by a short plain name", () => {
+  const request = { projectId: "p", target: "editor" };
+  assert.deepEqual(decodeOpenProjectRequest(request), request);
+  assert.deepEqual(decodeOpenProjectRequest({ ...request, app: "code" }), {
+    ...request,
+    app: "code",
+  });
+  for (const app of ["", "/usr/bin/code", "a".repeat(41), "code --wait", 7])
+    assert.throws(() => decodeOpenProjectRequest({ ...request, app }));
 });

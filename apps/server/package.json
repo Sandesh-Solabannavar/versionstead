@@ -12,6 +12,10 @@
       "types": "./dist/runtime.d.ts",
       "default": "./dist/runtime.js"
     },
+    "./logger": {
+      "types": "./dist/logger.d.ts",
+      "default": "./dist/logger.js"
+    },
     "./atomic-write": {
       "types": "./dist/atomic-write.d.ts",
       "default": "./dist/atomic-write.js"

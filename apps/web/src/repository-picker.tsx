@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, LockKeyhole, Search } from "lucide-react";
 import {
+  decodeFoundRepository,
   decodeRepositoryList,
   type ProviderKind,
+  type ProviderSlot,
   type Repository,
 } from "@versionstead/contracts/application";
 import { decodeProject, type Project } from "@versionstead/contracts/monitoring";
@@ -20,8 +22,11 @@ export function RepositorySelection({
   onDone,
   onAdded,
   repositoryName,
+  slot,
 }: {
   kind: ProviderKind;
+  /** The provider's second account; absent for the first. */
+  slot?: ProviderSlot;
   onBack: () => void;
   onDone: () => void;
   onAdded: (id: string) => void;
@@ -34,13 +39,16 @@ export function RepositorySelection({
   const [addError, failAdd, clearAddError] = useFailure();
   const [query, setQuery] = useState(repositoryName ?? "");
   const [selected, setSelected] = useState<Record<string, string>>({});
+  const [folders, setFolders] = useState<Record<string, string>>({});
   const [confirming, setConfirming] = useState(false);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [mode, setMode] = useState<Project["mode"]>("maintained");
+  // The id of a repository found by its address that the account is not a member of.
+  const [outside, setOutside] = useState<string | null>(null);
   const [generation, setGeneration] = useState(0);
   const name = kind === "github" ? "GitHub" : "GitLab";
-  const provider = app?.providers.find((p) => p.kind === kind);
+  const provider = app?.providers.find((p) => p.kind === kind && p.slot === slot);
   const available = !!provider?.account && provider.enabled;
   useEffect(() => {
     const current = new AbortController();
@@ -48,22 +56,53 @@ export function RepositorySelection({
       setLoading(true);
       setError(null);
       try {
-        const rows = await request(`/api/application/repositories/${kind}`, decodeRepositoryList, {
-          signal: AbortSignal.any([current.signal, AbortSignal.timeout(30000)]),
+        const named = repositoryName && generation === 0;
+        // A large account's list takes up to two minutes to read, so this waits a little longer.
+        const rows = await request(
+          `/api/application/repositories/${kind}${slot ? "/2" : ""}`,
+          decodeRepositoryList,
+          { signal: AbortSignal.any([current.signal, AbortSignal.timeout(130000)]) },
+        ).catch((failure: unknown) => {
+          // An address needs no list: the repository is asked for by name below.
+          if (named) return null;
+          throw failure;
         });
         if (current.signal.aborted) return;
-        setRepositories(rows);
-        if (repositoryName && generation === 0) {
-          const target = rows.find(
+        if (rows) setRepositories(rows);
+        if (named) {
+          const target = rows?.find(
             (repo) => repo.name.toLowerCase() === repositoryName.toLowerCase(),
           );
           if (target) {
             setSelected({ [target.id]: target.defaultBranch });
             setConfirming(true);
-          } else
-            setError(
-              "This repository was not found among the account's accessible repositories. Check its URL and token access.",
+          } else {
+            // The account's own list holds only what it is a member of; a public repository is asked for by name.
+            const found = await request(
+              "/api/application/repositories/find",
+              decodeFoundRepository,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ kind, slot, name: repositoryName }),
+                signal: AbortSignal.any([current.signal, AbortSignal.timeout(30000)]),
+              },
             );
+            if (current.signal.aborted) return;
+            if (found) {
+              setRepositories([...(rows ?? []), found]);
+              setSelected({ [found.id]: found.defaultBranch });
+              // Only a list that was read can say the account is not a member.
+              if (rows) {
+                setOutside(found.id);
+                setMode("watch");
+              }
+              setConfirming(true);
+            } else
+              setError(
+                `${kind === "github" ? "GitHub" : "GitLab"} shows no repository ${repositoryName} to this account. Check the address; a private repository needs an account that can read it.`,
+              );
+          }
         }
       } catch (failure) {
         if (!current.signal.aborted)
@@ -81,7 +120,7 @@ export function RepositorySelection({
       window.clearTimeout(timer);
       current.abort();
     };
-  }, [kind, repositoryName, refresh, generation]);
+  }, [kind, slot, repositoryName, refresh, generation]);
   const count = Object.keys(selected).length;
   const disabled = submitting || connection !== "connected" || !available;
   const add = async () => {
@@ -92,7 +131,7 @@ export function RepositorySelection({
       for (const [repositoryId, ref] of Object.entries(selected)) {
         const project = await mutate(
           "/api/application/repositories",
-          { kind, repositoryId, ref, mode },
+          { kind, slot, repositoryId, ref, directory: folders[repositoryId] ?? "", mode },
           decodeProject,
           "Repository selected for monitoring.",
           "POST",
@@ -162,7 +201,7 @@ export function RepositorySelection({
       </div>
       <p className="muted small">
         {confirming
-          ? "Confirm the repositories and refs to monitor. Only this selection will be scanned."
+          ? "Confirm the repositories, refs and folders to monitor. Only this selection will be scanned."
           : `Choose from the repositories your connected ${name} account can read.`}
       </p>
       {!available && (
@@ -197,6 +236,23 @@ export function RepositorySelection({
                       }
                     />
                   </label>
+                  <label className="field-label">
+                    Folder (optional)
+                    <Input
+                      aria-label={`Folder in ${repo.name}`}
+                      placeholder="The repository root"
+                      value={folders[repo.id] ?? ""}
+                      maxLength={300}
+                      disabled={submitting}
+                      onChange={(event) =>
+                        setFolders((previous) => ({ ...previous, [repo.id]: event.target.value }))
+                      }
+                    />
+                    <span className="table-subtext">
+                      For a project that sits in a folder of the repository with its own lockfile,
+                      such as apps/web. Add the repository again for another folder.
+                    </span>
+                  </label>
                 </div>
               ))}
           </div>
@@ -213,6 +269,12 @@ export function RepositorySelection({
               onChange={(value) => setMode(value as Project["mode"])}
             />
           </label>
+          {outside !== null && outside in selected && (
+            <p className="muted small">
+              Your account is not a member of this repository. Watch only reports what changes
+              without listing work for you; its provider alerts stay unread without access to them.
+            </p>
+          )}
           <p className="muted small">
             {app?.preferences.automaticRepositoryScans
               ? "A read-only scan follows your automatic-scanning and scheduling preferences."

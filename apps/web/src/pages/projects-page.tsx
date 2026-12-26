@@ -6,12 +6,14 @@ import {
   type Finding,
   type Project,
 } from "@versionstead/contracts/monitoring";
+import { usePlaceState } from "../lib/place-state";
 import { useLiveMonitoringSnapshot, useMonitoring } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import { AddProjectDialog } from "../add-project";
 import { compareProjects } from "../project-rows";
+import { useApplication } from "../application";
 import { driftCoverage, versionDrift } from "../version-drift";
-import { plural } from "../monitoring-view";
+import { driftView, plural } from "../monitoring-view";
 import { Button, Dialog, EmptyState, Input, PageHeading, ScanProgress, useFailure } from "../ui";
 import { VersionDriftDetails, VersionDriftTable } from "./drift-view";
 import { DependencyDetails, ProjectDetail, ProjectMenuItems } from "./project-detail";
@@ -81,15 +83,13 @@ function RemoveProjectDialog({
   );
 }
 
-const driftView = "drift";
-
 export function Projects() {
   const { connection, pending } = useMonitoring();
   const snapshot = useLiveMonitoringSnapshot();
   // A project's id, or the drift view; before a choice, the project with the worst findings.
-  const [selection, setSelection] = useState<string | null>(null);
+  const [selection, setSelection] = usePlaceState<string | null>("projects.selection", null);
   const split = useSplitView();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = usePlaceState("projects.query", "");
   const search = useDeferredValue(query).trim().toLowerCase();
   const [adding, setAdding] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
@@ -122,8 +122,22 @@ export function Projects() {
       matchesProject(project, search) ||
       project.dependencies.some((item) => matchesDependency(item, search)),
   );
-  const drift = useMemo(() => (snapshot ? versionDrift(snapshot) : []), [snapshot]);
-  const coverage = useMemo(() => (snapshot ? driftCoverage(snapshot) : null), [snapshot]);
+  const { snapshot: application, computerEvidence } = useApplication();
+  // Each connected PC with what it sent; one that sent nothing is named as not compared.
+  const others = useMemo(
+    () =>
+      (application?.computers ?? []).map((computer) => ({
+        id: computer.id,
+        label: computer.label,
+        snapshot: computerEvidence.get(computer.id)?.snapshot ?? null,
+      })),
+    [application?.computers, computerEvidence],
+  );
+  const drift = useMemo(() => (snapshot ? versionDrift(snapshot, others) : []), [snapshot, others]);
+  const coverage = useMemo(
+    () => (snapshot ? driftCoverage(snapshot, others) : null),
+    [snapshot, others],
+  );
   const driftRow = drift.find((row) => row.key === driftKey);
   const current =
     selection === driftView
@@ -229,7 +243,7 @@ export function Projects() {
           }
         >
           <p>
-            Start with an npm, pnpm, or Bun project. Supported manifests and lockfiles provide
+            Start with an npm, pnpm, Yarn, or Bun project. Supported manifests and lockfiles provide
             requested ranges, resolved versions, and source identities. No folder is scanned until
             you select it.
           </p>
@@ -305,9 +319,9 @@ export function Projects() {
                   <div>
                     <h2>Version drift</h2>
                     <p className="muted">
-                      Packages your projects use at different versions, and npm and Bun copies of
-                      the same global tool. Computed from collected evidence; it creates no
-                      notifications.
+                      Packages your projects use at different versions, and npm, Bun and pnpm copies
+                      of the same global tool on this PC and your connected PCs. Computed from
+                      collected evidence; it creates no notifications.
                     </p>
                   </div>
                 </div>
@@ -316,6 +330,7 @@ export function Projects() {
                   coverage={coverage}
                   projects={snapshot.projects}
                   deviceId={snapshot.device.id}
+                  computers={others}
                   search={search}
                   select={setDriftKey}
                 />

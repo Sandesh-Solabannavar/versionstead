@@ -56,9 +56,12 @@ const groupIcons: Record<PaletteGroup, LucideIcon> = {
 export function CommandPalette({
   close,
   open,
+  computers,
 }: {
   close: () => void;
   open: (dialog: "add-project" | "export") => void;
+  /** The connected PCs, each found by its name. */
+  computers?: readonly { id: string; label: string }[] | undefined;
 }) {
   const { snapshot: baseSnapshot, connection, mutate } = useMonitoring();
   const progress = useMonitoringProgress();
@@ -80,8 +83,9 @@ export function CommandPalette({
         connection === "connected",
         desktopSettingRows(),
         themes,
+        computers,
       ),
-    [snapshot, deferredQuery, connection, themes],
+    [snapshot, deferredQuery, connection, themes, computers],
   );
   const selected = activeIndex(items, activeId);
   // The list follows a deferred value, so for a moment it shows the previous query's options.
@@ -94,6 +98,19 @@ export function CommandPalette({
     // After the palette has closed and returned focus, so a dialog an action opens returns it there.
     window.setTimeout(() => {
       if (action.kind === "go") void navigate({ to: action.to, hash: action.hash ?? "" });
+      else if (action.kind === "attention")
+        void navigate({ to: "/", search: { filter: action.filter } });
+      // The address is what the update drawer listens to; it then checks for a release itself.
+      else if (action.kind === "updates") window.location.hash = "updates";
+      else if (action.kind === "seen")
+        void mutate(
+          "/api/settings",
+          { reviewedAt: action.at },
+          decodeMonitoringSettings,
+          "Marked all findings as seen.",
+          "PATCH",
+          { key: actionKeys.setting("reviewedAt") },
+        );
       else if (action.kind === "project")
         void navigate({
           to: "/projects",
@@ -103,6 +120,10 @@ export function CommandPalette({
         });
       else if (action.kind === "installation")
         void navigate({ to: "/pc", search: { item: action.installationId } });
+      else if (action.kind === "computer")
+        void navigate({ to: "/computers/$computerId", params: { computerId: action.computerId } });
+      else if (action.kind === "find")
+        void navigate({ to: "/find", search: action.query ? { q: action.query } : {} });
       else if (action.kind === "theme-mode") {
         appearance?.setTheme(action.theme);
         announce(`Switched theme mode to ${action.theme}.`, "appearance");

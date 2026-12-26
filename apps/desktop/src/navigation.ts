@@ -1,3 +1,5 @@
+import { REPOSITORY } from "@versionstead/contracts/application";
+
 export function externalAdvisoryUrl(value: string): string | null {
   try {
     const url = new URL(value);
@@ -58,10 +60,43 @@ export function externalRepositoryUrl(value: string): string | null {
     : null;
 }
 
+/**
+ * A new-issue page of a GitHub or GitLab repository with a title and a body filled in, and nothing
+ * else: labels, people or a template would act for the owner. The owner reads and submits it there.
+ */
+export function externalIssueUrl(value: string): string | null {
+  try {
+    const url = new URL(value);
+    const github = url.hostname === "github.com";
+    const name = "[A-Za-z0-9][A-Za-z0-9_.-]*";
+    return url.protocol === "https:" &&
+      (github || url.hostname === "gitlab.com") &&
+      !url.port &&
+      !url.username &&
+      !url.password &&
+      !url.hash &&
+      value.length <= 7000 &&
+      url.href === value &&
+      new RegExp(github ? `^/${name}/${name}/issues/new$` : `^(?:/${name}){2,}/-/issues/new$`).test(
+        url.pathname,
+      ) &&
+      [...url.searchParams.keys()].join("&") ===
+        (github ? "title&body" : "issue[title]&issue[description]")
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+// A release of this application: the only page of its repository the app opens.
+const releaseTagPath = `/${REPOSITORY}/releases/tag/`;
+
 export function externalApplicationUrl(value: string): string | null {
   const advisory = externalAdvisoryUrl(value);
   if (advisory) return advisory;
-  const destination = externalPackageUrl(value) ?? externalRepositoryUrl(value);
+  const destination =
+    externalPackageUrl(value) ?? externalRepositoryUrl(value) ?? externalIssueUrl(value);
   if (destination) return destination;
   try {
     const url = new URL(value);
@@ -72,9 +107,8 @@ export function externalApplicationUrl(value: string): string | null {
       !url.password &&
       !url.search &&
       !url.hash &&
-      /^\/Sandesh-Solabannavar\/versionstead\/releases\/tag\/[A-Za-z0-9._-]{1,100}$/.test(
-        url.pathname,
-      )
+      url.pathname.startsWith(releaseTagPath) &&
+      /^[A-Za-z0-9._-]{1,100}$/.test(url.pathname.slice(releaseTagPath.length))
       ? url.href
       : null;
   } catch {

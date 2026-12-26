@@ -27,6 +27,14 @@ test("main registers a handler or sender for every channel", async () => {
     );
 });
 
+test("the window's sandbox answer comes from the switch that turns Chromium's sandbox off", async () => {
+  const main = await built("main.js");
+  assert.match(
+    main,
+    /desktopChannels\.windowSandbox,[^]{0,200}!app\.commandLine\.hasSwitch\(["']no-sandbox["']\)/,
+  );
+});
+
 test("main gates --smoke-test behind !app.isPackaged so packaged builds never run the smoke harness", async () => {
   const main = await built("main.js");
   assert.match(main, /!app\.isPackaged\s*&&\s*process\.argv\.includes\(["']--smoke-test["']\)/);
@@ -61,6 +69,7 @@ test("preload.cjs executes inside a sandboxed VM using only electron and exposes
           listeners.get(channel)?.delete(listener);
         },
       },
+      webUtils: { getPathForFile: (file: { dropped: string }) => file.dropped },
     };
   };
   const exportsObj = {};
@@ -75,6 +84,11 @@ test("preload.cjs executes inside a sandboxed VM using only electron and exposes
   assert.ok(bridge && typeof bridge === "object", "preload must expose window.versionstead");
   assert.equal(bridge.platform, process.platform);
   assert.equal("ipcRenderer" in bridge, false, "preload must never leak raw ipcRenderer");
+  // A dropped folder's path comes from Electron's own webUtils, the only way since File.path went.
+  assert.equal(
+    (bridge.pathForFile as (file: unknown) => string)({ dropped: "/home/me/app" }),
+    "/home/me/app",
+  );
   for (const method of [
     "selectProjectDirectory",
     "setWindowTheme",
@@ -91,13 +105,18 @@ test("preload.cjs executes inside a sandboxed VM using only electron and exposes
     "updateAllGlobalTools",
     "stopGlobalToolUpdates",
     "globalToolUpdateBatch",
+    "globalToolUpdateOutput",
+    "globalToolUpdateHistory",
+    "restoreGlobalTool",
     "appUpdate",
     "downloadAppUpdate",
+    "cancelAppUpdate",
     "installAppUpdate",
     "onAppUpdate",
     "loginItem",
     "setLoginItem",
     "openLogsFolder",
+    "sendTestNotification",
     "openProject",
   ]) {
     assert.equal(
@@ -116,4 +135,12 @@ test("preload.cjs executes inside a sandboxed VM using only electron and exposes
   assert.deepEqual(received, [{ id: "s1" }]);
   offSummary();
   assert.equal(listeners.get(desktopChannels.notificationSummary)?.size, 0);
+  const paths: unknown[] = [];
+  const offNavigate = (bridge.onNavigate as (fn: (v: unknown) => void) => () => void)((v) =>
+    paths.push(v),
+  );
+  for (const fn of listeners.get(desktopChannels.navigate) ?? []) fn({}, "/?filter=all");
+  assert.deepEqual(paths, ["/?filter=all"]);
+  offNavigate();
+  assert.equal(listeners.get(desktopChannels.navigate)?.size, 0);
 });

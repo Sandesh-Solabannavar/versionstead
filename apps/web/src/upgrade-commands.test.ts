@@ -6,12 +6,14 @@ import {
   dependencyUpgradeCommand,
   dependencyWhyCommand,
   globalUpgradeCommand,
+  indirectFix,
+  indirectPath,
   npmPackageUrl,
   projectUpgradeCommands,
   upgradeEmptyText,
 } from "./upgrade-commands.ts";
 
-type Manager = "npm" | "pnpm" | "bun" | "unknown";
+type Manager = "npm" | "pnpm" | "bun" | "yarn" | "unknown";
 const dependency = (changes: Partial<Dependency> = {}) => ({
   name: "lodash",
   packageName: "lodash",
@@ -263,7 +265,7 @@ test("a proven vendor CLI updates itself with its own command and nothing else i
 
 test("global commands install the exact version with the manager that owns the tool", () => {
   const tool = (changes = {}) => ({
-    manager: "npm" as "npm" | "bun" | undefined,
+    manager: "npm" as "npm" | "bun" | "pnpm" | undefined,
     name: "typescript",
     packageId: "typescript" as string | undefined,
     origin: "registry" as "registry" | "local" | "unknown" | undefined,
@@ -273,6 +275,10 @@ test("global commands install the exact version with the manager that owns the t
   assert.equal(
     globalUpgradeCommand(tool({ manager: "bun" }), "5.9.2"),
     "bun add --global typescript@5.9.2",
+  );
+  assert.equal(
+    globalUpgradeCommand(tool({ manager: "pnpm" }), "5.9.2"),
+    "pnpm add -g typescript@5.9.2",
   );
   assert.equal(
     globalUpgradeCommand(tool({ name: "@angular/cli", packageId: "@angular/cli" }), "20.0.0"),
@@ -293,6 +299,15 @@ test("global commands install the exact version with the manager that owns the t
   assert.equal(globalUpgradeCommand(system("pacman", "available"), "5.9.2"), "sudo pacman -Syu");
   assert.equal(globalUpgradeCommand(system("omarchy", "available"), "5.9.2"), "omarchy update");
   assert.equal(globalUpgradeCommand(system("pacman", "current"), null), null);
+  // An AI CLI the system installed is the system's to update, not its vendor's.
+  const cli = {
+    name: "Claude Code",
+    vendor: "claude" as const,
+    origin: "unknown" as const,
+    system: { package: "claude-code", updater: "omarchy" as const },
+    updateStatus: "available" as const,
+  };
+  assert.equal(globalUpgradeCommand(cli, "2.2.0"), "omarchy update");
   assert.equal(globalUpgradeCommand(tool(), null), null);
   assert.equal(globalUpgradeCommand(tool(), "latest"), null);
   assert.equal(globalUpgradeCommand(tool({ name: "x; y", packageId: "x; y" }), "1.0.0"), null);
@@ -315,6 +330,9 @@ test("npm package links come only from valid package names", () => {
     assert.equal(npmPackageUrl(name), null, name);
 });
 
+// Releases to leave out, as the dialog passes them: dependency id, then its versions.
+const releases = (...entries: [string, ...string[]][]) =>
+  new Map(entries.map(([id, ...versions]) => [id, new Set(versions)]));
 const dep = (name: string, changes: Partial<Dependency> = {}): Dependency => ({
   id: `${changes.importer ?? "."}:${name}`,
   name,
@@ -372,6 +390,7 @@ test("project commands combine each workspace's packages by dependency type, com
     ],
     unsupported: 0,
     held: 0,
+    affected: 0,
     tooNew: 0,
     // left-pad's lookup failed: it is counted, never read as having no update.
     unchecked: 1,
@@ -537,7 +556,14 @@ test("a project whose only candidates have no safe command yields no command at 
     },
     "compatible",
   );
-  assert.deepEqual(plan, { commands: [], unsupported: 2, held: 0, tooNew: 0, unchecked: 0 });
+  assert.deepEqual(plan, {
+    commands: [],
+    unsupported: 2,
+    held: 0,
+    affected: 0,
+    tooNew: 0,
+    unchecked: 0,
+  });
 });
 
 test("optional dependencies get their own command, flag, and label", () => {
@@ -588,11 +614,7 @@ test("a release younger than the cooldown is left out and counted, in compatible
     ],
   };
   // The age is known for the release an update finding describes, which is not always the one a command installs.
-  const young = new Map([
-    [".:fresh", "1.2.0"],
-    [".:fresh-latest", "3.0.0"],
-    [".:held", "1.1.0"],
-  ]);
+  const young = releases([".:fresh", "1.2.0"], [".:fresh-latest", "3.0.0"], [".:held", "1.1.0"]);
   const held = new Set([".:held"]);
   const compatible = projectUpgradeCommands(project, "compatible", held, young);
   assert.deepEqual(
@@ -608,14 +630,69 @@ test("a release younger than the cooldown is left out and counted, in compatible
   assert.deepEqual(
     major.commands.map((item) => item.command),
     ["npm install fresh@2.0.0 old@1.1.0"],
-    "The latest release of fresh has no known age, so it is not held back",
+    "Nothing here says the latest release of fresh is inside the cooldown, so it is not held back",
   );
   assert.deepEqual([major.held, major.tooNew], [1, 1]);
+  // Once the latest release's own age is known, it is held back as well.
+  const bothYoung = releases([".:fresh", "1.2.0", "2.0.0"], [".:fresh-latest", "3.0.0"]);
+  const held2 = projectUpgradeCommands(project, "major", held, bothYoung);
+  assert.deepEqual(
+    held2.commands.map((item) => item.command),
+    ["npm install old@1.1.0"],
+  );
+  assert.deepEqual([held2.held, held2.tooNew], [1, 2]);
   assert.equal(
     projectUpgradeCommands(project, "compatible").tooNew,
     0,
     "Nothing is young by default",
   );
+});
+
+test("a release with a known advisory is left out and counted, whatever else is true of it", () => {
+  const project = {
+    packageManager: "npm" as const,
+    dependencies: [
+      dep("fine", { availableVersion: "1.1.0" }),
+      dep("bad", { availableVersion: "1.2.0", latestVersion: "2.0.0" }),
+      dep("bad-and-fresh", { availableVersion: "1.3.0" }),
+      dep("bad-and-held", { availableVersion: "1.1.0" }),
+    ],
+  };
+  const affected = releases(
+    [".:bad", "1.2.0"],
+    [".:bad-and-fresh", "1.3.0"],
+    [".:bad-and-held", "1.1.0"],
+  );
+  const young = releases([".:bad-and-fresh", "1.3.0"]);
+  const held = new Set([".:bad-and-held"]);
+  const compatible = projectUpgradeCommands(project, "compatible", held, young, affected);
+  assert.deepEqual(
+    compatible.commands.map((item) => item.command),
+    ["npm install fine@1.1.0"],
+  );
+  assert.deepEqual(
+    [compatible.held, compatible.affected, compatible.tooNew],
+    [1, 2, 0],
+    "Each package is counted once: held first, then affected, then too new",
+  );
+  const major = projectUpgradeCommands(project, "major", held, young, affected);
+  assert.deepEqual(
+    major.commands.map((item) => item.command),
+    ["npm install bad@2.0.0 fine@1.1.0"],
+    "Only a release known to be affected is left out: nothing is known of the latest release of bad",
+  );
+  assert.deepEqual(
+    projectUpgradeCommands(
+      project,
+      "major",
+      held,
+      young,
+      releases([".:bad", "2.0.0"]),
+    ).commands.map((item) => item.command),
+    ["npm install fine@1.1.0"],
+    "An affected latest release is left out of the major commands",
+  );
+  assert.equal(projectUpgradeCommands(project, "compatible").affected, 0);
 });
 
 test("the held set of heldDependencies carries dependency ids, which are not names", () => {
@@ -667,7 +744,92 @@ test("the command that explains an indirect package exists per manager and never
   assert.equal(why("npm"), "npm explain @scope/ws");
   assert.equal(why("pnpm"), "pnpm why -r @scope/ws");
   assert.equal(why("bun"), "bun why @scope/ws");
+  assert.equal(why("yarn"), "yarn why @scope/ws");
   assert.equal(why("unknown"), null);
   assert.equal(why("npm", null), null);
   assert.equal(why("npm", "ws; rm -rf ."), null);
+});
+
+test("a Yarn project gets add commands that Yarn 1 and Yarn 4 both accept", () => {
+  const project = { packageManager: "yarn" as const, dependencies: [] };
+  const yarnAdd = (changes: Partial<Dependency>, version = "4.17.21") =>
+    dependencyUpgradeCommand(project, dependency(changes), version);
+  assert.equal(yarnAdd({}), "yarn add lodash@4.17.21");
+  assert.equal(yarnAdd({ role: "development" }), "yarn add lodash@4.17.21 --dev");
+  assert.equal(
+    yarnAdd({ role: "optional", importer: "packages/a" }),
+    "yarn --cwd packages/a add lodash@4.17.21 --optional",
+  );
+  assert.equal(yarnAdd({ importer: "packages/a; rm -rf ." }), null);
+});
+
+test("an indirect package gets a refresh command and an override to its highest listed fix", () => {
+  const fix = (
+    packageManager: Manager,
+    name = "@scope/ws",
+    copies: { version: string; fix: string | null }[] = [{ version: "7.4.0", fix: "7.4.6" }],
+    direct: string[] = [],
+    packageName: string | null = name,
+  ) =>
+    indirectFix(
+      {
+        packageManager,
+        dependencies: direct.map((item) => ({ role: "production" as const, packageName: item })),
+      },
+      name,
+      packageName,
+      copies,
+    );
+  assert.deepEqual(fix("npm"), {
+    to: "7.4.6",
+    major: false,
+    update: "npm update @scope/ws",
+    file: "the root package.json",
+    override: '"overrides": { "@scope/ws": "^7.4.6" }',
+  });
+  assert.equal(fix("bun")?.update, "bun update @scope/ws");
+  assert.equal(fix("bun")?.override, fix("npm")?.override);
+  assert.equal(fix("pnpm")?.update, "pnpm update -r @scope/ws");
+  assert.equal(fix("pnpm")?.file, "pnpm-workspace.yaml");
+  assert.equal(fix("pnpm")?.override, 'overrides: { "@scope/ws": "^7.4.6" }');
+  // One override moves every copy, so it names the highest fix and says when a copy changes major.
+  const two = fix("npm", "ws", [
+    { version: "6.2.0", fix: "6.2.3" },
+    { version: "7.4.0", fix: "7.4.6" },
+  ]);
+  assert.equal(two?.override, '"overrides": { "ws": "^7.4.6" }');
+  assert.equal(two?.major, true);
+  assert.equal(fix("npm", "ws", [{ version: "7.4.0", fix: null }]), null);
+  assert.equal(fix("unknown"), null);
+  assert.equal(fix("npm", "ws; rm -rf ."), null);
+  // An alias has another name in the lockfile than in the registry.
+  assert.equal(fix("npm", "ws-cjs", undefined, [], "ws"), null);
+  // npm refuses an override for a package the project also asks for itself.
+  assert.equal(fix("npm", "ws", undefined, ["ws"]), null);
+});
+
+test("an indirect package says what brings it in and whether a refresh reaches its fixes", () => {
+  const finding = (
+    names: string[] | null,
+    refreshReachesFix?: boolean,
+    availableVersion: string | null = "7.4.6",
+    total = names?.length ?? 0,
+  ) => ({
+    availableVersion,
+    ...(names ? { broughtInBy: { names, total } } : {}),
+    ...(refreshReachesFix === undefined ? {} : { refreshReachesFix }),
+  });
+  assert.deepEqual(indirectPath([finding(["express"], true)]), { via: "express", refresh: true });
+  // Two copies: the names join, and one copy that a refresh cannot fix decides.
+  assert.deepEqual(indirectPath([finding(["koa"], true), finding(["express"], false)]), {
+    via: "express and koa",
+    refresh: false,
+  });
+  assert.equal(indirectPath([finding(["a", "b", "c"])]).via, "a, b and c");
+  assert.equal(indirectPath([finding(["a", "b", "c", "d"])]).via, "a, b, c and others");
+  assert.equal(indirectPath([finding(["a"], undefined, "1.0.0", 9)]).via, "a and others");
+  // Unknown for one copy with a fix is unknown for the package; one without a fix has no say.
+  assert.equal(indirectPath([finding(["a"], true), finding(["a"])]).refresh, null);
+  assert.equal(indirectPath([finding(["a"], true), finding(["a"], undefined, null)]).refresh, true);
+  assert.deepEqual(indirectPath([finding(null)]), { via: null, refresh: null });
 });

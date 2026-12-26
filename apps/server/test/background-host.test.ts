@@ -549,9 +549,10 @@ test(
     const results = {};
     const fixture = await hostFixture(t, "linux", results);
     await runBackgroundHost("install", fixture.context);
+    const facts = [];
     const status = async (context = fixture.context) => {
       fixture.lines.length = 0;
-      await runBackgroundHost("status", context);
+      await runBackgroundHost("status", { ...context, report: (fact) => void facts.push(fact) });
       return [...fixture.lines];
     };
     results[user("is-enabled", SYSTEMD_UNIT)] = { code: 0, stdout: "enabled\n", stderr: "" };
@@ -567,6 +568,16 @@ test(
       "Active: active",
       "Lingering: on (runs before login and after logout). Keyring-backed connection credentials stay locked until you log in.",
       "Coordinator: ready (background host)",
+    ]);
+    // The same state as values, for status --json.
+    assert.deepEqual(facts.splice(0), [
+      {
+        installed: true,
+        manager: "active",
+        enabled: "enabled",
+        lingering: true,
+        coordinator: "host",
+      },
     ]);
     // A stopped unit exits non-zero but still names its state; no answer at all is "unknown".
     results[user("is-enabled", SYSTEMD_UNIT)] = { code: 1, stdout: "", stderr: "" };
@@ -595,6 +606,12 @@ test(
     const gone = await status({ ...fixture.context, dataDir: undefined });
     assert.equal(gone[0], "Unit file: not installed");
     assert.equal(gone.length, 4);
+    const down = { installed: true, manager: "inactive", enabled: "unknown", lingering: false };
+    assert.deepEqual(facts, [
+      { ...down, coordinator: "none" },
+      { ...down, coordinator: "other" },
+      { ...down, installed: false },
+    ]);
   },
 );
 

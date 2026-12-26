@@ -12,16 +12,21 @@ import {
   type ApplicationSnapshot,
   type ComputerSnapshot,
   type ProviderKind,
+  type ProviderSlot,
   type Repository,
   type AppUpdate,
   type TailscaleStatus,
   decodeRemoteEvidence,
+  isUnchangedEvidence,
   parsePairingInvitation,
+  REPOSITORY,
+  REPOSITORY_URL,
   type SshTarget,
 } from "@versionstead/contracts/application";
 import {
   decodeAcceptedResponse,
   MonitoringSnapshot,
+  type CreateFindingRule,
   type Project,
 } from "@versionstead/contracts/monitoring";
 import {
@@ -33,14 +38,22 @@ import { RemoteUpdateBroker, RemoteUpdateRefused } from "./remote-updates.ts";
 import { features, type MonitoringCoordinator } from "./monitoring.ts";
 import { InputError, inspectProject, object } from "./adapters/projects.ts";
 import { discoverTools, inspectGit, runTool } from "./adapters/development-tools.ts";
-import { providerAccount, listRepositories, inspectRepository } from "./adapters/repositories.ts";
+import {
+  providerAccount,
+  findRepository,
+  listRepositories,
+  inspectRepository,
+  repositoryDirectory,
+} from "./adapters/repositories.ts";
 import {
   allPrivateNetworkAddresses,
   createPeerCertificate,
   networkAddresses,
   peerCertificate,
   peerCertificateExpired,
+  peerCertificateExpiry,
   peerOrigin,
+  evidenceDigest,
   peerRequest,
   PeerRequestError,
   privateAddress,
@@ -60,6 +73,7 @@ import {
   StartupFailure,
   unprotectSecret,
 } from "./runtime.ts";
+import { isDamaged } from "./storage.ts";
 
 // A saved paired PC is its connection record with the evidence it last sent. The polled application
 // read leaves the evidence out, so the contract's record has the evidence's digest instead. That
@@ -76,12 +90,52 @@ const StoredComputer = Schema.Struct({
 const StoredApplication = Schema.Struct({
   preferences: ApplicationPreferences,
   providers: Schema.Array(ProviderConnection),
+  // Second accounts sit apart, so a build from before them still starts and reads the first two.
+  moreProviders: Schema.optional(Schema.Array(ProviderConnection)),
   computers: Schema.Array(StoredComputer),
   sharing: Sharing,
   secrets: Schema.Array(Schema.Struct({ key: Schema.String, encrypted: Schema.String })),
   clientHashes: Schema.Array(Schema.Struct({ id: Schema.String, hash: Schema.String })),
   cliProviders: Schema.optional(Schema.Array(Schema.Literals(["github", "gitlab"]))),
+  // Set when a record that could not be read was set aside; removed once the owner has read that.
+  connectionsLostAt: Schema.optional(Schema.String),
 });
+/**
+ * What a restore keeps of a backup's application state. Whatever grants access is taken from this
+ * PC's current state, never from the backup: the saved credentials, the paired clients with their
+ * token hashes and permissions, and whether the paired listener is on. So a restore cannot bring
+ * back a sign-in or a client removed since. With no readable current state there are none and the
+ * listener is off.
+ */
+export function restoredApplication(backup: unknown, current: unknown): unknown {
+  const saved = decodeStoredApplication(backup);
+  let now: typeof saved | null = null;
+  try {
+    if (current !== null) now = decodeStoredApplication(current);
+  } catch {
+    // An unreadable current state grants nothing.
+  }
+  return {
+    ...saved,
+    secrets: now?.secrets ?? [],
+    clientHashes: now?.clientHashes ?? [],
+    sharing: now?.sharing ?? { ...saved.sharing, enabled: false, clients: [] },
+  };
+}
+/**
+ * A stored application state split for removal: each saved credential's reference, and the state
+ * that keeps only the ones `kept` names (those that could not be removed, for another try).
+ */
+export function storedCredentials(saved: unknown) {
+  const stored = decodeStoredApplication(saved);
+  return {
+    references: stored.secrets.map((secret) => secret.encrypted),
+    without: (kept: ReadonlySet<string>) => ({
+      ...stored,
+      secrets: stored.secrets.filter((secret) => kept.has(secret.encrypted)),
+    }),
+  };
+}
 const decodeStoredApplication = (saved: unknown) => {
   try {
     return Schema.decodeUnknownSync(StoredApplication)(saved);
@@ -92,19 +146,56 @@ const decodeStoredApplication = (saved: unknown) => {
   }
 };
 type Stored = typeof StoredApplication.Type;
+/**
+ * The saved connections, null when none were ever saved. A record that cannot be read, or that
+ * breaks a limit, must not stop monitoring: the evidence beside it is intact, and a monitor that
+ * does not start reports nothing. So it is set aside, untouched, and the caller starts as a new
+ * install would, with `lost` saying so. A damaged database is not this case and still stops the start.
+ */
+function readStored(coordinator: MonitoringCoordinator): { stored: Stored | null; lost: boolean } {
+  try {
+    const saved = coordinator.readApplication();
+    if (!saved) return { stored: null, lost: false };
+    const stored = decodeStoredApplication(saved);
+    const more = stored.moreProviders ?? [];
+    if (
+      stored.computers.length > 8 ||
+      stored.sharing.clients.length > 16 ||
+      stored.providers.length !== 2 ||
+      new Set(stored.providers.map((p) => p.kind)).size !== 2 ||
+      stored.providers.some((p) => p.slot) ||
+      more.length > 2 ||
+      more.some((p) => p.slot !== 2 || !p.account) ||
+      new Set(more.map((p) => p.kind)).size !== more.length ||
+      stored.secrets.length > 20
+    )
+      throw new StartupFailure("Invalid connection storage.");
+    return { stored, lost: false };
+  } catch (error) {
+    if (!(error instanceof StartupFailure) || isDamaged(error.cause)) throw error;
+    coordinator.setAsideApplication(new Date().toISOString());
+    return { stored: null, lost: true };
+  }
+}
 // The digest is computed when evidence arrives or is loaded and is never saved.
 type Computer = Stored["computers"][number] & { snapshotDigest: string | null };
 type State = Omit<{ -readonly [K in keyof Stored]: Stored[K] }, "computers"> & {
   computers: Computer[];
 };
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-const evidenceDigest = (snapshot: MonitoringSnapshot) => hash(JSON.stringify(snapshot));
+/** Names one account of a provider in secret keys and caches; the first account keeps the bare kind. */
+const accountKey = (kind: ProviderKind, slot?: ProviderSlot) => (slot ? `${kind}:${slot}` : kind);
 const equal = (a: string, b: string) =>
   a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const now = () => new Date().toISOString();
 const restartFailure =
   "The paired-PC host could not restart. Check its address, certificate, and network access.";
 const unreadableCredential = "The saved credential could not be unlocked on this monitoring host.";
+const outboundKey = "outbound:address";
+// Fixed texts: the address is a credential, and what its server answers is not ours to repeat.
+const outboundInvalid = "Enter an https address without a user name or password.";
+const outboundRefused =
+  "The notification address did not accept the message. Check it and try again.";
 // What the owner reads when the saved HTTPS certificate cannot be served and sharing stays off, and
 // what they are told once turning Network access on has created a new one.
 const certificateProblems = {
@@ -123,12 +214,22 @@ const certificateProblems = {
 } as const;
 /** The saved HTTPS certificate cannot be served; only the owner turning Network access on replaces it. */
 class CertificateNeedsRenewal extends InputError {}
+// The end of both messages about two PCs with one identity. The id is made once, at first start.
+const sharedIdentity =
+  "share one identity, which happens when Versionstead's data folder is copied from one PC to another. Start one of the two with a fresh data folder, then pair again.";
+/** A PC's name as its evidence gives it, or null when a pairing link could not have carried it. */
+const peerLabel = (label: string) =>
+  label && label.length <= 100 && !Array.from(label).some((c) => c.charCodeAt(0) < 32)
+    ? label
+    : null;
 
 export class ApplicationService {
   readonly remoteUpdates = new RemoteUpdateBroker();
   private state: State;
   private readonly plainSecrets = new Map<string, Redacted.Redacted<string>>();
-  private readonly repositoryLists = new Map<ProviderKind, readonly Repository[]>();
+  private readonly repositoryLists = new Map<string, readonly Repository[]>();
+  // Repositories found by name that the account's own list does not hold; a new listing keeps them.
+  private readonly foundRepositories = new Map<string, readonly Repository[]>();
   private readonly peerSupervisor = new PeerSupervisor();
   private readonly peerGeneration = new Map<string, number>();
   private readonly cliRefreshInFlight = new Map<ProviderKind, Promise<string | null>>();
@@ -148,8 +249,11 @@ export class ApplicationService {
   private update: AppUpdate;
   private localOrigin: string | null = null;
   private peerServer: Awaited<ReturnType<typeof startPeerServer>> | null = null;
+  // When the certificate `peerServer` serves ends (epoch ms), or null when it has no readable date.
+  private certificateExpiry: number | null = null;
   private readonly tunnels = new Map<string, Promise<Awaited<ReturnType<typeof startSshTunnel>>>>();
-  private invitation: { code: string; expires: number; attempts: number } | null = null;
+  private invitation: { code: string; expires: number; attempts: number; mutual?: boolean } | null =
+    null;
   private readonly shutdown = new AbortController();
   private readonly timer: ReturnType<typeof setInterval>;
   private polling: Promise<void> | null = null;
@@ -174,6 +278,13 @@ export class ApplicationService {
   // would otherwise run the keychain tool, a Linux probe or DPAPI for it every 30 seconds.
   private readonly unreadable = new Map<string, number>();
   private readonly listeners = new Set<() => void>();
+  /** The last summary sent to the notification address, and how sending stands. */
+  private outbound: {
+    sent: { id: string; at: number } | null;
+    lastSentAt: string | null;
+    error: string | null;
+  } = { sent: null, lastSentAt: null, error: null };
+  private outboundSending: string | null = null;
 
   /** Subscribes to application settings, provider, peer, and release-check state changes. */
   subscribe(listener: () => void): () => void {
@@ -229,34 +340,33 @@ export class ApplicationService {
           false,
           120_000,
         ));
-    const saved = coordinator.readApplication();
-    const stored: Stored = saved
-      ? decodeStoredApplication(saved)
-      : {
-          preferences: {
-            gitEnabled: true,
-            automaticRepositoryScans: true,
-            automaticAppUpdateChecks: false,
-          },
-          providers: ["github", "gitlab"].map((kind) => ({
-            kind: kind as ProviderKind,
-            enabled: false,
-            account: null,
-            checkedAt: null,
-            error: null,
-          })),
-          computers: [],
-          sharing: {
-            enabled: false,
-            address: "",
-            port: 4389,
-            fingerprint: null,
-            error: null,
-            clients: [],
-          },
-          secrets: [],
-          clientHashes: [],
-        };
+    const { stored: saved, lost } = readStored(coordinator);
+    const stored: Stored = saved ?? {
+      ...(lost ? { connectionsLostAt: new Date().toISOString() } : {}),
+      preferences: {
+        gitEnabled: true,
+        automaticRepositoryScans: true,
+        automaticAppUpdateChecks: false,
+      },
+      providers: ["github", "gitlab"].map((kind) => ({
+        kind: kind as ProviderKind,
+        enabled: false,
+        account: null,
+        checkedAt: null,
+        error: null,
+      })),
+      computers: [],
+      sharing: {
+        enabled: false,
+        address: "",
+        port: 4389,
+        fingerprint: null,
+        error: null,
+        clients: [],
+      },
+      secrets: [],
+      clientHashes: [],
+    };
     this.state = {
       ...stored,
       computers: stored.computers.map((computer) => {
@@ -278,14 +388,6 @@ export class ApplicationService {
         };
       }),
     };
-    if (
-      this.state.computers.length > 8 ||
-      this.state.sharing.clients.length > 16 ||
-      this.state.providers.length !== 2 ||
-      new Set(this.state.providers.map((p) => p.kind)).size !== 2 ||
-      this.state.secrets.length > 20
-    )
-      throw new StartupFailure("Invalid connection storage.");
     this.update = {
       status: "idle",
       currentVersion: version,
@@ -301,11 +403,11 @@ export class ApplicationService {
         "Connection has not been checked since monitoring started. Last received evidence is retained.",
     }));
     coordinator.configureProjectInspection(
-      (p, signal) => this.inspect(p, signal),
+      (p, signal, ownerScopes) => this.inspect(p, signal, ownerScopes),
       (p) =>
         !p.repository ||
         (this.state.preferences.automaticRepositoryScans &&
-          this.provider(p.repository.provider).enabled),
+          this.provider(p.repository.provider, p.repository.slot).enabled),
     );
     this.save();
     this.timer = setInterval(() => {
@@ -407,16 +509,41 @@ export class ApplicationService {
     this.saved = durable;
     this.emitChange();
   }
-  private provider(kind: ProviderKind) {
-    return this.state.providers.find((p) => p.kind === kind)!;
+  /** Every account: the first of each provider, then the second ones that are connected. */
+  private get accounts() {
+    return [...this.state.providers, ...(this.state.moreProviders ?? [])];
+  }
+  private provider(kind: ProviderKind, slot?: ProviderSlot) {
+    return (
+      this.accounts.find((p) => p.kind === kind && p.slot === slot) ?? {
+        kind,
+        slot: 2 as const,
+        enabled: false,
+        account: null,
+        checkedAt: null,
+        error: null,
+      }
+    );
   }
   private updateProvider(
     kind: ProviderKind,
     patch: Partial<ApplicationSnapshot["providers"][number]>,
+    slot?: ProviderSlot,
   ) {
-    this.state.providers = this.state.providers.map((p) =>
-      p.kind === kind ? { ...p, ...patch } : p,
-    );
+    if (!slot) {
+      this.state.providers = this.state.providers.map((p) =>
+        p.kind === kind ? { ...p, ...patch } : p,
+      );
+      return;
+    }
+    // A second account has a row only while it is connected.
+    const more = this.state.moreProviders ?? [];
+    const next = { ...this.provider(kind, slot), ...patch };
+    this.state.moreProviders = !next.account
+      ? more.filter((p) => p.kind !== kind)
+      : more.some((p) => p.kind === kind)
+        ? more.map((p) => (p.kind === kind ? next : p))
+        : [...more, next];
   }
   /** Null when protected credentials can be stored here; otherwise what is missing and how to get it. */
   async checkCredentialStorage(force = false): Promise<string | null> {
@@ -612,9 +739,10 @@ export class ApplicationService {
   private async withProviderToken<T>(
     kind: ProviderKind,
     work: (token: string) => Promise<T>,
+    slot?: ProviderSlot,
   ): Promise<T> {
-    const key = `provider:${kind}`;
-    const expectedAccount = this.provider(kind).account;
+    const key = `provider:${accountKey(kind, slot)}`;
+    const expectedAccount = this.provider(kind, slot).account;
     const expectedEncrypted = this.state.secrets.find((s) => s.key === key)?.encrypted;
     const token = await this.secret(key);
     try {
@@ -623,6 +751,8 @@ export class ApplicationService {
       if (
         error instanceof SourceHttpError &&
         error.httpStatus === 401 &&
+        // The CLI's sign-in is the first account's; a second account is always a token.
+        !slot &&
         this.isCliProvider(kind)
       ) {
         const currentEncrypted = this.state.secrets.find((s) => s.key === key)?.encrypted;
@@ -652,7 +782,7 @@ export class ApplicationService {
     return structuredClone({
       localOrigin: this.localOrigin,
       preferences: this.state.preferences,
-      providers: this.state.providers,
+      providers: this.accounts,
       tools: this.tools,
       networkAddresses: this.currentNetworkAddresses(),
       tailscale: this.tailscaleStatus,
@@ -662,6 +792,10 @@ export class ApplicationService {
         : "Checking protected credential storage on this monitoring host.",
       sharing: {
         ...this.state.sharing,
+        certificateExpiresAt:
+          this.peerServer && this.certificateExpiry !== null
+            ? new Date(this.certificateExpiry).toISOString()
+            : null,
         error:
           this.state.sharing.enabled && !this.peerServer
             ? (this.state.sharing.error ?? "The sharing listener is unavailable.")
@@ -679,8 +813,21 @@ export class ApplicationService {
           },
         };
       }),
-      update: this.update,
+      update: this.release,
+      connectionsLostAt: this.state.connectionsLostAt ?? null,
+      outbound: {
+        configured: this.state.secrets.some((secret) => secret.key === outboundKey),
+        lastSentAt: this.outbound.lastSentAt,
+        error: this.outbound.error,
+      },
     });
+  }
+  /** The owner has read that the saved connections were lost; the record set aside stays. */
+  acknowledgeLostConnections() {
+    const { connectionsLostAt: _read, ...state } = this.state;
+    this.state = state;
+    this.save();
+    return this.snapshot();
   }
   /** One paired PC's received evidence, or null when that PC is not connected. */
   computerSnapshot(id: string): ComputerSnapshot | null {
@@ -715,15 +862,17 @@ export class ApplicationService {
     }
     if (refreshAuthentication) {
       await Promise.all(
-        this.state.providers.map(async (provider) => {
+        this.accounts.map(async (provider) => {
           if (!provider.account) return;
-          const key = `provider:${provider.kind}`;
+          const key = `provider:${accountKey(provider.kind, provider.slot)}`;
           const credential = this.state.secrets.find((entry) => entry.key === key)?.encrypted;
           let account = provider.account;
           let error: string | null = null;
           try {
-            account = await this.withProviderToken(provider.kind, (token) =>
-              providerAccount(provider.kind, token, this.fetcher, this.shutdown.signal),
+            account = await this.withProviderToken(
+              provider.kind,
+              (token) => providerAccount(provider.kind, token, this.fetcher, this.shutdown.signal),
+              provider.slot,
             );
           } catch (cause) {
             error =
@@ -733,12 +882,12 @@ export class ApplicationService {
           }
           if (
             this.shutdown.signal.aborted ||
-            this.provider(provider.kind).account !== provider.account ||
-            (!this.isCliProvider(provider.kind) &&
+            this.provider(provider.kind, provider.slot).account !== provider.account ||
+            (!(!provider.slot && this.isCliProvider(provider.kind)) &&
               this.state.secrets.find((entry) => entry.key === key)?.encrypted !== credential)
           )
             return;
-          this.updateProvider(provider.kind, { account, checkedAt: now(), error });
+          this.updateProvider(provider.kind, { account, checkedAt: now(), error }, provider.slot);
         }),
       );
       this.save();
@@ -752,8 +901,86 @@ export class ApplicationService {
     await this.startup;
     return this.snapshot();
   }
+  /** One plain POST, as ntfy takes it. The address is never followed elsewhere, logged, or echoed. */
+  private async postOutbound(address: string, title: string, body: string, urgent: boolean) {
+    const response = await this.fetcher(address, {
+      method: "POST",
+      headers: { Title: "Versionstead", Priority: urgent ? "high" : "default" },
+      body: `${title}\n${body}`,
+      redirect: "error",
+      signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(10_000)]),
+    }).catch(() => null);
+    if (!response?.ok) throw new InputError(outboundRefused);
+  }
+  /** Sets the address after one test message arrives there, or removes it with null. */
+  async changeOutbound(address: string | null) {
+    if (address === null) await this.forgetSecret(outboundKey);
+    else {
+      let url: URL | null = null;
+      try {
+        url = new URL(address);
+      } catch {
+        // Refused below.
+      }
+      if (address.length > 2048 || url?.protocol !== "https:" || url.username || url.password)
+        throw new InputError(outboundInvalid);
+      // Before the test message, so nothing is sent to an address that could not be kept.
+      await this.requireCredentialStorage();
+      await this.postOutbound(
+        address,
+        "Versionstead will send notifications here.",
+        "New advisories and updates arrive as one summary, outside quiet hours.",
+        false,
+      );
+      await this.storeSecret(outboundKey, address);
+    }
+    this.outbound = { sent: null, lastSentAt: null, error: null };
+    this.save();
+    this.emitChange();
+    return this.snapshot();
+  }
+  /**
+   * Sends the summary now on offer to the notification address, once. When nothing else showed it
+   * within a minute (no desktop app is running), this message was its delivery, so later findings
+   * can notify. Reads the summary before its first wait: a caller may acknowledge it right after.
+   */
+  async deliverOutbound(at = Date.now()) {
+    if (!this.state.secrets.some((secret) => secret.key === outboundKey)) return;
+    const summary = this.coordinator.progressSnapshot().notificationSummary;
+    // Quiet hours and the daily digest hold this channel as they hold the native notification.
+    if (!summary || summary.quiet) return;
+    if (this.outbound.sent?.id === summary.id) {
+      if (at - this.outbound.sent.at >= 60_000)
+        this.coordinator.acknowledgeNotificationSummary(summary.id);
+      return;
+    }
+    // The poll and a desktop receipt can both arrive while one message is on its way.
+    if (this.outboundSending === summary.id) return;
+    this.outboundSending = summary.id;
+    try {
+      await this.postOutbound(
+        await this.secret(outboundKey),
+        summary.title,
+        summary.body.replace(/ Click to review\.$/, ""),
+        summary.newAdvisoryCount > 0,
+      );
+      this.outbound = {
+        sent: { id: summary.id, at },
+        lastSentAt: new Date(at).toISOString(),
+        error: null,
+      };
+    } catch (error) {
+      this.outbound.error = error instanceof InputError ? error.message : outboundRefused;
+    } finally {
+      this.outboundSending = null;
+    }
+    this.emitChange();
+  }
   async changePreferences(patch: typeof ChangeApplicationPreferences.Type) {
     const { gitEnabled } = this.state.preferences;
+    const skip = patch.skippedAppVersion;
+    if (typeof skip === "string" && semver.valid(skip) !== skip)
+      throw new InputError("Name the release to skip by its version, such as 1.2.3.");
     const defined = Object.fromEntries(
       Object.entries(patch).filter(([, value]) => value !== undefined),
     );
@@ -765,96 +992,158 @@ export class ApplicationService {
     // Whether Git may run decides what is reported of it, and polling no longer refreshes that.
     return this.state.preferences.gitEnabled === gitEnabled ? this.snapshot() : this.discover();
   }
-  async connectProvider(kind: ProviderKind, token?: string, useCli = false) {
+  /** Connects an account of a provider: the first, or with `slot` 2 a second one, which is always a token. */
+  async connectProvider(kind: ProviderKind, token?: string, useCli = false, slot?: ProviderSlot) {
+    if (useCli && slot)
+      throw new InputError(
+        "A second account is connected with a token; the signed-in CLI is used for the first.",
+      );
     // The background host runs as the owner too, so it reads the same CLI sign-in as the app session.
     if (useCli) token = await this.readCliToken(kind);
     if (!token || token.length > 4096 || /[^\x21-\x7e]/.test(token))
       throw new InputError("Enter a valid read-only provider token.");
     const account = await providerAccount(kind, token, this.fetcher);
-    await this.storeSecret(`provider:${kind}`, token);
-    this.setCliProvider(kind, useCli);
-    this.updateProvider(kind, { account, enabled: true, checkedAt: now(), error: null });
-    this.repositoryLists.delete(kind);
+    // One account in both rows would be scanned twice and paused in two places.
+    if (this.provider(kind, slot ? undefined : 2).account === account)
+      throw new InputError("That account is already connected. Enter a token of another account.");
+    const key = accountKey(kind, slot);
+    await this.storeSecret(`provider:${key}`, token);
+    if (!slot) this.setCliProvider(kind, useCli);
+    this.updateProvider(kind, { account, enabled: true, checkedAt: now(), error: null }, slot);
+    this.repositoryLists.delete(key);
     this.save();
     return this.snapshot();
   }
-  async changeProvider(kind: ProviderKind, enabled: boolean, disconnect = false) {
-    const provider = this.provider(kind);
+  async changeProvider(
+    kind: ProviderKind,
+    enabled: boolean,
+    disconnect = false,
+    slot?: ProviderSlot,
+  ) {
+    const provider = this.provider(kind, slot);
     if (disconnect) {
-      this.setCliProvider(kind, false);
-      const forgetting = this.forgetSecret(`provider:${kind}`);
-      this.repositoryLists.delete(kind);
-      this.updateProvider(kind, { account: null, enabled: false, error: null });
+      const key = accountKey(kind, slot);
+      if (!slot) this.setCliProvider(kind, false);
+      const forgetting = this.forgetSecret(`provider:${key}`);
+      this.repositoryLists.delete(key);
+      this.foundRepositories.delete(key);
+      this.updateProvider(kind, { account: null, enabled: false, error: null }, slot);
       this.save();
       await forgetting;
     } else {
       if (enabled && !provider.account)
         throw new InputError("Connect the provider before enabling repository scans.");
-      this.updateProvider(kind, { enabled });
+      this.updateProvider(kind, { enabled }, slot);
       this.save();
     }
     return this.snapshot();
   }
-  async repositories(kind: ProviderKind) {
-    if (!this.provider(kind).enabled)
+  async repositories(kind: ProviderKind, slot?: ProviderSlot) {
+    if (!this.provider(kind, slot).enabled)
       throw new InputError("Connect and enable this provider first.");
     try {
-      const repositories = await this.withProviderToken(kind, (token) =>
-        listRepositories(kind, token, this.fetcher, this.shutdown.signal),
+      const repositories = await this.withProviderToken(
+        kind,
+        (token) => listRepositories(kind, token, this.fetcher, this.shutdown.signal),
+        slot,
       );
-      this.repositoryLists.set(kind, repositories);
-      this.updateProvider(kind, { checkedAt: now(), error: null });
+      this.repositoryLists.set(accountKey(kind, slot), repositories);
+      this.updateProvider(kind, { checkedAt: now(), error: null }, slot);
       this.save();
       return repositories;
     } catch (cause) {
-      this.updateProvider(kind, {
-        error:
-          cause instanceof CredentialStorageUnavailable
-            ? cause.message
-            : "Repository discovery failed. Check read permissions, authentication, and the provider rate limit.",
-      });
+      this.updateProvider(
+        kind,
+        {
+          error:
+            // The adapter's own errors (too slow, too many, a malformed answer) are fixed sentences
+            // that say what went wrong; a refused or failed request keeps the general advice.
+            cause instanceof CredentialStorageUnavailable ||
+            (cause instanceof InputError && !(cause instanceof SourceHttpError))
+              ? cause.message
+              : "Repository discovery failed. Check read permissions, authentication, and the provider rate limit.",
+        },
+        slot,
+      );
       this.save();
-      throw new InputError(this.provider(kind).error!);
+      throw new InputError(this.provider(kind, slot).error!);
     }
+  }
+  /**
+   * Looks up one repository by owner/name, for a public repository the account is not a member of.
+   * Null when the provider shows none; what it finds can then be selected like a listed one.
+   */
+  async findRepository(kind: ProviderKind, name: string, slot?: ProviderSlot) {
+    if (!this.provider(kind, slot).enabled)
+      throw new InputError("Connect and enable this provider first.");
+    const key = accountKey(kind, slot);
+    let found;
+    try {
+      found = await this.withProviderToken(
+        kind,
+        (token) => findRepository(kind, token, name.trim(), this.fetcher, this.shutdown.signal),
+        slot,
+      );
+    } catch (cause) {
+      if (cause instanceof InputError) throw cause;
+      throw new InputError(
+        "The repository could not be looked up. Check authentication and the provider rate limit.",
+      );
+    }
+    if (found) {
+      const others = (this.foundRepositories.get(key) ?? []).filter((r) => r.id !== found.id);
+      this.foundRepositories.set(key, [...others, found].slice(-50));
+    }
+    return found;
   }
   async selectRepository(
     kind: ProviderKind,
     repositoryId: string,
     ref: string | undefined,
     mode: "maintained" | "watch",
+    folder?: string,
+    slot?: ProviderSlot,
   ) {
-    const repos = this.repositoryLists.get(kind) ?? (await this.repositories(kind));
-    const repo = repos.find((r) => r.id === repositoryId);
-    if (!repo || !this.provider(kind).enabled)
+    const key = accountKey(kind, slot);
+    const repos = this.repositoryLists.get(key) ?? (await this.repositories(kind, slot));
+    const repo =
+      repos.find((r) => r.id === repositoryId) ??
+      this.foundRepositories.get(key)?.find((r) => r.id === repositoryId);
+    if (!repo || !this.provider(kind, slot).enabled)
       throw new InputError("Choose a repository from this connected provider.");
     const branch = ref?.trim() || repo.defaultBranch;
     if (branch.length > 200 || Array.from(branch).some((char) => char.charCodeAt(0) < 32))
       throw new InputError("Invalid branch or ref.");
+    const directory = repositoryDirectory(folder);
     return this.coordinator.addRepository(
       {
         provider: kind,
+        ...(slot ? { slot } : {}),
         repositoryId: repo.id,
         name: repo.name,
         ref: branch,
         commit: null,
         url: repo.url,
+        ...(directory ? { directory } : {}),
       },
       mode,
       this.state.preferences.automaticRepositoryScans,
     );
   }
-  private async inspect(project: Project, signal?: AbortSignal) {
+  private async inspect(project: Project, signal?: AbortSignal, ownerScopes?: readonly string[]) {
     if (project.repository) {
-      const provider = this.provider(project.repository.provider);
+      const provider = this.provider(project.repository.provider, project.repository.slot);
       if (!provider.enabled || !provider.account)
         throw new InputError(
           "This repository provider is disconnected or paused; previous evidence is retained.",
         );
-      return this.withProviderToken(provider.kind, (token) =>
-        inspectRepository(project, token, this.fetcher, signal),
+      return this.withProviderToken(
+        provider.kind,
+        (token) => inspectRepository(project, token, this.fetcher, signal, ownerScopes),
+        project.repository.slot,
       );
     }
-    const result = await inspectProject(project.path, signal);
+    const result = await inspectProject(project.path, signal, ownerScopes);
     // A failed inspection keeps the last recorded context, and says so; only turning Git context off
     // clears it.
     if (this.state.preferences.gitEnabled) {
@@ -867,20 +1156,31 @@ export class ApplicationService {
     }
     return result;
   }
+  /** The release check, marked when what it offers is the release the owner skipped. */
+  private get release(): AppUpdate {
+    return {
+      ...this.update,
+      skipped:
+        this.update.status === "available" &&
+        this.update.latestVersion === this.state.preferences.skippedAppVersion,
+    };
+  }
+  /** The newer release to tell the owner about, or null: none known, or it is the one they skipped. */
+  offeredRelease(): string | null {
+    const { status, latestVersion, skipped } = this.release;
+    return status === "available" && !skipped ? latestVersion : null;
+  }
   async checkUpdate() {
     if (this.update.status === "checking") return this.snapshot();
     this.update = { ...this.update, status: "checking", error: null };
     try {
-      const text = await readSource(
-        "https://api.github.com/repos/Sandesh-Solabannavar/versionstead/releases/latest",
-        {
-          fetcher: this.fetcher,
-          missing: true,
-          headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2026-03-10" },
-          signal: this.shutdown.signal,
-          limit: 1024 * 1024,
-        },
-      );
+      const text = await readSource(`https://api.github.com/repos/${REPOSITORY}/releases/latest`, {
+        fetcher: this.fetcher,
+        missing: true,
+        headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2026-03-10" },
+        signal: this.shutdown.signal,
+        limit: 1024 * 1024,
+      });
       if (text === null)
         this.update = {
           ...this.update,
@@ -902,9 +1202,7 @@ export class ApplicationService {
           release.draft === true ||
           release.prerelease === true ||
           typeof release.html_url !== "string" ||
-          !release.html_url.startsWith(
-            "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/",
-          )
+          !release.html_url.startsWith(`${REPOSITORY_URL}/releases/tag/`)
         )
           throw new Error();
         this.update = {
@@ -925,7 +1223,9 @@ export class ApplicationService {
           "Release information could not be verified. Check the network or GitHub rate limit and retry.",
       };
     }
-    this.nextUpdate = Date.now() + 86400000;
+    // An answer holds for a day. A check that failed (offline, a rate limit) is tried again in an
+    // hour, or a PC that was asleep at the wrong minute would show yesterday's release until tomorrow.
+    this.nextUpdate = Date.now() + (this.update.status === "failed" ? 3_600_000 : 86_400_000);
     this.emitChange();
     return this.snapshot();
   }
@@ -984,17 +1284,42 @@ export class ApplicationService {
       port,
       certificate,
       snapshot: () => this.coordinator.snapshot(),
-      pair: (code, label, deviceId) => this.acceptPair(code, label, deviceId),
+      pair: (code, label, deviceId, back) => this.acceptPairing(code, label, deviceId, back),
       authenticate: (token) => this.authenticateClient(token),
-      scan: () => this.coordinator.requestScan({ target: "all" }),
+      scan: (projectId) => {
+        if (projectId === undefined) return this.coordinator.requestScan({ target: "all" });
+        try {
+          this.coordinator.requestScan({ target: "projects", projectId });
+        } catch (error) {
+          // The reader's list is as old as the evidence it last read.
+          if (error instanceof InputError)
+            throw new RemoteUpdateRefused(
+              409,
+              `That project is no longer monitored on ${this.coordinator.device.label}. Refresh to see its current projects.`,
+            );
+          throw error;
+        }
+      },
       revoke: (id) => this.revokeClient(id),
       // The client record is read on every request, so switching the permission off applies at once.
       updates: {
         checkAllowed: (id) => void this.updatingClient(id),
         start: (id, items) =>
           this.remoteUpdates.start(this.updatingClient(id), this.coordinator.device.label, items),
-        startApp: (id) =>
-          this.remoteUpdates.startApp(this.updatingClient(id), this.coordinator.device.label),
+        startApp: async (id) => {
+          const client = this.updatingClient(id);
+          const { label } = this.coordinator.device;
+          const skipped = this.state.preferences.skippedAppVersion;
+          // The desktop app installs whatever its feed offers, so the release is looked up first.
+          // shortcut: a release check that fails lets the request through, refuse it if a skipped release is ever installed this way.
+          if (skipped && this.update.status !== "available") await this.checkUpdate();
+          if (this.release.skipped)
+            throw new RemoteUpdateRefused(
+              409,
+              `Versionstead ${skipped} is skipped on ${label}. Update it there.`,
+            );
+          return this.remoteUpdates.startApp(client, label);
+        },
         read: (id) => ({
           allowed: this.state.sharing.clients.find((c) => c.id === id)?.canUpdate === true,
           ...this.remoteUpdates.read(id, this.coordinator.device.label),
@@ -1002,7 +1327,23 @@ export class ApplicationService {
         }),
         stop: (id) => this.remoteUpdates.stop(id),
       },
+      rule: (id, request) => {
+        const client = this.state.sharing.clients.find((c) => c.id === id);
+        if (client?.canTriage !== true)
+          throw new RemoteUpdateRefused(
+            403,
+            `${this.coordinator.device.label} has not allowed snoozing or ignoring its findings from this PC. Allow it there in Settings › Connections.`,
+          );
+        try {
+          this.coordinator.addFindingRule(request, client.label);
+        } catch (error) {
+          // The coordinator's own refusals (a finding that is gone, a missing reason) are for the owner.
+          if (error instanceof InputError) throw new RemoteUpdateRefused(409, error.message);
+          throw error;
+        }
+      },
     });
+    this.certificateExpiry = peerCertificateExpiry(certificate);
     this.state.sharing = {
       ...this.state.sharing,
       enabled: true,
@@ -1060,12 +1401,13 @@ export class ApplicationService {
     await this.storeSecret("certificate", JSON.stringify(certificate));
     return { certificate, notice: problem && certificateProblems[problem].notice };
   }
-  createInvitation() {
+  /** `mutual`: the owner also wants this PC to read the one that uses the link. */
+  createInvitation(mutual = false) {
     if (!this.peerServer || !this.state.sharing.fingerprint)
       throw new InputError("Enable HTTPS sharing on this PC first.");
     const code = randomBytes(32).toString("base64url");
     const expires = Date.now() + 5 * 60000;
-    this.invitation = { code, expires, attempts: 0 };
+    this.invitation = { code, expires, attempts: 0, mutual };
     const device = this.coordinator.device;
     return {
       invitation: Buffer.from(
@@ -1076,10 +1418,40 @@ export class ApplicationService {
           deviceId: device.id,
           label: device.label,
           code,
+          ...(mutual ? { mutual: true } : {}),
         }),
       ).toString("base64url"),
       expiresAt: new Date(expires).toISOString(),
     };
+  }
+  /**
+   * Pairs the client, then takes the way back it offers: its own invitation, used here so this PC
+   * reads it too. That adds a PC to this one's list, so it happens only for a link this PC's owner
+   * made for both ways, and only for an invitation to the PC that is pairing. A refusal still leaves
+   * the client paired, and is told to it.
+   */
+  private async acceptPairing(code: string, label: string, deviceId: string, back?: string) {
+    const mutual = this.invitation?.mutual === true;
+    const accepted = this.acceptPair(code, label, deviceId);
+    if (back === undefined) return accepted;
+    const here = this.coordinator.device.label;
+    try {
+      if (!mutual) throw new InputError(`${here} did not ask to read that PC.`);
+      if (parsePairingInvitation(back).identity.deviceId !== deviceId)
+        throw new InputError("The invitation for the way back belongs to another PC.");
+      const { id } = await this.connectComputer(back);
+      // Not awaited: the client is still waiting for this answer.
+      void this.refreshComputer(id).catch(() => {});
+      return { ...accepted, back: true as const };
+    } catch (error) {
+      return {
+        ...accepted,
+        back:
+          error instanceof InputError || error instanceof PeerRequestError
+            ? error.message
+            : `${here} could not pair with that PC.`,
+      };
+    }
   }
   private acceptPair(code: string, label: string, deviceId: string) {
     const invite = this.invitation;
@@ -1125,13 +1497,18 @@ export class ApplicationService {
     this.save();
   }
   changeClientUpdates(id: string, allowed: boolean) {
+    return this.#clientPermission(id, { canUpdate: allowed });
+  }
+  /** Whether this paired client may snooze and ignore this PC's findings. */
+  changeClientTriage(id: string, allowed: boolean) {
+    return this.#clientPermission(id, { canTriage: allowed });
+  }
+  #clientPermission(id: string, change: { canUpdate: boolean } | { canTriage: boolean }) {
     if (!this.state.sharing.clients.some((c) => c.id === id))
       throw new InputError("This client is no longer paired.");
     this.state.sharing = {
       ...this.state.sharing,
-      clients: this.state.sharing.clients.map((c) =>
-        c.id === id ? { ...c, canUpdate: allowed } : c,
-      ),
+      clients: this.state.sharing.clients.map((c) => (c.id === id ? { ...c, ...change } : c)),
     };
     this.save();
     return this.snapshot();
@@ -1191,7 +1568,76 @@ export class ApplicationService {
     else await this.refreshComputer(id);
     return this.snapshot();
   }
-  async pairComputer(invitation: string, ssh?: SshTarget) {
+  /**
+   * Moves a paired PC to another address without pairing again. The certificate pin and the saved
+   * credential stay as they are, so the address is kept only once the same PC has answered there.
+   */
+  async changeComputerAddress(id: string, address: string) {
+    const computer = this.state.computers.find((c) => c.id === id);
+    if (!computer) throw new InputError("This PC is no longer connected.");
+    if (computer.enabled === false)
+      throw new InputError("Enable this environment before changing its address.");
+    if (computer.ssh)
+      throw new InputError(
+        "This PC is reached over SSH, which finds it by its SSH host. Pair again to change that.",
+      );
+    const origin = peerOrigin(address);
+    const refused = (why: string) =>
+      new InputError(
+        `${computer.label} did not answer at ${new URL(origin).host}, so its address was not changed. ${why}`,
+      );
+    const token = await this.secret(`computer:${id}`);
+    const nonce = randomBytes(32).toString("base64url");
+    let evidence;
+    try {
+      evidence = decodeRemoteEvidence(
+        await this.peer(origin, computer.fingerprint, "/evidence", {
+          token,
+          nonce,
+          features,
+          signal: this.shutdown.signal,
+        }),
+      );
+    } catch (error) {
+      throw refused(
+        error instanceof PeerRequestError
+          ? peerFailure(error.kind, { ...computer, origin }).message
+          : "Check the address, and that Network access is on there.",
+      );
+    }
+    if (evidence.nonce !== nonce || evidence.snapshot.device.id !== computer.deviceId)
+      throw refused("Another PC answered there.");
+    this.bumpPeerGeneration(id);
+    this.state.computers = this.state.computers.map((c) => (c.id === id ? { ...c, origin } : c));
+    this.peerSupervisor.reset(id);
+    this.save();
+    return this.refreshComputer(id);
+  }
+  /**
+   * Pairs with the PC that made `invitation`. With `back`, that PC is offered an invitation to this
+   * one in the same request, which its link must have asked for (`mutual`).
+   */
+  async pairComputer(invitation: string, ssh?: SshTarget, back = false) {
+    const { id, backError } = await this.connectComputer(invitation, ssh, back);
+    await this.refreshComputer(id);
+    return { ...this.snapshot(), backError };
+  }
+  /** Whether a connected PC answers at its saved address with its saved certificate and credential. */
+  private async answers(computer: typeof StoredComputer.Type) {
+    try {
+      await this.peer(computer.origin, computer.fingerprint, "/evidence", {
+        ...(await this.transport(computer)),
+        token: await this.secret(`computer:${computer.id}`),
+        nonce: randomBytes(32).toString("base64url"),
+        features,
+        signal: this.shutdown.signal,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  private async connectComputer(invitation: string, ssh?: SshTarget, back = false) {
     let data;
     try {
       data = parsePairingInvitation(invitation).identity;
@@ -1200,25 +1646,64 @@ export class ApplicationService {
     }
     if (ssh) validateSshTarget(ssh);
     if (data.deviceId === this.coordinator.device.id)
-      throw new InputError("This invitation belongs to this PC. Create it on the other PC.");
+      throw new InputError(
+        // This PC's identity under another certificate is another PC that carries the same identity.
+        data.fingerprint === this.state.sharing.fingerprint
+          ? "This invitation belongs to this PC. Create it on the other PC."
+          : `This invitation carries this PC's own identity. If it was made here, create one on the other PC instead. If it was made on ${data.label}, that PC and this one ${sharedIdentity}`,
+      );
     const existing = this.state.computers.find((c) => c.deviceId === data.deviceId);
+    // A new certificate under a known identity is that PC again, unless that PC still answers with
+    // the old one: then it is a second PC, and taking it would swap one for the other unasked.
+    if (
+      existing &&
+      existing.enabled !== false &&
+      existing.fingerprint !== data.fingerprint &&
+      (await this.answers(existing))
+    )
+      throw new InputError(
+        `${existing.label} still answers at ${new URL(existing.origin).host} under the identity this invitation carries, so nothing was changed. ${data.label} and ${existing.label} ${sharedIdentity}`,
+      );
     if (!existing && this.state.computers.length >= 8)
       throw new InputError("A maximum of eight connected computers is supported.");
     const origin = peerOrigin(data.origin);
     const local = this.coordinator.device;
     const id = existing?.id ?? randomUUID();
+    if (back && ssh)
+      throw new InputError(
+        `${data.label} is reached over SSH, so it cannot reach this PC back. Pair it from there with a link made here.`,
+      );
+    if (back && data.mutual !== true)
+      throw new InputError(
+        `${data.label} did not ask to read this PC. Make its pairing link with "Also read that PC from here" on.`,
+      );
     // Verify OS-backed storage before consuming the remote one-time invitation.
     await this.verifyCredentialStorage();
     if (existing) await this.closeTunnel(id);
+    // This PC's own invitation, for the other PC to use while it answers. It takes the one slot, so a
+    // link the owner was showing here stops working.
+    const offer = back ? this.createInvitation().invitation : undefined;
+    const offered = this.invitation;
     let response;
+    let backError: string | null = null;
     try {
       response = object(
         await this.peer(origin, data.fingerprint, "/pair", {
           ...(await this.transport({ id, origin, ...(ssh ? { ssh } : {}) })),
-          body: { code: data.code, label: local.label, deviceId: local.id },
+          body: {
+            code: data.code,
+            label: local.label,
+            deviceId: local.id,
+            ...(offer ? { back: offer } : {}),
+          },
           signal: this.shutdown.signal,
         }),
       );
+      if (offer && response.back !== true)
+        backError =
+          typeof response.back === "string"
+            ? response.back.slice(0, 500)
+            : `${data.label} runs a Versionstead that cannot pair both ways. Update it, or pair it from there with a link made here.`;
       if (
         response.deviceId !== data.deviceId ||
         typeof response.token !== "string" ||
@@ -1265,9 +1750,11 @@ export class ApplicationService {
     } catch (error) {
       await this.closeTunnel(id);
       throw error;
+    } finally {
+      // Whatever the other PC did with the offer, it is not left open for the rest of its five minutes.
+      if (offer && this.invitation === offered) this.invitation = null;
     }
-    await this.refreshComputer(id);
-    return this.snapshot();
+    return { id, backError };
   }
   async refreshComputer(id: string) {
     const computer = this.state.computers.find((candidate) => candidate.id === id);
@@ -1279,32 +1766,45 @@ export class ApplicationService {
     try {
       const nonce = randomBytes(32).toString("base64url");
       const token = await this.secret(`computer:${id}`);
+      // Only evidence this PC really holds is named, so "unchanged" always has something to keep.
+      const have = computer.snapshot ? computer.snapshotDigest : null;
       const rawEvidence = await this.peer(computer.origin, computer.fingerprint, "/evidence", {
         ...(await this.transport(computer)),
         token,
         nonce,
         features,
+        ...(have ? { have } : {}),
         signal: this.shutdown.signal,
       });
-      let evidence;
-      try {
-        evidence = decodeRemoteEvidence(rawEvidence);
-      } catch {
-        throw new PeerRequestError("malformed", "The paired PC returned unreadable evidence.");
+      // The host's word that the named evidence is current, or the evidence itself.
+      let received: { snapshot: MonitoringSnapshot; snapshotDigest: string } | null = null;
+      if (have && isUnchangedEvidence(rawEvidence)) {
+        if (rawEvidence.nonce !== nonce)
+          throw new PeerRequestError("malformed", "The paired PC returned mismatched evidence.");
+      } else {
+        let evidence;
+        try {
+          evidence = decodeRemoteEvidence(rawEvidence);
+        } catch {
+          throw new PeerRequestError("malformed", "The paired PC returned unreadable evidence.");
+        }
+        if (evidence.nonce !== nonce || evidence.snapshot.device.id !== computer.deviceId)
+          throw new PeerRequestError("malformed", "The paired PC returned mismatched evidence.");
+        received = {
+          snapshot: evidence.snapshot,
+          snapshotDigest: evidenceDigest(evidence.snapshot),
+        };
       }
-      if (evidence.nonce !== nonce || evidence.snapshot.device.id !== computer.deviceId)
-        throw new PeerRequestError("malformed", "The paired PC returned mismatched evidence.");
       if (isStale()) return this.snapshot();
-      // Evidence the digest says is unchanged keeps the snapshot already held.
-      const snapshotDigest = evidenceDigest(evidence.snapshot);
       this.peerSupervisor.recordSuccess(id);
       this.state.computers = this.state.computers.map((c) =>
         c.id === id && c.enabled !== false
           ? {
               ...c,
-              ...(snapshotDigest === c.snapshotDigest
-                ? {}
-                : { snapshot: evidence.snapshot, snapshotDigest }),
+              // Evidence the digest says is unchanged keeps the snapshot already held.
+              ...(received && received.snapshotDigest !== c.snapshotDigest ? received : {}),
+              // The owner may have renamed that PC since it was paired.
+              label: (received && peerLabel(received.snapshot.device.label)) ?? c.label,
               checkedAt: now(),
               error: null,
             }
@@ -1344,7 +1844,11 @@ export class ApplicationService {
     }
     return this.snapshot();
   }
-  async scanComputer(id: string) {
+  /**
+   * Asks a paired PC for a read-only scan: of everything it monitors, or of one of its projects.
+   * A PC on a build from before one-project scans ignores the project and scans everything.
+   */
+  async scanComputer(id: string, projectId?: string) {
     const c = this.state.computers.find((computer) => computer.id === id);
     if (!c) throw new InputError("This PC is no longer connected.");
     if (c.enabled === false) throw new InputError("Enable this environment before scanning it.");
@@ -1352,7 +1856,24 @@ export class ApplicationService {
       await this.peer(c.origin, c.fingerprint, "/scan", {
         ...(await this.transport(c)),
         token: await this.secret(`computer:${id}`),
-        body: {},
+        body: projectId === undefined ? {} : { projectId },
+        signal: this.shutdown.signal,
+      }),
+    );
+    return this.refreshComputer(id);
+  }
+  /** Asks a paired PC to snooze or ignore one of its own findings; the rule is saved there, never here. */
+  async ruleComputer(id: string, request: CreateFindingRule) {
+    const c = this.state.computers.find((computer) => computer.id === id);
+    if (!c) throw new InputError("This PC is no longer connected.");
+    if (c.enabled === false)
+      throw new InputError("Enable this environment before snoozing its findings.");
+    decodeAcceptedResponse(
+      await this.peer(c.origin, c.fingerprint, "/rules", {
+        ...(await this.transport(c)),
+        token: await this.secret(`computer:${id}`),
+        body: request,
+        notFound: `Update Versionstead on ${c.label} to snooze or ignore its findings from here.`,
         signal: this.shutdown.signal,
       }),
     );
@@ -1396,6 +1917,8 @@ export class ApplicationService {
   async removeComputer(id: string) {
     const c = this.state.computers.find((computer) => computer.id === id);
     if (!c) throw new InputError("This PC is no longer connected.");
+    // Why the other PC still lists this one. Removal goes ahead here regardless, and says so.
+    let revokeError: string | null = null;
     try {
       await this.peer(c.origin, c.fingerprint, "/revoke", {
         ...(await this.transport(c)),
@@ -1403,8 +1926,15 @@ export class ApplicationService {
         body: {},
         signal: this.shutdown.signal,
       });
-    } catch {
-      /* Revoke the client on the host PC if it is currently unreachable. */
+    } catch (error) {
+      // A PC that no longer accepts this pairing has nothing left to end.
+      if (!(error instanceof PeerRequestError && error.kind === "unauthorized"))
+        revokeError =
+          error instanceof PeerRequestError
+            ? peerFailure(error.kind, c).message
+            : error instanceof InputError
+              ? error.message
+              : peerFailure("transient", c).message;
     }
     this.bumpPeerGeneration(id);
     await this.closeTunnel(id);
@@ -1413,11 +1943,12 @@ export class ApplicationService {
     this.state.computers = this.state.computers.filter((computer) => computer.id !== id);
     this.save();
     await forgetting;
-    return this.snapshot();
+    return { ...this.snapshot(), revokeError };
   }
   // Never rejects: the timer chain has no handler, and one offline PC never delays the others.
   private async poll() {
     if (this.shutdown.signal.aborted) return;
+    await this.deliverOutbound().catch(() => {});
     const pollTime = Date.now();
     const dueIds = this.state.computers
       .filter((c) => c.enabled !== false && this.peerSupervisor.isDue(c.id, pollTime))
@@ -1434,6 +1965,17 @@ export class ApplicationService {
       await this.checkUpdate().catch(() => {});
     // A listener that could not start (for example, a keyring still locked at boot) is retried here.
     await this.serializeSharing(async () => {
+      // Paired PCs refuse a certificate past its date. A PC left running would go on serving it and
+      // say nothing, so it stops here, and the retry below reports it as a restart would.
+      if (
+        this.peerServer &&
+        this.certificateExpiry !== null &&
+        this.certificateExpiry <= Date.now()
+      ) {
+        await this.peerServer.close();
+        this.peerServer = null;
+        this.invitation = null;
+      }
       if (!this.state.sharing.enabled || this.peerServer || this.shutdown.signal.aborted) return;
       try {
         await this.enableSharing(this.state.sharing.address, this.state.sharing.port);

@@ -13,7 +13,8 @@ import { startServer } from "../../server/dist/server.js";
 const temporary = await mkdtemp(join(tmpdir(), "versionstead-tray-poll-"));
 const dataDir = join(temporary, "desktop");
 process.env.VERSIONSTEAD_DATA_DIR = dataDir;
-const { pollCoordinator, snapshotHeaders, summaryToShow } = await import("../dist/coordinator.js");
+const { pollCoordinator, releaseToAnnounce, snapshotHeaders, summaryNotice, summaryToShow } =
+  await import("../dist/coordinator.js");
 after(() => rm(temporary, { recursive: true, force: true }));
 
 const status = "/api/status";
@@ -118,6 +119,17 @@ test("a poll carries what needs attention, and an older coordinator sends none",
   assert.deepEqual(reads(), [status, progress, status, progress]);
 });
 
+test("a poll carries the scan that runs and when the last one saved, and an older coordinator sends no time", async (t) => {
+  const { core, replies } = await coordinator(t);
+  const first = await pollCoordinator(null);
+  assert.deepEqual(first.scan, core.progressSnapshot().scanProgress);
+  assert.equal(first.lastScanAt, null, "nothing was scanned yet");
+  replies[progress] = withField("lastScanAt", "2026-12-27T09:05:00.000Z");
+  assert.equal((await pollCoordinator(first)).lastScanAt, "2026-12-27T09:05:00.000Z");
+  replies[progress] = withField("lastScanAt", undefined);
+  assert.equal((await pollCoordinator(first)).lastScanAt, null);
+});
+
 test("while a project command runs, the snapshot is read for its actions when the revision changes", async (t) => {
   const { core, reads } = await coordinator(t);
   const idle = await pollCoordinator(null);
@@ -200,6 +212,50 @@ test("the notification summary is read from progress on every poll, even when th
 
   current = null;
   assert.equal((await pollCoordinator(second)).notificationSummary, null);
+});
+
+test("a poll carries the Versionstead release on offer, and it is announced once, outside quiet hours", async (t) => {
+  const { replies } = await coordinator(t);
+  const first = await pollCoordinator(null);
+  assert.equal(first.appRelease, null, "a monitor that names none offers none");
+  replies[progress] = withField("appRelease", { version: "0.5.0", quiet: false });
+  const offered = (await pollCoordinator(first)).appRelease;
+  assert.deepEqual(offered, { version: "0.5.0", quiet: false });
+
+  assert.equal(releaseToAnnounce(offered, null), "0.5.0");
+  assert.equal(releaseToAnnounce(offered, "0.5.0"), null, "said once");
+  assert.equal(releaseToAnnounce({ version: "0.5.1", quiet: false }, "0.5.0"), "0.5.1");
+  assert.equal(releaseToAnnounce({ version: "0.5.0", quiet: true }, null), null, "held");
+  assert.equal(releaseToAnnounce(null, null), null);
+});
+
+test("a critical or high advisory arrives audible, urgent, and linked to its finding", () => {
+  const updates = summary("summary-1");
+  // Updates, and a monitor that names no worst advisory, stay a quiet summary on the list.
+  assert.deepEqual(summaryNotice(updates), {
+    silent: true,
+    urgency: "normal",
+    path: "/?filter=updates",
+  });
+  const advisory = (severity: "critical" | "high" | "moderate" | "unknown") =>
+    summaryNotice({
+      ...updates,
+      filter: "advisories",
+      worst: { findingId: "a/b c", severity },
+    });
+  for (const severity of ["critical", "high"] as const)
+    assert.deepEqual(advisory(severity), {
+      silent: false,
+      urgency: "critical",
+      path: "/?filter=advisories&finding=a%2Fb%20c",
+    });
+  // A lesser advisory still opens its finding, without the noise.
+  for (const severity of ["moderate", "unknown"] as const)
+    assert.deepEqual(advisory(severity), {
+      silent: true,
+      urgency: "normal",
+      path: "/?filter=advisories&finding=a%2Fb%20c",
+    });
 });
 
 test("quiet hours hold a native notification until they end, and nothing else is held", () => {

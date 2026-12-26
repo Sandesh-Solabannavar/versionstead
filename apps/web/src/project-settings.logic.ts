@@ -8,13 +8,14 @@ import {
   type Bindings,
 } from "./keybindings.ts";
 export type ProjectSettingsMember = { environment: string; label: string; project: Project };
+/** One settings group per repository folder, shared by every PC that monitors it. */
+export const repositoryKey = (repo: NonNullable<Project["repository"]>) =>
+  `${repo.provider}:${repo.repositoryId}${repo.directory ? `:${repo.directory}` : ""}`;
 export function groupSettingsProjects(members: readonly ProjectSettingsMember[]) {
   const groups = new Map<string, { key: string; name: string; members: ProjectSettingsMember[] }>();
   for (const member of members) {
     const repo = member.project.repository;
-    const key = repo
-      ? `${repo.provider}:${repo.repositoryId}`
-      : `${member.environment}:${member.project.id}`;
+    const key = repo ? repositoryKey(repo) : `${member.environment}:${member.project.id}`;
     const group = groups.get(key) ?? { key, name: member.project.name, members: [] };
     group.members.push(member);
     groups.set(key, group);
@@ -71,6 +72,23 @@ export function commandRunnerNote(platform: string | undefined, shell: string | 
   return shell
     ? ` ${shell} runs it as a login shell as your user.`
     : " Your login shell runs it as your user.";
+}
+/** The editor's time limit field: empty keeps ten minutes, else whole minutes up to a day. */
+export function commandTimeLimit(field: string) {
+  const text = field.trim();
+  if (!text) return undefined;
+  const minutes = /^\d+$/.test(text) ? Number(text) : 0;
+  if (minutes < 1 || minutes > 1440)
+    throw new Error(
+      "Enter a time limit from 1 to 1440 minutes, or leave it empty for ten minutes.",
+    );
+  return minutes;
+}
+/** What stands in for a command's output when there is none to show. */
+export function commandOutputNote(status: "running" | "completed" | "failed" | "stopped") {
+  return status === "running"
+    ? "Waiting for output…"
+    : "No output to show. Output is kept only until Versionstead UI quits.";
 }
 /** The command editor's syntax hint for the platform that will run the command. */
 export function commandSyntaxNote(platform: string | undefined) {

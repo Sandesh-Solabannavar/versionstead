@@ -3,12 +3,14 @@ import { test } from "node:test";
 import type {
   Dependency,
   Finding,
+  Installation,
   MonitoringSnapshot,
   Project,
 } from "@versionstead/contracts/monitoring";
 import { attentionCounts } from "@versionstead/contracts/attention";
 import {
   attentionQueue,
+  comparePackages,
   gapSummary,
   highestVersion,
   installedCopies,
@@ -16,6 +18,7 @@ import {
   missedLookups,
   onlyStale,
   packageItems,
+  packageRole,
 } from "./attention-queue.ts";
 import { attentionGroups } from "./monitoring-view.ts";
 
@@ -210,8 +213,131 @@ test("the queue sorts findings by what can be done and always lists targets with
     (group) => group.id === "app",
   );
   assert.ok(stale, "an out-of-date target could hide a problem too");
+  // A project scanned weekly is not out of date after three days; one whose scans are paused is.
+  const stale3Days = (schedule: "paused" | number) =>
+    attentionQueue(
+      attentionGroups({ ...fresh, projects: [{ ...project([]), schedule }] }, "all", "", now),
+      true,
+    ).incomplete.some((group) => group.id === "app");
+  assert.equal(stale3Days(10080), false);
+  assert.equal(stale3Days("paused"), true);
   assert.equal(onlyStale(stale), true, "its checks did finish");
   assert.equal(onlyStale(queue.incomplete[0]!), false);
+});
+
+test("at the same severity a development-only package comes after shipped ones, and says so", () => {
+  const owner = project([
+    dependency("a-linter", { role: "development" }),
+    dependency("b-server"),
+    dependency("c-tester", { role: "development" }),
+  ]);
+  const listed = items(owner, [
+    advisory("a-linter", "A", { developmentOnly: true }),
+    advisory("b-server", "B", { developmentOnly: false }),
+    // Shipped through another package, although declared for development.
+    advisory("c-tester", "C", { developmentOnly: false }),
+    advisory("d-unknown", "D"),
+    advisory("e-critical", "E", { severity: "critical", developmentOnly: true }),
+    advisory("f-indirect", "F", { developmentOnly: true }),
+  ]).sort(comparePackages);
+  // Severity still decides first: a critical development-only package leads.
+  assert.deepEqual(
+    listed.map((item) => item.name),
+    ["e-critical", "b-server", "c-tester", "d-unknown", "a-linter", "f-indirect"],
+  );
+  assert.deepEqual(
+    listed.map((item) => packageRole(item)),
+    [
+      "Indirect dependency, development only",
+      "Dependency",
+      "Dev dependency, also needed by shipped code",
+      "Indirect dependency",
+      "Dev dependency",
+      "Indirect dependency, development only",
+    ],
+  );
+});
+
+test("at the same severity a package with a known exploited advisory comes first", () => {
+  const owner = project([
+    dependency("a-quiet"),
+    dependency("b-exploited"),
+    dependency("c-critical"),
+  ]);
+  const listed = items(owner, [
+    advisory("a-quiet", "A"),
+    advisory("b-exploited", "B", { knownExploitedSince: "2021-12-10" }),
+    advisory("c-critical", "C", { severity: "critical" }),
+  ]).sort(comparePackages);
+  assert.deepEqual(
+    listed.map((item) => item.name),
+    ["c-critical", "b-exploited", "a-quiet"],
+  );
+});
+
+test("a global tool's advisory is fixed by installing the listed version globally, and is never an indirect package", () => {
+  const tool = (changes: Partial<Installation> = {}): Installation => ({
+    id: "tool-npm",
+    name: "tool",
+    packageId: "tool",
+    manager: "npm",
+    rootId: "root",
+    origin: "registry",
+    version: "1.0.0",
+    source: "npm global",
+    scope: "user",
+    channel: "Stable",
+    availableVersion: "2.0.0",
+    updateStatus: "available",
+    ...changes,
+  });
+  const onPc = (name: string, url: string, changes: Partial<Finding> = {}) =>
+    advisory(name, url, { subjectId: "pc", subjectLabel: "PC", ...changes });
+  const base = snapshot(
+    [
+      onPc("tool", "a"),
+      onPc("tool", "b", { availableVersion: "1.2.0" }),
+      onPc("nofix", "c", { availableVersion: null }),
+      onPc("renamed", "d", { packageName: "real" }),
+    ],
+    [],
+  );
+  const data = {
+    ...base,
+    inventory: {
+      ...base.inventory,
+      installations: [
+        tool(),
+        tool({ id: "tool-bun", manager: "bun", source: "Bun global" }),
+        tool({ id: "tool-pnpm", manager: "pnpm", source: "pnpm global" }),
+        tool({ id: "nofix", name: "nofix", packageId: "nofix" }),
+        // Installed under another name: no command installs it safely.
+        tool({ id: "renamed", name: "renamed", packageId: "real" }),
+      ],
+    },
+  };
+  const at = Date.parse(evidence.lastSuccess);
+  const queue = attentionQueue(attentionGroups(data, "all", "", at), true);
+  assert.deepEqual(
+    queue.fixable.map((item) => item.name),
+    ["tool"],
+  );
+  const item = queue.fixable[0]!;
+  assert.deepEqual(item.fix!.steps, [{ from: "1.0.0", to: "1.2.0" }]);
+  assert.deepEqual(
+    item.fix!.commands.map((option) => [option.where, option.command]),
+    [
+      ["npm", "npm install --global tool@1.2.0"],
+      ["Bun", "bun add --global tool@1.2.0"],
+      ["pnpm", "pnpm add -g tool@1.2.0"],
+    ],
+  );
+  assert.equal(item.fix!.covered, 2);
+  assert.equal(item.fix!.newer, "2.0.0");
+  assert.equal(packageRole(item), "Global tool");
+  assert.deepEqual(queue.unresolved.map((other) => other.name).sort(), ["nofix", "renamed"]);
+  assert.deepEqual(queue.indirect, [], "Nothing brings a global tool in");
+  assert.equal(attentionCounts(data, at).fixable, 1, "The tray counts it too");
 });
 
 test("the tray's counts are the lengths of Fix now and Not checked", () => {
@@ -301,4 +427,37 @@ test("the tray's counts are the lengths of Fix now and Not checked", () => {
       `${name}, on the page`,
     );
   }
+});
+
+test("an alert the repository's provider reported names its manifest, offers no command, and is not an indirect package", () => {
+  const reported = (changes: Partial<Finding> = {}) =>
+    advisory("requests (pip)", "GHSA-9wx4-h78v-vm56", {
+      packageName: null,
+      installedVersion: null,
+      availableVersion: "2.32.0",
+      source: "GitHub Dependabot alerts",
+      manifestPath: "services/api/requirements.txt",
+      ...changes,
+    });
+  const owner = project([dependency("hono")]);
+  const [item] = items(owner, [reported()]);
+  assert.equal(item!.fix, null, "GitHub does not say which version is installed");
+  assert.equal(packageRole(item!), "In services/api/requirements.txt");
+  const data = {
+    device: { id: "pc", label: "PC", platform: "linux" },
+    inventory: { evidence, installations: [] },
+    projects: [owner],
+    findings: [reported()],
+    settings: { pcIntervalMinutes: 60, projectIntervalMinutes: 60 },
+  } as unknown as MonitoringSnapshot;
+  const queue = attentionQueue(
+    attentionGroups(data, "all", "", Date.parse(evidence.lastSuccess)),
+    true,
+  );
+  assert.deepEqual(
+    queue.unresolved.map((entry) => entry.name),
+    ["requests (pip)"],
+  );
+  assert.deepEqual(queue.indirect, []);
+  assert.equal(attentionCounts(data, Date.parse(evidence.lastSuccess)).fixable, 0);
 });

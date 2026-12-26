@@ -69,11 +69,24 @@ export const ProjectAction = Schema.Struct({
   command: text(4096),
   icon: Schema.Literals(["play", "terminal", "test", "build", "server", "package"]),
   shortcut: Schema.NullOr(text(80)),
+  /** How long the command may run before it is stopped. Absent is ten minutes. */
+  timeoutMinutes: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1440 })),
+  ),
 });
 export type ProjectAction = typeof ProjectAction.Type;
 export const ProjectActions = Schema.Array(ProjectAction).check(Schema.isMaxLength(20));
+/** A project's own automatic scans: every so many minutes, or never ("paused"). Manual scans always run. */
+export const ProjectSchedule = Schema.Union([
+  Schema.Literal("paused"),
+  Schema.Int.check(Schema.isBetween({ minimum: 5, maximum: 10080 })),
+]);
 export const ProjectChanges = Schema.Struct({
   mode: Schema.optional(Schema.Literals(["maintained", "watch"])),
+  /** Null follows the interval shared by all projects again. */
+  schedule: Schema.optional(Schema.NullOr(ProjectSchedule)),
+  /** Whether the project stays at the top of the Projects list. */
+  pinned: Schema.optional(Schema.Boolean),
   name: Schema.optional(text(160)),
   icon: Schema.optional(Schema.NullOr(ProjectIcon)),
   actions: Schema.optional(ProjectActions),
@@ -97,14 +110,53 @@ export const ActionRun = Schema.Struct({
   output: Schema.String.check(Schema.isMaxLength(65536)),
   exitCode: Schema.NullOr(Schema.Number),
   error: Schema.NullOr(Schema.String),
+  /** When the command ended; absent while it runs. */
+  finishedAt: Schema.optional(Schema.String),
 });
 export type ActionRun = typeof ActionRun.Type;
 export const decodeActionRun = Schema.decodeUnknownSync(ActionRun);
+/** The last result of each command, as the desktop app keeps it between sessions: no output. */
+export const decodeActionRunHistory = Schema.decodeUnknownSync(
+  Schema.Array(ActionRun).check(Schema.isMaxLength(200)),
+);
 /** What the desktop app opens in a project's folder; it looks the folder up by the project's ID. */
 export const OpenProjectRequest = Schema.Struct({
   projectId: text(100),
-  target: Schema.Literals(["folder", "terminal"]),
+  target: Schema.Literals(["folder", "terminal", "editor"]),
+  /** The owner's choice from the lists below; absent is the first one found on the PC. */
+  app: Schema.optional(text(40).check(Schema.isPattern(/^[A-Za-z0-9-]+$/))),
 });
+/** Editors the desktop app can open a project in: the program it starts, and its name. */
+export const projectEditors = {
+  code: "VS Code",
+  cursor: "Cursor",
+  windsurf: "Windsurf",
+  codium: "VSCodium",
+  zed: "Zed",
+  subl: "Sublime Text",
+} as const;
+/** Terminals the owner can pick: the program on Linux, the application on macOS. */
+export const projectTerminals = {
+  linux: {
+    "gnome-terminal": "GNOME Terminal",
+    konsole: "Konsole",
+    "xfce4-terminal": "Xfce Terminal",
+    foot: "foot",
+    alacritty: "Alacritty",
+    kitty: "kitty",
+    ghostty: "Ghostty",
+    xterm: "xterm",
+  },
+  darwin: {
+    Terminal: "Terminal",
+    iTerm: "iTerm",
+    Ghostty: "Ghostty",
+    Warp: "Warp",
+    kitty: "kitty",
+    Alacritty: "Alacritty",
+    WezTerm: "WezTerm",
+  },
+} as const;
 export type OpenProjectTarget = (typeof OpenProjectRequest.Type)["target"];
 export const decodeOpenProjectRequest = Schema.decodeUnknownSync(OpenProjectRequest);
 /** What runs owner commands, shown in the command dialog: "Windows PowerShell" or a shell path. */

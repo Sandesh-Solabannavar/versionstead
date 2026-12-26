@@ -1,3 +1,5 @@
+import { REPOSITORY_URL } from "@versionstead/contracts/application";
+
 // Release notes come from GitHub as Markdown. This reads the subset GitHub's generated notes and the
 // release workflow use (headings, bullet lists, paragraphs, **bold** and `code`) into plain parts that
 // React renders as text: nothing from the release reaches the page as HTML.
@@ -8,12 +10,14 @@ export type NoteBlock =
   | { kind: "list"; items: NoteText[][] };
 
 // The desktop app opens no pull-request pages, so this repository's pull links read as `#N`.
-const pullUrl = /https:\/\/github\.com\/Sandesh-Solabannavar\/versionstead\/pull\/(\d+)/g;
+const pullUrl = `${REPOSITORY_URL}/pull/`;
 
 export function noteText(line: string): NoteText[] {
   // Capturing split: odd entries are the **bold** or `code` matches.
   return line
-    .replace(pullUrl, "#$1")
+    .split(pullUrl)
+    .map((part, index) => (index === 0 ? part : /^\d/.test(part) ? `#${part}` : pullUrl + part))
+    .join("")
     .split(/(\*\*[^*]+\*\*|`[^`]+`)/)
     .flatMap((part, index): NoteText[] =>
       !part

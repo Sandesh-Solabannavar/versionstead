@@ -1,3 +1,5 @@
+import { openerChoices } from "./project-openers.ts";
+
 export const settingsSections = [
   {
     path: "/settings/scanning",
@@ -73,13 +75,20 @@ const entries: readonly [SettingsPath, readonly string[]][] = [
       "Notify about new findings",
       "Notify about",
       "Notify about watch-only projects",
+      "Notify when a runtime reaches end of life",
       "Quiet hours",
       "Notification delivery",
     ],
   ],
   [
     "/settings/general",
-    ["Version", "Check for Versionstead releases", "Open source notices", "Database and log"],
+    [
+      "Version",
+      "Check for Versionstead releases",
+      "Setup checklist",
+      "Open source notices",
+      "Health checks",
+    ],
   ],
   [
     "/settings/appearance",
@@ -95,12 +104,25 @@ const entries: readonly [SettingsPath, readonly string[]][] = [
       "Word wrap",
     ],
   ],
-  ["/settings/project", ["Name", "Project icon", "Actions"]],
+  [
+    "/settings/project",
+    ["Name", "Project icon", "Maintenance intent", "Automatic scans", "Actions"],
+  ],
   ["/settings/connections", ["Network access", "Tailscale network", "Background monitoring"]],
 ];
 // Rows only the desktop app renders; a browser search must not land on a row that is not there.
 const desktopEntries: readonly [SettingsPath, readonly string[]][] = [
-  ["/settings/general", ["Open Versionstead at login", "Logs folder"]],
+  [
+    "/settings/general",
+    [
+      "Open Versionstead at login",
+      "Show Versionstead from any app",
+      "Editor for projects",
+      "Terminal for projects",
+      "Logs folder",
+    ],
+  ],
+  ["/settings/notifications", ["Test notification"]],
 ];
 const rows = (list: readonly [SettingsPath, readonly string[]][]) =>
   list.flatMap(([path, labels]) =>
@@ -122,7 +144,7 @@ export const searchableSettings = [
 const desktopSettings = rows(desktopEntries);
 const pageKeywords: Partial<Record<SettingsPath, string>> = {
   "/settings/scanning": "monitoring schedules pause",
-  "/settings/notifications": "alerts quiet snooze",
+  "/settings/notifications": "alerts quiet snooze ntfy phone webhook push",
   "/settings/general": "restore device defaults release update",
   "/settings/appearance": "themes palettes system light dark",
   "/settings/project": "remove custom commands checkout",
@@ -134,7 +156,10 @@ const pageKeywords: Partial<Record<SettingsPath, string>> = {
 const rowKeywords: Readonly<Record<string, string>> = {
   "Notification delivery": "digest daily",
   "Open Versionstead at login": "startup autostart",
-  "Database and log": "diagnostics doctor health report troubleshoot",
+  "Show Versionstead from any app": "global shortcut hotkey keyboard",
+  "Editor for projects": "open vs code cursor zed sublime ide",
+  "Terminal for projects": "open shell console ghostty iterm kitty",
+  "Health checks": "diagnostics doctor database log report troubleshoot",
   "Logs folder": "diagnostics troubleshoot",
 };
 /** The desktop-only rows shown here: each needs its own bridge methods, which an older app can lack. */
@@ -142,7 +167,12 @@ export function desktopSettingRows(): string[] {
   const app = globalThis.window?.versionstead;
   return [
     ...(app?.loginItem && app.setLoginItem ? ["Open Versionstead at login"] : []),
+    ...(app?.showShortcut && app.setShowShortcut ? ["Show Versionstead from any app"] : []),
+    ...(app?.openProject && openerChoices("editor", app.platform)
+      ? ["Editor for projects", "Terminal for projects"]
+      : []),
     ...(app?.openLogsFolder ? ["Logs folder"] : []),
+    ...(app?.sendTestNotification ? ["Test notification"] : []),
   ];
 }
 /** `desktop`: the desktop-only rows to include (see desktopSettingRows). */
@@ -169,7 +199,7 @@ export function workspaceHref(href: string) {
   try {
     const u = new URL(href, "https://versionstead.invalid");
     if (u.origin !== "https://versionstead.invalid") return null;
-    return ["/", "/pc", "/projects", "/service", "/welcome"].includes(u.pathname) ||
+    return ["/", "/pc", "/projects", "/find", "/service", "/welcome"].includes(u.pathname) ||
       /^\/computers\/[a-zA-Z0-9-]{1,100}$/.test(u.pathname)
       ? `${u.pathname}${u.search}${u.hash}`
       : null;

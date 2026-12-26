@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Dependency, Finding } from "@versionstead/contracts/monitoring";
-import { compareProjects, dependencyRows, projectSummary } from "./project-rows.ts";
+import {
+  compareProjects,
+  dependencyRows,
+  projectSummary,
+  scheduleChange,
+  scanIntervalMinutes,
+  scheduleChoices,
+  scheduleValue,
+} from "./project-rows.ts";
 
 const dependency = (id: string, changes: Partial<Dependency> = {}): Dependency => ({
   id,
@@ -69,6 +77,11 @@ test("a row's views say what it needs, and an unknown result is never clean", ()
     "all",
     "deprecated",
   ]);
+  assert.deepEqual(
+    views(dependency("a", { role: "transitive", deprecated: "Use b." })),
+    ["all", "deprecated"],
+    "The lockfile's own deprecation, with no finding, an indirect package included",
+  );
   assert.deepEqual(views(dependency("a", { versionStatus: "failed" })), ["all", "unchecked"]);
   assert.deepEqual(views(dependency("a", { advisoryStatus: "not-checked" })), ["all", "unchecked"]);
   // Versions are looked up only for direct packages, and a workspace package has no registry.
@@ -95,6 +108,23 @@ test("projects sort by their worst advisory, then by how much they have", () => 
   );
 });
 
+test("a pinned project stays above the others, whatever they have; pinned ones keep the usual order among themselves", () => {
+  const entry = (name: string, open: Finding[], pinned?: true) => ({
+    project: { name, ...(pinned ? { pinned } : {}) },
+    open,
+  });
+  const sorted = [
+    entry("critical", [finding("critical")]),
+    entry("pinned-clean", [], true),
+    entry("pinned-low", [finding("low")], true),
+    entry("clean", []),
+  ].sort(compareProjects);
+  assert.deepEqual(
+    sorted.map((item) => item.project.name),
+    ["pinned-low", "pinned-clean", "critical", "clean"],
+  );
+});
+
 test("a project without findings says whether a scan ever succeeded, never that nothing was found when none did", () => {
   const evidence = (status: "complete" | "failed" | "not-scanned", lastSuccess: string | null) => ({
     status,
@@ -108,4 +138,51 @@ test("a project without findings says whether a scan ever succeeded, never that 
   assert.equal(projectSummary(evidence("failed", null), [], "pc"), "No successful scan yet");
   assert.equal(projectSummary(evidence("not-scanned", null), [], "pc"), "No successful scan yet");
   assert.equal(projectSummary(evidence("failed", at), [], "pc"), "No findings in earlier evidence");
+  // Packages no public source can check are counted once each, so a complete scan never reads as clean.
+  const outside = [
+    dependency("a", { packageName: "@corp/secret", origin: "unknown" }),
+    dependency("b", { packageName: "@corp/secret", origin: "unknown" }),
+    dependency("c", { packageName: "fork", origin: "git" }),
+    dependency("d", { packageName: "internal", origin: "workspace" }),
+    dependency("e"),
+  ];
+  assert.equal(
+    projectSummary(evidence("complete", at), [], "pc", outside),
+    "No recorded findings · 2 packages outside public checks",
+  );
+  assert.equal(
+    projectSummary(evidence("complete", at), [finding("high")], "pc", outside),
+    "1 advisory · 2 packages outside public checks",
+  );
+  assert.equal(
+    projectSummary(evidence("failed", null), [], "pc", outside),
+    "No successful scan yet",
+  );
+});
+
+test("a project's schedule choices: with the others, its own interval, or no automatic scans", () => {
+  const labels = (schedule: "paused" | number | undefined, shared = 60) =>
+    scheduleChoices(schedule, shared).map((choice) => `${choice.value}=${choice.label}`);
+  assert.deepEqual(labels(undefined), [
+    "shared=With the other projects (every hour)",
+    "15=Every 15 min",
+    "60=Every hour",
+    "360=Every 6 hours",
+    "720=Every 12 hours",
+    "1440=Every day",
+    "10080=Every week",
+    "paused=No automatic scans",
+  ]);
+  // Every schedule control offers these, plus whatever is set now.
+  assert.deepEqual(scanIntervalMinutes(45), [15, 45, 60, 360, 720, 1440]);
+  assert.deepEqual(scanIntervalMinutes(720), [15, 60, 360, 720, 1440]);
+  // An interval set elsewhere stays selectable, and the shared one is named as it is now.
+  assert.ok(labels(45, 720).includes("45=Every 45 min"));
+  assert.equal(labels(45, 720)[0], "shared=With the other projects (every 12 hours)");
+  assert.deepEqual([undefined, 45, "paused" as const].map(scheduleValue), [
+    "shared",
+    "45",
+    "paused",
+  ]);
+  assert.deepEqual(["shared", "45", "paused"].map(scheduleChange), [null, 45, "paused"]);
 });

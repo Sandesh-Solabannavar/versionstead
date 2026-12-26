@@ -147,6 +147,8 @@ test("desktop upgrades a legacy session without losing evidence and preserves ba
     process.env.VERSIONSTEAD_NODE_EXECUTABLE = join(temporary, "missing-node");
     await assert.rejects(desktop.ensureCoordinator(), /Node.js 24|executable/i);
     assert.equal((await desktop.readyCoordinator()).runtime.pid, fixture.runtime.pid);
+    // The monitor's own version comes with it, so an app newer than its monitor can tell.
+    assert.match((await desktop.readyCoordinator()).version, /^\d+\.\d+\.\d+/);
     assert.equal(fixture.shutdowns(), 0, "Failed preflight must leave legacy monitoring running");
     if (previousExecutable === undefined) delete process.env.VERSIONSTEAD_NODE_EXECUTABLE;
     else process.env.VERSIONSTEAD_NODE_EXECUTABLE = previousExecutable;
@@ -226,7 +228,7 @@ test("desktop upgrades a legacy session without losing evidence and preserves ba
         fixture.runtime.pid,
         "Previous settings builds must load the current connections flow",
       );
-      assert.equal(refreshedBuild.snapshot.features, "settings-repositories-connections-v10");
+      assert.equal(refreshedBuild.snapshot.features, "settings-repositories-connections-v11");
       assert.deepEqual(refreshedBuild.snapshot.projects, before.projects);
       assert.deepEqual(refreshedBuild.snapshot.settings, before.settings);
       assert.equal(fixture.shutdowns(), 1);

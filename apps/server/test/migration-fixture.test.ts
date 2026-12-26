@@ -8,8 +8,9 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { decodeMonitoringSnapshot } from "@versionstead/contracts/monitoring";
-import { doctorCommand } from "../dist/cli.js";
+import { doctorCommand, restoreCommand } from "../dist/cli.js";
 import { DATABASE_FILE, readRuntime } from "../dist/runtime.js";
+import { inspectDatabase, MonitoringStorage } from "../dist/storage.js";
 
 const binPath = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
 
@@ -227,4 +228,22 @@ test("the compiled coordinator upgrades a frozen v1 SQLite database end-to-end a
   assert.equal(report.database.readable, true);
   assert.equal(report.database.integrityOk, true);
   assert.equal(report.database.schemaVersion, 2);
+
+  // The pre-migration copy is a backup the restore command accepts, upgrading it on the way in.
+  const fresh = join(root, "fresh");
+  const said: string[] = [];
+  const sink = (line: string) => void said.push(line);
+  assert.equal(
+    await restoreCommand({ dataDir: fresh, out: sink, err: sink }, { file: backupPath }),
+    0,
+    said.join("\n"),
+  );
+  assert.equal(inspectDatabase(fresh).schemaVersion, 2);
+  const restored = new MonitoringStorage(fresh);
+  try {
+    assert.equal(restored.read()?.snapshot.projects[0]?.name, "fixture-app");
+    assert.equal(restored.read()?.snapshot.findings[0]?.id, "frozen-finding-v1");
+  } finally {
+    restored.close();
+  }
 });

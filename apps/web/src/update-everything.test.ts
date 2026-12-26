@@ -6,7 +6,7 @@ import type {
   RemoteUpdateStatus,
 } from "@versionstead/contracts/global-tool-updates";
 import type { Finding, Installation, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
-import { planPc, updatePc, type PcPlan, type PcStage } from "./update-everything.ts";
+import { planPc, readStoredRun, updatePc, type PcPlan, type PcStage } from "./update-everything.ts";
 
 const now = Date.parse("2026-12-22T12:00:00.000Z");
 const tool = (name: string, changes: Partial<Installation> = {}): Installation => ({
@@ -101,26 +101,38 @@ test("a held PC is skipped with its reason and no tools", () => {
   assert.equal(held.app.to, null);
 });
 
-test("tools with a warning or a rule are left out and counted; an unknown age is kept", () => {
-  const [plain, recent, snoozed, unknown] = ["plain", "recent", "snoozed", "unknown"].map((name) =>
-    tool(name),
-  ) as [Installation, Installation, Installation, Installation];
+test("tools with a warning or a rule are left out and counted; a release with no date waits from when it was first seen", () => {
+  const [plain, recent, snoozed, unknown, known] = [
+    "plain",
+    "recent",
+    "snoozed",
+    "unknown",
+    "long-known",
+  ].map((name) => tool(name)) as [
+    Installation,
+    Installation,
+    Installation,
+    Installation,
+    Installation,
+  ];
   const result = plan({
     snapshot: snapshot(
-      [plain, recent, snoozed, unknown],
+      [plain, recent, snoozed, unknown, known],
       [
         update(plain),
         update(recent, { publishedAt: "2026-12-22T00:00:00.000Z" }),
         update(snoozed, { ruleId: "rule" }),
+        // First seen an hour ago, and first seen three weeks ago.
         update(unknown, { publishedAt: undefined }),
+        update(known, { publishedAt: undefined, detectedAt: "2026-12-01T00:00:00.000Z" }),
       ],
     ),
   });
   assert.deepEqual(
     result.tools.map((item) => item.name),
-    ["plain", "unknown"],
+    ["long-known", "plain"],
   );
-  assert.equal(result.leftOut, 2);
+  assert.equal(result.leftOut, 3);
   assert.deepEqual(result.app, { from: "0.4.14", to: "0.4.15", note: null });
   assert.equal(result.skipped, null);
 });
@@ -153,6 +165,17 @@ test("a PC whose Versionstead cannot be updated from here says why and keeps its
     to: null,
     note: "Versionstead on Studio PC is updated by hand.",
   });
+});
+
+test("a release skipped on this PC is left out, with the reason, and a newer one is planned", () => {
+  const skipped = plan({ skippedVersion: "0.4.15" });
+  assert.deepEqual(skipped.app, {
+    from: "0.4.14",
+    to: null,
+    note: "Versionstead 0.4.15 is skipped on Studio PC.",
+  });
+  assert.equal(skipped.skipped, "Versionstead 0.4.15 is skipped on Studio PC.");
+  assert.equal(plan({ skippedVersion: "0.4.15", latestVersion: "0.4.16" }).app.to, "0.4.16");
 });
 
 test("a PC with nothing to do is skipped, and only a checked one is called up to date", () => {
@@ -217,6 +240,7 @@ async function run(
   changes: Partial<PcPlan>,
   reads: (RemoteUpdateStatus | Error)[],
   overrides: { startTools?: () => Promise<void>; startApp?: () => Promise<void> } = {},
+  resume?: PcStage,
 ) {
   const stages: PcStage[] = [];
   const calls: string[] = [];
@@ -245,6 +269,7 @@ async function run(
       now: () => clock,
       onStage: (stage) => stages.push(stage),
     },
+    resume,
   );
   return { ...result, stages, calls, clock };
 }
@@ -352,4 +377,88 @@ test("this PC stops at ready, before its restart", async () => {
   ]);
   assert.equal(result.failure, null);
   assert.deepEqual(result.stages, ["downloading", "ready"]);
+});
+
+test("after a reload a PC's run is picked up where it was, and nothing is sent twice", async () => {
+  const mine = [tool("eslint", { id: "0".repeat(32) })];
+  const sent = (calls: string[]) => calls.filter((call) => call !== "read");
+  const done = status({ batch: batch("finished", ["succeeded"]) });
+  // Its tools were running: the batch the PC holds is this request, so it is watched, not sent.
+  const atTools = await run(
+    { tools: mine },
+    [
+      lost,
+      status({ batch: batch("running", ["updating"]) }),
+      done,
+      { ...done, app: app("0.4.15", null) },
+    ],
+    {},
+    "tools",
+  );
+  assert.equal(atTools.failure, null);
+  assert.deepEqual(sent(atTools.calls), ["startApp"]);
+  assert.deepEqual(atTools.updated, ["0".repeat(32)]);
+  assert.deepEqual(atTools.stages, ["tools", "downloading", "done"]);
+  // The request had not reached the PC: it holds no batch of these tools, so it is sent now.
+  const unsent = await run(
+    { tools: mine },
+    [status(), done, status({ app: app("0.4.15") })],
+    {},
+    "tools",
+  );
+  assert.deepEqual(sent(unsent.calls), ["startTools", "startApp"]);
+  // Versionstead itself was under way: neither request is sent, and the kept batch says what updated.
+  for (const resume of ["downloading", "restarting"] as const) {
+    const atApp = await run(
+      { tools: mine },
+      [
+        { ...done, app: app("0.4.14", downloading(50)) },
+        lost,
+        { ...done, app: app("0.4.15", null) },
+      ],
+      {},
+      resume,
+    );
+    assert.deepEqual(sent(atApp.calls), [], resume);
+    assert.equal(atApp.failure, null);
+    assert.deepEqual(atApp.updated, ["0".repeat(32)]);
+    assert.equal(atApp.stages[0], resume, "The stage it had is the first one shown");
+    assert.equal(atApp.stages.at(-1), "done");
+  }
+  // A failed tool of that batch is still reported after the reload.
+  const failed = await run(
+    { tools: mine },
+    [status({ batch: batch("finished", ["failed"]), app: app("0.4.15", null) })],
+    {},
+    "restarting",
+  );
+  assert.equal(failed.failure, "1 tool could not be updated.");
+  // Another batch replaced it on the PC: these tools are neither sent again nor claimed.
+  const replaced = await run(
+    { tools: [tool("eslint", { id: "9".repeat(32) })] },
+    [{ ...done, app: app("0.4.15", null) }],
+    {},
+    "restarting",
+  );
+  assert.deepEqual(sent(replaced.calls), []);
+  assert.deepEqual(replaced.updated, []);
+  assert.equal(replaced.failure, null);
+});
+
+test("a stored run is read back only when it is one", () => {
+  const rows = [
+    { plan: { ...basePlan, tools }, stage: "tools", failure: null, updated: [] },
+    { plan: { ...basePlan, id: "", local: true }, stage: null, failure: "No.", updated: ["a"] },
+  ];
+  assert.deepEqual(readStoredRun(JSON.stringify(rows)), rows);
+  for (const bad of [
+    null,
+    "",
+    "{",
+    "[1]",
+    JSON.stringify([{ ...rows[0], stage: "exploding" }]),
+    JSON.stringify([{ ...rows[0], plan: { ...basePlan, tools: [{ id: 1 }] } }]),
+    JSON.stringify([{ ...rows[0], updated: "all" }]),
+  ])
+    assert.equal(readStoredRun(bad), null, String(bad));
 });

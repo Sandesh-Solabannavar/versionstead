@@ -2,6 +2,7 @@ import type {
   AttentionCounts,
   Dependency,
   Finding,
+  Installation,
   MonitoringSnapshot,
   Project,
   ScanEvidence,
@@ -89,6 +90,7 @@ const roleFlags = {
   npm: { production: "", development: "--save-dev", optional: "--save-optional" },
   pnpm: { production: "", development: "-D", optional: "-O" },
   bun: { production: "", development: "--dev", optional: "--optional" },
+  yarn: { production: "", development: "--dev", optional: "--optional" },
 } as const;
 
 /**
@@ -132,19 +134,24 @@ export function addCommand(
       ? ["npm install", ...specs, flag, root ? "" : `--workspace ${path}`]
       : manager === "bun"
         ? ["bun add", ...specs, flag, root ? "" : `--cwd ${path}`]
-        : root
-          ? [
-              "pnpm add",
-              ...specs,
-              flag,
-              // pnpm refuses to add to a workspace root without -w. Evidence from a coordinator before
-              // pnpmWorkspace knows a workspace only from its packages' dependency records.
-              project.pnpmWorkspace === true ||
-              project.dependencies.some((d) => d.role !== "transitive" && d.importer !== ".")
-                ? "-w"
-                : "",
-            ]
-          : ["pnpm --filter", path, "add", ...specs, flag];
+        : manager === "yarn"
+          ? // Tried on Yarn 1.22 and Yarn 4.9. shortcut: Yarn 1 refuses the root of a workspace
+            // project without -W, which Yarn 4 does not know, and says so; record which Yarn
+            // wrote the lockfile if that root needs a command that runs as copied.
+            [root ? "yarn add" : `yarn --cwd ${path} add`, ...specs, flag]
+          : root
+            ? [
+                "pnpm add",
+                ...specs,
+                flag,
+                // pnpm refuses to add to a workspace root without -w. Evidence from a coordinator before
+                // pnpmWorkspace knows a workspace only from its packages' dependency records.
+                project.pnpmWorkspace === true ||
+                project.dependencies.some((d) => d.role !== "transitive" && d.importer !== ".")
+                  ? "-w"
+                  : "",
+              ]
+            : ["pnpm --filter", path, "add", ...specs, flag];
   return words.filter(Boolean).join(" ");
 }
 
@@ -216,9 +223,103 @@ export function listedFix(
 }
 
 /**
+ * The command that installs a global tool from the public registry at an exact version, or null
+ * when no command is safe: a private, linked or unknown source, a tool installed under another
+ * name, an invalid name or version.
+ */
+export function globalInstallCommand(
+  tool: {
+    manager?: Installation["manager"] | undefined;
+    name: string;
+    packageId?: string | undefined;
+    origin?: Installation["origin"] | undefined;
+  },
+  version: string | null,
+): string | null {
+  const name = tool.packageId ?? tool.name;
+  if (
+    !tool.manager ||
+    tool.origin !== "registry" ||
+    // A package identity that differs from the installed name is an alias.
+    name !== tool.name ||
+    !validName(name) ||
+    version === null ||
+    !parseSemver(version)
+  )
+    return null;
+  return tool.manager === "npm"
+    ? `npm install --global ${name}@${version}`
+    : tool.manager === "bun"
+      ? `bun add --global ${name}@${version}`
+      : `pnpm add -g ${name}@${version}`;
+}
+
+/**
+ * The release cooldown a candidate is still inside: when it counts from, when it ends, and whether
+ * the release date itself is known. Null when the cooldown is off or has passed; "unknown" when
+ * neither the release date nor the time the release was first seen is known. Without a release
+ * date the first sighting counts: the release is at least that old.
+ */
+export function releaseCooldown(
+  publishedAt: string | undefined,
+  cooldownDays: number,
+  now: number,
+  firstSeenAt?: string,
+): { since: number; until: number; dated: boolean } | "unknown" | null {
+  if (cooldownDays <= 0) return null;
+  const instant = (value: string | undefined) =>
+    value === undefined ? Number.NaN : Date.parse(value);
+  const published = instant(publishedAt);
+  const dated = Number.isFinite(published);
+  const from = dated ? published : instant(firstSeenAt);
+  if (!Number.isFinite(from)) return "unknown";
+  // A clock ahead of ours is not a release in the future: it was released, or seen, just now.
+  const since = Math.min(from, now);
+  const until = since + cooldownDays * 86_400_000;
+  return until <= now ? null : { since, until, dated };
+}
+
+/** A global tool's own advisories: about the published package and the version installed now. */
+export function toolAdvisories(tool: Installation, findings: readonly Finding[]): Finding[] {
+  return findings.filter(
+    (finding) =>
+      finding.kind === "advisory" &&
+      tool.origin === "registry" &&
+      finding.name === tool.name &&
+      finding.packageName === (tool.packageId ?? null) &&
+      finding.installedVersion === tool.version,
+  );
+}
+
+/**
+ * The command that moves one global tool to the highest fixed version its advisories list, or null
+ * when none is listed or no command can safely reach it.
+ */
+export function globalToolFix(
+  tool: Installation,
+  advisories: readonly Finding[],
+): { from: string; to: string; command: string } | null {
+  const to = highestVersion(
+    toolAdvisories(tool, advisories).map((finding) => finding.availableVersion),
+  );
+  const command = globalInstallCommand(tool, to);
+  return to && command ? { from: tool.version, to, command } : null;
+}
+
+/**
  * Whether evidence is older than twice its scan interval. A pause does not make it fresher, and
  * a target that never succeeded has no age to call stale.
  */
+/**
+ * Minutes between a project's automatic scans: its own, else the shared setting. A project whose
+ * scans are paused is judged by the shared setting too, so its evidence still reads as out of date.
+ */
+export const projectScanInterval = (
+  project: Pick<Project, "schedule">,
+  settings: Pick<MonitoringSnapshot["settings"], "projectIntervalMinutes">,
+): number =>
+  typeof project.schedule === "number" ? project.schedule : settings.projectIntervalMinutes;
+
 export function evidenceStale(
   lastSuccess: string | null,
   intervalMinutes: number,
@@ -264,6 +365,7 @@ export function attentionTargets(snapshot: AttentionState, now?: number, updates
       gaps:
         incompleteEvidence(pcEvidence) || (!!updateEvidence && incompleteEvidence(updateEvidence)),
       newSince: pcEvidence.previousSuccess,
+      baseline: pcEvidence.firstSuccess,
     },
     ...snapshot.projects.map((project) => ({
       id: project.id,
@@ -278,6 +380,7 @@ export function attentionTargets(snapshot: AttentionState, now?: number, updates
             dependency.versionStatus === "failed" || dependency.advisoryStatus === "failed",
         ),
       newSince: project.evidence.previousSuccess,
+      baseline: project.evidence.firstSuccess,
     })),
   ];
   return targets.map(({ gaps, ...target }) => {
@@ -299,7 +402,7 @@ export function attentionTargets(snapshot: AttentionState, now?: number, updates
           target.evidence.lastSuccess,
           target.kind === "pc"
             ? snapshot.settings.pcIntervalMinutes
-            : snapshot.settings.projectIntervalMinutes,
+            : projectScanInterval(target.project, snapshot.settings),
           now,
         ),
     };
@@ -331,6 +434,17 @@ export function attentionCounts(snapshot: AttentionState, now: number): Attentio
         .map((dependency) => dependency.name),
     ).size;
   }
+  // This PC's global tools, one entry per tool name however many roots hold it.
+  const tools = advisories.get(snapshot.device.id);
+  if (tools)
+    fixable += new Set(
+      snapshot.inventory.installations
+        .filter((tool) => {
+          const found = tools.get(tool.name);
+          return found && globalToolFix(tool, found) !== null;
+        })
+        .map((tool) => tool.name),
+    ).size;
   return {
     fixable,
     incomplete: attentionTargets(snapshot, now).filter(

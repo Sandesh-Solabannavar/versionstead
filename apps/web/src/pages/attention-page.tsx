@@ -10,11 +10,13 @@ import {
 import {
   attentionQueue,
   gapSummary,
+  knownExploited,
   majorUpdates,
   onlyStale,
   type FindingSection,
   type PackageItem,
 } from "../attention-queue";
+import { usePlaceState } from "../lib/place-state";
 import { RequestError, request, useMonitoring, useScanTargetsSnapshot } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import { useApplication } from "../application";
@@ -23,6 +25,7 @@ import { AddProjectDialog } from "../add-project";
 import { ToolIcon } from "../components/tool-icons";
 import {
   attentionGroups,
+  findingTrends,
   findingsRetained,
   findingTotal,
   localOnlyFilter,
@@ -38,11 +41,14 @@ import { undoToast } from "../undo";
 import {
   Badge,
   Button,
+  ConfirmDialog,
+  copyText,
   EmptyState,
   Input,
   PageHeading,
   ScanProgress,
   timestamp,
+  useFailure,
   useNow,
 } from "../ui";
 import {
@@ -63,6 +69,7 @@ import {
   CancelScanButton,
   ExportButton,
   IgnoreFindingDialog,
+  PatternRules,
   RetryFailedButton,
   ScanButton,
   SelectControl,
@@ -99,14 +106,14 @@ export function Attention() {
   const now = useNow();
   const snapshot = useScanTargetsSnapshot();
   const { snapshot: application, computerEvidence, unreadableEvidence } = useApplication();
-  const { filter = "all" } = useSearch({ from: "/" });
+  const { filter = "all", finding: linked } = useSearch({ from: "/" });
   const navigate = useNavigate({ from: "/" });
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = usePlaceState("attention.query", "");
   const search = useDeferredValue(query);
   const searching = search.trim() !== "";
-  const [targetId, setTargetId] = useState("all");
-  const [selection, setSelection] = useState({ key: "", index: 0 });
-  const [showAll, setShowAll] = useState(false);
+  const [targetId, setTargetId] = usePlaceState("attention.target", "all");
+  const [selection, setSelection] = usePlaceState("attention.selection", { key: "", index: 0 });
+  const [showAll, setShowAll] = usePlaceState("attention.all", false);
   const page = useRef<HTMLDivElement>(null);
   // Updates, Advisories, Lifecycle, and Incomplete checks are links into the open queue.
   const kind = queueKind(filter);
@@ -117,9 +124,17 @@ export function Attention() {
     setShownKind(kind);
     if (kind) split.setOpen(true);
   }
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // A notification's link names the finding to open; one that is gone by then opens nothing.
+  const [selectedId, setSelectedId] = useState<string | null>(linked ?? null);
+  const [opened, setOpened] = useState(linked);
+  if (linked !== opened) {
+    setOpened(linked);
+    if (linked) setSelectedId(linked);
+  }
   const [ignoring, setIgnoring] = useState<Finding | null>(null);
   const [adding, setAdding] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [restoreError, failRestore, clearRestoreError] = useFailure();
   const [triageIds, setTriageIds] = useState<ReadonlySet<string>>(EMPTY_SELECTION);
   // Frozen snapshots of the findings a dialog opened for, so background pushes cannot mutate them mid-save.
   const [bulkIgnoring, setBulkIgnoring] = useState<readonly Finding[] | null>(null);
@@ -127,6 +142,7 @@ export function Attention() {
   const [bulkBusy, setBulkBusy] = useState(false);
   const findings = snapshot?.findings ?? [];
   const cooldownDays = snapshot?.settings.releaseCooldownDays ?? 3;
+  const trends = snapshot ? findingTrends(snapshot, now) : [];
   // These tabs count what they list, from the same views.
   const changes = useMemo(() => {
     if (!snapshot) return { new: 0, resolved: 0 };
@@ -158,6 +174,12 @@ export function Attention() {
     [snapshot, view, search, target, now],
   );
   const bulkSelectable = !localOnlyFilter(view);
+  // What Snoozed & ignored lists now, under the search and target chosen, and the rules behind it.
+  const hiddenShown =
+    view === "suppressed"
+      ? groups.flatMap((group) => group.findings.filter((finding) => finding.ruleId !== undefined))
+      : [];
+  const hiddenRules = [...new Set(hiddenShown.map((finding) => finding.ruleId!))];
   const queue = useMemo(
     () => attentionQueue(bulkSelectable ? groups : [], view === "all" && !searching),
     [bulkSelectable, groups, view, searching],
@@ -178,6 +200,16 @@ export function Attention() {
       activeSelection.length === 0 ? EMPTY_SELECTION : new Set(activeSelection.map((f) => f.id)),
     [activeSelection],
   );
+  // The commands of every selected package by target, each once, in the order the list shows them.
+  const selectedCommands = new Map<string, Set<string>>();
+  for (const item of [...queue.fixable, ...queue.unresolved, ...queue.indirect]) {
+    if (!item.fix || !item.ruleTargets.some((finding) => activeSelectionSet.has(finding.id)))
+      continue;
+    const commands = selectedCommands.get(item.subjectLabel) ?? new Set();
+    for (const { command } of item.fix.commands) commands.add(command);
+    if (commands.size > 0) selectedCommands.set(item.subjectLabel, commands);
+  }
+  const commandCount = [...selectedCommands.values()].reduce((sum, set) => sum + set.size, 0);
   const toggleSelectFinding = useCallback((findingId: string) => {
     setTriageIds((previous) => {
       const next = new Set(previous);
@@ -463,6 +495,7 @@ export function Attention() {
         detail={item.subjectLabel}
         trailing={
           <>
+            {knownExploited(item) && <Badge tone="error">Known exploited</Badge>}
             <Severity severity={item.advisories[0]!.severity} />
             <span className="split-row-detail">
               {plural(item.advisories.length, "advisory", "advisories")}
@@ -661,6 +694,36 @@ export function Attention() {
               </label>
             </div>
           </div>
+          {view === "suppressed" && <PatternRules />}
+          {hiddenShown.length > 1 && (
+            <div className="row-actions">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={connection !== "connected"}
+                onClick={() => {
+                  clearRestoreError();
+                  setRestoring(true);
+                }}
+              >
+                Bring all {hiddenShown.length} back
+              </Button>
+            </div>
+          )}
+          {view === "resolved" && trends.some((trend) => trend.opened || trend.resolved) && (
+            <section className="notice group-coverage" aria-label="Trends">
+              <strong>Trends</strong>
+              <ul>
+                {trends.map((trend) => (
+                  <li key={trend.days}>
+                    Last {trend.days} days: {trend.opened || "none"} opened,{" "}
+                    {trend.resolved || "none"} resolved.
+                    {trend.fix && ` Typical time to fix: ${trend.fix}.`}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
           {activeSelection.length > 0 && (
             <section className="bulk-triage-bar" aria-label="Bulk finding actions">
               <span
@@ -712,6 +775,26 @@ export function Attention() {
                 >
                   Ignore…
                 </Button>
+                {commandCount > 0 && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      void copyText(
+                        // Projects have their own folders, so each one's commands sit under a comment naming it.
+                        [...selectedCommands]
+                          .flatMap(([label, commands]) => [
+                            ...(selectedCommands.size > 1 ? [`# ${label}`] : []),
+                            ...commands,
+                          ])
+                          .join("\n"),
+                        commandCount === 1 ? "Upgrade command copied." : "Upgrade commands copied.",
+                      )
+                    }
+                  >
+                    Copy {plural(commandCount, "command")}
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="ghost"
@@ -747,11 +830,13 @@ export function Attention() {
                 (reviewedAt ? (
                   <p>
                     You marked everything detected up to {timestamp(reviewedAt)} as seen. Anything
-                    found after that is listed here until you mark it too.
+                    found after that is listed here until you mark it too, except what a target's
+                    first scan finds: that is its starting point.
                   </p>
                 ) : (
                   <p>
-                    New means first detected after the target's previous successful scan. Targets
+                    New means first detected after the target's previous successful scan. A target's
+                    first scan is its starting point, so what it finds is not listed as new. Targets
                     last scanned by an older version start comparing at their next successful scan.
                   </p>
                 ))}
@@ -1019,6 +1104,29 @@ export function Attention() {
             setSnoozing(null);
           }}
           onSubmit={(until, fail) => void applyBulkRule(snoozing, { mode: "snooze", until }, fail)}
+        />
+      )}
+      {restoring && (
+        <ConfirmDialog
+          title={`Bring ${plural(hiddenShown.length, "finding")} back?`}
+          description={`${plural(hiddenRules.length, "rule")} that ${hiddenRules.length === 1 ? "snoozes or ignores" : "snooze or ignore"} them ${hiddenRules.length === 1 ? "is" : "are"} removed, with any reason given. A rule by pattern stops hiding everything it covers, listed here or not.`}
+          confirmLabel="Bring back"
+          pending={pending.has(actionKeys.findingRule("all"))}
+          error={restoreError}
+          onClose={() => setRestoring(false)}
+          onConfirm={() => {
+            clearRestoreError();
+            void mutate(
+              "/api/findings/rules",
+              { ids: hiddenRules },
+              decodeAcceptedResponse,
+              `${plural(hiddenShown.length, "finding")} ${hiddenShown.length === 1 ? "is" : "are"} back in Needs attention.`,
+              "DELETE",
+              { key: actionKeys.findingRule("all"), onError: failRestore },
+            ).then((result) => {
+              if (result) setRestoring(false);
+            });
+          }}
         />
       )}
       {adding && <AddProjectDialog close={() => setAdding(false)} added={() => {}} />}

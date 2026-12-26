@@ -154,6 +154,88 @@ test("deps.dev facts are parsed, cached for good, and only names and versions ar
   assert.deepEqual(offlineProgress, [[0, 1]], "and nothing is asked");
 });
 
+// The related projects deps.dev API v3 GetVersion returned for four public packages on 2026-12-25.
+const related = (id, relationType = "SOURCE_REPO", relationProvenance = "UNVERIFIED_METADATA") => ({
+  projectKey: { id },
+  relationProvenance,
+  relationType,
+});
+
+test("the source repository deps.dev relates to a release is kept when it is a plain GitHub or GitLab project, an attested one first", async () => {
+  const answers = {
+    plain: [
+      related("github.com/facebook/react", "ISSUE_TRACKER"),
+      related("github.com/facebook/react"),
+    ],
+    attested: [
+      related("github.com/claimed/elsewhere"),
+      related("github.com/sigstore/sigstore-js", "SOURCE_REPO", "SLSA_ATTESTATION"),
+    ],
+    gitlab: [related("gitlab.com/group/sub/project")],
+    tracker: [related("github.com/only/issues", "ISSUE_TRACKER")],
+    none: undefined,
+    bitbucket: [related("bitbucket.org/user/repo")],
+    other: [related("example.com/user/repo")],
+    short: [related("github.com/user")],
+    deep: [related("github.com/user/repo/tree")],
+    dots: [related("github.com/user/..")],
+    query: [related("github.com/user/repo?tab=x")],
+    scheme: [related("https://github.com/user/repo")],
+    space: [related("github.com/user/re po")],
+    dash: [related("gitlab.com/group/-/project")],
+    long: [related(`github.com/user/${"r".repeat(200)}`)],
+  };
+  const cache = memoryCache();
+  let asked = 0;
+  const fetcher = async (url) => {
+    asked += 1;
+    const name = requested(url);
+    return Response.json(depsDev(name, "1.0.0", { relatedProjects: answers[name] }));
+  };
+  const candidates = Object.keys(answers).map((name) => ({ name, version: "1.0.0" }));
+  const repositories = (result) =>
+    Object.fromEntries(
+      [...result.facts].flatMap(([key, fact]) =>
+        "repository" in fact ? [[key.split("@")[0], fact.repository]] : [],
+      ),
+    );
+  const expected = {
+    plain: "github.com/facebook/react",
+    attested: "github.com/sigstore/sigstore-js",
+    gitlab: "gitlab.com/group/sub/project",
+  };
+  const first = await lookupReleaseFacts(candidates, cache, fetcher);
+  assert.deepEqual(repositories(first), expected);
+  assert.deepEqual([first.checked, asked], [candidates.length, candidates.length]);
+  // An odd repository is left out; the rest of the answer is still used.
+  assert.equal(first.facts.get("query@1.0.0").license, "MIT");
+  assert.deepEqual(repositories(await lookupReleaseFacts(candidates, cache, fetcher)), expected);
+  assert.equal(asked, candidates.length, "A cached repository is not asked again");
+
+  // An answer cached before repositories were kept is asked once more, so its link arrives.
+  const row = cache.rows.get("deps.dev:npm:plain@1.0.0");
+  delete row.value.repository;
+  // A cached repository is read as strictly as a fresh one.
+  cache.rows.get("deps.dev:npm:gitlab@1.0.0").value.repository = "example.com/a/b";
+  assert.deepEqual(repositories(await lookupReleaseFacts(candidates, cache, fetcher)), expected);
+  assert.equal(asked, candidates.length + 2);
+  await lookupReleaseFacts(candidates, cache, fetcher);
+  assert.equal(asked, candidates.length + 2);
+
+  // More related projects than any real answer has refuses the whole answer, like the other lists.
+  const many = await lookupReleaseFacts(
+    [{ name: "many", version: "1.0.0" }],
+    memoryCache(),
+    async () =>
+      Response.json(
+        depsDev("many", "1.0.0", {
+          relatedProjects: Array.from({ length: 101 }, () => related("github.com/a/b")),
+        }),
+      ),
+  );
+  assert.equal(many.facts.size, 0);
+});
+
 test("deps.dev 404s, other identities, outages and odd names stay unknown and are asked again", async () => {
   const cache = memoryCache();
   const sent = [];
@@ -538,7 +620,7 @@ const wireUpdate = (coordinator) =>
   JSON.parse(coordinator.snapshotJson()).findings.find((f) => f.kind === "update");
 const facts = (finding) => [finding.publishedAt, finding.license, finding.provenance];
 const coverageNote = (checked, total) =>
-  `Release age, license and provenance (deps.dev): ${checked}/${total} update candidates`;
+  `Release age, license and provenance (deps.dev): ${checked}/${total} releases, the installed versions included`;
 const releaseUrl = (name, version) =>
   `https://api.deps.dev/v3/systems/npm/packages/${encodeURIComponent(name)}/versions/${version}`;
 
@@ -553,7 +635,11 @@ test("update findings carry deps.dev facts once, and the Settings switch stops t
     sourceFetch: async (url, options) => {
       assert.equal(options.redirect, "error");
       sent.push(url);
-      return Response.json(depsDev("public-example", "1.5.0"));
+      return Response.json(
+        depsDev("public-example", String(url).split("/versions/")[1], {
+          relatedProjects: [related("github.com/example/example")],
+        }),
+      );
     },
   });
   t.after(() => coordinator.close());
@@ -571,14 +657,20 @@ test("update findings carry deps.dev facts once, and the Settings switch stops t
   const known = ["2026-10-08T06:00:00.000Z", "MIT", true];
   assert.deepEqual(facts(updateOf(coordinator)), known);
   assert.deepEqual(facts(wireUpdate(coordinator)), known, "and the API sends them");
-  assert.deepEqual(sent, [releaseUrl("public-example", "1.5.0")]);
-  assert.ok(coordinator.snapshot().projects[0].evidence.coverage.includes(coverageNote(1, 1)));
+  assert.equal(wireUpdate(coordinator).sourceRepository, "github.com/example/example");
+  // The installed version is asked about too.
+  assert.deepEqual(sent.toSorted(), [
+    releaseUrl("public-example", "1.0.0"),
+    releaseUrl("public-example", "1.5.0"),
+  ]);
+  assert.ok(coordinator.snapshot().projects[0].evidence.coverage.includes(coverageNote(2, 2)));
   await scan();
-  assert.equal(sent.length, 1, "A cached release is not asked again");
+  assert.equal(sent.length, 2, "A cached release is not asked again");
   coordinator.changeSettings({ useDepsDev: false });
   await scan();
   const off = coordinator.snapshot();
   assert.deepEqual(facts(updateOf(coordinator)), [undefined, undefined, undefined]);
+  assert.equal(updateOf(coordinator).sourceRepository, undefined);
   assert.ok(
     off.projects[0].evidence.coverage.includes(
       "deps.dev lookups are off; release age, license and provenance are unknown.",
@@ -589,11 +681,11 @@ test("update findings carry deps.dev facts once, and the Settings switch stops t
     "complete",
     "Unknown facts are a note, not an error",
   );
-  assert.equal(sent.length, 1, "Nothing is sent while the lookups are off");
+  assert.equal(sent.length, 2, "Nothing is sent while the lookups are off");
   coordinator.changeSettings({ useDepsDev: true });
   await scan();
   assert.deepEqual(facts(updateOf(coordinator)), known);
-  assert.equal(sent.length, 1, "Switching the lookups back on reads the cached release");
+  assert.equal(sent.length, 2, "Switching the lookups back on reads the cached release");
 
   // Deliberately invalid settings, so the casts.
   for (const releaseCooldownDays of [31, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "3"])
@@ -615,6 +707,145 @@ test("update findings carry deps.dev facts once, and the Settings switch stops t
   );
   assert.equal(coordinator.changeSettings({ releaseCooldownDays: 0 }).releaseCooldownDays, 0);
   assert.equal(coordinator.changeSettings({ releaseCooldownDays: 30 }).releaseCooldownDays, 30);
+});
+
+test("an update finding carries the installed version's deps.dev facts beside the candidate's, and one deps.dev does not know stays unknown", async (t) => {
+  const answers = {
+    "1.0.0": depsDev("public-example", "1.0.0", {
+      publishedAt: "2025-01-02T03:04:05Z",
+      licenses: ["Apache-2.0"],
+    }),
+    "1.5.0": depsDev("public-example", "1.5.0", { slsaProvenances: [] }),
+  };
+  const scanned = async (known: string[]) => {
+    const root = await temporary();
+    await aliasFixture(join(root, "project"));
+    const sent = [];
+    const coordinator = new MonitoringCoordinator({
+      dataDir: join(root, "state"),
+      dependencyLookup: withUpdate,
+      sourceFetch: async (url) => {
+        sent.push(url);
+        const version = String(url).split("/versions/")[1];
+        return known.includes(version)
+          ? Response.json(answers[version])
+          : new Response("", { status: 404 });
+      },
+    });
+    t.after(() => coordinator.close());
+    coordinator.changeSettings({ paused: true });
+    const project = await coordinator.addProject({
+      path: join(root, "project"),
+      mode: "maintained",
+    });
+    await finishScan(coordinator, { target: "projects", projectId: project.id });
+    return { coordinator, sent, coverage: coordinator.snapshot().projects[0].evidence.coverage };
+  };
+
+  const both = await scanned(["1.0.0", "1.5.0"]);
+  assert.deepEqual(both.sent.sort(), [
+    releaseUrl("public-example", "1.0.0"),
+    releaseUrl("public-example", "1.5.0"),
+  ]);
+  assert.deepEqual(facts(wireUpdate(both.coordinator)), [
+    "2026-10-08T06:00:00.000Z",
+    "MIT",
+    undefined,
+  ]);
+  assert.deepEqual(wireUpdate(both.coordinator).installedRelease, {
+    publishedAt: "2025-01-02T03:04:05.000Z",
+    license: "Apache-2.0",
+    provenance: true,
+  });
+  assert.ok(both.coverage.includes(coverageNote(2, 2)), both.coverage.join("\n"));
+
+  const candidateOnly = await scanned(["1.5.0"]);
+  assert.equal(wireUpdate(candidateOnly.coordinator).installedRelease, undefined);
+  assert.equal(wireUpdate(candidateOnly.coordinator).license, "MIT");
+  assert.ok(candidateOnly.coverage.includes(coverageNote(1, 2)));
+});
+
+test("a latest release newer than the compatible update carries its own publish time and advisories", async (t) => {
+  const root = await temporary();
+  const projectRoot = join(root, "project");
+  await aliasFixture(projectRoot);
+  let latestVersion: string | null = "2.0.0";
+  let latestAdvisories: string[] | undefined = ["GHSA-dddd-eeee-ffff"];
+  const sent = [];
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    dependencyLookup: async (dependencies) => {
+      const looked = await withUpdate(dependencies);
+      return {
+        ...looked,
+        dependencies: looked.dependencies.map((d) => ({ ...d, latestVersion })),
+        signals: new Map(
+          dependencies.map((d) => [
+            d.id,
+            {
+              deprecated: null,
+              installScript: false,
+              candidateDeprecated: null,
+              candidateAdvisories: [],
+              ...(latestAdvisories ? { latestAdvisories } : {}),
+            },
+          ]),
+        ),
+      };
+    },
+    sourceFetch: async (url) => {
+      sent.push(url);
+      const version = String(url).split("/").at(-1);
+      return Response.json(
+        depsDev("public-example", version, {
+          publishedAt: version === "2.0.0" ? "2026-10-09T06:00:00Z" : "2026-10-08T06:00:00Z",
+        }),
+      );
+    },
+  });
+  t.after(() => coordinator.close());
+  coordinator.changeSettings({ paused: true });
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  const scan = () => finishScan(coordinator, { target: "projects", projectId: project.id });
+  await scan();
+  const update = wireUpdate(coordinator);
+  assert.deepEqual(
+    [update.availableVersion, update.publishedAt],
+    ["1.5.0", "2026-10-08T06:00:00.000Z"],
+  );
+  const { firstSeenAt, ...latest } = update.latest;
+  assert.deepEqual(latest, {
+    version: "2.0.0",
+    publishedAt: "2026-10-09T06:00:00.000Z",
+    advisories: ["GHSA-dddd-eeee-ffff"],
+  });
+  // When this PC first saw that release: what the cooldown counts from if no publish time is known.
+  assert.ok(Date.parse(firstSeenAt) >= Date.parse(update.detectedAt));
+  assert.deepEqual(sent.toSorted(), [
+    releaseUrl("public-example", "1.0.0"),
+    releaseUrl("public-example", "1.5.0"),
+    releaseUrl("public-example", "2.0.0"),
+  ]);
+  assert.ok(coordinator.snapshot().projects[0].evidence.coverage.includes(coverageNote(3, 3)));
+
+  // Not checked this time: the earlier answer about the same release stays.
+  latestAdvisories = undefined;
+  await scan();
+  assert.deepEqual(wireUpdate(coordinator).latest.advisories, ["GHSA-dddd-eeee-ffff"]);
+  assert.equal(wireUpdate(coordinator).latest.firstSeenAt, firstSeenAt, "Seen once, not again");
+  // Another latest release: the earlier answer was not about it.
+  latestVersion = "3.0.0";
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await scan();
+  const { firstSeenAt: seenLater, ...later } = wireUpdate(coordinator).latest;
+  assert.deepEqual(later, { version: "3.0.0", publishedAt: "2026-10-08T06:00:00.000Z" });
+  assert.ok(Date.parse(seenLater) > Date.parse(firstSeenAt), "A new release is first seen now");
+  // A latest release that is not newer than the candidate is never the one installed.
+  for (const version of ["1.5.0", "1.2.0", null]) {
+    latestVersion = version;
+    await scan();
+    assert.equal("latest" in wireUpdate(coordinator), false, String(version));
+  }
 });
 
 test("private registry dependencies never reach deps.dev, and the same one on the public registry does", async (t) => {
@@ -654,7 +885,10 @@ test("private registry dependencies never reach deps.dev, and the same one on th
   await rm(join(projectRoot, ".npmrc"));
   await finishScan(coordinator, { target: "projects", projectId: project.id });
   assert.equal(registryRequests.length, 1);
-  assert.deepEqual(sent, [releaseUrl("public-example", "1.5.0")]);
+  assert.deepEqual(sent.toSorted(), [
+    releaseUrl("public-example", "1.0.0"),
+    releaseUrl("public-example", "1.5.0"),
+  ]);
   assert.deepEqual(facts(updateOf(coordinator)), ["2026-10-08T06:00:00.000Z", "MIT", true]);
 });
 
@@ -705,15 +939,17 @@ test("deps.dev not knowing a release, answering for another, or being down leave
       label,
     );
     assert.ok(
-      evidence.coverage.includes(coverageNote(0, 1)),
+      evidence.coverage.includes(coverageNote(0, 2)),
       `${label}: the gap is in the coverage`,
     );
   }
-  // Once deps.dev knows the release, the next scan has the facts: nothing unknown was cached.
+  // Once deps.dev knows the release, the next scan has the facts: nothing unknown was cached. The
+  // same answer is no answer about the installed version, which stays unknown.
   answer = () => Response.json(depsDev("public-example", "1.5.0"));
   await scan();
   assert.deepEqual(facts(updateOf(coordinator)), ["2026-10-08T06:00:00.000Z", "MIT", true]);
-  assert.ok(coordinator.snapshot().projects[0].evidence.coverage.includes(coverageNote(1, 1)));
+  assert.equal(updateOf(coordinator).installedRelease, undefined);
+  assert.ok(coordinator.snapshot().projects[0].evidence.coverage.includes(coverageNote(1, 2)));
 });
 
 test("global tool updates on This PC carry deps.dev facts, one request per release", async (t) => {
@@ -752,7 +988,10 @@ test("global tool updates on This PC carry deps.dev facts, one request per relea
     sourceFetch: async (url) => {
       sent.push(url);
       return Response.json(
-        depsDev("tool", "2.0.0", { licenses: ["Apache-2.0"], slsaProvenances: [] }),
+        depsDev("tool", String(url).split("/versions/")[1], {
+          licenses: ["Apache-2.0"],
+          slsaProvenances: [],
+        }),
       );
     },
   });
@@ -767,8 +1006,9 @@ test("global tool updates on This PC carry deps.dev facts, one request per relea
       ["2026-10-08T06:00:00.000Z", "Apache-2.0", undefined],
       "No provenance is unknown, not a negative signal",
     );
-  assert.deepEqual(sent, [releaseUrl("tool", "2.0.0")]);
-  assert.ok(coordinator.snapshot().inventory.evidence.coverage.includes(coverageNote(1, 1)));
+  // Once for the candidate and once for the installed version, whichever installation has it.
+  assert.deepEqual(sent.toSorted(), [releaseUrl("tool", "1.0.0"), releaseUrl("tool", "2.0.0")]);
+  assert.ok(coordinator.snapshot().inventory.evidence.coverage.includes(coverageNote(2, 2)));
   assert.deepEqual(inventory.coverage, []);
   coordinator.changeSettings({ useDepsDev: false });
   await finishScan(coordinator, { target: "pc" });
@@ -783,7 +1023,7 @@ test("global tool updates on This PC carry deps.dev facts, one request per relea
     ["deps.dev lookups are off; release age, license and provenance are unknown."],
     "The note of the earlier scan is not carried over",
   );
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 2);
   assert.deepEqual(inventory.coverage, []);
 });
 
@@ -811,7 +1051,8 @@ test("the scan reports a release-facts stage with real counts while deps.dev is 
   const current = () => coordinator.progressSnapshot().scanProgress.active;
   await waitFor(() => current()?.stage === "release-facts");
   const active = current();
-  assert.deepEqual([active.kind, active.completed, active.total], ["project", 0, 1]);
+  // The candidate and the installed version.
+  assert.deepEqual([active.kind, active.completed, active.total], ["project", 0, 2]);
   assert.equal(JSON.parse(coordinator.snapshotJson()).scanProgress.active.stage, "release-facts");
   open();
   await waitFor(() => coordinator.snapshot().history[0].status !== "scanning");
@@ -954,12 +1195,16 @@ test("a project asks deps.dev about public registry packages only, even when a l
   );
   const updates = snapshot.findings.filter((f) => f.kind === "update");
   assert.equal(updates.length, 4, "Each of them was offered an update");
-  assert.deepEqual(sent, [releaseUrl("public-example", "9.0.0")]);
+  assert.deepEqual(sent.toSorted(), [
+    releaseUrl("public-example", "1.0.0"),
+    releaseUrl("public-example", "9.0.0"),
+  ]);
   assert.deepEqual(
     updates.filter((f) => f.publishedAt !== undefined).map((f) => f.packageName),
     ["public-example"],
   );
-  assert.ok(snapshot.projects[0].evidence.coverage.includes(coverageNote(1, 1)));
+  // The answer names 9.0.0, so it is none about the installed 1.0.0.
+  assert.ok(snapshot.projects[0].evidence.coverage.includes(coverageNote(1, 2)));
 });
 
 test("This PC asks deps.dev about public npm tools only, also for an update kept from an earlier scan", async (t) => {
@@ -1015,7 +1260,7 @@ test("This PC asks deps.dev about public npm tools only, also for an update kept
     return coordinator.snapshot().findings.filter((f) => f.kind === "update");
   };
   assert.equal((await scan("public")).length, 1);
-  assert.deepEqual(sent, [releaseUrl("tool", "3.0.0")]);
+  assert.deepEqual(sent.toSorted(), [releaseUrl("tool", "1.0.0"), releaseUrl("tool", "3.0.0")]);
 
   const kept = await scan("linked");
   assert.deepEqual(
@@ -1023,14 +1268,16 @@ test("This PC asks deps.dev about public npm tools only, also for an update kept
     [["tool", "3.0.0"]],
     "The update found earlier is kept, unverified",
   );
-  assert.equal(sent.length, 1, "A linked tool is not a public package: nothing is asked");
+  assert.equal(sent.length, 2, "A linked tool is not a public package: nothing is asked");
   assert.ok(
-    !coordinator.snapshot().inventory.evidence.coverage.includes(coverageNote(0, 1)),
+    !coordinator
+      .snapshot()
+      .inventory.evidence.coverage.some((line) => line.startsWith("Release age")),
     "and no release check is claimed for it",
   );
 
   assert.equal((await scan("unverified")).length, 1);
-  assert.equal(sent.length, 2, "A public tool whose update check failed is still asked");
+  assert.equal(sent.length, 4, "A public tool whose update check failed is still asked");
 });
 
 // A deps.dev that never answers: only the scan's own signal ends the request, which would otherwise
@@ -1087,7 +1334,7 @@ test(
     );
     assert.deepEqual([evidence.status, evidence.errors], ["complete", []]);
     assert.deepEqual([stopped.history[0].status, stopped.history[0].errors], ["complete", []]);
-    assert.ok(evidence.coverage.includes(coverageNote(0, 1)), "The count says how many answered");
+    assert.ok(evidence.coverage.includes(coverageNote(0, 2)), "The count says how many answered");
     assert.equal(
       stopped.findings.some((f) => f.kind === "coverage"),
       false,
@@ -1158,7 +1405,7 @@ test(
       "The update evidence the scan replaced is not recorded as a failed check",
     );
     assert.deepEqual([stopped.history[0].status, stopped.history[0].errors], ["complete", []]);
-    assert.ok(evidence.coverage.includes(coverageNote(0, 1)), "The count says how many answered");
+    assert.ok(evidence.coverage.includes(coverageNote(0, 2)), "The count says how many answered");
   },
 );
 
@@ -1190,13 +1437,15 @@ test("a release deps.dev has no publish time for shows what is known, claims no 
   await scan();
   assert.deepEqual(facts(updateOf(coordinator)), [undefined, "MIT", undefined]);
   const coverage = () => coordinator.snapshot().projects[0].evidence.coverage;
-  assert.ok(coverage().includes(coverageNote(0, 1)), "An answer with no time is not a checked one");
+  // The answer names 1.5.0, so the installed 1.0.0 stays unknown throughout and is left out here.
+  const asked = () => sent.filter((url) => url.endsWith("/1.5.0")).length;
+  assert.ok(coverage().includes(coverageNote(0, 2)), "An answer with no time is not a checked one");
   await scan();
-  assert.equal(sent.length, 2, "The release is asked about on every scan until it has a time");
+  assert.equal(asked(), 2, "The release is asked about on every scan until it has a time");
   body = { ...body, publishedAt: "2026-10-08T06:00:00Z" };
   await scan();
   assert.deepEqual(facts(updateOf(coordinator)), ["2026-10-08T06:00:00.000Z", "MIT", undefined]);
-  assert.ok(coverage().includes(coverageNote(1, 1)));
+  assert.ok(coverage().includes(coverageNote(1, 2)));
   await scan();
-  assert.equal(sent.length, 3, "Once it has its time the release is cached");
+  assert.equal(asked(), 3, "Once it has its time the release is cached");
 });

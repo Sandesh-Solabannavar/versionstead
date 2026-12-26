@@ -1,7 +1,14 @@
+import { projectScanInterval } from "@versionstead/contracts/attention";
 import type { MonitoringSnapshot, Project, ScanRecord } from "@versionstead/contracts/monitoring";
 
 export type TimelineOutcome = "complete" | "partial" | "failed" | "cancelled" | "scanning";
-export type TimelineMark = { at: number; outcome: TimelineOutcome; count: number };
+export type TimelineMark = {
+  at: number;
+  outcome: TimelineOutcome;
+  count: number;
+  /** The attempt the outcome comes from, so the mark can open it in the history. */
+  scanId: string;
+};
 export type TimelineRow = {
   id: string;
   label: string;
@@ -51,9 +58,10 @@ export function scanTimeline(
   // At least a minute, so a bad interval can never loop forever.
   const interval = (minutes: number) => Math.max(1, minutes) * minute;
   const step = interval(
-    projects.length
-      ? Math.min(settings.pcIntervalMinutes, settings.projectIntervalMinutes)
-      : settings.pcIntervalMinutes,
+    Math.min(
+      settings.pcIntervalMinutes,
+      ...projects.map((project) => projectScanInterval(project, settings)),
+    ),
   );
   const start = now - 3.2 * step;
   const end = now + 2 * step;
@@ -72,7 +80,7 @@ export function scanTimeline(
   ): TimelineRow => {
     const scans = snapshot.history
       .filter((scan) => scan.targetId === id)
-      .map((scan) => ({ at: Date.parse(scan.startedAt), outcome: outcome(scan) }))
+      .map((scan) => ({ at: Date.parse(scan.startedAt), outcome: outcome(scan), id: scan.id }))
       .filter((scan) => !Number.isNaN(scan.at))
       .sort((a, b) => a.at - b.at);
     const marks: TimelineMark[] = [];
@@ -82,13 +90,19 @@ export function scanTimeline(
       if (previous && scan.at - previous.at < near) {
         previous.at = scan.at;
         previous.count += 1;
-        if (ranks.indexOf(scan.outcome) < ranks.indexOf(previous.outcome))
+        if (ranks.indexOf(scan.outcome) < ranks.indexOf(previous.outcome)) {
           previous.outcome = scan.outcome;
-      } else marks.push({ ...scan, count: 1 });
+          previous.scanId = scan.id;
+        }
+      } else marks.push({ at: scan.at, outcome: scan.outcome, count: 1, scanId: scan.id });
     }
     const planned: number[] = [];
     const last = lastAttempt ? Date.parse(lastAttempt) : Number.NaN;
-    if (!settings.paused && !Number.isNaN(last) && (!project || automatic(project)))
+    if (
+      !settings.paused &&
+      !Number.isNaN(last) &&
+      (!project || (project.schedule !== "paused" && automatic(project)))
+    )
       for (let at = Math.max(now, last + every); at <= end; at += every) planned.push(at);
     return { id, label, project, latest: scans.at(-1) ?? null, marks, planned };
   };
@@ -111,9 +125,42 @@ export function scanTimeline(
           project.name,
           project,
           project.evidence.lastAttempt,
-          interval(settings.projectIntervalMinutes),
+          interval(projectScanInterval(project, settings)),
         ),
       ),
     ],
   };
+}
+
+/** Scan history narrowed to one target ("all" for every target) and one outcome ("any" for every outcome). */
+export function filterScans<T extends Pick<ScanRecord, "targetId" | "status" | "cancelled">>(
+  history: readonly T[],
+  target: string,
+  result: string,
+): T[] {
+  return history.filter(
+    (scan) =>
+      (target === "all" || scan.targetId === target) &&
+      (result === "any" || outcome(scan) === result),
+  );
+}
+
+/** The targets scan history holds, each once, under the name of its newest attempt. */
+export function scanTargets(
+  history: readonly Pick<ScanRecord, "targetId" | "targetLabel">[],
+): { value: string; label: string }[] {
+  const targets = new Map<string, string>();
+  for (const scan of history)
+    if (!targets.has(scan.targetId)) targets.set(scan.targetId, scan.targetLabel);
+  return [...targets].map(([value, label]) => ({ value, label }));
+}
+
+/** What an attempt left for its target, in words; null when the attempt recorded no counts. */
+export function scanFindings(
+  scan: Pick<ScanRecord, "findings">,
+): { open: string; change: string | null } | null {
+  if (!scan.findings) return null;
+  const { open, opened, resolved } = scan.findings;
+  const change = [opened && `${opened} new`, resolved && `${resolved} resolved`].filter(Boolean);
+  return { open: open ? `${open} open` : "None open", change: change.join(" · ") || null };
 }

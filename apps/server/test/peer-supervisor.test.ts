@@ -126,6 +126,7 @@ test("peerRequest tells a closed port and a refused request from no answer", asy
     authenticate: () => "client",
     scan: () => {},
     revoke: () => {},
+    rule: () => {},
     updates: {
       checkAllowed: () => {},
       start: async () => {},
@@ -161,6 +162,7 @@ test("peerRequest classifies wrong certificate pin and 401 unauthorized over rea
     authenticate: () => null,
     scan: () => {},
     revoke: () => {},
+    rule: () => {},
     updates: {
       checkAllowed: () => {},
       start: async () => {},

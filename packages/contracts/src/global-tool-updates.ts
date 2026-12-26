@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AppUpdateState } from "./desktop.ts";
+import { Installation } from "./monitoring.ts";
 
 const id = Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/));
 const version = Schema.String.check(
@@ -35,6 +36,26 @@ export type GlobalToolUpdateRun = typeof GlobalToolUpdateRun.Type;
 export const decodeGlobalToolUpdateRun = Schema.decodeUnknownSync(GlobalToolUpdateRun);
 export const GlobalToolUpdateRuns = Schema.Array(GlobalToolUpdateRun).check(Schema.isMaxLength(20));
 export const decodeGlobalToolUpdateRuns = Schema.decodeUnknownSync(GlobalToolUpdateRuns);
+/** The end of a failed installer run's output, kept in desktop memory; null when there is none. */
+export const decodeGlobalToolUpdateOutput = Schema.decodeUnknownSync(
+  Schema.NullOr(Schema.String.check(Schema.isMaxLength(8192))),
+);
+/** One update this PC's desktop app ran: what changed, when, and whether it was verified. */
+export const GlobalToolUpdateRecord = Schema.Struct({
+  at: Schema.String.check(Schema.isMaxLength(40)),
+  rootId: id,
+  manager: Schema.Literals(["npm", "bun", "vendor"]),
+  name: Schema.String.check(Schema.isMaxLength(214)),
+  packageId: Schema.String.check(Schema.isMaxLength(214)),
+  from: Schema.String.check(Schema.isMaxLength(100)),
+  to: version,
+  ok: Schema.Boolean,
+});
+export type GlobalToolUpdateRecord = typeof GlobalToolUpdateRecord.Type;
+/** Oldest first; the desktop keeps the newest 200 on disk. */
+export const decodeGlobalToolUpdateHistory = Schema.decodeUnknownSync(
+  Schema.Array(GlobalToolUpdateRecord).check(Schema.isMaxLength(200)),
+);
 export const globalToolUpdateActive = (run: GlobalToolUpdateRun) =>
   run.status === "preparing" || run.status === "updating" || run.status === "verifying";
 
@@ -144,3 +165,37 @@ export const RemoteUpdateStatus = Schema.Struct({
 });
 export type RemoteUpdateStatus = typeof RemoteUpdateStatus.Type;
 export const decodeRemoteUpdateStatus = Schema.decodeUnknownSync(RemoteUpdateStatus);
+
+const text = Schema.NullOr(Schema.String);
+/**
+ * An Update everything run as the window that started it keeps it across a reload: each PC's plan,
+ * the stage it reached, and how it went. Read back from the window's own storage, so checked.
+ */
+export const decodeUpdateEverythingRun = Schema.decodeUnknownSync(
+  Schema.Array(
+    Schema.Struct({
+      plan: Schema.Struct({
+        id: Schema.String,
+        label: Schema.String,
+        local: Schema.Boolean,
+        tools: Schema.Array(Installation),
+        leftOut: Schema.Number,
+        app: Schema.Struct({ from: text, to: text, note: text }),
+        skipped: text,
+      }),
+      stage: Schema.NullOr(
+        Schema.Literals([
+          "waiting",
+          "tools",
+          "downloading",
+          "restarting",
+          "ready",
+          "done",
+          "failed",
+        ]),
+      ),
+      failure: text,
+      updated: Schema.Array(Schema.String),
+    }),
+  ).check(Schema.isMaxLength(500)),
+);

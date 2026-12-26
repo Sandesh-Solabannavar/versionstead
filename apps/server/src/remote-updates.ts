@@ -47,13 +47,28 @@ export class RemoteUpdateBroker {
   #appUpdate: RemoteAppUpdate | null = null;
   /** When the app was last seen, if it went away while the remote batch was unfinished. */
   #closedAt: number | null = null;
+  /** The id the polling app gave itself when it started; null until one has. */
+  #instance: string | null = null;
 
   constructor(timings: Partial<Timings> = {}, now: () => number = Date.now) {
     this.#timings = { holdMs: 8000, ackMs: 10000, presenceMs: 5000, cooldownMs: 10000, ...timings };
     this.#now = now;
   }
 
-  next(signal?: AbortSignal): Promise<RemoteUpdateDelivery | null> {
+  /**
+   * `instance` is the id the polling app gave itself when it started. A relaunched app polls under
+   * a new one: the batch its predecessor ran went with it, even when the gap was too short for the
+   * app to count as absent.
+   */
+  next(signal?: AbortSignal, instance?: string): Promise<RemoteUpdateDelivery | null> {
+    if (instance !== undefined) {
+      if (this.#instance !== null && this.#instance !== instance && this.#active()) {
+        this.#accepted = false;
+        // The predecessor's own poll may still be open, to be ended below.
+        this.#closedAt = this.#held === null ? this.#lastPollEnd : this.#now();
+      }
+      this.#instance = instance;
+    }
     this.#noteAbsence();
     this.#held?.(null);
     if (signal?.aborted) {
@@ -259,7 +274,7 @@ export class RemoteUpdateBroker {
 
   /**
    * An app that stopped polling mid-run took its batch with it; a relaunched app will not report it.
-   * ponytail: an app that relaunches within presenceMs mid-run, or before its first progress, leaves the host busy until the coordinator restarts; bound the accepted state's lifetime if that is ever seen.
+   * One that relaunches before it counts as absent is told apart by its id (see `next`).
    */
   #noteAbsence() {
     if (this.present() || !this.#active()) return;

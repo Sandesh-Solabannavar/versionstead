@@ -142,6 +142,49 @@ test("a batch left unfinished when the app goes away reads as finished with the 
   await accepted(broker, alice);
 });
 
+test("an app that relaunched mid-run, or before its first report, no longer keeps the host busy", async () => {
+  const first = "11111111-1111-4111-8111-111111111111";
+  const second = "22222222-2222-4222-8222-222222222222";
+  /** A start from `client`, accepted by the app polling as `instance`. */
+  const acceptedBy = async (broker, client, instance) => {
+    const poll = broker.next(undefined, instance);
+    const started = broker.start(client, host, items);
+    broker.result({ requestId: (await poll).start.requestId, ok: true, message: "" });
+    await started;
+  };
+  for (const reported of [true, false]) {
+    const { broker, clock } = setup();
+    await acceptedBy(broker, alice, first);
+    if (reported) broker.progress(batch("running"));
+    // The same app polling again, and an older app that names no instance, change nothing.
+    clock.now = 5;
+    for (const instance of [first, undefined]) {
+      const poll = broker.next(undefined, instance);
+      await assert.rejects(broker.start(bob, host, items), refused(409, busy));
+      // An aborted poll ends the held one, as the app's closed connection does.
+      void broker.next(AbortSignal.abort());
+      await poll;
+    }
+    // Relaunched well inside the time an app still counts as present: its batch went with it.
+    clock.now = 10;
+    const poll = broker.next(undefined, second);
+    assert.deepEqual(
+      broker.read(alice.id, host).batch,
+      reported
+        ? {
+            ...batch("running"),
+            status: "finished",
+            finishedAt: new Date(5).toISOString(),
+            note: `The desktop app on ${host} closed before the run finished.`,
+          }
+        : null,
+    );
+    const started = broker.start(bob, host, items);
+    broker.result({ requestId: (await poll).start.requestId, ok: true, message: "" });
+    await started;
+  }
+});
+
 test("the same client is held back for the cooldown", async () => {
   const { broker, clock } = setup();
   await accepted(broker, alice);

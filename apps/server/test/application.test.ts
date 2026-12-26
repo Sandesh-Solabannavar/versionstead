@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { mkdtemp, rm, readFile, mkdir, rename, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, rm, readFile, mkdir, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer, request as httpsRequest } from "node:https";
 import { connect as connectTcp, type AddressInfo } from "node:net";
 import { connect as connectTls } from "node:tls";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID, X509Certificate } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import * as Schema from "effect/Schema";
 import { MonitoringSnapshot, type Project } from "@versionstead/contracts/monitoring";
@@ -24,11 +24,13 @@ import {
   peerRequest,
   PeerRequestError,
   peerOrigin,
+  evidenceDigest,
   sharedEvidence,
 } from "../dist/adapters/paired-computers.js";
 import {
   decodeApplicationSnapshot,
   decodeComputerSnapshot,
+  parsePairingInvitation,
   type ApplicationSnapshot,
   type ConnectedComputer,
 } from "@versionstead/contracts/application";
@@ -79,13 +81,26 @@ function providerFixture() {
     assert(["api.github.com", "gitlab.com"].includes(url.hostname));
     assert.equal(init.redirect, "manual");
     const kind = url.hostname === "api.github.com" ? "github" : "gitlab";
+    // A second account of the same provider: its own name and its own repositories.
+    const second =
+      (init.headers as Record<string, string>)?.Authorization === "Bearer second-token";
     if (url.pathname.endsWith("/user")) {
       if (holdAuth && kind === "github") await holdAuth;
       if (failAuth) return new Response("denied", { status: 401 });
-      return response(
-        kind === "github" ? { login: "fixture-owner" } : { username: "fixture-owner" },
-      );
+      const owner = second ? "second-owner" : "fixture-owner";
+      return response(kind === "github" ? { login: owner } : { username: owner });
     }
+    if (second && (url.pathname.endsWith("/user/repos") || url.pathname === "/api/v4/projects"))
+      return response([
+        kind === "github"
+          ? { id: 9, full_name: "second/repo-9", default_branch: "main", private: true }
+          : {
+              id: 9,
+              path_with_namespace: "second/repo-9",
+              default_branch: "main",
+              visibility: "private",
+            },
+      ]);
     if (url.pathname.endsWith("/user/repos"))
       return response(
         [1, 2].map((id) => ({
@@ -104,6 +119,27 @@ function providerFixture() {
           visibility: "private",
         },
       ]);
+    // One repository by name: public ones the account is not a member of, and one that is hidden.
+    const named =
+      kind === "github"
+        ? /^\/repos\/([^/]+\/[^/]+)$/.exec(url.pathname)?.[1]
+        : /^\/api\/v4\/projects\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (named) {
+      // The provider matches names without regard to case and answers with the one it keeps.
+      const name = decodeURIComponent(named).toLowerCase();
+      if (name === "public/empty")
+        return response(
+          kind === "github"
+            ? { id: 78, full_name: name, default_branch: null, private: false }
+            : { id: 78, path_with_namespace: name, default_branch: null, visibility: "public" },
+        );
+      if (!name.startsWith("public/")) return new Response("", { status: 404 });
+      return response(
+        kind === "github"
+          ? { id: 77, full_name: name, default_branch: "trunk", private: false }
+          : { id: 77, path_with_namespace: name, default_branch: "trunk", visibility: "public" },
+      );
+    }
     if (url.pathname.endsWith("/releases/latest"))
       return release ? response(release) : new Response("", { status: 404 });
     if (url.pathname.includes("/commits/")) {
@@ -254,6 +290,62 @@ test("repository discovery reads every page and does not silently truncate acces
   assert.equal(pages, 2);
 });
 
+test("a listing that runs past its time limit says how far it got and what to do instead", async (t) => {
+  // Every page is full, so the listing never ends by itself.
+  const page = (from: number) =>
+    Array.from({ length: 100 }, (_, i) => ({
+      id: from + i + 1,
+      full_name: `fixture/repo-${from + i + 1}`,
+      default_branch: "main",
+      private: false,
+    }));
+  let pages = 0;
+  const slow = async (input) => {
+    await delay(30);
+    return response(page((Number(new URL(input).searchParams.get("page")) - 1) * 100));
+  };
+  await assert.rejects(
+    listRepositories("github", "token", slow, undefined, 100),
+    (error: Error) => {
+      const read =
+        /^Listing this account's repositories took too long \((\d+) read before the limit\)\. Add a repository by its address with Git URL instead, or narrow what the token can read\.$/.exec(
+          error.message,
+        );
+      assert(read, error.message);
+      assert(Number(read[1]) >= 100 && Number(read[1]) % 100 === 0);
+      return true;
+    },
+  );
+
+  // The service passes the adapter's own words on, where it used to blame permissions for everything.
+  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  core.changeSettings({ paused: true });
+  const fetcher = async (input) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith("/user")) return response({ login: "fixture-owner" });
+    pages++;
+    return response(page((Number(url.searchParams.get("page")) - 1) * 100));
+  };
+  const app = await ApplicationService.create(
+    core,
+    fetcher,
+    undefined,
+    undefined,
+    fakeKeyring().options,
+  );
+  t.after(async () => {
+    await app.close();
+    await core.close();
+    await cleanupTemporary(t);
+  });
+  await app.connectProvider("github", "fixture-token");
+  const tooMany =
+    "Repository discovery exceeds 10,000 entries; narrow provider access before connecting.";
+  await assert.rejects(app.repositories("github"), { message: tooMany });
+  assert.equal(pages, 100);
+  assert.equal(app.snapshot().providers[0].error, tooMany);
+});
+
 test("application settings routes require local authentication and validate mutations", async (t) => {
   const { credentials } = await testCredentials(t);
   const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
@@ -296,6 +388,22 @@ test("application settings routes require local authentication and validate muta
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+  const rules = `/api/application/computers/${randomUUID()}/rules`;
+  assert.equal((await call(rules, { findingId: "f" })).status, 400, "A malformed rule is refused");
+  assert.equal(
+    (await call(rules, { findingId: "f", mode: "snooze", days: 7 })).status,
+    400,
+    "An unknown PC is refused",
+  );
+  const triage = await fetch(`${server.origin}/api/application/clients/triage`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ id: "x", allowed: true }),
+  });
+  assert.deepEqual(
+    [triage.status, await triage.json()],
+    [400, { error: "This client is no longer paired." }],
+  );
   assert.equal((await patch({ id: 1 })).status, 400);
   assert.equal((await patch({ id: "x", allowed: "yes" })).status, 400);
   assert.equal(
@@ -335,6 +443,38 @@ test("application settings routes require local authentication and validate muta
     body: "Fixture release",
   });
   assert.equal((await app.checkUpdate()).update.status, "available");
+  // The tray's poll learns of the release from the progress read, and of quiet hours with it.
+  const offered = async () =>
+    ((await (await call("/api/monitoring/progress")).json()) as { appRelease?: unknown })
+      .appRelease;
+  assert.deepEqual(await offered(), { version: "99.0.0", quiet: false });
+  const clock = (hours: number) =>
+    new Date(Date.now() + hours * 3_600_000).toTimeString().slice(0, 5);
+  core.changeSettings({ quietHours: { start: clock(-1), end: clock(1) } });
+  assert.deepEqual(await offered(), { version: "99.0.0", quiet: true });
+  core.changeSettings({ quietHours: null });
+  await app.changePreferences({ skippedAppVersion: "99.0.0" });
+  assert.equal(await offered(), null, "A skipped release is not announced");
+  await app.changePreferences({ skippedAppVersion: null });
+  // A skipped release is still reported, and marked, until a newer one is published.
+  assert.equal(app.snapshot().update.skipped, false);
+  const skipped = await app.changePreferences({ skippedAppVersion: "99.0.0" });
+  assert.equal(skipped.update.status, "available");
+  assert.equal(skipped.update.skipped, true);
+  assert.equal(skipped.preferences.skippedAppVersion, "99.0.0");
+  await assert.rejects(app.changePreferences({ skippedAppVersion: "v99 please" }), /version/);
+  assert.equal(app.snapshot().preferences.skippedAppVersion, "99.0.0");
+  fixture.setRelease({
+    tag_name: "v99.1.0",
+    html_url: "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v99.1.0",
+  });
+  const newer = (await app.checkUpdate()).update;
+  assert.deepEqual(
+    [newer.status, newer.latestVersion, newer.skipped],
+    ["available", "99.1.0", false],
+  );
+  const kept = await app.changePreferences({ skippedAppVersion: null });
+  assert.equal(kept.preferences.skippedAppVersion, null);
   fixture.setRelease({ tag_name: "v99.0.0", html_url: "https://attacker.invalid/installer" });
   assert.equal((await app.checkUpdate()).update.status, "failed");
 });
@@ -418,6 +558,58 @@ test("reconnecting deletes the previous keychain item and disconnecting deletes 
   assert.equal((core.readApplication() as StoredApplication).secrets.length, 0);
 });
 
+test("a public repository the account is not a member of is found by its name and can be watched", async (t) => {
+  const credentials = fakeKeyring().options;
+  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  core.changeSettings({ paused: true });
+  const fixture = providerFixture();
+  const app = await ApplicationService.create(
+    core,
+    fixture.fetcher,
+    undefined,
+    undefined,
+    credentials,
+  );
+  t.after(async () => {
+    await app.close();
+    await core.close();
+    await cleanupTemporary(t);
+  });
+  for (const kind of ["github", "gitlab"] as const) {
+    await app.connectProvider(kind, "fixture-token");
+    const listed = await app.repositories(kind);
+    assert(!listed.some((repo) => repo.name === "public/tool"));
+
+    const found = await app.findRepository(kind, "Public/Tool");
+    assert.deepEqual(found, {
+      id: "77",
+      name: "public/tool",
+      defaultBranch: "trunk",
+      url: `https://${kind}.com/public/tool`,
+      private: false,
+    });
+    const asked = new URL(fixture.requests.at(-1).url);
+    assert.equal(
+      asked.pathname,
+      kind === "github" ? "/repos/Public/Tool" : "/api/v4/projects/Public%2FTool",
+    );
+    // A later listing does not forget it, so it can still be selected.
+    await app.repositories(kind);
+    const added = await app.selectRepository(kind, "77", undefined, "watch");
+    assert.equal(added.repository?.name, "public/tool");
+    assert.equal(added.mode, "watch");
+
+    assert.equal(await app.findRepository(kind, "hidden/tool"), null);
+    await assert.rejects(app.findRepository(kind, "public/empty"), {
+      message: "This repository has no commits yet, so there is nothing to scan.",
+    });
+    for (const name of ["../x", "one", "a/b?c=d", "a/b c", "x".repeat(300) + "/y"])
+      await assert.rejects(app.findRepository(kind, name), {
+        message: "Enter the repository as owner/name.",
+      });
+  }
+});
+
 test("selected repositories scan automatically; protected credentials and retained evidence survive restart", async (t) => {
   const { credentials, available } = await testCredentials(t);
   if (!available) return t.skip(keyringSkip);
@@ -474,6 +666,129 @@ test("selected repositories scan automatically; protected credentials and retain
   await app.changeProvider("github", false, true);
   assert.equal((core.readApplication() as StoredApplication).secrets.length, 0);
   assert.equal(core.snapshot().projects.length, 2);
+});
+
+test("a second account of one provider has its own token, repositories and switch", async (t) => {
+  const credentials = fakeKeyring().options;
+  const dataDir = await temporary(t);
+  let core = new MonitoringCoordinator({ dataDir, lookup: false });
+  core.changeSettings({ paused: true });
+  const fixture = providerFixture();
+  let app = await ApplicationService.create(
+    core,
+    fixture.fetcher,
+    undefined,
+    undefined,
+    credentials,
+  );
+  t.after(async () => {
+    await app.close();
+    await core.close();
+    await cleanupTemporary(t);
+  });
+  const accounts = () =>
+    app.snapshot().providers.map((p) => [p.kind, p.slot, p.account, p.enabled]);
+  for (const kind of ["github", "gitlab"] as const) {
+    await app.connectProvider(kind, "first-token");
+    // The CLI holds one sign-in, and the same account twice would be one account with two rows.
+    await assert.rejects(app.connectProvider(kind, undefined, true, 2), {
+      message:
+        "A second account is connected with a token; the signed-in CLI is used for the first.",
+    });
+    await assert.rejects(app.connectProvider(kind, "first-token", false, 2), {
+      message: "That account is already connected. Enter a token of another account.",
+    });
+    await app.connectProvider(kind, "second-token", false, 2);
+    await assert.rejects(app.connectProvider(kind, "second-token"), {
+      message: "That account is already connected. Enter a token of another account.",
+    });
+  }
+  assert.deepEqual(accounts(), [
+    ["github", undefined, "fixture-owner", true],
+    ["gitlab", undefined, "fixture-owner", true],
+    ["github", 2, "second-owner", true],
+    ["gitlab", 2, "second-owner", true],
+  ]);
+  assert.deepEqual(
+    (await app.repositories("github", 2)).map((repo) => repo.name),
+    ["second/repo-9"],
+  );
+  assert.deepEqual(
+    (await app.repositories("github")).map((repo) => repo.name),
+    ["fixture/repo-1", "fixture/repo-2"],
+  );
+  // A repository belongs to the account that lists it.
+  await assert.rejects(app.selectRepository("github", "9", undefined, "watch"), {
+    message: "Choose a repository from this connected provider.",
+  });
+  fixture.requests.length = 0;
+  const added = await app.selectRepository("github", "9", undefined, "maintained", undefined, 2);
+  assert.equal(added.repository?.slot, 2);
+  core.requestScan({ target: "projects", projectId: added.id });
+  await waitFor(
+    () =>
+      core.snapshot().projects[0]?.repository.commit === sha &&
+      core.snapshot().scanProgress.active === null,
+  );
+  assert(fixture.requests.length > 0);
+  assert(
+    fixture.requests.every((r) => r.headers["Authorization"] === "Bearer second-token"),
+    "The scan reads with the account the repository was chosen from",
+  );
+
+  // Pausing the first account leaves the second one's repository scanning, and the other way round.
+  await app.changeProvider("github", false);
+  fixture.requests.length = 0;
+  core.requestScan({ target: "projects", projectId: added.id });
+  await waitFor(() => fixture.requests.length > 0 && core.snapshot().scanProgress.active === null);
+  assert.notEqual(core.snapshot().projects[0].evidence.status, "failed");
+  await app.changeProvider("github", true);
+  await app.changeProvider("github", false, false, 2);
+  core.requestScan({ target: "projects", projectId: added.id });
+  await waitFor(() => core.snapshot().projects[0].evidence.status === "failed");
+  await app.changeProvider("github", true, false, 2);
+
+  // Both accounts are still there after a restart, each with its own credential.
+  await app.close();
+  await core.close();
+  core = new MonitoringCoordinator({ dataDir, lookup: false });
+  core.changeSettings({ paused: true });
+  app = await ApplicationService.create(core, fixture.fetcher, undefined, undefined, credentials);
+  assert.equal(accounts().length, 4);
+  assert.deepEqual(
+    (await app.repositories("github", 2)).map((repo) => repo.name),
+    ["second/repo-9"],
+  );
+  const checked = await app.discover(true);
+  assert.deepEqual(
+    checked.providers.map((p) => [p.account, p.error]),
+    [
+      ["fixture-owner", null],
+      ["fixture-owner", null],
+      ["second-owner", null],
+      ["second-owner", null],
+    ],
+  );
+
+  // Disconnecting the second account forgets only its credential and its row.
+  const secrets = () => (core.readApplication() as StoredApplication).secrets.map((s) => s.key);
+  assert.deepEqual(secrets().sort(), [
+    "provider:github",
+    "provider:github:2",
+    "provider:gitlab",
+    "provider:gitlab:2",
+  ]);
+  await app.changeProvider("github", false, true, 2);
+  assert.deepEqual(secrets().sort(), ["provider:github", "provider:gitlab", "provider:gitlab:2"]);
+  assert.deepEqual(accounts(), [
+    ["github", undefined, "fixture-owner", true],
+    ["gitlab", undefined, "fixture-owner", true],
+    ["gitlab", 2, "second-owner", true],
+  ]);
+  await assert.rejects(app.repositories("github", 2), {
+    message: "Connect and enable this provider first.",
+  });
+  assert.equal(core.snapshot().projects.length, 1, "Its repository keeps its evidence");
 });
 
 test("source control refresh rechecks authentication, retains errors and pause state, and cannot undo disconnect", async (t) => {
@@ -607,7 +922,7 @@ test("two HTTPS coordinators pair once, retain remote evidence offline, and revo
   await client.refreshComputer(remote.id);
   assert.deepEqual(
     [...new Set(declared)],
-    ["settings-repositories-connections-v10"],
+    ["settings-repositories-connections-v11"],
     "A current client declares its marker on every evidence request, so the host sends it the full evidence",
   );
   const received = evidence();
@@ -675,7 +990,18 @@ test("a paired client's update request reaches the host's desktop app only while
   if (!available) return t.skip(keyringSkip);
   const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
   core.changeSettings({ paused: true });
-  const host = await ApplicationService.create(core, undefined, undefined, undefined, credentials);
+  const fixture = providerFixture();
+  fixture.setRelease({
+    tag_name: "v99.0.0",
+    html_url: "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v99.0.0",
+  });
+  const host = await ApplicationService.create(
+    core,
+    fixture.fetcher,
+    undefined,
+    undefined,
+    credentials,
+  );
   t.after(async () => {
     await host.close();
     await core.close();
@@ -718,6 +1044,18 @@ test("a paired client's update request reaches the host's desktop app only while
     appRunning: false,
     batch: null,
     app: { version: host.snapshot().update.currentVersion, update: null },
+  });
+  // A release the owner skipped here is not installed from another PC either.
+  const updateApp = () =>
+    peerRequest(invitation.origin, invitation.fingerprint, "/updates/app", { token, body: {} });
+  await host.checkUpdate();
+  await host.changePreferences({ skippedAppVersion: "99.0.0" });
+  await assert.rejects(updateApp(), {
+    message: `Versionstead 99.0.0 is skipped on ${label}. Update it there.`,
+  });
+  await host.changePreferences({ skippedAppVersion: null });
+  await assert.rejects(updateApp(), {
+    message: `Versionstead's desktop app isn't running on ${label}, or nobody is signed in.`,
   });
   host.changeClientUpdates(id, false);
   await assert.rejects(start(), refused);
@@ -816,7 +1154,7 @@ test("shared evidence leaves out the feature marker, so a PC on the previous bui
     }),
   );
   const local = core.snapshot();
-  assert.equal(local.features, "settings-repositories-connections-v10");
+  assert.equal(local.features, "settings-repositories-connections-v11");
   assert.throws(() => previousBuild(local), "The marker alone would make that PC refuse it");
   const shared = sharedEvidence(local);
   assert(!("features" in shared), "No receiving PC reads a remote's marker");
@@ -966,6 +1304,43 @@ test("a failing app update check never rejects the poll", async (t) => {
   t.mock.timers.tick(30000);
   await (app as any).polling;
   assert.equal(checks, 1);
+});
+
+test("a release check that failed is tried again within the hour, and a good answer holds for a day", async (t) => {
+  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  core.changeSettings({ paused: true });
+  seedApplication(core, { automaticAppUpdateChecks: true });
+  t.mock.timers.enable({ apis: ["setInterval", "Date"] });
+  let offline = true;
+  let checks = 0;
+  const fetcher = (async (url: string | URL | Request) => {
+    if (!String(url).endsWith("/releases/latest")) return new Response("{}", { status: 404 });
+    checks++;
+    if (offline) throw new Error("offline");
+    return Response.json({
+      tag_name: "v0.0.1",
+      html_url: "https://github.com/Sandesh-Solabannavar/versionstead/releases/tag/v0.0.1",
+    });
+  }) as typeof fetch;
+  const app = await ApplicationService.create(core, fetcher);
+  t.after(async () => {
+    await app.close();
+    await core.close();
+    await cleanupTemporary(t);
+  });
+  const hour = 3_600_000;
+  const after = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await (app as any).polling;
+    return [checks, app.snapshot().update.status];
+  };
+  assert.deepEqual(await after(30_000), [1, "failed"]);
+  // Not at every poll: an offline PC asks once an hour, far under GitHub's limit.
+  assert.deepEqual(await after(30 * 60_000), [1, "failed"]);
+  offline = false;
+  assert.deepEqual(await after(31 * 60_000), [2, "current"]);
+  assert.deepEqual(await after(23 * hour), [2, "current"]);
+  assert.deepEqual(await after(2 * hour), [3, "current"]);
 });
 
 test("a keyring locked when monitoring starts is rechecked a minute later: paired PCs say why, then recover", async (t) => {
@@ -1193,6 +1568,275 @@ test("an expired certificate is replaced only when the owner turns sharing on", 
     error: expiredCertificate,
     notice: expiredNotice,
   });
+});
+
+// Two PCs, each with Network access on over real HTTPS on loopback and its own stand-in keyring.
+async function twoSharingPcs(t: TestContext) {
+  const pc = async () => {
+    const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+    core.changeSettings({ paused: true });
+    const app = await ApplicationService.create(
+      core,
+      undefined,
+      undefined,
+      undefined,
+      fakeKeyring().options,
+    );
+    t.after(async () => {
+      await app.close();
+      await core.close();
+    });
+    const port = await freePort();
+    await app.changeSharing(true, "127.0.0.1", port);
+    return { app, core, origin: `https://127.0.0.1:${port}` };
+  };
+  const pcs = { desk: await pc(), den: await pc() };
+  t.after(() => cleanupTemporary(t));
+  return pcs;
+}
+
+test("one pairing link connects both PCs when each owner agrees to it", async (t) => {
+  const { desk, den } = await twoSharingPcs(t);
+  const link = den.app.createInvitation(true).invitation;
+  assert.equal(parsePairingInvitation(link).identity.mutual, true);
+
+  const paired = await desk.app.pairComputer(link, undefined, true);
+  assert.equal(paired.backError, null);
+  // The desk reads the den, and is one of its paired clients.
+  assert.deepEqual(
+    paired.computers.map((c) => [c.deviceId, c.origin, c.error]),
+    [[den.core.device.id, den.origin, null]],
+  );
+  assert.deepEqual(
+    den.app.snapshot().sharing.clients.map((c) => c.deviceId),
+    [desk.core.device.id],
+  );
+  // And the den reads the desk, without a second link.
+  const [back] = den.app.snapshot().computers;
+  assert.equal(back.deviceId, desk.core.device.id);
+  assert.equal(back.origin, desk.origin);
+  assert.deepEqual(
+    desk.app.snapshot().sharing.clients.map((c) => c.deviceId),
+    [den.core.device.id],
+  );
+  const read = await den.app.refreshComputer(back.id);
+  assert.equal(read.computers[0].error, null);
+  assert.equal(den.app.computerSnapshot(back.id).snapshot?.device.id, desk.core.device.id);
+  // Neither side's update or triage permission is granted by this.
+  for (const pcs of [desk, den])
+    assert.deepEqual(
+      pcs.app.snapshot().sharing.clients.map((c) => [c.canUpdate, c.canTriage]),
+      [[undefined, undefined]],
+    );
+  // The link the desk made for the way back was used, and no other is left open.
+  assert.throws(() => (desk.app as any).acceptPair("x".repeat(43), "Other", randomUUID()), {
+    message: /invalid, expired, or already used/,
+  });
+});
+
+test("the way back is offered only for a link made for both ways, and only with Network access on here", async (t) => {
+  const { desk, den } = await twoSharingPcs(t);
+  const oneWay = den.app.createInvitation().invitation;
+  assert.equal(parsePairingInvitation(oneWay).identity.mutual, undefined);
+  await assert.rejects(desk.app.pairComputer(oneWay, undefined, true), {
+    message: /did not ask to read this PC/,
+  });
+  await desk.app.changeSharing(false);
+  const bothWays = den.app.createInvitation(true).invitation;
+  await assert.rejects(desk.app.pairComputer(bothWays, undefined, true), {
+    message: "Enable HTTPS sharing on this PC first.",
+  });
+  await assert.rejects(desk.app.pairComputer(bothWays, { host: "den", port: 22 }, true), {
+    message: /over SSH/,
+  });
+  assert.equal(den.app.snapshot().sharing.clients.length, 0, "No refusal used the link up");
+  // Unticked, the same link pairs one way as before.
+  const paired = await desk.app.pairComputer(bothWays);
+  assert.equal(paired.backError, null);
+  assert.equal(paired.computers.length, 1);
+  assert.equal(den.app.snapshot().computers.length, 0);
+});
+
+test("a PC adds the other one only when its own owner made the link for both ways", async (t) => {
+  const { desk, den } = await twoSharingPcs(t);
+  const send = (link: string, back: string) => {
+    const { identity } = parsePairingInvitation(link);
+    return peerRequest(identity.origin, identity.fingerprint, "/pair", {
+      body: { code: identity.code, label: "Desk", deviceId: desk.core.device.id, back },
+    }) as Promise<{ token: string; back?: unknown }>;
+  };
+  // A one-way link: the client is paired, and its offer of the way back is refused.
+  const unasked = await send(
+    den.app.createInvitation().invitation,
+    desk.app.createInvitation().invitation,
+  );
+  assert.match(unasked.token, /^[A-Za-z0-9_-]{43}$/);
+  assert.match(String(unasked.back), /did not ask to read that PC/);
+  assert.equal(den.app.snapshot().computers.length, 0);
+
+  // A link for both ways, answered with an invitation to some other PC than the one pairing.
+  const elsewhere = Buffer.from(
+    JSON.stringify({
+      ...parsePairingInvitation(desk.app.createInvitation().invitation).identity,
+      deviceId: randomUUID(),
+    }),
+  ).toString("base64url");
+  const swapped = await send(den.app.createInvitation(true).invitation, elsewhere);
+  assert.match(String(swapped.back), /another PC/);
+  assert.equal(den.app.snapshot().computers.length, 0);
+});
+
+test("a connected PC is asked to scan one project, and a project it no longer has costs no turn", async (t) => {
+  const { desk, den } = await twoSharingPcs(t);
+  const folder = join(await temporary(t), "den-project");
+  await mkdir(folder);
+  await writeFile(join(folder, "package.json"), files["package.json"]);
+  await writeFile(join(folder, "package-lock.json"), files["package-lock.json"]);
+  const monitored = await den.core.addProject({ path: folder, mode: "maintained" });
+  const paired = await desk.app.pairComputer(den.app.createInvitation().invitation);
+  const [{ id }] = paired.computers;
+  const asked = t.mock.method(den.core, "requestScan");
+
+  await assert.rejects(desk.app.scanComputer(id, randomUUID()), {
+    message: `That project is no longer monitored on ${den.core.device.label}. Refresh to see its current projects.`,
+  });
+  await desk.app.scanComputer(id, monitored.id);
+  assert.deepEqual(asked.mock.calls.at(-1).arguments, [
+    { target: "projects", projectId: monitored.id },
+  ]);
+  // The accepted request is the one that counts against the ten seconds between scans.
+  await assert.rejects(desk.app.scanComputer(id), { message: /asked to scan recently/ });
+  assert.equal(asked.mock.callCount(), 2);
+});
+
+test("removing a connected PC says whether that PC was told to end this PC's access", async (t) => {
+  const { desk, den } = await twoSharingPcs(t);
+  const pair = async () =>
+    (await desk.app.pairComputer(den.app.createInvitation().invitation)).computers[0].id;
+  const listed = () => den.app.snapshot().sharing.clients.length;
+
+  const told = await desk.app.removeComputer(await pair());
+  assert.equal(told.revokeError, null);
+  assert.equal(told.computers.length, 0);
+  assert.equal(listed(), 0, "The den dropped the desk");
+
+  // The den ended the pairing first: there is nothing left there to end.
+  const ended = await pair();
+  den.app.revokeClient(den.app.snapshot().sharing.clients[0].id);
+  assert.equal((await desk.app.removeComputer(ended)).revokeError, null);
+
+  // The den cannot be reached: the desk forgets it all the same, and says the den still lists it.
+  const unreachable = await pair();
+  const label = den.core.device.label;
+  await den.app.changeSharing(false);
+  const untold = await desk.app.removeComputer(unreachable);
+  assert.equal(
+    untold.revokeError,
+    `${label}'s address answered, but Versionstead is not accepting connections there.`,
+  );
+  assert.equal(untold.computers.length, 0);
+  assert.equal(listed(), 1, "Still an authorized client there");
+  assert(
+    !(desk.core.readApplication() as StoredApplication).secrets.some((secret) =>
+      secret.key.startsWith("computer:"),
+    ),
+    "The credential is forgotten either way",
+  );
+});
+
+test("a PC running on a copy of another PC's data folder is not taken for that PC", async (t) => {
+  const start = async (dataDir: string) => {
+    const core = new MonitoringCoordinator({ dataDir, lookup: false });
+    core.changeSettings({ paused: true });
+    const app = await ApplicationService.create(
+      core,
+      undefined,
+      undefined,
+      undefined,
+      fakeKeyring().options,
+    );
+    t.after(async () => {
+      await app.close();
+      await core.close();
+    });
+    await app.changeSharing(true, "127.0.0.1", await freePort());
+    return { app, core };
+  };
+  const first = await temporary(t);
+  await new MonitoringCoordinator({ dataDir: first, lookup: false }).close();
+  const second = await temporary(t);
+  await cp(first, second, { recursive: true });
+  const den = await start(first);
+  const copy = await start(second);
+  const desk = await start(await temporary(t));
+  t.after(() => cleanupTemporary(t));
+  assert.equal(copy.core.device.id, den.core.device.id, "The copy carries the same identity");
+  const link = (pc: typeof den) => pc.app.createInvitation().invitation;
+
+  // The two cannot pair, and now say why. A PC's own link pasted back is still the simple mistake.
+  await assert.rejects(copy.app.pairComputer(link(den)), { message: /share one identity/ });
+  await assert.rejects(den.app.pairComputer(link(den)), {
+    message: "This invitation belongs to this PC. Create it on the other PC.",
+  });
+
+  // A third PC that reads the den is not quietly pointed at the copy while the den still answers.
+  const [original] = (await desk.app.pairComputer(link(den))).computers;
+  await assert.rejects(desk.app.pairComputer(link(copy)), {
+    message: /still answers at .* share one identity/,
+  });
+  assert.deepEqual(
+    desk.app.snapshot().computers.map((c) => [c.id, c.origin, c.fingerprint]),
+    [[original.id, original.origin, original.fingerprint]],
+  );
+  assert.equal(copy.app.snapshot().sharing.clients.length, 0, "The copy's link was not used up");
+
+  // With the den gone, the same identity at a new place is that PC again, as after a new certificate.
+  await den.app.changeSharing(false);
+  const [moved] = (await desk.app.pairComputer(link(copy))).computers;
+  assert.equal(moved.id, original.id);
+  assert.equal(moved.fingerprint, copy.app.snapshot().sharing.fingerprint);
+});
+
+test("the certificate's expiry is told ahead, and a host still running when it passes stops serving it", async (t) => {
+  const keyring = fakeKeyring();
+  // Made 360 days ago, so it has just under five days left.
+  const ageing = createPeerCertificate("127.0.0.1", new Date(Date.now() - 360 * day));
+  const expiresAt = new X509Certificate(ageing.cert).validToDate.toISOString();
+  const { app, core, port } = await restartedSharing(t, keyring, {
+    pin: ageing.fingerprint,
+    item: JSON.stringify(ageing),
+  });
+  const served = decodeApplicationSnapshot(app.snapshot()).sharing;
+  assert.equal(served.error, null);
+  assert.equal(served.certificateExpiresAt, expiresAt);
+  assert.equal(await servedFingerprint(port), ageing.fingerprint);
+
+  // The PC stays on past the date: nothing restarts it, so the poll is what notices.
+  t.mock.timers.setTime(Date.parse(expiresAt) + 1000);
+  t.mock.timers.tick(30_000);
+  await (app as any).polling;
+  const lapsed = decodeApplicationSnapshot(app.snapshot()).sharing;
+  assert.equal(lapsed.error, expiredCertificate);
+  assert.equal(lapsed.certificateExpiresAt, null);
+  assert.throws(() => app.createInvitation(), /Enable HTTPS sharing on this PC first/);
+  await assert.rejects(servedFingerprint(port), "Nothing answers on the port any more");
+  assert.equal((core.readApplication() as StoredApplication).sharing.error, expiredCertificate);
+
+  const renewed = decodeApplicationSnapshot(await app.changeSharing(true, "127.0.0.1", port));
+  assert.equal(renewed.sharing.error, null);
+  assert.equal(renewed.sharing.notice, expiredNotice);
+  assert.ok(Date.parse(renewed.sharing.certificateExpiresAt!) > Date.now() + 300 * day);
+});
+
+test("sharing that is off, or that could not start, names no certificate expiry", async (t) => {
+  const keyring = fakeKeyring();
+  const certificate = createPeerCertificate("127.0.0.1");
+  const { app } = await restartedSharing(t, keyring, {
+    pin: certificate.fingerprint,
+    item: JSON.stringify(certificate),
+    enabled: false,
+  });
+  assert.equal(decodeApplicationSnapshot(app.snapshot()).sharing.certificateExpiresAt, null);
 });
 
 test("a renewal whose listener could not start keeps its notice until the new certificate is served", async (t) => {
@@ -1550,11 +2194,22 @@ async function pairedApplication(t) {
   const { credentials } = await testCredentials(t);
   const remote = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
   remote.changeSettings({ paused: true });
+  // The name it was paired under: a reader takes a PC's name from its evidence, not this machine's.
+  remote.renameDevice("remote");
   const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
   core.changeSettings({ paused: true });
   const computer = { ...pairedComputer("remote"), deviceId: remote.device.id };
   seedApplication(core, { computers: [computer] });
-  const peer = { offline: false };
+  const peer = {
+    offline: false,
+    /** What each evidence request said the reader holds. */
+    asked: [] as unknown[],
+    /** Where each request went, with the certificate pin and credential it carried. */
+    reached: [] as unknown[][],
+    /** Addresses nothing answers at. */
+    gone: new Set<string>(),
+    answer: null as null | ((options: { nonce?: string }) => unknown),
+  };
   const opened = [];
   t.after(async () => {
     for (const app of opened) await app.close();
@@ -1566,10 +2221,17 @@ async function pairedApplication(t) {
     const app = await ApplicationService.create(
       core,
       undefined,
-      async (_origin, _fingerprint, path, options = {}) => {
+      async (origin, fingerprint, path, options = {}) => {
         assert.equal(path, "/evidence");
-        if (peer.offline) throw new Error("offline");
-        return { nonce: options.nonce, snapshot: sharedEvidence(remote.snapshot()) };
+        peer.reached.push([origin, fingerprint, options.token]);
+        if (peer.offline || peer.gone.has(origin)) throw new Error("offline");
+        peer.asked.push(options.have);
+        if (peer.answer) return peer.answer(options);
+        // As the listener does: a reader that names the evidence it holds is told when that is current.
+        const snapshot = sharedEvidence(remote.snapshot());
+        return options.have !== undefined && options.have === evidenceDigest(snapshot)
+          ? { nonce: options.nonce, unchanged: true }
+          : { nonce: options.nonce, snapshot };
       },
       undefined,
       credentials,
@@ -1581,6 +2243,24 @@ async function pairedApplication(t) {
   };
   return { core, remote, computer, peer, open, app: await open() };
 }
+
+test("a connected PC that was renamed is listed under its new name after the next read", async (t) => {
+  const { app, core, remote, computer, peer } = await pairedApplication(t);
+  remote.renameDevice("Studio desk");
+  const read = await app.refreshComputer(computer.id);
+  assert.equal(read.computers[0].label, "Studio desk");
+  assert.equal((core.readApplication() as StoredApplication).computers[0].label, "Studio desk");
+  // A name this PC would refuse in a pairing link is not taken from evidence either.
+  for (const label of ["x".repeat(101), "two\nlines", ""]) {
+    peer.answer = (options) => ({
+      nonce: options.nonce,
+      snapshot: { ...sharedEvidence(remote.snapshot()), device: { ...remote.device, label } },
+    });
+    await app.refreshComputer(computer.id);
+    assert.equal(app.snapshot().computers[0].label, "Studio desk");
+    assert.equal(app.snapshot().computers[0].error, null);
+  }
+});
 
 test("a refresh that brings the evidence already held is not saved, and a changed one is", async (t) => {
   const { app, core, remote, computer } = await pairedApplication(t);
@@ -1613,6 +2293,97 @@ test("a refresh that brings the evidence already held is not saved, and a change
   assert.notEqual(changed.snapshotDigest, first.snapshotDigest);
   assert.equal(saved().checkedAt, changed.checkedAt, "A save carries the latest check time");
   assert.equal(app.computerSnapshot(computer.id).snapshot.settings.pcIntervalMinutes, 17);
+});
+
+test("a refresh names the evidence it holds, keeps it when the PC says nothing changed, and trusts that only when it asked", async (t) => {
+  const { app, remote, computer, peer } = await pairedApplication(t);
+  await app.refreshComputer(computer.id);
+  const first = app.snapshot().computers[0];
+  assert.deepEqual(peer.asked, [undefined], "Nothing is held before the first evidence");
+
+  await delay(20);
+  await app.refreshComputer(computer.id);
+  // The digest this PC computed is the one the other PC computes: only then can it answer "unchanged".
+  assert.deepEqual(peer.asked, [undefined, first.snapshotDigest]);
+  const unchanged = app.snapshot().computers[0];
+  assert.equal(unchanged.error, null);
+  assert.equal(unchanged.snapshotDigest, first.snapshotDigest);
+  assert(unchanged.checkedAt > first.checkedAt, "An unchanged answer is still a successful check");
+  assert.equal(app.computerSnapshot(computer.id).snapshot.device.id, remote.device.id);
+
+  remote.changeSettings({ pcIntervalMinutes: 17 });
+  await app.refreshComputer(computer.id);
+  assert.equal(app.computerSnapshot(computer.id).snapshot.settings.pcIntervalMinutes, 17);
+
+  // "Unchanged" with another request's nonce is not an answer to this request.
+  peer.answer = () => ({ nonce: "x".repeat(43), unchanged: true });
+  await app.refreshComputer(computer.id);
+  assert.match(app.snapshot().computers[0].error, /retained/);
+  assert.equal(app.computerSnapshot(computer.id).snapshot.settings.pcIntervalMinutes, 17);
+});
+
+test("a PC that says nothing changed to a reader holding nothing is not believed", async (t) => {
+  const { app, computer, peer } = await pairedApplication(t);
+  peer.answer = (options) => ({ nonce: options.nonce, unchanged: true });
+  await app.refreshComputer(computer.id);
+  assert.deepEqual(peer.asked, [undefined]);
+  const read = app.snapshot().computers[0];
+  assert.match(read.error, /retained/);
+  assert.equal(read.snapshotDigest, null);
+});
+
+test("a connected PC's address is changed only once the same PC answers there, with the pairing kept", async (t) => {
+  const { app, core, computer, peer } = await pairedApplication(t);
+  await app.refreshComputer(computer.id);
+  const before = app.snapshot().computers[0];
+  const moved = "https://192.168.1.77:4389";
+
+  // Nothing answers at the new address yet: the old one stays.
+  peer.gone.add(moved);
+  await assert.rejects(app.changeComputerAddress(computer.id, moved), (error: Error) => {
+    assert.match(
+      error.message,
+      /remote did not answer at 192\.168\.1\.77:4389, so its address was not changed/,
+    );
+    return true;
+  });
+  assert.equal(app.snapshot().computers[0].origin, before.origin);
+  await assert.rejects(app.changeComputerAddress(computer.id, "http://example.com"), {
+    message: "Use an HTTPS address on your LAN or Tailscale network.",
+  });
+  await assert.rejects(app.changeComputerAddress(randomUUID(), moved), {
+    message: "This PC is no longer connected.",
+  });
+
+  peer.gone.clear();
+  peer.reached.length = 0;
+  const changed = (await app.changeComputerAddress(computer.id, moved)).computers[0];
+  assert.equal(changed.origin, moved);
+  assert.equal(changed.id, before.id, "The same connection, not a new pairing");
+  assert.equal(changed.error, null);
+  // The new address was asked with the certificate pin and credential of the existing pairing.
+  assert.deepEqual(peer.reached[0], [moved, computer.fingerprint, "fixture-token"]);
+  assert.equal((core.readApplication() as StoredApplication).computers[0].origin, moved);
+  // Later refreshes go to the new address.
+  peer.reached.length = 0;
+  await app.refreshComputer(computer.id);
+  assert.equal(peer.reached[0][0], moved);
+});
+
+test("an address where another PC answers is refused", async (t) => {
+  const { app, computer, peer } = await pairedApplication(t);
+  await app.refreshComputer(computer.id);
+  const before = app.snapshot().computers[0].origin;
+  const other = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  const evidence = sharedEvidence(other.snapshot());
+  // Closed here: Windows cannot delete its database while it is open.
+  await other.close();
+  peer.answer = (options) => ({ nonce: options.nonce, snapshot: evidence });
+  await assert.rejects(
+    app.changeComputerAddress(computer.id, "https://192.168.1.78:4389"),
+    /so its address was not changed/,
+  );
+  assert.equal(app.snapshot().computers[0].origin, before);
 });
 
 test("a failure that repeats is saved once, and so is the recovery that follows it", async (t) => {
@@ -2072,7 +2843,9 @@ test("in-place re-pairing retains evidence, resets host update permission, and i
   const remoteId = firstPair.computers[0]!.id;
   const clientRecordId = host.snapshot().sharing.clients[0]!.id;
   host.changeClientUpdates(clientRecordId, true);
+  host.changeClientTriage(clientRecordId, true);
   assert.equal(host.snapshot().sharing.clients[0]?.canUpdate, true);
+  assert.equal(host.snapshot().sharing.clients[0]?.canTriage, true);
   assert.equal(client.computerSnapshot(remoteId)?.snapshot?.device.id, hostCore.device.id);
 
   // Start an in-flight poll using the old token, then re-pair while it is paused.
@@ -2093,6 +2866,7 @@ test("in-place re-pairing retains evidence, resets host update permission, and i
   // Host replaced the client entry and reset canUpdate to off (least privilege).
   assert.equal(host.snapshot().sharing.clients.length, 1);
   assert.equal(host.snapshot().sharing.clients[0]?.canUpdate, undefined);
+  assert.equal(host.snapshot().sharing.clients[0]?.canTriage, undefined);
 
   // Let the stale poll finish with 401 from the replaced token: it must NOT mark the re-paired PC blocked.
   releaseEvidence?.();
@@ -2528,4 +3302,281 @@ test("failed repository rescan retains previous evidence and commit even with im
   assert.deepEqual(core.snapshot().projects[0]?.dependencies, evidence.dependencies);
   assert.equal(core.snapshot().projects[0]?.evidence.lastSuccess, evidence.evidence.lastSuccess);
   assert.equal(core.snapshot().projects[0]?.repository?.commit, sha);
+});
+
+async function outboundFixture(t) {
+  const keyring = fakeKeyring();
+  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  core.changeSettings({ paused: true });
+  const requests = [];
+  const answer = { status: 200 };
+  const app = await ApplicationService.create(
+    core,
+    (async (url, init = {}) => {
+      requests.push({ url: String(url), ...init });
+      return new Response("", { status: answer.status });
+    }) as typeof fetch,
+    undefined,
+    undefined,
+    keyring.options,
+  );
+  t.after(async () => {
+    await app.close();
+    await core.close();
+    await cleanupTemporary(t);
+  });
+  return { app, core, keyring, requests, answer };
+}
+
+test("the notification address is tried once, kept in the keychain, and never saved in plain text", async (t) => {
+  const { app, core, keyring, requests, answer } = await outboundFixture(t);
+  assert.equal(app.snapshot().outbound.configured, false);
+  for (const bad of [
+    "http://ntfy.example/topic",
+    "ntfy.example/topic",
+    "https://user:pass@ntfy.example/topic",
+    `https://ntfy.example/${"a".repeat(2100)}`,
+  ])
+    await assert.rejects(app.changeOutbound(bad), { message: /https address/ });
+  assert.deepEqual(requests, [], "A refused address is never contacted");
+
+  answer.status = 403;
+  await assert.rejects(app.changeOutbound("https://ntfy.example/topic-secret"), {
+    message: "The notification address did not accept the message. Check it and try again.",
+  });
+  assert.equal(app.snapshot().outbound.configured, false);
+  assert.equal(keyring.items.size, 0);
+
+  answer.status = 200;
+  requests.length = 0;
+  const saved = await app.changeOutbound("https://ntfy.example/topic-secret");
+  assert.equal(saved.outbound.configured, true);
+  assert.deepEqual(
+    requests.map((request) => [request.url, request.method, request.redirect]),
+    [["https://ntfy.example/topic-secret", "POST", "error"]],
+  );
+  assert.match(String(requests[0].body), /Versionstead will send notifications here/);
+  assert(!JSON.stringify(core.readApplication()).includes("topic-secret"));
+  assert(!JSON.stringify(app.snapshot()).includes("topic-secret"));
+  assert.equal(keyring.items.size, 1);
+
+  assert.equal((await app.changeOutbound(null)).outbound.configured, false);
+  assert.equal(keyring.items.size, 0, "Removing the address deletes the keychain item");
+});
+
+test("a summary goes to the notification address once, and counts as shown when nothing else shows it", async (t) => {
+  const { app, core, requests, answer } = await outboundFixture(t);
+  let summary = null;
+  const acknowledged = [];
+  // Only the summary on offer matters here; the scans that produce one are covered elsewhere.
+  core.progressSnapshot = (() => ({
+    scanProgress: { active: null, queued: [] },
+    notificationSummary: summary,
+  })) as unknown as typeof core.progressSnapshot;
+  core.acknowledgeNotificationSummary = (id) => acknowledged.push(id);
+  const critical = {
+    id: "first",
+    title: "Critical advisory: lodash in shop-api",
+    body: "1 newly detected security advisory. Across 1 project. Click to review.",
+    newAdvisoryCount: 1,
+    quiet: false,
+  };
+
+  summary = critical;
+  await app.deliverOutbound();
+  assert.deepEqual(requests, [], "Nothing is sent before an address is set");
+
+  await app.changeOutbound("https://ntfy.example/topic-secret");
+  requests.length = 0;
+  const start = Date.now();
+  await app.deliverOutbound(start);
+  assert.equal(requests.length, 1);
+  assert.equal(
+    requests[0].body,
+    "Critical advisory: lodash in shop-api\n1 newly detected security advisory. Across 1 project.",
+  );
+  assert.equal(requests[0].headers.Priority, "high");
+  assert.equal(app.snapshot().outbound.error, null);
+  assert.ok(app.snapshot().outbound.lastSentAt);
+
+  await app.deliverOutbound(start + 30_000);
+  assert.equal(requests.length, 1, "One message per summary");
+  assert.deepEqual(acknowledged, [], "The desktop gets a minute to show it first");
+  await app.deliverOutbound(start + 61_000);
+  assert.deepEqual(acknowledged, ["first"]);
+  assert.equal(requests.length, 1);
+
+  // Quiet hours hold this channel as they hold the native notification.
+  summary = { ...critical, id: "quiet", quiet: true };
+  await app.deliverOutbound(start + 62_000);
+  assert.equal(requests.length, 1);
+
+  // A message that did not arrive is tried again, and says so meanwhile.
+  summary = { ...critical, id: "second", newAdvisoryCount: 0, title: "2 updates available" };
+  answer.status = 500;
+  await app.deliverOutbound(start + 63_000);
+  assert.equal(requests.length, 2);
+  assert.match(app.snapshot().outbound.error, /did not accept/);
+  answer.status = 200;
+  await app.deliverOutbound(start + 64_000);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].headers.Priority, "default");
+  assert.equal(app.snapshot().outbound.error, null);
+});
+
+test("a saved connections record that cannot be read is set aside, and monitoring starts without it", async (t) => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { DATABASE_FILE } = await import("../dist/runtime.js");
+  const root = await mkdtemp(join(tmpdir(), "versionstead-lost-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const good = {
+    preferences: {
+      gitEnabled: true,
+      automaticRepositoryScans: true,
+      automaticAppUpdateChecks: false,
+    },
+    providers: ["github", "gitlab"].map((kind) => ({
+      kind,
+      enabled: false,
+      account: null,
+      checkedAt: null,
+      error: null,
+    })),
+    computers: [],
+    sharing: {
+      enabled: false,
+      address: "",
+      port: 4389,
+      fingerprint: null,
+      error: null,
+      clients: [],
+    },
+    secrets: [],
+    clientHashes: [],
+  };
+  const records = [
+    // Not JSON, a record with fields missing, and one that reads but breaks a limit.
+    "not json",
+    JSON.stringify({ preferences: {} }),
+    JSON.stringify({
+      ...good,
+      secrets: Array.from({ length: 21 }, (_, index) => ({ key: `k${index}`, encrypted: "x" })),
+    }),
+  ];
+  for (const [index, record] of records.entries()) {
+    const dataDir = join(root, String(index));
+    // The evidence this PC collected is in the same database, and must stay readable.
+    const seed = new MonitoringCoordinator({ dataDir, lookup: false });
+    seed.changeSettings({ paused: true });
+    await seed.close();
+    const database = new DatabaseSync(join(dataDir, DATABASE_FILE));
+    database.exec(
+      "CREATE TABLE IF NOT EXISTS application_state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)",
+    );
+    database.prepare("INSERT OR REPLACE INTO application_state VALUES (1, ?)").run(record);
+    database.close();
+    const aside = () => {
+      const reader = new DatabaseSync(join(dataDir, DATABASE_FILE));
+      try {
+        return reader
+          .prepare("SELECT value FROM application_state_unreadable")
+          .all()
+          .map((row) => row.value);
+      } finally {
+        reader.close();
+      }
+    };
+    const open = async () => {
+      const core = new MonitoringCoordinator({ dataDir, lookup: false });
+      const service = await ApplicationService.create(
+        core,
+        undefined,
+        undefined,
+        undefined,
+        fakeKeyring().options,
+      );
+      return { core, service, close: () => service.close().then(() => core.close()) };
+    };
+
+    let app = await open();
+    const lostAt = app.service.snapshot().connectionsLostAt;
+    assert.match(lostAt ?? "", /^\d{4}-\d\d-\d\dT/, record.slice(0, 20));
+    assert.equal(
+      app.core.snapshot().settings.paused,
+      true,
+      "What monitoring recorded is still there",
+    );
+    assert.equal(app.service.snapshot().sharing.enabled, false, "Nothing is granted");
+    assert.deepEqual(app.service.snapshot().computers, []);
+    assert.deepEqual(aside(), [record], "The record is kept as it was");
+    await app.close();
+
+    // The owner is still told after a restart, the record is not set aside twice, and each start
+    // until they have read it leaves a line in the log.
+    app = await open();
+    assert.equal(app.service.snapshot().connectionsLostAt, lostAt);
+    assert.deepEqual(aside(), [record]);
+    const logged: unknown[][] = [];
+    const token = randomBytes(32).toString("base64url");
+    const server = await startServer({
+      port: 0,
+      monitoring: app.core,
+      authToken: token,
+      application: app.service,
+      logger: {
+        logPath: "",
+        addSecret: () => {},
+        info: () => {},
+        warn: (...line) => void logged.push(line),
+        error: () => {},
+      },
+    });
+    try {
+      assert.deepEqual(logged, [["application.connections_unreadable", { since: lostAt }]]);
+      const post = (bearer: string) =>
+        fetch(`${server.origin}/api/application/connections-lost`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
+          body: "{}",
+        });
+      assert.equal((await post("wrong")).status, 401);
+      assert.equal(app.service.snapshot().connectionsLostAt, lostAt);
+      const read = await post(token);
+      assert.equal(read.status, 200);
+      assert.equal(((await read.json()) as { connectionsLostAt: unknown }).connectionsLostAt, null);
+    } finally {
+      await server.close();
+      await app.close();
+    }
+    app = await open();
+    assert.equal(app.service.snapshot().connectionsLostAt, null);
+    await app.close();
+  }
+});
+
+test("a readable connections record is never set aside", async (t) => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { DATABASE_FILE } = await import("../dist/runtime.js");
+  const dataDir = await mkdtemp(join(tmpdir(), "versionstead-kept-"));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  for (let start = 0; start < 2; start++) {
+    const core = new MonitoringCoordinator({ dataDir, lookup: false });
+    const service = await ApplicationService.create(
+      core,
+      undefined,
+      undefined,
+      undefined,
+      fakeKeyring().options,
+    );
+    assert.equal(service.snapshot().connectionsLostAt, null);
+    await service.close();
+    await core.close();
+  }
+  const reader = new DatabaseSync(join(dataDir, DATABASE_FILE));
+  const { n } = reader
+    .prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='application_state_unreadable'")
+    .get()!;
+  // Closed before the folder is removed: Windows cannot delete an open database.
+  reader.close();
+  assert.equal(n, 0);
 });

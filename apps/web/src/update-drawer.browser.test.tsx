@@ -1,10 +1,15 @@
 import type { AppUpdate } from "@versionstead/contracts/application";
-import type { AppUpdateState, DesktopBridge } from "@versionstead/contracts/desktop";
+import {
+  APP_UPDATE_STALLED,
+  type AppUpdateState,
+  type DesktopBridge,
+} from "@versionstead/contracts/desktop";
+import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, test } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import "./index.css";
-import { UpdateDrawer } from "./update-drawer";
+import { UpdateDrawer, useUpdatesRequested } from "./update-drawer";
 
 const host = document.createElement("div");
 document.body.append(host);
@@ -27,8 +32,13 @@ let shown = 0;
 function show({
   app,
   packaged = true,
+  onSkip,
   ...update
-}: Partial<AppUpdate> & { app?: AppUpdateState; packaged?: boolean } = {}) {
+}: Partial<AppUpdate> & {
+  app?: AppUpdateState;
+  packaged?: boolean;
+  onSkip?: (version: string | null) => void;
+} = {}) {
   if (app) window.versionstead = { appUpdate: async () => app } as unknown as DesktopBridge;
   root.render(
     <UpdateDrawer
@@ -48,6 +58,7 @@ function show({
       checkDisabled={false}
       onCheck={() => {}}
       onClose={() => {}}
+      {...(onSkip ? { onSkip } : {})}
     />,
   );
 }
@@ -86,6 +97,73 @@ test("a download shows its progress, then Restart to install", async () => {
     .toHaveAttribute("aria-valuetext", "52 of 123 MB");
   show({ app: { status: "downloaded", version: "0.4.1" } });
   await expect.element(button("Restart to install")).toBeVisible();
+});
+
+test("Cancel stops a download, and a download that stalled says so with Try again", async () => {
+  let push: (state: unknown) => void = () => {};
+  let cancels = 0;
+  window.versionstead = {
+    appUpdate: async () => ({
+      status: "downloading",
+      version: "0.4.1",
+      percent: 42,
+      transferred: 52_000_000,
+      total: 123_000_000,
+    }),
+    onAppUpdate: (listener: (state: unknown) => void) => {
+      push = listener;
+      return () => {};
+    },
+    cancelAppUpdate: async () => {
+      cancels++;
+      push({ status: "idle" });
+      return { status: "idle" };
+    },
+  } as unknown as DesktopBridge;
+  show();
+  await button("Cancel download").click();
+  await expect.element(button("Download update")).toBeVisible();
+  expect(cancels).toBe(1);
+  push({ status: "error", message: APP_UPDATE_STALLED });
+  await expect.element(page.getByRole("alert")).toHaveTextContent(APP_UPDATE_STALLED);
+  await expect.element(button("Try again")).toBeVisible();
+});
+
+test("a release can be skipped, and a skipped one says so and can be offered again", async () => {
+  const asked: (string | null)[] = [];
+  show({ app: { status: "idle" }, onSkip: (version) => asked.push(version) });
+  await button("Skip this version").click();
+  expect(asked).toEqual(["0.4.1"]);
+  show({ app: { status: "idle" }, skipped: true, onSkip: (version) => asked.push(version) });
+  await expect.element(text("You skipped 0.4.1. A newer release is offered again.")).toBeVisible();
+  await expect.element(button("Skip this version")).not.toBeInTheDocument();
+  // The skipped release can still be installed from here.
+  await expect.element(button("Download update")).toBeVisible();
+  await button("Offer it again").click();
+  expect(asked).toEqual(["0.4.1", null]);
+  // Nothing to skip when no release is on offer.
+  show({ app: { status: "idle" }, status: "current", onSkip: () => {} });
+  await expect.element(text("Versionstead is up to date")).toBeVisible();
+  await expect.element(button("Skip this version")).not.toBeInTheDocument();
+});
+
+test("the #updates address opens the drawer, at load and when the tray asks later", async () => {
+  function Opened() {
+    const [open, setOpen] = useState(false);
+    useUpdatesRequested(() => setOpen(true));
+    return <p>{open ? "drawer open" : "drawer closed"}</p>;
+  }
+  root.render(<Opened key={shown++} />);
+  await expect.element(text("drawer closed")).toBeVisible();
+  window.location.hash = "#updates";
+  await expect.element(text("drawer open")).toBeVisible();
+  // The request is taken off the address, so the tray can ask again after the drawer was closed.
+  expect(window.location.hash).toBe("");
+  // A window loaded at that address opens it too.
+  window.location.hash = "#updates";
+  root.render(<Opened key={shown++} />);
+  await expect.element(text("drawer open")).toBeVisible();
+  await expect.poll(() => window.location.hash).toBe("");
 });
 
 test("a failed release check says so, and Check for updates stays in view", async () => {

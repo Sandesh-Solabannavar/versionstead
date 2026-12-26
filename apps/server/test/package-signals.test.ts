@@ -110,10 +110,17 @@ test("publisher messages become bounded plain text in the cached details, and in
         "1.6.0": { deprecated: "hidden\u{e0041}\u{e0042}\u2060text\u00AD" },
         "2.0.0": { hasInstallScript: true },
         "2.1.0": { hasInstallScript: "yes" },
+        "2.2.0": { engines: { node: " ^20.19.0 || >=22.12.0 ", npm: ">=10" } },
+        "2.2.1": { engines: { node: "the latest" } },
+        "2.2.2": { engines: ["node >=4"] },
+        "2.2.3": { engines: { node: `>=${"1".repeat(101)}` } },
         "3.0.0": null,
       },
     }),
   );
+  assert.deepEqual(details["2.2.0"], { node: "^20.19.0 || >=22.12.0" });
+  for (const version of ["2.2.1", "2.2.2", "2.2.3"])
+    assert.deepEqual(details[version], {}, `${version}: only a valid, short range is kept`);
   assert.equal(
     details["1.0.0"].deprecated,
     '<img src=x onerror="alert(1)"> moved to <b>other</b>',
@@ -156,8 +163,9 @@ test("publisher messages become bounded plain text in the cached details, and in
 
 test("direct dependencies the package manager checked still read npm metadata, once per name", async () => {
   const requests = [];
-  const fetcher = async (url) => {
-    if (url.endsWith("/querybatch")) return Response.json({ results: [{}, {}] });
+  const fetcher = async (url, init) => {
+    if (url.endsWith("/querybatch"))
+      return Response.json({ results: JSON.parse(init.body).queries.map(() => ({})) });
     const name = registryName(url);
     requests.push(name);
     return Response.json({
@@ -204,11 +212,16 @@ test("direct dependencies the package manager checked still read npm metadata, o
     deprecated: "Moved to @scope/new.",
     installScript: false,
     candidateDeprecated: null,
+    candidateNode: null,
+    candidateAdvisories: [],
+    latestAdvisories: [],
   });
   assert.deepEqual(result.signals.get("registry"), {
     deprecated: "Moved to @scope/new.",
     installScript: true,
     candidateDeprecated: "2.0.0 was published by mistake; use 1.5.0.",
+    candidateNode: null,
+    candidateAdvisories: [],
   });
   assert.ok(
     result.coverage.includes(
@@ -227,16 +240,23 @@ test("direct dependencies the package manager checked still read npm metadata, o
 test("unavailable metadata on the native path is an incomplete check, never a clean result", async () => {
   const result = await lookupDependencies(
     [dependency("native")],
-    async (url) =>
+    async (url, init) =>
       String(url).endsWith("/querybatch")
-        ? Response.json({ results: [{}] })
+        ? Response.json({ results: JSON.parse(String(init.body)).queries.map(() => ({})) })
         : new Response("unavailable", { status: 503 }),
     undefined,
     undefined,
     nativeResult("native"),
     quick(),
   );
-  assert.equal(result.signals.has("native"), false);
+  // Only OSV answered, about the candidate and the newer latest release: the metadata's own answers stay unchecked.
+  assert.deepEqual(result.signals.get("native"), {
+    deprecated: undefined,
+    installScript: null,
+    candidateDeprecated: undefined,
+    candidateAdvisories: [],
+    latestAdvisories: [],
+  });
   assert.equal(
     result.dependencies[0].versionStatus,
     "checked",
@@ -291,9 +311,9 @@ test("a failed registry read leaves no signals for a name and keeps the other na
 });
 
 test("a candidate newer than the metadata is recorded as unchecked, never as clean", async () => {
-  const fetcher = async (url) =>
+  const fetcher = async (url, init) =>
     url.endsWith("/querybatch")
-      ? Response.json({ results: [{}, {}] })
+      ? Response.json({ results: JSON.parse(init.body).queries.map(() => ({})) })
       : Response.json({
           name: "example",
           "dist-tags": { latest: "1.5.0" },
@@ -313,10 +333,13 @@ test("a candidate newer than the metadata is recorded as unchecked, never as cle
       current: { compatible: "1.5.0", latest: "1.5.0" },
     }),
   );
+  // OSV answers by version, so its answers do not depend on the metadata read.
   assert.deepEqual(result.signals.get("ahead"), {
     deprecated: "Use something else.",
     installScript: null,
     candidateDeprecated: undefined,
+    candidateAdvisories: [],
+    latestAdvisories: [],
   });
   assert.deepEqual(result.signals.get("current"), {
     deprecated: "1.5.0 is broken.",
@@ -352,6 +375,7 @@ test("an installed version the metadata does not list is recorded as unchecked, 
     deprecated: undefined,
     installScript: null,
     candidateDeprecated: "1.5.0 is broken.",
+    candidateNode: null,
   });
   assert.deepEqual(result.signals.get("none"), {
     deprecated: undefined,
@@ -375,6 +399,112 @@ test("an installed version the metadata does not list is recorded as unchecked, 
   );
 });
 
+test("the version an update points to is asked about at OSV too, and an answer that fails leaves it unchecked", async () => {
+  const asked: string[][] = [];
+  let candidates = (): Response =>
+    Response.json({
+      results: [{ vulns: [{ id: "GHSA-aaaa-bbbb-cccc", modified: "2026-01-01T00:00:00Z" }] }],
+    });
+  const fetcher = async (url, init) => {
+    if (url.endsWith("/querybatch")) {
+      const queries = JSON.parse(init.body).queries.map((q) => `${q.package.name}@${q.version}`);
+      asked.push(queries);
+      // The installed versions are clean; what the candidates get is the test's to choose.
+      return queries.some((query) => query.endsWith("@1.0.0"))
+        ? Response.json({ results: queries.map(() => ({})) })
+        : candidates();
+    }
+    const newer = registryName(url) === "example";
+    return Response.json({
+      name: registryName(url),
+      "dist-tags": { latest: newer ? "1.5.0" : "1.0.0" },
+      versions: newer ? { "1.0.0": {}, "1.5.0": {} } : { "1.0.0": {} },
+    });
+  };
+  const look = () =>
+    lookupDependencies(
+      [
+        dependency("one"),
+        // Two rows of one package share a question, and a package with no newer release has none.
+        dependency("two", { importer: "packages/a" }),
+        dependency("current", { name: "settled", packageName: "settled" }),
+      ],
+      fetcher,
+      undefined,
+      undefined,
+      undefined,
+      quick(),
+    );
+  const note = (checked: number) =>
+    `Known advisories for update candidates (OSV): ${checked}/1 versions`;
+
+  const found = await look();
+  assert.deepEqual(asked, [["example@1.0.0", "settled@1.0.0"], ["example@1.5.0"]]);
+  for (const id of ["one", "two"])
+    assert.deepEqual(found.signals.get(id).candidateAdvisories, ["GHSA-aaaa-bbbb-cccc"]);
+  assert.equal("candidateAdvisories" in found.signals.get("current"), false);
+  assert.ok(found.coverage.includes(note(1)));
+  assert.deepEqual(found.advisories.get("one"), [], "The installed version stays clean");
+
+  candidates = () => Response.json({ results: [{}] });
+  assert.deepEqual((await look()).signals.get("one").candidateAdvisories, []);
+
+  // Down, cut short, or not an answer for each question: unknown, never "none".
+  for (const answer of [
+    () => new Response("down", { status: 503 }),
+    () => Response.json({ results: [{ next_page_token: "more" }] }),
+    () => Response.json({ results: [] }),
+    () => Response.json({ results: [{ vulns: [{ id: "not an id" }] }] }),
+  ]) {
+    candidates = answer;
+    const unknown = await look();
+    assert.equal("candidateAdvisories" in unknown.signals.get("one"), false);
+    assert.ok(unknown.coverage.includes(note(0)));
+    assert.deepEqual(unknown.errors, [], "A note, like the other release facts");
+  }
+});
+
+test("a latest release newer than the compatible update is asked about at OSV as well", async () => {
+  const asked: string[][] = [];
+  const fetcher = async (url, init) => {
+    if (url.endsWith("/querybatch")) {
+      const queries = JSON.parse(init.body).queries.map((q) => `${q.package.name}@${q.version}`);
+      asked.push(queries);
+      return Response.json({
+        results: queries.map((query) =>
+          query.endsWith("@2.0.0") ? { vulns: [{ id: "GHSA-dddd-eeee-ffff" }] } : {},
+        ),
+      });
+    }
+    const major = registryName(url) === "example";
+    return Response.json({
+      name: registryName(url),
+      // "behind" has its latest tag below the newest release its range allows.
+      "dist-tags": { latest: major ? "2.0.0" : "1.2.0" },
+      versions: major
+        ? { "1.0.0": {}, "1.5.0": {}, "2.0.0": {} }
+        : { "1.0.0": {}, "1.2.0": {}, "1.5.0": {} },
+    });
+  };
+  const found = await lookupDependencies(
+    [dependency("one"), dependency("behind", { name: "behind", packageName: "behind" })],
+    fetcher,
+    undefined,
+    undefined,
+    undefined,
+    quick(),
+  );
+  assert.deepEqual(asked[1], ["example@1.5.0", "example@2.0.0", "behind@1.5.0"]);
+  assert.deepEqual(found.signals.get("one").candidateAdvisories, []);
+  assert.deepEqual(found.signals.get("one").latestAdvisories, ["GHSA-dddd-eeee-ffff"]);
+  assert.equal(
+    "latestAdvisories" in found.signals.get("behind"),
+    false,
+    "A latest release that is not newer than the candidate is never the one installed",
+  );
+  assert.ok(found.coverage.includes("Known advisories for update candidates (OSV): 3/3 versions"));
+});
+
 test("an install script is added only when the installed version lacks it", async () => {
   const result = await lookupDependencies(
     [dependency("had"), dependency("lacked", { name: "other", packageName: "other" })],
@@ -393,6 +523,26 @@ test("an install script is added only when the installed version lacks it", asyn
   );
   assert.equal(result.signals.get("had").installScript, false, "The installed version has one too");
   assert.equal(result.signals.get("lacked").installScript, true);
+});
+
+test("the Node.js range an update's version declares is read from its metadata", async () => {
+  const result = await lookupDependencies(
+    [dependency("ranged"), dependency("plain", { name: "other", packageName: "other" })],
+    async (url) => {
+      if (String(url).endsWith("/querybatch")) return Response.json({ results: [{}, {}] });
+      const name = registryName(url);
+      return Response.json({
+        name,
+        "dist-tags": { latest: "2.0.0" },
+        versions: {
+          "1.0.0": { engines: { node: ">=18" } },
+          "2.0.0": name === "example" ? { engines: { node: ">=22" } } : {},
+        },
+      });
+    },
+  );
+  assert.equal(result.signals.get("ranged").candidateNode, ">=22");
+  assert.equal(result.signals.get("plain").candidateNode, null, "Read, and none is declared");
 });
 
 test("a cached copy of the metadata carries the same signals without another request", async () => {
@@ -641,6 +791,126 @@ test("a deprecated direct dependency is a lifecycle finding, and unchecked metad
   update = snapshot.findings.find((f) => f.kind === "update");
   assert.deepEqual([update.installedVersion, update.availableVersion], ["1.0.1", "1.5.0"]);
   assertNoAnswers(update, "The answers for 1.0.0 say nothing about 1.0.1");
+});
+
+test("an update whose version leaves out the Node.js in use says which, for a project and for a global tool", async (t) => {
+  const root = await temporary();
+  const projectRoot = join(root, "project");
+  await aliasFixture(projectRoot);
+  await writeFile(join(projectRoot, ".nvmrc"), "20.11.1\n");
+  const read = { deprecated: null, installScript: false, candidateDeprecated: null };
+  let answer: object | null = { ...read, candidateNode: ">=22" };
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    dependencyLookup: async (dependencies) => {
+      const alias = dependencies.find((d) => d.name === "alias");
+      return {
+        dependencies: dependencies.map((d) => ({
+          ...d,
+          availableVersion: d.id === alias.id ? "1.5.0" : null,
+          versionStatus: "checked",
+          advisoryStatus: "checked",
+        })),
+        versionChecked: new Set([alias.id]),
+        signals: answer ? new Map([[alias.id, answer]]) : new Map(),
+        advisories: new Map(),
+        coverage: [],
+        errors: answer ? [] : [signalsError],
+      };
+    },
+    inventoryLookup: async () =>
+      inventoryOf(
+        [globalTool(), globalTool({ id: "tool-bun", name: "bun-tool", manager: "bun" })],
+        {
+          managers: [npmSource("20.11.1")],
+          signals: new Map([
+            ["tool-npm", { ...read, candidateNode: ">=22" }],
+            ["tool-bun", { ...read, candidateNode: ">=22" }],
+          ]),
+        },
+      ),
+  });
+  t.after(() => coordinator.close());
+  coordinator.changeSettings({ paused: true });
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  const projectUpdate = async () => {
+    await finishScan(coordinator, { target: "projects", projectId: project.id });
+    return coordinator
+      .snapshot()
+      .findings.find((f) => f.subjectId === project.id && f.kind === "update");
+  };
+  const nodeOf = (update) => [update.candidateNode, update.candidateNodeConflict];
+  assert.deepEqual(nodeOf(await projectUpdate()), [">=22", "20.11.1 (.nvmrc)"]);
+  const wire = JSON.parse(coordinator.snapshotJson()).findings.find((f) => f.kind === "update");
+  assert.deepEqual(nodeOf(wire), [">=22", "20.11.1 (.nvmrc)"], "Part of the wire contract");
+
+  answer = null;
+  assert.deepEqual(
+    nodeOf(await projectUpdate()),
+    [">=22", "20.11.1 (.nvmrc)"],
+    "A range that could not be read again is kept, never turned into 'none'",
+  );
+  await writeFile(join(projectRoot, ".nvmrc"), "22.3.0\n");
+  assert.deepEqual(
+    nodeOf(await projectUpdate()),
+    [">=22", undefined],
+    "The Node.js is held to the range again on every scan",
+  );
+  answer = { ...read, candidateNode: null };
+  assert.deepEqual(nodeOf(await projectUpdate()), [null, undefined]);
+
+  // With no Node.js declared, a project on this PC is held to the Node.js this PC runs.
+  await rm(join(projectRoot, ".nvmrc"));
+  await writeFile(
+    join(projectRoot, "package.json"),
+    JSON.stringify({
+      name: "fixture",
+      engines: { node: ">=22" },
+      dependencies: { alias: "npm:public-example@^1.0.0" },
+    }),
+  );
+  answer = { ...read, candidateNode: ">=24" };
+  assert.deepEqual(nodeOf(await projectUpdate()), [
+    ">=24",
+    "22.0.0, the lowest version engines.node allows",
+  ]);
+  const behind = /engines\.node \(>=22\) does not include Node\.js/;
+  const coverage = () => coordinator.snapshot().projects[0].evidence.coverage;
+  assert.equal(
+    coverage().some((line) => behind.test(line)),
+    false,
+    "This PC's Node.js is not known yet",
+  );
+
+  await finishScan(coordinator, { target: "pc" });
+  const tools = coordinator
+    .snapshot()
+    .findings.filter(
+      (f) => f.subjectId === coordinator.snapshot().device.id && f.kind === "update",
+    );
+  assert.deepEqual(
+    tools.map((update) => [update.name, ...nodeOf(update)]).sort(([a], [b]) => a.localeCompare(b)),
+    [
+      // Bun runs its own tools: the range is the publisher's fact, and no Node.js is held to it.
+      ["bun-tool", ">=22", undefined],
+      ["tool", ">=22", "20.11.1 (Node.js on the owner's PATH)"],
+    ],
+  );
+  await projectUpdate();
+  assert.ok(
+    coverage().includes(
+      "engines.node (>=22) does not include Node.js 20.11.1 (Node.js on the owner's PATH).",
+    ),
+    coverage().join(" | "),
+  );
+  await writeFile(
+    join(projectRoot, "package.json"),
+    JSON.stringify({ name: "fixture", dependencies: { alias: "npm:public-example@^1.0.0" } }),
+  );
+  assert.deepEqual(nodeOf(await projectUpdate()), [
+    ">=24",
+    "20.11.1 (Node.js on the owner's PATH)",
+  ]);
 });
 
 test("a deprecated global tool keeps its notice when a later check cannot read metadata", async (t) => {
@@ -903,6 +1173,54 @@ test("a candidate newer than the metadata read carries no install-script or depr
     assert.equal("candidateDeprecated" in update, false, `${update.name}: nor 'not deprecated'`);
   }
   assert.deepEqual(lifecycleOf(coordinator), [], "Neither installed version is deprecated");
+});
+
+test("an update whose target version has known advisories says so, and keeps that answer while it cannot be checked", async (t) => {
+  const root = await temporary();
+  const projectRoot = join(root, "project");
+  await aliasFixture(projectRoot);
+  const base = { deprecated: null, installScript: false, candidateDeprecated: null };
+  let known: string[] | undefined = ["GHSA-aaaa-bbbb-cccc"];
+  const signals = () => (known ? { ...base, candidateAdvisories: known } : base);
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    dependencyLookup: async (dependencies) => {
+      const alias = dependencies.find((d) => d.name === "alias");
+      return {
+        dependencies: dependencies.map((d) => ({
+          ...d,
+          availableVersion: d.id === alias.id ? "1.5.0" : null,
+          versionStatus: "checked",
+          advisoryStatus: "checked",
+        })),
+        versionChecked: new Set([alias.id]),
+        signals: new Map([[alias.id, signals()]]),
+        advisories: new Map(),
+        coverage: [],
+        errors: [],
+      };
+    },
+    inventoryLookup: async () =>
+      inventoryOf([globalTool()], { signals: new Map([["tool-npm", signals()]]) }),
+  });
+  t.after(() => coordinator.close());
+  coordinator.changeSettings({ paused: true });
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  const answers = async () => {
+    await finishScan(coordinator, { target: "projects", projectId: project.id });
+    await finishScan(coordinator, { target: "pc" });
+    const updates = JSON.parse(coordinator.snapshotJson()).findings.filter(
+      (f) => f.kind === "update",
+    );
+    assert.equal(updates.length, 2, "One update for the project and one for the tool");
+    return updates.map((update) => update.candidateAdvisories);
+  };
+  assert.deepEqual(await answers(), [known, known]);
+  // Not checked this time: the earlier answer about the same version stays.
+  known = undefined;
+  assert.deepEqual(await answers(), [["GHSA-aaaa-bbbb-cccc"], ["GHSA-aaaa-bbbb-cccc"]]);
+  known = [];
+  assert.deepEqual(await answers(), [[], []]);
 });
 
 test("metadata that cannot be read for a name the package manager checked keeps the deprecation and the flags, and says so", async (t) => {

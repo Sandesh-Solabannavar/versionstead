@@ -1,9 +1,15 @@
 import { useEffect, useState } from "react";
 import { Link, useMatch } from "@tanstack/react-router";
-import { type ProviderKind } from "@versionstead/contracts/application";
+import {
+  type ApplicationSnapshot,
+  type ProviderKind,
+  type ProviderSlot,
+} from "@versionstead/contracts/application";
 import {
   decodeCommandItemState,
   decodeLoginItemState,
+  decodeShowShortcutState,
+  type ShowShortcutState,
   type CommandItemState,
 } from "@versionstead/contracts/desktop";
 import {
@@ -15,6 +21,7 @@ import {
   type MonitoringSnapshot,
 } from "@versionstead/contracts/monitoring";
 import { useApplication } from "./application";
+import { healthChecks, windowSandboxCheck, type HealthCheck } from "@versionstead/contracts/health";
 import { databaseText, diagnosticsReport, fileSize } from "./diagnostics";
 import { request, useMonitoring } from "./monitoring";
 import { actionKeys } from "./monitoring-actions";
@@ -58,21 +65,28 @@ import {
   reportError,
   timestamp,
 } from "./ui";
-import { hostLabel } from "./monitoring-view";
+import { toast } from "./components/ui/toast";
+import { hostLabel, silentHostNote } from "./monitoring-view";
+import { useLoginItem } from "./login-item";
+import { scanIntervalMinutes } from "./project-rows";
 import { settingsSections } from "./settings-navigation";
 import { SettingsSearchTargets } from "./components/settings-controls";
+import { openerChoices, readOpener, saveOpener } from "./project-openers";
+import { showShortcutNote } from "./show-shortcut";
 
 // These route pages load on demand; the always-visible settings chrome lives in router.tsx.
 
-const providerName = (kind: ProviderKind) => (kind === "github" ? "GitHub" : "GitLab");
+/** One account of a provider: its first, or with `slot` its second. */
+type Account = { kind: ProviderKind; slot: ProviderSlot };
+const providerName = (kind: ProviderKind, slot?: ProviderSlot) =>
+  `${kind === "github" ? "GitHub" : "GitLab"}${slot ? " (second account)" : ""}`;
+const accountKey = ({ kind, slot }: Account) => actionKeys.provider(slot ? `${kind}:2` : kind);
 
 function scanIntervals(current: number) {
-  return [...new Set([15, 60, 360, 720, 1440, current])]
-    .sort((a, b) => a - b)
-    .map((value) => ({
-      value: String(value),
-      label: value < 60 ? `${value} minutes` : `${value / 60} ${value === 60 ? "hour" : "hours"}`,
-    }));
+  return scanIntervalMinutes(current).map((value) => ({
+    value: String(value),
+    label: value < 60 ? `${value} minutes` : `${value / 60} ${value === 60 ? "hour" : "hours"}`,
+  }));
 }
 
 function cooldownChoices(current: number) {
@@ -97,29 +111,29 @@ const notificationScopes: readonly {
 /** Desktop only: the OS entry that opens the tray app hidden at login, read back from the OS. */
 function LoginItemRow() {
   const api = window.versionstead;
-  const [openAtLogin, setOpenAtLogin] = useState<boolean | null>(null);
+  const [openAtLogin, setOpenAtLogin] = useLoginItem();
   const [pending, setPending] = useState(false);
-  useEffect(() => {
-    if (!api?.loginItem) return;
-    let active = true;
-    void api
-      .loginItem()
-      .then((value) => {
-        if (active) setOpenAtLogin(decodeLoginItemState(value).openAtLogin);
-      })
-      .catch(() => {
-        if (active) reportError("The login setting could not be read from the operating system.");
-      });
-    return () => {
-      active = false;
-    };
-  }, [api]);
+  const { snapshot } = useMonitoring();
+  const { snapshot: app } = useApplication();
   const setLoginItem = api?.setLoginItem;
   if (!api?.loginItem || !setLoginItem) return null;
+  const silent =
+    snapshot &&
+    silentHostNote(snapshot.runtime.host, openAtLogin, app?.outbound?.configured === true);
   return (
     <SettingRow
       label="Open Versionstead at login"
-      description="Start the tray app hidden when you sign in. The switch shows what the operating system has registered for this app and checkout."
+      description={
+        <>
+          Start the tray app hidden when you sign in. The switch shows what the operating system has
+          registered for this app and checkout.
+          {silent && (
+            <span role="status" className="block">
+              {silent}
+            </span>
+          )}
+        </>
+      }
     >
       <Switch
         aria-label="Open Versionstead at login"
@@ -188,6 +202,84 @@ function CommandItemRow({
   );
 }
 
+/** Desktop only: a shortcut that shows the window from any application, read back from the app. */
+function ShowShortcutRow() {
+  const api = window.versionstead;
+  const [state, setState] = useState<ShowShortcutState | null>(null);
+  const [pending, setPending] = useState(false);
+  useEffect(() => {
+    if (!api?.showShortcut) return;
+    let active = true;
+    void api
+      .showShortcut()
+      .then((value) => {
+        if (active) setState(decodeShowShortcutState(value));
+      })
+      .catch(() => {
+        if (active) reportError("The shortcut setting could not be read.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [api]);
+  const change = api?.setShowShortcut;
+  if (!api?.showShortcut || !change) return null;
+  return (
+    <SettingRow
+      label="Show Versionstead from any app"
+      description={
+        state && (
+          <span role={state.enabled && !state.registered ? "status" : undefined}>
+            {showShortcutNote(state, isMac())}
+          </span>
+        )
+      }
+    >
+      <Switch
+        aria-label="Show Versionstead from any app"
+        checked={state?.enabled ?? false}
+        disabled={!state?.available || pending}
+        onCheckedChange={(value) => {
+          setPending(true);
+          void change(value)
+            .then((result) => setState(decodeShowShortcutState(result)))
+            .catch(() => reportError("The shortcut setting could not be changed."))
+            .finally(() => setPending(false));
+        }}
+      />
+    </SettingRow>
+  );
+}
+
+/** Desktop on Linux and macOS: which editor or terminal Open in editor and Open terminal here start. */
+function OpenerRow({ kind }: { kind: "editor" | "terminal" }) {
+  const platform = window.versionstead?.platform;
+  const choices = window.versionstead?.openProject ? openerChoices(kind, platform) : null;
+  const [value, setValue] = useState(() => readOpener(kind, platform) ?? "automatic");
+  if (!choices) return null;
+  const label = kind === "editor" ? "Editor for projects" : "Terminal for projects";
+  return (
+    <SettingRow
+      label={label}
+      description={
+        kind === "editor"
+          ? "What Open in editor starts in a project's folder. Automatic uses the first of these found on this PC. The editor's command must be on PATH."
+          : "What Open terminal here starts. Automatic uses the terminal chosen for the desktop, then the first one found."
+      }
+    >
+      <Choice
+        label={label}
+        value={value}
+        items={choices}
+        onChange={(next) => {
+          saveOpener(kind, next);
+          setValue(next);
+        }}
+      />
+    </SettingRow>
+  );
+}
+
 /** One "Desktop app" group for whichever desktop rows this app offers. */
 function DesktopAppSettings() {
   const api = window.versionstead;
@@ -207,11 +299,15 @@ function DesktopAppSettings() {
       active = false;
     };
   }, [api]);
-  if (!api?.loginItem && !command?.available) return null;
+  const openers = api?.openProject && openerChoices("editor", api.platform);
+  if (!api?.loginItem && !command?.available && !openers && !api?.showShortcut) return null;
   return (
     <SettingGroup title="Desktop app">
       <LoginItemRow />
+      <ShowShortcutRow />
       {command && <CommandItemRow state={command} onChange={setCommand} />}
+      <OpenerRow kind="editor" />
+      <OpenerRow kind="terminal" />
     </SettingGroup>
   );
 }
@@ -304,7 +400,7 @@ function ScanningSettings() {
       <SettingGroup title="Update safety">
         <SettingRow
           label="Release cooldown"
-          description="An update candidate released more recently than this is marked, and Update now asks before installing it. A release with no known date reads Release age unknown and is not held back. Off removes the age check."
+          description="An update candidate released more recently than this is marked, and Update now asks before installing it. A release with no known date waits until Versionstead has known of it for this long. Off removes the age check."
         >
           <Choice
             label="Release cooldown"
@@ -332,6 +428,8 @@ function ScanningSettings() {
 
 function NotificationSettings() {
   const { snapshot, connection, pending, unavailable, update } = useSettingsSaves();
+  // Only the desktop app can show a native notification, and an older one has no such channel.
+  const sendTest = window.versionstead?.sendTestNotification;
   if (!snapshot) return null;
   const quiet = snapshot.settings.quietHours ?? null;
   const digestAt = snapshot.settings.digestAt ?? null;
@@ -375,6 +473,17 @@ function NotificationSettings() {
             checked={snapshot.settings.notifyWatchOnly ?? false}
             disabled={unavailable(actionKeys.setting("notifyWatchOnly"))}
             onCheckedChange={(value) => update("notifyWatchOnly", value)}
+          />
+        </SettingRow>
+        <SettingRow
+          label="Notify when a runtime reaches end of life"
+          description="A runtime a project declares or this PC runs, such as Node.js or Bun, that has reached end of life is then announced once, whatever Notify about says. One that is only nearing it, and a deprecated package, stay in Needs attention. This applies only while Notify about new findings is on."
+        >
+          <Switch
+            aria-label="Notify when a runtime reaches end of life"
+            checked={snapshot.settings.notifyEndOfLife ?? false}
+            disabled={unavailable(actionKeys.setting("notifyEndOfLife"))}
+            onCheckedChange={(value) => update("notifyEndOfLife", value)}
           />
         </SettingRow>
       </SettingGroup>
@@ -462,21 +571,132 @@ function NotificationSettings() {
             />
           </div>
         </SettingRow>
+        {sendTest && (
+          <SettingRow
+            label="Test notification"
+            description="Shows one desktop notification now, whatever Notify about and quiet hours say, so you can check that your system lets Versionstead through."
+          >
+            <Button
+              onClick={() =>
+                void sendTest().then(
+                  () =>
+                    toast.add({
+                      id: "action-feedback",
+                      title:
+                        "A test notification was sent. If you did not see it, check Do Not Disturb and your system's notification settings.",
+                      type: "success",
+                    }),
+                  // The system's own reason can name a path, so it is not repeated here.
+                  () =>
+                    reportError(
+                      "The system did not show the test notification. Check that notifications are allowed for Versionstead.",
+                    ),
+                )
+              }
+            >
+              Send a test notification
+            </Button>
+          </SettingRow>
+        )}
       </SettingGroup>
+      <OutboundAddress />
     </>
+  );
+}
+
+/** The owner's ntfy (or plain-POST webhook) address, which gets each summary besides the desktop. */
+function OutboundAddress() {
+  const { snapshot, change } = useApplication();
+  const { pending } = useMonitoring();
+  const [address, setAddress] = useState("");
+  const [error, fail, clearError] = useFailure();
+  // An older coordinator has no such channel.
+  const outbound = snapshot?.outbound;
+  if (!snapshot || !outbound) return null;
+  const saving = pending.has(actionKeys.outbound);
+  const storageNote = credentialStorageMessage(snapshot);
+  const send = (value: string | null, done: string) => {
+    clearError();
+    return change("outbound", { address: value }, done, "POST", {
+      key: actionKeys.outbound,
+      onError: fail,
+    });
+  };
+  return (
+    <SettingGroup title="Elsewhere">
+      <SettingRow
+        label="Notification address"
+        description="An https address that takes a plain POST, such as an ntfy topic. It receives each summary too, for example on your phone, under the same quiet hours and delivery choice. The message names packages and projects and goes to the server you choose. The address is kept in protected credential storage, so nothing is sent while that is locked."
+      >
+        <div className="grid justify-items-end gap-1">
+          {outbound.configured ? (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <span className="muted small">
+                {outbound.lastSentAt ? <>Last sent {timestamp(outbound.lastSentAt)}</> : "Set"}
+              </span>
+              <Button
+                disabled={saving}
+                onClick={() => void send(null, "Notification address removed.")}
+              >
+                Remove
+              </Button>
+            </div>
+          ) : (
+            <form
+              className="flex flex-wrap items-center justify-end gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void send(
+                  address.trim(),
+                  "A test message was sent, and the address is saved.",
+                ).then((result) => {
+                  if (result) setAddress("");
+                });
+              }}
+            >
+              <Input
+                type="password"
+                className="w-64"
+                aria-label="Notification address"
+                placeholder="https://ntfy.sh/your-topic"
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={2048}
+                value={address}
+                onChange={(event) => setAddress(event.target.value)}
+              />
+              <Button
+                type="submit"
+                disabled={saving || !snapshot.credentialStorageAvailable || !address.trim()}
+              >
+                Save
+              </Button>
+            </form>
+          )}
+          {(error ?? outbound.error ?? (outbound.configured ? null : storageNote)) && (
+            <p className="error-text small" role="alert">
+              {error ?? outbound.error ?? storageNote}
+            </p>
+          )}
+        </div>
+      </SettingRow>
+    </SettingGroup>
   );
 }
 
 /** The checks `versionstead doctor` makes on a running coordinator, on request. */
 function DiagnosticsSettings({
-  runtime,
-  version,
+  snapshot,
+  app,
 }: {
-  runtime: MonitoringSnapshot["runtime"];
-  version: string;
+  snapshot: MonitoringSnapshot;
+  app: ApplicationSnapshot;
 }) {
   const { connection } = useMonitoring();
   const [result, setResult] = useState<Diagnostics | null>(null);
+  // Judged when the owner asks, with the files, so the report and the time shown cover both.
+  const [checks, setChecks] = useState<HealthCheck[]>([]);
+  const problems = checks.filter((item) => item.state === "problem").length;
   const [checking, setChecking] = useState(false);
   const openLogsFolder = window.versionstead?.openLogsFolder;
   const check = async () => {
@@ -487,6 +707,10 @@ function DiagnosticsSettings({
           signal: AbortSignal.timeout(30_000),
         }),
       );
+      const sandbox = windowSandboxCheck(
+        await window.versionstead?.windowSandbox?.().catch(() => undefined),
+      );
+      setChecks([...healthChecks(app, snapshot, Date.now()), ...(sandbox ? [sandbox] : [])]);
     } catch (failure) {
       reportError(failure instanceof Error ? failure.message : "The checks could not run.");
     } finally {
@@ -496,10 +720,12 @@ function DiagnosticsSettings({
   return (
     <SettingGroup title="Diagnostics">
       <SettingRow
-        label="Database and log"
+        label="Health checks"
         description={
           <>
-            Checks the files Versionstead keeps its data in. It changes and sends nothing.
+            Checks the files Versionstead keeps its data in, and what it last recorded about
+            sign-ins, Network access, connected PCs, accounts, package managers and scans. It
+            changes and sends nothing.
             <span role="status" className="block">
               {/* Keyed, so a check that finds the same is announced again. */}
               {result && (
@@ -508,9 +734,22 @@ function DiagnosticsSettings({
                   {result.logBytes === null
                     ? "No log could be read."
                     : `The log holds ${fileSize(result.logBytes)}.`}
+                  {problems > 0 &&
+                    ` ${problems} other check${problems === 1 ? "" : "s"} found a problem.`}
                 </span>
               )}
             </span>
+            {/* Spans, not a list element: this sits inside the row's paragraph. */}
+            {result && (
+              <span role="list" aria-label="Other checks" className="block">
+                {checks.map((item) => (
+                  <span role="listitem" key={item.id} className="block">
+                    {item.title}: {item.state === "problem" && <strong>Problem. </strong>}
+                    {item.detail}
+                  </span>
+                ))}
+              </span>
+            )}
             {/* Outside the status: this counts up, and would be read out each minute. */}
             {result && <span className="block">Checked {timestamp(result.checkedAt)}.</span>}
           </>
@@ -522,7 +761,13 @@ function DiagnosticsSettings({
               variant="ghost"
               onClick={() =>
                 void copyText(
-                  diagnosticsReport(result, runtime, version, Boolean(window.versionstead)),
+                  diagnosticsReport(
+                    result,
+                    snapshot.runtime,
+                    app.update.currentVersion,
+                    Boolean(window.versionstead),
+                    checks,
+                  ),
                   "Report copied. It holds no paths or names.",
                 )
               }
@@ -543,7 +788,7 @@ function DiagnosticsSettings({
       {openLogsFolder && (
         <SettingRow
           label="Logs folder"
-          description="Logs record starts, stops and errors, without access codes or full paths."
+          description="Logs record starts, stops, failed scans, connection changes and errors, without access codes or full paths."
         >
           <Button
             onClick={() =>
@@ -566,7 +811,7 @@ function GeneralSettings() {
     app.update.status === "current"
       ? "Up to date"
       : app.update.status === "available"
-        ? `v${app.update.latestVersion} available`
+        ? `v${app.update.latestVersion} ${app.update.skipped ? "skipped" : "available"}`
         : app.update.status === "checking"
           ? "Checking…"
           : app.update.status === "unpublished"
@@ -607,6 +852,14 @@ function GeneralSettings() {
           />
         </SettingRow>
         <SettingRow
+          label="Setup checklist"
+          description="The first steps again: check monitoring, choose what to watch, and run a scan."
+        >
+          <Button variant="ghost" render={<Link to="/welcome" />}>
+            Open checklist
+          </Button>
+        </SettingRow>
+        <SettingRow
           label="Open source notices"
           description="Licenses for the code and icons Versionstead adapted from other projects."
         >
@@ -621,7 +874,7 @@ function GeneralSettings() {
         </Dialog>
       )}
       <DesktopAppSettings />
-      <DiagnosticsSettings runtime={snapshot.runtime} version={app.update.currentVersion} />
+      <DiagnosticsSettings snapshot={snapshot} app={app} />
       <p className="muted">
         Host: {hostLabel(snapshot.runtime.host, snapshot.runtime.platform)}.{" "}
         <Link to="/service" className="text-link">
@@ -740,27 +993,31 @@ function KeybindingsSettings() {
   );
 }
 
-function ConnectProviderDialog({ kind, onClose }: { kind: ProviderKind; onClose: () => void }) {
+function ConnectProviderDialog({ kind, slot, onClose }: Account & { onClose: () => void }) {
   const { snapshot, change } = useApplication();
   const { snapshot: monitoring, pending } = useMonitoring();
   const [token, setToken] = useState("");
   // Why the last attempt failed. It belongs to this dialog, so it never outlives it or leaks elsewhere.
   const [error, fail, clearError] = useFailure();
   const name = kind === "github" ? "GitHub" : "GitLab";
-  const key = actionKeys.provider(kind);
+  const key = accountKey({ kind, slot });
   const connecting = pending.has(key);
   const storageNote = snapshot ? credentialStorageMessage(snapshot) : null;
   return (
     // Closing mid-request would lose the message, so the dialog stays until the request settles.
-    <Dialog title={`Connect ${name}`} onClose={onClose} dismissible={!connecting}>
+    <Dialog
+      title={slot ? `Connect a second ${name} account` : `Connect ${name}`}
+      onClose={onClose}
+      dismissible={!connecting}
+    >
       <form
         onSubmit={(event) => {
           event.preventDefault();
           clearError();
           void change(
             "providers/connect",
-            { kind, token },
-            `${name} connected. Select repositories to start monitoring.`,
+            { kind, slot, token },
+            `${providerName(kind, slot)} connected. Select repositories to start monitoring.`,
             "POST",
             { key, onError: fail },
           ).then((result) => {
@@ -801,26 +1058,31 @@ function ConnectProviderDialog({ kind, onClose }: { kind: ProviderKind; onClose:
           >
             Connect
           </Button>
-          <Button
-            type="button"
-            disabled={
-              connecting || !snapshot?.credentialStorageAvailable || !snapshot.tools[kind].available
-            }
-            onClick={() => {
-              clearError();
-              void change(
-                "providers/connect",
-                { kind, useCli: true },
-                `${name} connected from your signed-in CLI.`,
-                "POST",
-                { key, onError: fail },
-              ).then((result) => {
-                if (result) onClose();
-              });
-            }}
-          >
-            Use signed-in {kind === "github" ? "gh" : "glab"} CLI
-          </Button>
+          {/* The CLI holds one sign-in, and that is the first account's. */}
+          {!slot && (
+            <Button
+              type="button"
+              disabled={
+                connecting ||
+                !snapshot?.credentialStorageAvailable ||
+                !snapshot.tools[kind].available
+              }
+              onClick={() => {
+                clearError();
+                void change(
+                  "providers/connect",
+                  { kind, useCli: true },
+                  `${name} connected from your signed-in CLI.`,
+                  "POST",
+                  { key, onError: fail },
+                ).then((result) => {
+                  if (result) onClose();
+                });
+              }}
+            >
+              Use signed-in {kind === "github" ? "gh" : "glab"} CLI
+            </Button>
+          )}
         </div>
         {storageNote && <p role="alert">{storageNote}</p>}
         {error && (
@@ -835,9 +1097,9 @@ function ConnectProviderDialog({ kind, onClose }: { kind: ProviderKind; onClose:
 function SourceControlSettings() {
   const { snapshot: app, change, discover, discovering } = useApplication();
   const { snapshot, pending, connection } = useMonitoring();
-  const [connect, setConnect] = useState<ProviderKind | null>(null);
-  const [picker, setPicker] = useState<ProviderKind | null>(null);
-  const [disconnecting, setDisconnecting] = useState<ProviderKind | null>(null);
+  const [connect, setConnect] = useState<Account | null>(null);
+  const [picker, setPicker] = useState<Account | null>(null);
+  const [disconnecting, setDisconnecting] = useState<Account | null>(null);
   const [disconnectError, failDisconnect, clearDisconnectError] = useFailure(
     disconnecting !== null,
   );
@@ -854,134 +1116,147 @@ function SourceControlSettings() {
         </p>
       )}
       <SettingGroup title="Accounts">
-        {app.providers.map((provider) => {
-          const name = provider.kind === "github" ? "GitHub" : "GitLab";
-          const Icon = provider.kind === "github" ? GitHubIcon : GitLabIcon;
-          const tool = app.tools[provider.kind];
-          const presentation = providerPresentation(provider, tool);
-          const selected = snapshot.projects.filter(
-            (p) => p.repository?.provider === provider.kind,
-          );
-          return (
-            <SourceControlRow
-              key={provider.kind}
-              name={name}
-              icon={<Icon />}
-              version={tool.version}
-              status={presentation.status}
-              badge={presentation.badge}
-              description={
-                presentation.account ? (
-                  <>
-                    Authenticated as{" "}
-                    <RedactedSensitiveText
-                      key={`${provider.kind}:${presentation.account}`}
-                      value={presentation.account}
-                      ariaLabel={`Toggle ${name} account visibility`}
-                      revealTooltip="Click to reveal account"
-                      hideTooltip="Click to hide account"
-                    />
-                    {presentation.description}
-                  </>
-                ) : (
-                  <span role={provider.error ? "alert" : undefined}>
-                    {presentation.description}
-                  </span>
-                )
-              }
-              control={
-                <Switch
-                  aria-label={`Enable ${name} repository scans`}
-                  checked={!!provider.account && provider.enabled}
-                  disabled={
-                    unavailable(actionKeys.provider(provider.kind)) ||
-                    (!provider.account && !app.credentialStorageAvailable)
-                  }
-                  onCheckedChange={(enabled) => {
-                    if (!provider.account) {
-                      // The CLI's sign-in is all that is needed; Connect in the details takes a token instead.
-                      if (tool.available && tool.signedIn === true)
-                        void change(
-                          "providers/connect",
-                          { kind: provider.kind, useCli: true },
-                          `${name} connected from your signed-in CLI.`,
-                          "POST",
-                          { key: actionKeys.provider(provider.kind) },
-                        );
-                      else setConnect(provider.kind);
-                      return;
+        {/* A provider's second account sits under its first. */}
+        {app.providers
+          .toSorted((a, b) => a.kind.localeCompare(b.kind) || (a.slot ?? 1) - (b.slot ?? 1))
+          .map((provider) => {
+            const account: Account = { kind: provider.kind, slot: provider.slot };
+            const key = accountKey(account);
+            const name = providerName(provider.kind, provider.slot);
+            const Icon = provider.kind === "github" ? GitHubIcon : GitLabIcon;
+            const tool = app.tools[provider.kind];
+            const presentation = providerPresentation(provider, tool);
+            const selected = snapshot.projects.filter(
+              (p) =>
+                p.repository?.provider === provider.kind && p.repository.slot === provider.slot,
+            );
+            return (
+              <SourceControlRow
+                key={key}
+                name={name}
+                icon={<Icon />}
+                version={provider.slot ? null : tool.version}
+                status={presentation.status}
+                badge={presentation.badge}
+                description={
+                  presentation.account ? (
+                    <>
+                      Authenticated as{" "}
+                      <RedactedSensitiveText
+                        key={`${key}:${presentation.account}`}
+                        value={presentation.account}
+                        ariaLabel={`Toggle ${name} account visibility`}
+                        revealTooltip="Click to reveal account"
+                        hideTooltip="Click to hide account"
+                      />
+                      {presentation.description}
+                    </>
+                  ) : (
+                    <span role={provider.error ? "alert" : undefined}>
+                      {presentation.description}
+                    </span>
+                  )
+                }
+                control={
+                  <Switch
+                    aria-label={`Enable ${name} repository scans`}
+                    checked={!!provider.account && provider.enabled}
+                    disabled={
+                      unavailable(key) || (!provider.account && !app.credentialStorageAvailable)
                     }
-                    void change(
-                      "providers",
-                      { kind: provider.kind, enabled },
-                      `${name} scans ${enabled ? "enabled" : "paused"}.`,
-                      "PATCH",
-                      { key: actionKeys.provider(provider.kind) },
-                    );
-                  }}
-                />
-              }
-            >
-              <div className="provider-detail-heading">
-                <h4>Selected repositories</h4>
-                <span className="muted small">{selected.length} selected</span>
-              </div>
-              <p>
-                {provider.account
-                  ? "Choose the repositories and branches to monitor. Automatic scans follow your Scanning settings."
-                  : "Connect your account, then choose the repositories to monitor. Account access alone never starts a scan."}
-              </p>
-              {selected.length > 0 && (
-                <ul className="provider-selected-repositories">
-                  {selected.map((project) => (
-                    <li key={project.id}>
-                      <Link to="/projects" className="text-link">
-                        {project.name}
-                      </Link>
-                      <code>{project.repository?.ref}</code>
-                      <EvidenceBadge status={project.evidence.status} />
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {storageNote && <p role="status">{storageNote}</p>}
-              <div className="provider-actions">
-                <Button
-                  size="sm"
-                  disabled={
-                    unavailable(actionKeys.provider(provider.kind)) ||
-                    !app.credentialStorageAvailable
-                  }
-                  onClick={() => setConnect(provider.kind)}
-                >
-                  {provider.account ? "Reconnect" : `Connect ${name}`}
-                </Button>
-                {provider.account && (
-                  <>
-                    <Button
-                      size="sm"
-                      disabled={disabled || !provider.enabled}
-                      onClick={() => setPicker(provider.kind)}
-                    >
-                      Select repositories
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={unavailable(actionKeys.provider(provider.kind))}
-                      onClick={() => {
-                        clearDisconnectError();
-                        setDisconnecting(provider.kind);
-                      }}
-                    >
-                      Disconnect
-                    </Button>
-                  </>
+                    onCheckedChange={(enabled) => {
+                      if (!provider.account) {
+                        // The CLI's sign-in is all that is needed; Connect in the details takes a token instead.
+                        if (tool.available && tool.signedIn === true)
+                          void change(
+                            "providers/connect",
+                            { kind: provider.kind, useCli: true },
+                            `${name} connected from your signed-in CLI.`,
+                            "POST",
+                            { key },
+                          );
+                        else setConnect(account);
+                        return;
+                      }
+                      void change(
+                        "providers",
+                        { ...account, enabled },
+                        `${name} scans ${enabled ? "enabled" : "paused"}.`,
+                        "PATCH",
+                        { key },
+                      );
+                    }}
+                  />
+                }
+              >
+                <div className="provider-detail-heading">
+                  <h4>Selected repositories</h4>
+                  <span className="muted small">{selected.length} selected</span>
+                </div>
+                <p>
+                  {provider.account
+                    ? "Choose the repositories and branches to monitor. Automatic scans follow your Scanning settings."
+                    : "Connect your account, then choose the repositories to monitor. Account access alone never starts a scan."}
+                </p>
+                {selected.length > 0 && (
+                  <ul className="provider-selected-repositories">
+                    {selected.map((project) => (
+                      <li key={project.id}>
+                        <Link to="/projects" className="text-link">
+                          {project.name}
+                        </Link>
+                        <code>{project.repository?.ref}</code>
+                        <EvidenceBadge status={project.evidence.status} />
+                      </li>
+                    ))}
+                  </ul>
                 )}
-              </div>
-            </SourceControlRow>
-          );
-        })}
+                {storageNote && <p role="status">{storageNote}</p>}
+                <div className="provider-actions">
+                  <Button
+                    size="sm"
+                    disabled={unavailable(key) || !app.credentialStorageAvailable}
+                    onClick={() => setConnect(account)}
+                  >
+                    {provider.account ? "Reconnect" : `Connect ${name}`}
+                  </Button>
+                  {provider.account && (
+                    <>
+                      <Button
+                        size="sm"
+                        disabled={disabled || !provider.enabled}
+                        onClick={() => setPicker(account)}
+                      >
+                        Select repositories
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={unavailable(key)}
+                        onClick={() => {
+                          clearDisconnectError();
+                          setDisconnecting(account);
+                        }}
+                      >
+                        Disconnect
+                      </Button>
+                      {!provider.slot &&
+                        !app.providers.some((p) => p.kind === provider.kind && p.slot) && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={disabled || !app.credentialStorageAvailable}
+                            onClick={() => setConnect({ kind: provider.kind, slot: 2 })}
+                          >
+                            Add a second {name} account
+                          </Button>
+                        )}
+                    </>
+                  )}
+                </div>
+              </SourceControlRow>
+            );
+          })}
       </SettingGroup>
       <SettingGroup
         title="On this PC"
@@ -1068,27 +1343,32 @@ function SourceControlSettings() {
       <p className="source-control-note">
         Not supported yet: Jujutsu, Azure DevOps, Bitbucket, Forgejo and Gitea.
       </p>
-      {connect && <ConnectProviderDialog kind={connect} onClose={() => setConnect(null)} />}
+      {connect && <ConnectProviderDialog {...connect} onClose={() => setConnect(null)} />}
       {picker && (
-        <AddProjectDialog initialSource={picker} close={() => setPicker(null)} added={() => {}} />
+        <AddProjectDialog
+          initialSource={picker.kind}
+          initialSlot={picker.slot}
+          close={() => setPicker(null)}
+          added={() => {}}
+        />
       )}
       {disconnecting && (
         <ConfirmDialog
           danger
-          title={`Disconnect ${providerName(disconnecting)}?`}
+          title={`Disconnect ${providerName(disconnecting.kind, disconnecting.slot)}?`}
           description="Versionstead forgets the saved credential. Selected repositories keep their evidence but are not scanned until you reconnect. Revoke the token with the provider to fully end access."
           confirmLabel="Disconnect"
-          pending={pending.has(actionKeys.provider(disconnecting))}
+          pending={pending.has(accountKey(disconnecting))}
           error={disconnectError}
           onClose={() => setDisconnecting(null)}
           onConfirm={() => {
             clearDisconnectError();
             void change(
               "providers",
-              { kind: disconnecting, enabled: false, disconnect: true },
-              `${providerName(disconnecting)} disconnected. Previous repository evidence is retained.`,
+              { ...disconnecting, enabled: false, disconnect: true },
+              `${providerName(disconnecting.kind, disconnecting.slot)} disconnected. Previous repository evidence is retained.`,
               "PATCH",
-              { key: actionKeys.provider(disconnecting), onError: failDisconnect },
+              { key: accountKey(disconnecting), onError: failDisconnect },
             ).then((result) => {
               if (result) setDisconnecting(null);
             });
@@ -1103,6 +1383,8 @@ export function SettingsPage() {
   // This page's own route: the address changes first, and a section's route hooks would then throw.
   const path = useMatch({ strict: false, select: (match) => match.pathname });
   const { snapshot, error, refresh } = useApplication();
+  // Every coordinator page reads monitoring's settings too, and shows nothing without them.
+  const monitoring = useMonitoring();
   const section = settingsSections.find((s) => s.path === path) ?? settingsSections[0];
   // Appearance and Keybindings live in this device's storage, so they need no coordinator.
   const deviceOnly = path.endsWith("appearance") || path.endsWith("keybindings");
@@ -1129,10 +1411,21 @@ export function SettingsPage() {
           <AppearanceSettings />
         ) : path.endsWith("keybindings") ? (
           <KeybindingsSettings />
-        ) : !snapshot ? (
-          <EmptyState title="Loading settings">
-            Connect to your local coordinator to read its preferences.
-          </EmptyState>
+        ) : !snapshot || !monitoring.snapshot ? (
+          // The application's settings are read only once monitoring answers, so either can be missing.
+          monitoring.connection === "disconnected" ? (
+            <EmptyState
+              title="These settings are not available right now"
+              action={<Button onClick={() => void monitoring.refresh()}>Try again</Button>}
+            >
+              Versionstead's monitoring could not be reached, so these settings cannot be read or
+              changed. Appearance and Keybindings are kept on this device and still work.
+            </EmptyState>
+          ) : (
+            <EmptyState title="Loading settings">
+              Connect to your local coordinator to read its preferences.
+            </EmptyState>
+          )
         ) : path.endsWith("source-control") ? (
           <SourceControlSettings />
         ) : path.endsWith("connections") ? (

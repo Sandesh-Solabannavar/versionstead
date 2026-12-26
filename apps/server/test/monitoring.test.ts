@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, open, writeFile, readFile, rm, symlink } from "node:fs/promises";
+import { mkdtemp, mkdir, open, writeFile, readFile, rm, symlink, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,7 +12,8 @@ import type {
   Installation,
   Project,
 } from "@versionstead/contracts/monitoring";
-import { MonitoringCoordinator } from "../dist/monitoring.js";
+import { currentBuild, monitoringFeatures } from "@versionstead/contracts/monitoring";
+import { MonitoringCoordinator, keepHistory } from "../dist/monitoring.js";
 import { MonitoringStorage } from "../dist/storage.js";
 import { StartupFailure } from "../dist/runtime.js";
 import {
@@ -33,9 +34,19 @@ import {
 import { ApplicationService } from "../dist/application.js";
 import { inspectRepository } from "../dist/adapters/repositories.js";
 
-async function temporary(t) {
+// Windows cannot delete a SQLite database that is still open. The directories are removed once,
+// after every test has run its own `t.after` hooks and closed its coordinators and storage.
+const directories: string[] = [];
+test.after(() =>
+  Promise.all(
+    directories.map((path) =>
+      rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }),
+    ),
+  ),
+);
+async function temporary(_t?: unknown) {
   const path = await selectDirectory(await mkdtemp(join(tmpdir(), "versionstead-monitoring-")));
-  t.after(() => rm(path, { recursive: true, force: true }));
+  directories.push(path);
   return path;
 }
 
@@ -181,6 +192,300 @@ snapshots:
   assert.equal(inputs.dependencies.find((d) => d.name === "peer").role, "transitive");
   assert.equal(inputs.dependencies.filter((d) => d.name === "public-example").length, 0);
   assert.ok(inputs.coverage.some((e) => e.includes("internal workspace/local")));
+});
+
+// A pnpm lockfile records no registry address for a registry with the standard layout, so nothing in
+// it tells a private scoped package from a public one.
+async function scopedPnpmFixture(root: string) {
+  await mkdir(root, { recursive: true });
+  await writeFile(
+    join(root, "package.json"),
+    JSON.stringify({ dependencies: { "@corp/secret": "^1.0.0", "public-example": "^1.0.0" } }),
+  );
+  await writeFile(
+    join(root, "pnpm-lock.yaml"),
+    `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      '@corp/secret': {specifier: ^1.0.0, version: 1.0.0}
+      public-example: {specifier: ^1.0.0, version: 1.0.0}
+packages:
+  '@corp/secret@1.0.0': {resolution: {integrity: sha512-example}}
+  public-example@1.0.0: {resolution: {integrity: sha512-example}}
+snapshots:
+  '@corp/secret@1.0.0': {}
+  public-example@1.0.0: {}
+`,
+  );
+}
+
+test("a scope the owner routes to another registry is private in a project that does not say so", async (t) => {
+  const root = await temporary(t);
+  await scopedPnpmFixture(root);
+  const secret = (inputs) => inputs.dependencies.find((d) => d.name === "@corp/secret");
+
+  const inputs = await inspectProject(root, undefined, ["@Corp"]);
+  assert.equal(secret(inputs).origin, "unknown");
+  assert.equal(secret(inputs).versionStatus, "unsupported");
+  assert.equal(secret(inputs).advisoryStatus, "unsupported");
+  assert.equal(inputs.dependencies.find((d) => d.name === "public-example").origin, "registry");
+  // Public sources cannot know a private package: that is a limit of the check, not a failed one.
+  assert.deepEqual(inputs.errors, []);
+  assert.ok(inputs.coverage.some((e) => /^1 Git, private or unknown-source/.test(e)));
+  assert.ok(inputs.coverage.some((e) => e.includes("1 applied")));
+
+  await writeFile(join(root, ".npmrc"), "@corp:registry=https://registry.npmjs.org/\n");
+  assert.equal(
+    secret(await inspectProject(root, undefined, ["@corp"])).origin,
+    "registry",
+    "The project's own .npmrc decides, as it does for npm",
+  );
+});
+
+test("a dependency the lockfile gives no usable version for is still an error", async (t) => {
+  const root = await temporary(t);
+  await writeFile(
+    join(root, "package.json"),
+    JSON.stringify({ dependencies: { odd: "^1.0.0", fine: "^1.0.0" } }),
+  );
+  await writeFile(
+    join(root, "package-lock.json"),
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        "": { dependencies: { odd: "^1.0.0", fine: "^1.0.0" } },
+        "node_modules/odd": { version: "next-build" },
+        "node_modules/fine": {
+          version: "1.0.0",
+          resolved: "https://registry.npmjs.org/fine/-/fine-1.0.0.tgz",
+        },
+      },
+    }),
+  );
+  const inputs = await inspectProject(root);
+  assert.ok(inputs.errors.some((e) => /^1 dependency has no usable resolved version/.test(e)));
+  assert.ok(!inputs.coverage.some((e) => /Git, private or unknown-source/.test(e)));
+});
+
+const asLookedUp = (dependencies, advisoryStatus) => ({
+  dependencies: dependencies.map((d) => ({
+    ...d,
+    advisoryStatus: d.origin === "registry" ? advisoryStatus : d.advisoryStatus,
+  })) as import("@versionstead/contracts/monitoring").Dependency[],
+  advisories: new Map(),
+  coverage: [],
+  errors: advisoryStatus === "failed" ? ["OSV could not be reached."] : [],
+});
+
+test("a scan the owner asked for runs before the ones the schedule queued", async (t) => {
+  let coordinator, release;
+  // A failed assertion must not leave the first scan waiting, which would keep close() waiting too.
+  t.after(() => (release(), coordinator?.close()));
+  const root = await temporary(t);
+  const gate = new Promise((resolve) => (release = resolve));
+  let lookups = 0;
+  coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    nativeVersionLookup: false,
+    dependencyLookup: async (dependencies) => {
+      if (++lookups === 1) await gate;
+      return asLookedUp(dependencies, "checked");
+    },
+  });
+  coordinator.changeSettings({ paused: true });
+  const projects = [];
+  for (const name of ["first", "scheduled", "asked"]) {
+    await npmFixture(join(root, name));
+    projects.push(await coordinator.addProject({ path: join(root, name), mode: "maintained" }));
+  }
+  coordinator.requestScan({ target: "projects", projectId: projects[0].id });
+  await waitFor(() => lookups === 1);
+  coordinator.changeSettings({ paused: false });
+  coordinator.due[projects[1].id] = 0;
+  coordinator.due[projects[2].id] = Date.now() + 3_600_000;
+  coordinator.schedule();
+  coordinator.requestScan({ target: "projects", projectId: projects[2].id });
+  assert.deepEqual(
+    coordinator.snapshot().scanProgress.queued.map((item) => item.targetLabel),
+    ["asked", "scheduled"],
+  );
+  release();
+  await waitFor(() => coordinator.snapshot().history.filter((a) => a.finishedAt).length === 3);
+  assert.deepEqual(
+    coordinator.snapshot().history.map((attempt) => attempt.targetLabel),
+    ["scheduled", "asked", "first"],
+  );
+});
+
+test("progress names when the last scan saved its results, which a failed scan does not move", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  coordinator = new MonitoringCoordinator({ dataDir: join(root, "state"), lookup: false });
+  coordinator.changeSettings({ paused: true });
+  assert.equal(coordinator.progressSnapshot().lastScanAt, null);
+  await npmFixture(join(root, "project"));
+  const project = await coordinator.addProject({ path: join(root, "project"), mode: "maintained" });
+  await scan(coordinator, project.id);
+  const saved = coordinator.snapshot().history[0];
+  assert.ok(["complete", "partial"].includes(saved.status), saved.status);
+  assert.equal(coordinator.progressSnapshot().lastScanAt, saved.finishedAt);
+  await rm(join(root, "project"), { recursive: true });
+  await scan(coordinator, project.id);
+  assert.equal(coordinator.snapshot().history[0].status, "failed");
+  assert.equal(coordinator.progressSnapshot().lastScanAt, saved.finishedAt);
+});
+
+test("a scan whose lookups all failed is tried again soon, three times, then at the usual interval", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  let status = "failed";
+  coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    nativeVersionLookup: false,
+    dependencyLookup: async (dependencies) => asLookedUp(dependencies, status),
+  });
+  // Paused: the retry is only planned, so each scan here is asked for.
+  coordinator.changeSettings({ paused: true });
+  await npmFixture(join(root, "project"));
+  const project = await coordinator.addProject({ path: join(root, "project"), mode: "maintained" });
+  const minutesUntilDue = async () => {
+    await scan(coordinator, project.id);
+    return Math.round((coordinator.due[project.id] - Date.now()) / 60000);
+  };
+  const usual = coordinator.snapshot().settings.projectIntervalMinutes;
+  assert.ok(usual > 15);
+  assert.deepEqual(
+    [await minutesUntilDue(), await minutesUntilDue(), await minutesUntilDue()],
+    [1, 5, 15],
+  );
+  assert.equal(await minutesUntilDue(), usual, "No fourth quick retry");
+  status = "checked";
+  assert.equal(await minutesUntilDue(), usual);
+  status = "failed";
+  assert.equal(await minutesUntilDue(), 1, "A scan that got through starts the count again");
+});
+
+test("a scan whose lookups all failed is not a success, so its target can go stale", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  let status = "failed";
+  coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    nativeVersionLookup: false,
+    dependencyLookup: async (dependencies) => asLookedUp(dependencies, status),
+  });
+  coordinator.changeSettings({ paused: true });
+  await npmFixture(join(root, "project"));
+  const project = await coordinator.addProject({ path: join(root, "project"), mode: "maintained" });
+  const evidence = async () => {
+    await scan(coordinator, project.id);
+    return coordinator.snapshot().projects[0].evidence;
+  };
+
+  // The lockfile was read, but nothing was checked: there is no success to date from.
+  const never = await evidence();
+  assert.notEqual(never.status, "complete");
+  assert.equal(never.lastSuccess, null);
+  assert.ok(coordinator.snapshot().projects[0].dependencies.length > 0);
+
+  status = "checked";
+  const checked = (await evidence()).lastSuccess;
+  assert.ok(checked);
+
+  // A later scan that reached nothing keeps that time, and the success before it.
+  status = "failed";
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const offline = await evidence();
+  assert.equal(offline.lastSuccess, checked);
+  assert.equal(offline.previousSuccess, null);
+  assert.ok(Date.parse(offline.lastAttempt) > Date.parse(checked));
+});
+
+test("a project whose lockfile changed after its last scan is scanned again, once per change", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    nativeVersionLookup: false,
+    dependencyLookup: async (dependencies) => asLookedUp(dependencies, "checked"),
+  });
+  coordinator.changeSettings({ paused: true });
+  await npmFixture(join(root, "project"));
+  const project = await coordinator.addProject({ path: join(root, "project"), mode: "maintained" });
+  await scan(coordinator, project.id);
+  const attempts = () => coordinator.snapshot().history.length;
+
+  // Paused monitoring scans nothing on its own.
+  const later = new Date(Date.now() + 5000);
+  await utimes(join(root, "project", "package-lock.json"), later, later);
+  await coordinator.rescanChangedInputs();
+  assert.equal(attempts(), 1);
+
+  coordinator.changeSettings({ paused: false });
+  await coordinator.rescanChangedInputs();
+  await waitFor(() => attempts() === 2 && coordinator.snapshot().history[0].status !== "scanning");
+  // The file's time is still after the scan's start here, and must not start another one.
+  await coordinator.rescanChangedInputs();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(attempts(), 2);
+});
+
+test("a project scan applies the private scopes the last This PC scan captured", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  const projectRoot = join(root, "project");
+  await scopedPnpmFixture(projectRoot);
+  const globalRoot = join(root, "npm", "node_modules");
+  await mkdir(globalRoot, { recursive: true });
+  const asked = [];
+  coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    nativeVersionLookup: false,
+    dependencyLookup: async (dependencies) => {
+      asked.push(...dependencies.filter((d) => d.origin === "registry").map((d) => d.name));
+      return {
+        dependencies: dependencies as import("@versionstead/contracts/monitoring").Dependency[],
+        advisories: new Map(),
+        coverage: [],
+        errors: [],
+      };
+    },
+  });
+  coordinator.changeSettings({ paused: true });
+  const checkedAt = new Date().toISOString();
+  await coordinator.changeGlobalToolSources([
+    {
+      manager: "npm",
+      status: "detected",
+      version: "11.6.0",
+      root: globalRoot,
+      registry: "public",
+      blockedScopes: ["@corp"],
+      checkedAt,
+      error: null,
+    },
+    {
+      manager: "bun",
+      status: "not-installed",
+      version: null,
+      root: null,
+      registry: "unknown",
+      blockedScopes: [],
+      checkedAt,
+      error: null,
+    },
+  ]);
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  await scan(coordinator, project.id);
+  assert.deepEqual(asked, ["public-example"], "Only the public name reaches the public lookups");
+  const saved = coordinator.snapshot().projects[0].dependencies;
+  assert.equal(saved.find((d) => d.name === "@corp/secret").versionStatus, "unsupported");
 });
 
 test("a pnpm workspace is marked even when its packages declare no dependencies", async (t) => {
@@ -368,11 +673,13 @@ test("large crafted lockfiles reach their verdicts", async () => {
     "pnpm-lock.yaml": `lockfileVersion: '9.0'\nimporters: {}\nsnapshots:\n${keys}\n`,
   };
   const read = async (name) => files[name] ?? null;
-  // 40,000 unique keys parse, and the package limit then rejects the lockfile.
-  await assert.rejects(
-    inspectProjectFiles(read),
-    (e) =>
-      e instanceof InputError && e.status === "unsupported" && /10,000 packages/.test(e.message),
+  // 40,000 unique keys parse; the first 10,000 are checked and the scan says the rest was not.
+  const large = await inspectProjectFiles(read);
+  assert.equal(large.dependencies.length, 10000);
+  assert.ok(
+    large.errors.includes(
+      "The project has more than 10,000 packages; only the first 10,000 were checked.",
+    ),
   );
   files["pnpm-lock.yaml"] += "  pkg-0@1.0.0: {}\n";
   await assert.rejects(inspectProjectFiles(read), /pnpm lockfile is malformed/);
@@ -552,7 +859,7 @@ test("missing, malformed and unsupported inputs never produce complete coverage"
   await assert.rejects(inspectProject(root), /No supported lockfile/);
   await writeFile(join(root, "package-lock.json"), "{broken}");
   await assert.rejects(inspectProject(root), /malformed/);
-  await writeFile(join(root, "package-lock.json"), JSON.stringify({ lockfileVersion: 1 }));
+  await writeFile(join(root, "package-lock.json"), JSON.stringify({ lockfileVersion: 4 }));
   await assert.rejects(
     inspectProject(root),
     (e) => e instanceof InputError && e.status === "unsupported",
@@ -751,6 +1058,43 @@ test("offline and paginated OSV responses stay failed instead of reassuring clea
   assert.ok(paginated.dependencies.every((d) => d.advisoryStatus === "failed"));
 });
 
+test("an OSV answer cut short by a page marker is completed by asking for the rest of that query", async (t) => {
+  const root = await temporary(t);
+  await npmFixture(root);
+  const inputs = await inspectProject(root);
+  const asked: { package: { name: string }; version: string; page_token?: string }[][] = [];
+  const result = await lookupDependencies(inputs.dependencies, async (url, init) => {
+    if (!String(url).endsWith("/querybatch")) return Response.json({});
+    const { queries } = JSON.parse(String(init.body));
+    asked.push(queries);
+    return Response.json({
+      results: queries.map((query: { page_token?: string }, i: number) =>
+        query.page_token
+          ? { vulns: [{ id: "GHSA-rest-rest-rest" }] }
+          : i === 0
+            ? { vulns: [{ id: "GHSA-page-page-page" }], next_page_token: "next" }
+            : {},
+      ),
+    });
+  });
+  const [first, ...rest] = asked[0]!;
+  assert.deepEqual(
+    asked.slice(1),
+    [[{ ...first, page_token: "next" }]],
+    "Only the cut-short query",
+  );
+  assert.ok(rest.length, "The batch holds other packages");
+  assert.ok(
+    result.dependencies
+      .filter((d) => d.advisoryStatus)
+      .every((d) => d.advisoryStatus === "checked"),
+  );
+  const cut = result.dependencies.find(
+    (d) => d.packageName === first!.package.name && d.resolved === first!.version,
+  );
+  assert.deepEqual(cut.advisoryIds, ["GHSA-page-page-page", "GHSA-rest-rest-rest"]);
+});
+
 test("successfully current direct dependencies differ from failed checks and every eligible name is attempted", async (t) => {
   const root = await temporary(t);
   await npmFixture(root);
@@ -881,7 +1225,8 @@ test("a failed OSV batch remains unverified while later batches collect advisory
     undefined,
     createSourceCache(async () => {}),
   );
-  assert.deepEqual(batches, [100, 100, 21]);
+  // The last is the question about the one direct dependency's update candidate.
+  assert.deepEqual(batches, [100, 100, 21, 1]);
   for (let index = 0; index < result.dependencies.length; index++)
     assert.equal(result.dependencies[index].advisoryStatus, index < 100 ? "failed" : "checked");
   assert.deepEqual(result.dependencies[120].advisoryIds, ["GHSA-late-batch"]);
@@ -1299,6 +1644,51 @@ test("first-use PC evidence stays empty until a manual scan starts its normal sc
   assert.ok(Date.parse(coordinator.snapshot().runtime.nextScanAt) > Date.now());
 });
 
+test("a PC scan keeps the system package list; a scan that could not read it keeps the earlier one", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const dataDir = join(await temporary(t), "state");
+  const list = {
+    updater: "pacman" as const,
+    installed: 3,
+    foreign: 0,
+    held: 0,
+    updates: [{ name: "node-gyp", installed: "1.0.0-1", available: "1.1.0-1" }],
+    listsCheckedAt: "2026-10-02T08:00:00.000Z",
+    refreshed: true,
+  };
+  let system: InventoryResult["system"] = list;
+  const inventoryLookup: typeof inspectInventory = async () => ({
+    installations: [],
+    coverage: [],
+    errors: system === undefined ? ["System packages could not be read."] : [],
+    inventoryChecks: system === undefined ? "partial" : "complete",
+    updateChecks: "complete",
+    checkedRoots: [],
+    managers: [],
+    ...(system !== undefined && { system }),
+  });
+  coordinator = new MonitoringCoordinator({ dataDir, inventoryLookup });
+  const scanned = async () => {
+    const before = coordinator.snapshot().history.length;
+    coordinator.requestScan({ target: "pc" });
+    await waitFor(
+      () =>
+        coordinator.snapshot().history.length > before &&
+        coordinator.snapshot().history[0]?.status !== "scanning",
+    );
+    return coordinator.snapshot().inventory.system;
+  };
+  assert.deepEqual(await scanned(), list);
+  system = undefined;
+  assert.deepEqual(await scanned(), list, "Not read is not 'no packages'");
+  await coordinator.close();
+  coordinator = new MonitoringCoordinator({ dataDir, inventoryLookup });
+  assert.deepEqual(coordinator.snapshot().inventory.system, list, "Kept across a restart");
+  system = null;
+  assert.equal(await scanned(), undefined, "A PC without pacman lists none");
+});
+
 /** A coordinator whose PC scans return what `set` was last given, with one vendor row builder. */
 async function vendorScans(t) {
   let coordinator;
@@ -1606,6 +1996,13 @@ test("global tool findings preserve failed roots and distinguish npm/Bun install
   assert.equal(failed.inventory.evidence.lastSuccess, inventorySuccess);
   assert.equal(failed.inventory.updateEvidence.status, "failed");
   assert.equal(failed.inventory.updateEvidence.lastSuccess, updateSuccess);
+  // The tools were listed but no update check got through: that is not a success either.
+  result = { ...result, inventoryChecks: "partial" };
+  await pcScan();
+  const unchecked = coordinator.snapshot().inventory;
+  assert.equal(unchecked.evidence.status, "partial");
+  assert.equal(unchecked.updateEvidence.status, "failed");
+  assert.equal(unchecked.evidence.lastSuccess, inventorySuccess);
   assert.equal(
     failed.notifications.length,
     1,
@@ -2086,6 +2483,158 @@ test("severity/fix changes notify, while failed detail and version refreshes ret
   assert.equal(advisory.availableVersion, "1.7.0");
 });
 
+test("a newer release of an update already found keeps its first-detected time and is not announced again", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  const projectRoot = join(root, "project");
+  await npmFixture(projectRoot);
+  let available = "1.5.0";
+  coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    dependencyLookup: async (dependencies) => {
+      const alias = dependencies.find((d) => d.name === "alias");
+      return {
+        dependencies: dependencies.map((d) => ({
+          ...d,
+          availableVersion: d.id === alias.id ? available : null,
+          versionStatus: d.role === "transitive" ? "unsupported" : "checked",
+          advisoryStatus: "checked",
+        })),
+        advisories: new Map(),
+        coverage: [],
+        errors: [],
+      };
+    },
+  });
+  coordinator.changeSettings({ paused: true });
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  const update = () =>
+    JSON.parse(coordinator.snapshotJson()).findings.find((f) => f.kind === "update");
+  const release = async (version: string) => {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    available = version;
+    await scan(coordinator, project.id);
+    return update();
+  };
+  const first = await release("1.5.0");
+  assert.equal("candidateSeenAt" in first, false, "Its own first sighting is detectedAt");
+
+  // Still waiting to be shown when a newer release replaces it: that one is announced in its place.
+  const second = await release("1.5.1");
+  assert.notEqual(second.id, first.id);
+  assert.equal(second.detectedAt, first.detectedAt, "Outdated since the first release was seen");
+  assert.ok(
+    Date.parse(second.candidateSeenAt) > Date.parse(first.detectedAt),
+    "The release cooldown counts from when this release was first seen",
+  );
+  const pending = coordinator.snapshot().notifications;
+  assert.deepEqual(
+    pending.map((n) => [n.findingId, n.deliveredAt]),
+    [[second.id, null]],
+  );
+  coordinator.acknowledgeNotification(pending[0].id);
+
+  // Announced once: later releases for the same installed version stay quiet.
+  const third = await release("1.6.0");
+  assert.equal(third.detectedAt, first.detectedAt);
+  assert.ok(Date.parse(third.candidateSeenAt) > Date.parse(second.candidateSeenAt));
+  assert.deepEqual(
+    coordinator.snapshot().notifications.map((n) => n.findingId),
+    [second.id],
+    "Only the notification already shown remains",
+  );
+  const again = await release("1.6.0");
+  assert.deepEqual(
+    [again.id, again.detectedAt, again.candidateSeenAt],
+    [third.id, third.detectedAt, third.candidateSeenAt],
+    "An unchanged release keeps both times",
+  );
+  await release("1.7.0");
+  assert.equal(coordinator.snapshot().notifications.length, 1, "And stays quiet after that too");
+  assert.deepEqual(coordinator.snapshot().resolvedFindings ?? [], [], "Nothing was resolved");
+});
+
+test("a scan after the checked-out branch changed records nothing as resolved and announces nothing", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  const projectRoot = join(root, "project");
+  await npmFixture(projectRoot);
+  let available: string | null = "1.5.0";
+  let git = { branch: "main" as string | null, commit: "a".repeat(40), dirty: false };
+  coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    dependencyLookup: async (dependencies) => ({
+      dependencies: dependencies.map((d) => ({
+        ...d,
+        availableVersion: d.name === "alias" ? available : null,
+        versionStatus: d.role === "transitive" ? "unsupported" : "checked",
+        advisoryStatus: "checked",
+      })),
+      advisories: new Map(),
+      coverage: [],
+      errors: [],
+    }),
+  });
+  coordinator.configureProjectInspection(
+    async (project, signal, scopes) => ({
+      ...(await inspectProject(project.path, signal, scopes)),
+      git,
+    }),
+    () => true,
+  );
+  coordinator.changeSettings({ paused: true });
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  const note =
+    "The checked-out branch changed since the last scan: what differs is not recorded as resolved or announced.";
+  const state = async (next: Partial<typeof git>, version: string | null) => {
+    git = { ...git, ...next };
+    available = version;
+    await scan(coordinator, project.id);
+    const snapshot = coordinator.snapshot();
+    return {
+      updates: snapshot.findings.filter((f) => f.kind === "update").length,
+      resolved: (snapshot.resolvedFindings ?? []).length,
+      notifications: snapshot.notifications.length,
+      noted: snapshot.projects[0].evidence.coverage.includes(note),
+    };
+  };
+  assert.deepEqual(await state({}, "1.5.0"), {
+    updates: 1,
+    resolved: 0,
+    notifications: 1,
+    noted: false,
+  });
+  coordinator.acknowledgeNotification(coordinator.snapshot().notifications[0].id);
+
+  // A feature branch that already carries the update: nothing was fixed where the finding was made.
+  assert.deepEqual(await state({ branch: "feature" }, null), {
+    updates: 0,
+    resolved: 0,
+    notifications: 1,
+    noted: true,
+  });
+  // Back again: the finding returns without a second notification.
+  assert.deepEqual(await state({ branch: "main" }, "1.5.0"), {
+    updates: 1,
+    resolved: 0,
+    notifications: 1,
+    noted: true,
+  });
+  // New commits on the same branch are ordinary scans: the update really is resolved.
+  assert.deepEqual(await state({ commit: "b".repeat(40) }, null), {
+    updates: 0,
+    resolved: 1,
+    notifications: 1,
+    noted: false,
+  });
+  // Without a branch, another commit is another checkout.
+  assert.equal((await state({ branch: null }, "1.5.0")).noted, true);
+  assert.equal((await state({ commit: "c".repeat(40) }, null)).noted, true);
+  assert.equal((await state({}, null)).noted, false, "The same commit again is not a change");
+});
+
 test("mixed project refreshes clear checked identities while retaining failed identities and quiet notifications", async (t) => {
   let coordinator;
   t.after(() => coordinator?.close());
@@ -2210,6 +2759,89 @@ test("mixed project refreshes clear checked identities while retaining failed id
   );
 });
 
+/** Two projects scanned in turn: the first answers at once, the second waits for `release()`. */
+async function busyQueue(t, severity: "critical" | "moderate" | null, now?: () => number) {
+  const root = await temporary(t);
+  const releases = [];
+  let calls = 0;
+  const lookup: DependencyLookup = async (dependencies) => {
+    const call = ++calls;
+    if (call === 2) await new Promise((resolve) => releases.push(resolve));
+    const alias = dependencies.find((d) => d.name === "alias");
+    const found = call === 1 && severity !== null;
+    return {
+      dependencies: dependencies.map((d) => ({
+        ...d,
+        availableVersion: d.id === alias.id ? "1.5.0" : null,
+        versionStatus: "checked",
+        advisoryStatus: "checked",
+        advisoryIds: found && d.id === alias.id ? ["GHSA-busy"] : [],
+      })),
+      advisories: new Map(
+        found
+          ? [
+              [
+                alias.id,
+                [
+                  {
+                    id: "GHSA-busy",
+                    summary: "Busy queue advisory",
+                    severity,
+                    fixed: "1.5.0",
+                    url: "https://osv.dev/vulnerability/GHSA-busy",
+                  },
+                ],
+              ],
+            ]
+          : [],
+      ),
+      coverage: [],
+      errors: [],
+    };
+  };
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    dependencyLookup: lookup,
+    ...(now ? { now } : {}),
+  });
+  // A failed assertion must not leave the second scan waiting, which would keep close() waiting too.
+  t.after(() => (releases[0]?.(), coordinator.close()));
+  coordinator.changeSettings({ paused: true });
+  const projects = [];
+  for (const name of ["first", "second"]) {
+    await npmFixture(join(root, name));
+    projects.push(await coordinator.addProject({ path: join(root, name), mode: "maintained" }));
+  }
+  coordinator.requestScan({ target: "projects" });
+  await waitFor(() => releases.length === 1);
+  assert.equal(coordinator.snapshot().scanProgress.active.targetId, projects[1].id);
+  return coordinator;
+}
+
+test("a critical advisory is announced while other targets still scan", async (t) => {
+  let clock = Date.parse("2026-10-08T12:00:00.000Z");
+  const coordinator = await busyQueue(t, "critical", () => clock);
+  assert.equal(coordinator.snapshot().notificationSummary, null, "not while it is starting");
+  clock += 2_000;
+  const summary = coordinator.snapshot().notificationSummary;
+  assert.equal(summary?.title, "Critical advisory: alias in fixture");
+  assert.equal(summary.worst.severity, "critical");
+});
+
+test("a lesser finding waits for the queue, but never longer than five minutes", async (t) => {
+  let clock = Date.parse("2026-10-08T12:00:00.000Z");
+  const coordinator = await busyQueue(t, "moderate", () => clock);
+  assert.equal(coordinator.snapshot().notificationSummary, null, "one cycle, one summary");
+  clock += 4 * 60_000;
+  assert.equal(coordinator.snapshot().notificationSummary, null);
+  clock += 60_000;
+  // A queue that never empties must not keep a finding from being announced.
+  assert.equal(
+    coordinator.snapshot().notificationSummary?.title,
+    "Moderate advisory: alias in fixture",
+  );
+});
+
 test("live progress and one settled summary preserve frozen receipts, new arrivals, and restart cooldown", async (t) => {
   let coordinator;
   t.after(() => coordinator?.close());
@@ -2250,7 +2882,8 @@ test("live progress and one settled summary preserve frozen receipts, new arriva
                   {
                     id: "GHSA-summary",
                     summary: "Summary fixture advisory",
-                    severity: "high",
+                    // A critical or high one would not wait for the second project.
+                    severity: "moderate",
                     fixed: "1.5.0",
                     url: "https://osv.dev/vulnerability/GHSA-summary",
                   },
@@ -2304,7 +2937,16 @@ test("live progress and one settled summary preserve frozen receipts, new arriva
   assert.equal(frozen.projectCount, 2);
   assert.equal(frozen.pcCount, 0);
   assert.equal(frozen.filter, "all");
-  assert.equal(frozen.title, "1 security advisory", "New advisories lead the title");
+  assert.equal(
+    frozen.title,
+    "Moderate advisory: alias in fixture",
+    "The worst new advisory is named",
+  );
+  assert.deepEqual(
+    frozen.worst,
+    { findingId: initial.findings.find((f) => f.kind === "advisory").id, severity: "moderate" },
+    "and carried, so the notification can open it and say how urgent it is",
+  );
   assert.equal(
     initial.notifications.length,
     5,
@@ -2484,7 +3126,7 @@ test("a failed durable write is recorded as a sanitized attempt error and never 
 
   // A damaged database names the owner's fix instead of the generic reason, at either write.
   const damaged =
-    "The monitoring database is damaged, so changes are not being saved. Quit Versionstead, then restore it from a backup or move it aside to start fresh.";
+    "The monitoring database is damaged, so changes are not being saved. Quit Versionstead, then run versionstead restore FILE with a backup made by versionstead backup, or move the database aside to start fresh.";
   failure = Object.assign(new Error("database disk image is malformed"), { errcode: 11 });
   for (const at of [1, 2]) {
     failAt = writes + at;
@@ -2675,6 +3317,10 @@ test("findings seen while notifications are off are not announced when they are 
     0,
     "The backlog recorded while notifications were off is not new",
   );
+  // A newer release would continue the update already seen, so the later finding is a new one:
+  // the update goes away and is found again.
+  available = null;
+  await scan(coordinator, project.id);
   available = "1.7.0";
   await scan(coordinator, project.id);
   assert.equal(coordinator.snapshot().notifications.length, 1, "A later finding still notifies");
@@ -2687,6 +3333,143 @@ test("findings seen while notifications are off are not announced when they are 
   const storage = new MonitoringStorage(dataDir);
   assert.deepEqual(storage.read().notified, []);
   storage.close();
+});
+
+test("a project follows its own schedule: its interval sets the next scan, and paused leaves only manual scans", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  const dataDir = join(root, "state");
+  const projectRoot = join(root, "project");
+  await npmFixture(projectRoot);
+  const lookup = async (dependencies) => ({
+    dependencies: dependencies.map((d) => ({
+      ...d,
+      availableVersion: null,
+      versionStatus: "checked",
+      advisoryStatus: "checked",
+    })),
+    advisories: new Map(),
+    coverage: [],
+    errors: [],
+  });
+  coordinator = new MonitoringCoordinator({ dataDir, dependencyLookup: lookup });
+  coordinator.changeSettings({ paused: true });
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  await scan(coordinator, project.id);
+  coordinator.changeSettings({ paused: false });
+  const next = () => Date.parse(coordinator.snapshot().runtime.nextScanAt);
+  const attempted = () => Date.parse(coordinator.snapshot().projects[0].evidence.lastAttempt);
+  const minutes = (count: number) => count * 60_000;
+  const close = (actual: number, expected: number) => Math.abs(actual - expected) < 5_000;
+  assert.ok(close(next(), attempted() + minutes(60)), "the shared interval, to begin with");
+
+  // Its own interval counts from its last attempt, and the shared setting no longer moves it.
+  assert.equal(coordinator.changeProject(project.id, { schedule: 1440 }).schedule, 1440);
+  assert.equal(next(), attempted() + minutes(1440));
+  coordinator.changeSettings({ projectIntervalMinutes: 30 });
+  assert.equal(next(), attempted() + minutes(1440));
+  await scan(coordinator, project.id);
+  assert.ok(
+    close(next(), attempted() + minutes(1440)),
+    "a scan plans the next by its own interval",
+  );
+  for (const schedule of [1, 10081, 7.5, "sometimes"])
+    assert.throws(() => coordinator.changeProject(project.id, { schedule }));
+
+  // Paused: nothing is planned, even once its time has come, and a manual scan still runs.
+  assert.equal(coordinator.changeProject(project.id, { schedule: "paused" }).schedule, "paused");
+  assert.equal(coordinator.snapshot().runtime.nextScanAt, null);
+  await coordinator.close();
+  const storage = new MonitoringStorage(dataDir);
+  const stored = storage.read();
+  stored.due[project.id] = 1;
+  storage.write(stored);
+  storage.close();
+  coordinator = new MonitoringCoordinator({ dataDir, dependencyLookup: lookup });
+  assert.equal(coordinator.snapshot().projects[0].schedule, "paused", "kept across a restart");
+  const scans = coordinator.snapshot().history.length;
+  // Asserts that nothing happened, so real scheduler ticks must pass.
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  assert.equal(coordinator.snapshot().history.length, scans);
+  await scan(coordinator, project.id);
+  assert.equal(coordinator.snapshot().history[0].status, "complete");
+  assert.equal(coordinator.snapshot().runtime.nextScanAt, null);
+
+  // Null follows the shared setting again.
+  assert.equal(coordinator.changeProject(project.id, { schedule: null }).schedule, undefined);
+  assert.equal(next(), attempted() + minutes(30));
+});
+
+test("scan history keeps the newest 200 attempts, and each target's newest 20 beyond that", () => {
+  const attempts = (target: string, count: number, from = 0) =>
+    Array.from({ length: count }, (_, index) => ({
+      targetId: target,
+      id: `${target}-${from + index}`,
+    }));
+  // A busy target fills the shared list; a quiet one still keeps its own 20, however old.
+  const kept = keepHistory([...attempts("busy", 300), ...attempts("quiet", 25)]);
+  assert.equal(kept.filter((attempt) => attempt.targetId === "busy").length, 200);
+  assert.deepEqual(
+    kept.filter((attempt) => attempt.targetId === "quiet").map((attempt) => attempt.id),
+    attempts("quiet", 20).map((attempt) => attempt.id),
+    "its newest twenty, in the same order",
+  );
+  // A small setup keeps what it kept before.
+  const few = [...attempts("a", 90), ...attempts("b", 90)];
+  assert.deepEqual(keepHistory(few), few);
+});
+
+test("each attempt records how it started and what it left open, opened and resolved", async (t) => {
+  let coordinator;
+  t.after(() => coordinator?.close());
+  const root = await temporary(t);
+  const dataDir = join(root, "state");
+  const projectRoot = join(root, "project");
+  await npmFixture(projectRoot);
+  let available: string | null = "1.5.0";
+  const lookup = async (dependencies) => ({
+    dependencies: dependencies.map((d) => ({
+      ...d,
+      availableVersion: d.name === "alias" ? available : null,
+      versionStatus: d.role === "transitive" ? "unsupported" : "checked",
+      advisoryStatus: "checked",
+    })),
+    advisories: new Map(),
+    coverage: [],
+    errors: [],
+  });
+  coordinator = new MonitoringCoordinator({ dataDir, dependencyLookup: lookup });
+  coordinator.changeSettings({ paused: true });
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  const latest = () => {
+    const { trigger, findings } = coordinator.snapshot().history[0];
+    return { trigger, findings };
+  };
+  await scan(coordinator, project.id);
+  assert.deepEqual(latest(), { trigger: "manual", findings: { open: 1, opened: 1, resolved: 0 } });
+  await scan(coordinator, project.id);
+  assert.deepEqual(latest().findings, { open: 1, opened: 0, resolved: 0 }, "still open, not new");
+  available = null;
+  await scan(coordinator, project.id);
+  assert.deepEqual(latest().findings, { open: 0, opened: 0, resolved: 1 });
+
+  // The schedule's own scan says so.
+  await coordinator.close();
+  const storage = new MonitoringStorage(dataDir);
+  const stored = storage.read();
+  stored.due[project.id] = 1;
+  storage.write({
+    ...stored,
+    snapshot: { ...stored.snapshot, settings: { ...stored.snapshot.settings, paused: false } },
+  });
+  storage.close();
+  coordinator = new MonitoringCoordinator({ dataDir, dependencyLookup: lookup });
+  await waitFor(() => {
+    const [newest] = coordinator.snapshot().history;
+    return coordinator.snapshot().history.length === 4 && newest.status !== "scanning";
+  });
+  assert.equal(latest().trigger, "automatic");
 });
 
 test("due entries of removed projects or projects without automatic scans are ignored", async (t) => {
@@ -2993,7 +3776,7 @@ test("a damaged database reports a fixed message", async (t) => {
     (error) =>
       error instanceof StartupFailure &&
       error.message ===
-        "The monitoring database is damaged. Restore it from a backup or move it aside to start fresh.",
+        "The monitoring database is damaged. To fix it, run versionstead restore FILE with a backup made by versionstead backup, or move the database aside to start fresh.",
   );
 });
 
@@ -3243,8 +4026,7 @@ test("Cancel is refused once a scan is writing its results, which then finish no
     }),
     // Plan A's lifecycle lookup runs after the scan has written its dependencies; hold it open.
     // A 500 is not retried (a 429 or 503 would be asked again and never answered).
-    sourceFetch: () =>
-      new Promise((resolve) => (respond = () => resolve(new Response("{}", { status: 500 })))),
+    sourceFetch: holdSource((release) => (respond = release)),
   });
   coordinator.changeSettings({ paused: true });
   await npmFixture(join(root, "app"), { engines: { node: ">=24" } });
@@ -3284,8 +4066,7 @@ test("Cancel is refused once This PC has written its inventory, which then finis
     }),
     // The release-facts lookup runs after This PC has written its inventory; hold it open. A 500 is
     // not retried (a 429 or 503 would be asked again and never answered).
-    sourceFetch: () =>
-      new Promise((resolve) => (respond = () => resolve(new Response("{}", { status: 500 })))),
+    sourceFetch: holdSource((release) => (respond = release)),
   });
   coordinator.changeSettings({ paused: true });
   coordinator.requestScan({ target: "pc" });
@@ -3464,8 +4245,7 @@ test("Retry failed checks queues nothing for This PC while its scan finishes", a
       updateChecks: "partial",
     }),
     // Held in the release-facts lookup, after the update checks took their final status.
-    sourceFetch: () =>
-      new Promise((resolve) => (respond = () => resolve(new Response("{}", { status: 500 })))),
+    sourceFetch: holdSource((release) => (respond = release)),
   });
   coordinator.changeSettings({ paused: true });
   coordinator.requestScan({ target: "pc" });
@@ -3664,9 +4444,11 @@ test("resolved findings last 30 days across restarts, leave when reopened, and g
   await scan(coordinator, project.id);
   const first = evidence();
   assert.equal(first.previousSuccess, null, "a first success has no previous one");
+  assert.equal(first.firstSuccess, first.lastSuccess, "the first success is the target's baseline");
   available = "1.6.0"; // a newer release: the same open problem
   await scan(coordinator, project.id);
   assert.equal(evidence().previousSuccess, first.lastSuccess);
+  assert.equal(evidence().firstSuccess, first.lastSuccess, "later successes keep the baseline");
   assert.deepEqual(coordinator.snapshot().resolvedFindings, []);
   available = null;
   await scan(coordinator, project.id);
@@ -4162,10 +4944,88 @@ test("live progress carries only progress fields, never inventory or findings", 
   // Polled every few seconds, so it must not grow with projects, inventory or findings.
   assert.deepEqual(Object.keys(coordinator.progressSnapshot()).sort(), [
     "attention",
+    // One time, however many scans ran.
+    "lastScanAt",
     "notificationNextAt",
     "notificationSummary",
     "revision",
     "scanProgress",
     "settings",
   ]);
+});
+
+// A deps.dev that answers nothing until the release it hands out is called. A scan asks more than
+// once (the candidate and the installed version), so every request is held, and one made after the
+// release is answered at once. A 500 is not retried.
+function holdSource(hand: (release: () => void) => void) {
+  const waiting: (() => void)[] = [];
+  let released = false;
+  const release = () => {
+    released = true;
+    for (const answer of waiting.splice(0)) answer();
+  };
+  return () =>
+    new Promise<Response>((resolve) => {
+      const answer = () => resolve(new Response("{}", { status: 500 }));
+      if (released) answer();
+      else waiting.push(answer);
+      hand(release);
+    });
+}
+
+test("the snapshot a coordinator serves counts as the current build, and an older build's does not", async (t) => {
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(await temporary(t), "state"),
+    nativeVersionLookup: false,
+  });
+  t.after(() => coordinator.close());
+  coordinator.changeSettings({ paused: true });
+  const snapshot = coordinator.snapshot();
+  // The interface's older-build banner and the desktop's restart both ask this one question.
+  assert.equal(snapshot.features, monitoringFeatures);
+  assert.equal(currentBuild(snapshot), true);
+  assert.equal(
+    currentBuild({ ...snapshot, features: "settings-repositories-connections-v10" }),
+    false,
+  );
+  const { scanProgress: _progress, ...beforeProgress } = snapshot;
+  assert.equal(currentBuild(beforeProgress), false);
+  const { collector: _collector, ...inventory } = snapshot.inventory;
+  assert.equal(currentBuild({ ...snapshot, inventory }), false);
+});
+
+test("this PC can be renamed, and its findings and the saved state follow the new name", async (t) => {
+  const dataDir = join(await temporary(t), "state");
+  await mkdir(dataDir);
+  const storage = new MonitoringStorage(dataDir);
+  // The fixture is a version 1 state written as plain data; the coordinator brings it up to date.
+  storage.write(storedFixture() as unknown as Parameters<MonitoringStorage["write"]>[0]);
+  storage.close();
+  let coordinator = new MonitoringCoordinator({ dataDir, nativeVersionLookup: false });
+  t.after(() => coordinator.close());
+  assert.equal(coordinator.snapshot().device.label, "Owner PC");
+  const before = coordinator.revision;
+
+  for (const label of ["", "   ", "x".repeat(101), "two\nlines", 7, null, undefined])
+    assert.throws(() => coordinator.renameDevice(label), {
+      message: "Name this PC in 1 to 100 characters, on one line.",
+    });
+  assert.equal(coordinator.snapshot().device.label, "Owner PC");
+
+  assert.deepEqual(coordinator.renameDevice("  Studio desk  "), {
+    id: "device-1",
+    label: "Studio desk",
+    platform: process.platform,
+  });
+  assert.notEqual(coordinator.revision, before, "The interface is told to read again");
+  const labels = () =>
+    Object.fromEntries(coordinator.snapshot().findings.map((f) => [f.id, f.subjectLabel]));
+  assert.equal(labels()["pc-update"], "Studio desk");
+  assert.equal(labels()["a-update"], "project-a", "A project's findings keep the project's name");
+
+  await coordinator.close();
+  coordinator = new MonitoringCoordinator({ dataDir, nativeVersionLookup: false });
+  assert.equal(coordinator.snapshot().device.label, "Studio desk");
+  assert.equal(coordinator.snapshot().device.id, "device-1");
+  assert.equal(labels()["pc-update"], "Studio desk");
 });

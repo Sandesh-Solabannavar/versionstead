@@ -103,7 +103,7 @@ export function Welcome() {
                 <p className="muted small">
                   {hasSources
                     ? `${plural(projectCount, "selected project")} and ${plural(connectedProviders, "connected provider")}.`
-                    : "Select local npm, pnpm, or Bun folders, or connect read-only GitHub or GitLab repositories."}
+                    : "Select local npm, pnpm, Yarn, or Bun folders, or connect read-only GitHub or GitLab repositories."}
                 </p>
               </div>
             </div>

@@ -1,10 +1,16 @@
+import { useState } from "react";
+import { flushSync } from "react-dom";
 import { LogIn } from "lucide-react";
+import { Link } from "@tanstack/react-router";
 import { decodeMonitoringSettings } from "@versionstead/contracts/monitoring";
+import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { useLiveMonitoringSnapshot, useMonitoring } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import { Switch } from "../components/ui/switch";
 import {
   deliveryStatus,
+  notificationHistory,
+  silentHostNote,
   lifecycleNote,
   lifecycleRows,
   plural,
@@ -24,18 +30,26 @@ import {
 } from "../ui";
 import {
   CancelScanButton,
+  byText,
   intervalOptions,
   PagedTable,
   ScanButton,
   SelectControl,
+  useTableSort,
   WorkspaceSkeleton,
 } from "./shared";
+import { filterScans, scanFindings, scanTargets } from "../scan-timeline";
 import { ScanTimeline } from "./scan-timeline-view";
+import { useLoginItem } from "../login-item";
+import { useApplication } from "../application";
 
 export function Service() {
   const { connection, pending, refreshing, refresh, mutate } = useMonitoring();
   const snapshot = useLiveMonitoringSnapshot();
   const now = useNow();
+  const [shown, setShown] = useState<ScansShown>({ target: "all", result: "any" });
+  const [openAtLogin] = useLoginItem();
+  const { snapshot: application } = useApplication();
   if (!snapshot)
     return (
       <>
@@ -68,6 +82,12 @@ export function Service() {
   const settings = snapshot.settings;
   const connected = connection === "connected";
   const delivery = deliveryStatus(snapshot);
+  const announced = notificationHistory(snapshot);
+  const silent = silentHostNote(
+    snapshot.runtime.host,
+    openAtLogin,
+    application?.outbound?.configured === true,
+  );
   // Each setting waits only for its own save, so changing one never holds back another.
   const changeSetting = (field: string, value: boolean | number, message: string) => {
     void mutate("/api/settings", { [field]: value }, decodeMonitoringSettings, message, "PATCH", {
@@ -165,7 +185,15 @@ export function Service() {
           </dd>
         </div>
       </dl>
-      <ScanTimeline snapshot={snapshot} connected={connected} />
+      <ScanTimeline
+        snapshot={snapshot}
+        connected={connected}
+        onOpen={(target, scanId) => {
+          // The target's attempts always fit the table's first page, so the row is there to focus.
+          flushSync(() => setShown({ target, result: "any" }));
+          document.getElementById(`scan-${scanId}`)?.focus();
+        }}
+      />
       <div className="settings-grid">
         <div>
           <section className="settings-section">
@@ -182,7 +210,7 @@ export function Service() {
                 label="PC scan interval"
                 value={String(settings.pcIntervalMinutes)}
                 disabled={unavailable("pcIntervalMinutes")}
-                items={intervalOptions([15, 60, 360, 720, 1440, settings.pcIntervalMinutes])}
+                items={intervalOptions(settings.pcIntervalMinutes)}
                 onChange={(value) =>
                   changeSetting("pcIntervalMinutes", Number(value), "PC scan interval saved.")
                 }
@@ -197,7 +225,7 @@ export function Service() {
                 label="Project scan interval"
                 value={String(settings.projectIntervalMinutes)}
                 disabled={unavailable("projectIntervalMinutes")}
-                items={intervalOptions([15, 60, 360, 1440, settings.projectIntervalMinutes])}
+                items={intervalOptions(settings.projectIntervalMinutes)}
                 onChange={(value) =>
                   changeSetting(
                     "projectIntervalMinutes",
@@ -234,6 +262,11 @@ export function Service() {
               Findings collected while the desktop is closed stay saved. Reopening delivers one
               summary of the backlog; it does not replay an alert for each package.
             </p>
+            {silent && (
+              <p className="settings-note" role="status">
+                {silent} <Link to="/settings/general">Open General settings</Link>
+              </p>
+            )}
           </section>
         </div>
         <div>
@@ -286,64 +319,182 @@ export function Service() {
         {snapshot.history.length === 0 ? (
           <p className="muted">No scans have been attempted yet.</p>
         ) : (
+          <ScanHistory history={snapshot.history} shown={shown} setShown={setShown} />
+        )}
+      </section>
+      <section className="history">
+        <div className="section-head">
+          <h2>Notification history</h2>
+          <span className="small muted">{plural(announced.length, "announced finding")}</span>
+        </div>
+        {announced.length === 0 ? (
+          <p className="muted">Nothing has been announced yet.</p>
+        ) : (
           <PagedTable
-            label="Scan history"
+            label="Notification history"
             head={
               <tr>
-                <th scope="col">Target</th>
-                <th scope="col">Started</th>
-                <th scope="col">Duration</th>
-                <th scope="col">Outcome</th>
-                <th scope="col">Coverage and errors</th>
+                <th scope="col">Finding</th>
+                <th scope="col">Announced</th>
+                <th scope="col">What it said</th>
               </tr>
             }
-            rows={snapshot.history}
-            renderRow={(scan) => (
-              <tr key={scan.id}>
+            rows={announced}
+            renderRow={(event) => (
+              <tr key={event.id}>
                 <td>
-                  {scan.targetLabel}
-                  <span className="table-subtext">
-                    {scan.kind === "pc" ? "This PC" : "Project"}
-                  </span>
-                </td>
-                <td>{timestamp(scan.startedAt)}</td>
-                <td>
-                  {scan.finishedAt
-                    ? scanDuration(scan.startedAt, scan.finishedAt).replace(" elapsed", "")
-                    : "Not finished"}
-                </td>
-                <td>
-                  {scan.cancelled ? (
-                    <Badge>Cancelled</Badge>
+                  {event.open ? (
+                    <Link to="/" search={{ finding: event.findingId }}>
+                      {event.title}
+                    </Link>
                   ) : (
-                    <EvidenceBadge status={scan.status} />
+                    <>
+                      {event.title}
+                      <span className="table-subtext">No longer open</span>
+                    </>
                   )}
                 </td>
-                <td className="wrap-cell">
-                  {scan.errors.map((error, index) => (
-                    <span
-                      className={
-                        scan.cancelled && index === 0 ? "table-subtext" : "table-subtext error-text"
-                      }
-                      key={error}
-                    >
-                      {error}
-                    </span>
-                  ))}
-                  {scan.coverage.length > 0 ? (
-                    <details className="scan-coverage">
-                      <summary>{plural(scan.coverage.length, "check")} covered</summary>
-                      {scan.coverage.join(" · ")}
-                    </details>
-                  ) : (
-                    <span className="muted">No coverage recorded</span>
-                  )}
-                </td>
+                <td>{timestamp(event.deliveredAt)}</td>
+                <td className="wrap-cell">{event.body}</td>
               </tr>
             )}
           />
         )}
       </section>
+    </>
+  );
+}
+
+type Scan = MonitoringSnapshot["history"][number];
+const elapsed = (scan: Scan) =>
+  scan.finishedAt ? Date.parse(scan.finishedAt) - Date.parse(scan.startedAt) : Infinity;
+// One comparison per sortable heading; ISO times sort as text.
+const scanSorts = {
+  Target: byText((scan: Scan) => scan.targetLabel),
+  Started: byText((scan: Scan) => scan.startedAt),
+  Duration: (a: Scan, b: Scan) => (elapsed(a) === elapsed(b) ? 0 : elapsed(a) - elapsed(b)),
+  Outcome: byText((scan: Scan) => (scan.cancelled ? "cancelled" : scan.status)),
+};
+
+const anyOutcome = [
+  { value: "any", label: "Any outcome" },
+  { value: "complete", label: "Complete" },
+  { value: "partial", label: "Partial" },
+  { value: "failed", label: "Failed" },
+  { value: "cancelled", label: "Cancelled" },
+];
+
+type ScansShown = { target: string; result: string };
+
+function ScanHistory({
+  history,
+  shown: { target, result },
+  setShown,
+}: {
+  history: readonly Scan[];
+  shown: ScansShown;
+  setShown: (shown: ScansShown) => void;
+}) {
+  const targets = scanTargets(history);
+  // A target whose attempts have all left the history shows every target again.
+  const chosen = targets.some((item) => item.value === target) ? target : "all";
+  const scans = filterScans(history, chosen, result);
+  const sort = useTableSort("history", scans, scanSorts);
+  return (
+    <>
+      <div className="action-row">
+        <SelectControl
+          label="Target shown in scan history"
+          value={chosen}
+          items={[{ value: "all", label: "All targets" }, ...targets]}
+          onChange={(next) => setShown({ target: next, result })}
+        />
+        <SelectControl
+          label="Outcome shown in scan history"
+          value={result}
+          items={anyOutcome}
+          onChange={(next) => setShown({ target, result: next })}
+        />
+      </div>
+      {scans.length === 0 ? (
+        <p className="muted">No attempt matches.</p>
+      ) : (
+        <ScanTable sort={sort} />
+      )}
+    </>
+  );
+}
+
+function ScanTable({ sort }: { sort: ReturnType<typeof useTableSort<Scan>> }) {
+  return (
+    <PagedTable
+      label="Scan history"
+      head={
+        <tr>
+          {Object.keys(scanSorts).map(sort.th)}
+          <th scope="col">Findings</th>
+          <th scope="col">Coverage and errors</th>
+        </tr>
+      }
+      rows={sort.rows}
+      renderRow={(scan) => (
+        <tr key={scan.id} id={`scan-${scan.id}`} tabIndex={-1}>
+          <td>
+            {scan.targetLabel}
+            <span className="table-subtext">{scan.kind === "pc" ? "This PC" : "Project"}</span>
+          </td>
+          <td>
+            {timestamp(scan.startedAt)}
+            {scan.trigger && (
+              <span className="table-subtext">
+                {scan.trigger === "manual" ? "By you" : "Automatic"}
+              </span>
+            )}
+          </td>
+          <td>
+            {scan.finishedAt
+              ? scanDuration(scan.startedAt, scan.finishedAt).replace(" elapsed", "")
+              : "Not finished"}
+          </td>
+          <td>
+            {scan.cancelled ? <Badge>Cancelled</Badge> : <EvidenceBadge status={scan.status} />}
+          </td>
+          <td>
+            <ScanFindings scan={scan} />
+          </td>
+          <td className="wrap-cell">
+            {scan.errors.map((error, index) => (
+              <span
+                className={
+                  scan.cancelled && index === 0 ? "table-subtext" : "table-subtext error-text"
+                }
+                key={error}
+              >
+                {error}
+              </span>
+            ))}
+            {scan.coverage.length > 0 ? (
+              <details className="scan-coverage">
+                <summary>{plural(scan.coverage.length, "check")} covered</summary>
+                {scan.coverage.join(" · ")}
+              </details>
+            ) : (
+              <span className="muted">No coverage recorded</span>
+            )}
+          </td>
+        </tr>
+      )}
+    />
+  );
+}
+
+function ScanFindings({ scan }: { scan: Scan }) {
+  const findings = scanFindings(scan);
+  if (!findings) return <span className="muted">Not recorded</span>;
+  return (
+    <>
+      {findings.open}
+      {findings.change && <span className="table-subtext">{findings.change}</span>}
     </>
   );
 }

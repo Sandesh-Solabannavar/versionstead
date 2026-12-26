@@ -30,7 +30,7 @@ import {
   useNavigate,
   useRouter,
 } from "@tanstack/react-router";
-import { AddProjectDialog } from "./add-project";
+import { AddProjectDialog, useDroppedFolder } from "./add-project";
 import { SidebarResizer } from "./components/sidebar-resizer";
 import { CommandPalette } from "./command-palette";
 import { Attention } from "./pages/attention-page";
@@ -44,10 +44,11 @@ import { WorkspaceChromeProvider, sidebarWidths, useWorkspaceChrome } from "./wo
 import { commands, defaultBindings, hasCommandModifier, isMac, keyChord } from "./keybindings";
 import { defaultAppearance, readThemeHalves } from "./appearance";
 import {
+  currentBuild,
   decodeAcceptedResponse,
   decodeMonitoringSettings,
 } from "@versionstead/contracts/monitoring";
-import { CommandBlock, Button, Dialog, hasOpenModal, useNow } from "./ui";
+import { CommandBlock, Button, Dialog, hasOpenModal, timestamp, useNow } from "./ui";
 import { actionKeys } from "./monitoring-actions";
 import { Input } from "./components/ui/input";
 import { SharedTooltip, SharedTooltipProvider } from "./components/ui/shared-tooltip";
@@ -59,6 +60,7 @@ import {
   platformLabel,
   plural,
   restartAdvice,
+  offersAppUpdate,
   showsAppUpdater,
 } from "./monitoring-view";
 import { Toaster, toast } from "./components/ui/toast";
@@ -68,7 +70,7 @@ import { AppLogo } from "./components/app-logo";
 import { announce } from "./lib/announce";
 import { undoLast } from "./undo";
 import { createWorkspaceFocusController, workspaceAreaProps } from "./lib/workspace-focus";
-import { UpdateDrawer, useAppUpdateState } from "./update-drawer";
+import { UpdateDrawer, useAppUpdateState, useUpdatesRequested } from "./update-drawer";
 import { UpdateEverythingPanel, useUpdateEverything } from "./update-everything-panel";
 
 /** Hides its banner. The focused button is about to go, so keyboard focus moves into the page. */
@@ -113,6 +115,40 @@ function DisconnectedBanner() {
         </Button>
         <DismissButton onDismiss={() => setDismissed(true)} />
       </div>
+    </section>
+  );
+}
+
+/**
+ * Shown on every page until the owner dismisses it: the monitor started without its saved
+ * connections, which otherwise looks like accounts and PCs that vanished for no reason.
+ */
+function LostConnectionsNotice() {
+  const { snapshot, change } = useApplication();
+  const [dismissing, setDismissing] = useState(false);
+  if (!snapshot?.connectionsLostAt) return null;
+  return (
+    <section className="connection-banner warning" aria-labelledby="lost-connections-title">
+      <div>
+        <strong id="lost-connections-title">Saved connections could not be read</strong>
+        <p>
+          Monitoring found them unreadable when it started ({timestamp(snapshot.connectionsLostAt)})
+          and started without them. GitHub and GitLab accounts are signed out, and connected PCs,
+          paired clients, Network access and the notification address need setting up again in
+          Settings. What this PC has scanned is unchanged. The record that could not be read is kept
+          in the database.
+        </p>
+      </div>
+      <Button
+        variant="ghost"
+        disabled={dismissing}
+        onClick={() => {
+          setDismissing(true);
+          void change("connections-lost", {}, "Dismissed.").finally(() => setDismissing(false));
+        }}
+      >
+        Dismiss
+      </Button>
     </section>
   );
 }
@@ -184,9 +220,7 @@ function ConnectionNotice() {
   if (
     connection === "connected" &&
     snapshot &&
-    (!snapshot.scanProgress ||
-      snapshot.inventory.collector !== "npm-bun-global-v1" ||
-      snapshot.features !== "settings-repositories-connections-v10") &&
+    !currentBuild(snapshot) &&
     snapshot.runtime.startedAt !== dismissedBuild
   )
     // Nothing is held back by this banner (the PC scan controls say so themselves), so it can be
@@ -243,22 +277,27 @@ function ShellContent() {
   const title = settings
     ? (settingsSections.find((section) => section.path === path)?.label ?? "Settings")
     : path.startsWith("/computers/")
-      ? "Connected PC"
+      ? // The PC's own name, so two connected PCs are told apart in the title and the breadcrumb.
+        (application?.computers.find((computer) => path === `/computers/${computer.id}`)?.label ??
+        "Connected PC")
       : path === "/pc"
         ? "This PC"
         : path === "/projects"
           ? "Projects"
-          : path === "/service"
-            ? "Background service"
-            : path === "/welcome"
-              ? "Welcome"
-              : "Needs attention";
+          : path === "/find"
+            ? "Find everywhere"
+            : path === "/service"
+              ? "Background service"
+              : path === "/welcome"
+                ? "Welcome"
+                : "Needs attention";
   // A route change is announced by the page title and by moving focus to the new page's content. The
   // first load is not a change, and a link to one setting (a hash) focuses that setting itself.
   const previousPath = useRef(path);
   useEffect(() => {
-    document.title = `${title} · Versionstead`;
-  }, [title]);
+    // Settings › Projects would otherwise be read out under the Projects page's title.
+    document.title = `${settings && title === "Projects" ? "Project settings" : title} · Versionstead`;
+  }, [title, settings]);
   useEffect(() => {
     if (previousPath.current === path) return;
     previousPath.current = path;
@@ -393,6 +432,10 @@ function ShellContent() {
                   Projects
                   {snapshot && <span className="nav-count">{snapshot.projects.length}</span>}
                 </Link>
+                <Link to="/find">
+                  <Search size={16} aria-hidden="true" />
+                  Find everywhere
+                </Link>
                 <Link to="/service">
                   <Timer size={16} aria-hidden="true" />
                   Background service
@@ -446,6 +489,7 @@ function ShellContent() {
       <div className="workspace" inert={covered}>
         <main id="content" className="content" {...workspaceAreaProps("content", 2)}>
           <ConnectionNotice />
+          <LostConnectionsNotice />
           <div className="page">
             <RenderErrorBoundary resetKey={location.pathname}>
               <Outlet />
@@ -466,6 +510,7 @@ function Shell() {
     void ServicePage.preload?.();
     void SettingsPage.preload?.();
     void ComputerPage.preload?.();
+    void FindPage.preload?.();
   }, []);
   return (
     <MonitoringProvider>
@@ -490,11 +535,16 @@ function Shortcuts() {
   const { focusSettingsSearch } = useWorkspaceChrome();
   const { bindings } = useAppearance();
   const { snapshot, connection, pending, refresh, mutate } = useMonitoring();
-  const { refresh: refreshApplication } = useApplication();
+  const { refresh: refreshApplication, snapshot: application } = useApplication();
   const navigate = useNavigate();
   const { history } = useRouter();
   // The command palette, or the dialog one of its actions opened.
   const [overlay, setOverlay] = useState<"palette" | "add-project" | "export" | null>(null);
+  const [droppedFolder, setDroppedFolder] = useState("");
+  useDroppedFolder((path) => {
+    setDroppedFolder(path);
+    setOverlay("add-project");
+  });
   const focusControllerRef = useRef<ReturnType<typeof createWorkspaceFocusController> | null>(null);
   useEffect(() => {
     const controller = createWorkspaceFocusController(document);
@@ -604,13 +654,18 @@ function Shortcuts() {
     navigate,
     focusSettingsSearch,
   ]);
-  const close = () => setOverlay(null);
-  if (overlay === "palette") return <CommandPalette close={close} open={setOverlay} />;
+  const close = () => {
+    setOverlay(null);
+    setDroppedFolder("");
+  };
+  if (overlay === "palette")
+    return <CommandPalette close={close} open={setOverlay} computers={application?.computers} />;
   if (overlay === "add-project")
     return (
       <AddProjectDialog
         close={close}
         added={(id) => void navigate({ to: "/projects", search: { project: id } })}
+        initialPath={droppedFolder}
       />
     );
   if (overlay === "export") return <ExportDialog initialScope={{ kind: "all" }} close={close} />;
@@ -811,7 +866,12 @@ function UtilityControls() {
     });
   };
   const update = snapshot?.update;
-  const available = update?.status === "available";
+  // As the button below does: a release not yet looked for is looked for on opening.
+  useUpdatesRequested(() => {
+    setOpen(true);
+    if (update?.status === "idle") checkForUpdate();
+  });
+  const available = offersAppUpdate(update);
   const bridge = useAppUpdateState();
   // The coordinator's own release check still drives idle; a supported updater replaces the manual steps.
   const appUpdate =
@@ -831,13 +891,17 @@ function UtilityControls() {
   }, [appUpdate]);
   const everything = useUpdateEverything({ open, show: () => setOpen(true), bridge });
   const highlightUpdate = available || downloading || readyToInstall;
-  const updateTooltip = readyToInstall
-    ? `Versionstead ${appUpdate.version} ready to install`
-    : downloading
-      ? appUpdateProgress(appUpdate)
-      : available
-        ? `Versionstead ${update.latestVersion} available`
-        : "Versionstead updates";
+  // An Update everything run goes on behind a closed drawer and on any page, so it is said here.
+  const updatingPcs = everything.activeCount;
+  const updateTooltip = updatingPcs
+    ? `Updating ${plural(updatingPcs, "PC")}. Open to see the progress.`
+    : readyToInstall
+      ? `Versionstead ${appUpdate.version} ready to install`
+      : downloading
+        ? appUpdateProgress(appUpdate)
+        : available
+          ? `Versionstead ${update?.latestVersion} available`
+          : "Versionstead updates";
   return (
     <>
       <div className="sidebar-utilities">
@@ -856,7 +920,7 @@ function UtilityControls() {
               if (update?.status === "idle") checkForUpdate();
             }}
           >
-            {update?.status === "checking" ? (
+            {update?.status === "checking" || updatingPcs > 0 ? (
               <RefreshCw size={17} className="update-checking" aria-hidden />
             ) : (
               <Download size={17} aria-hidden />
@@ -864,7 +928,11 @@ function UtilityControls() {
             {highlightUpdate && <span className="update-indicator" />}
           </Button>
         </SharedTooltip>
-        {downloading ? (
+        {updatingPcs > 0 ? (
+          <button type="button" className="text-link small" onClick={() => setOpen(true)}>
+            Updating…
+          </button>
+        ) : downloading ? (
           <span className="muted small">{Math.round(appUpdate.percent)}%</span>
         ) : readyToInstall ? (
           <button type="button" className="text-link small" onClick={() => setOpen(true)}>
@@ -887,6 +955,17 @@ function UtilityControls() {
           }}
           bridge={bridge}
           locked={everything.active}
+          onSkip={(skippedAppVersion) =>
+            void change(
+              "preferences",
+              { skippedAppVersion },
+              skippedAppVersion
+                ? `Versionstead ${skippedAppVersion} skipped.`
+                : "The skipped release is offered again.",
+              "PATCH",
+              { key: actionKeys.preference("skippedAppVersion") },
+            )
+          }
         >
           <UpdateEverythingPanel run={everything} />
         </UpdateDrawer>
@@ -902,6 +981,7 @@ const ServicePage = lazyRouteComponent(() => import("./pages/service-page"), "Se
 const WelcomePage = lazyRouteComponent(() => import("./pages/welcome-page"), "Welcome");
 const SettingsPage = lazyRouteComponent(() => import("./settings"), "SettingsPage");
 const ComputerPage = lazyRouteComponent(() => import("./pages/computer-page"), "ComputerPage");
+const FindPage = lazyRouteComponent(() => import("./pages/find-page"), "FindPage");
 
 const rootRoute = createRootRoute({
   component: Shell,
@@ -1010,12 +1090,24 @@ const computerRoute = createRoute({
   path: "/computers/$computerId",
   component: ComputerPage,
 });
+const findRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/find",
+  // A package's menu, an advisory, or the palette brings the text to look for; the address parses a
+  // bare number as one.
+  validateSearch: (search: Record<string, unknown>): { q?: string } => {
+    const q = typeof search.q === "number" ? String(search.q) : search.q;
+    return typeof q === "string" && q.length <= 200 ? { q } : {};
+  },
+  component: FindPage,
+});
 export const router = createRouter({
   defaultPreload: "intent",
   routeTree: rootRoute.addChildren([
     attentionRoute,
     pcRoute,
     projectsRoute,
+    findRoute,
     serviceRoute,
     welcomeRoute,
     scanningRoute,

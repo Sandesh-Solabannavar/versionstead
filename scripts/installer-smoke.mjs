@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // End-to-end check of the real Windows installer, for CI or a throwaway Windows machine only:
 //   node scripts/installer-smoke.mjs release/Versionstead-Setup-<version>.exe   (after pnpm build)
-// It installs silently, launches the app, uses the command, runs the installed coordinator, registers the
+// It installs silently, launches the app, reads its window's page, uses the command, runs the installed coordinator, registers the
 // sign-in task, upgrades over itself and uninstalls, then removes what it made. It refuses to run where an
 // install or a sign-in task already exists. Messages name the step, never a full path.
 import { spawn, spawnSync } from "node:child_process";
@@ -10,6 +10,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join, resolve, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
+import { debugPort, windowShowsApp } from "./window-page.mjs";
 
 const repo = resolve(import.meta.dirname, "..");
 const dist = (path) => pathToFileURL(resolve(repo, path)).href;
@@ -151,7 +152,11 @@ try {
   });
 
   await step("first launch writes the command", async () => {
-    spawn(exe, ["--hidden"], { detached: true, stdio: "ignore", env: withoutRunAsNode() }).unref();
+    spawn(exe, ["--hidden", `--remote-debugging-port=${debugPort}`], {
+      detached: true,
+      stdio: "ignore",
+      env: withoutRunAsNode(),
+    }).unref();
     check(
       await waitFor(60_000, () => existsSync(launcher)),
       "bin\\versionstead.cmd did not appear within 60 s.",
@@ -159,6 +164,14 @@ try {
     check(
       await waitFor(10_000, userPathHasBin),
       "the user PATH does not hold the launcher folder.",
+    );
+  });
+
+  // A hidden start still loads the window; this is the installed page itself, read from inside it.
+  await step("window page", async () => {
+    check(
+      await waitFor(60_000, () => windowShowsApp(debugPort)),
+      "the window did not show the app within 60 s.",
     );
   });
 

@@ -18,6 +18,7 @@ test("settings search finds actual controls across sections, ignores case, and m
   );
   assert.equal(searchSettings("tailscale")[0]?.path, "/settings/connections");
   assert.equal(searchSettings("quiet")[0]?.path, "/settings/notifications");
+  assert.equal(searchSettings("end of life")[0]?.path, "/settings/notifications");
   assert.equal(searchSettings("version")[0]?.path, "/settings/general");
   assert.equal(searchSettings("github")[0]?.path, "/settings/source-control");
   assert.equal(searchSettings("ssh")[0]?.path, "/settings/connections");
@@ -34,7 +35,9 @@ test("settings search finds actual controls across sections, ignores case, and m
   assert.equal(searchSettings("delivery")[0]?.target, "setting-notification-delivery");
   assert.equal(searchSettings("digest")[0]?.target, "setting-notification-delivery");
   assert.equal(searchSettings("daily digest")[0]?.target, "setting-notification-delivery");
-  assert.equal(searchSettings("diagnostics")[0]?.target, "setting-database-and-log");
+  assert.equal(searchSettings("diagnostics")[0]?.target, "setting-health-checks");
+  assert.equal(searchSettings("database")[0]?.target, "setting-health-checks");
+  assert.equal(searchSettings("checklist")[0]?.target, "setting-setup-checklist");
 });
 
 test("desktop-only settings are found only where the desktop app shows them", () => {
@@ -64,6 +67,25 @@ test("the desktop rows follow the bridge methods they need", (t) => {
   assert.deepEqual(desktopSettingRows(), ["Open Versionstead at login"]);
   bridge({ ...login, openLogsFolder: () => {} });
   assert.deepEqual(desktopSettingRows(), ["Open Versionstead at login", "Logs folder"]);
+  bridge({ sendTestNotification: () => {} });
+  assert.deepEqual(desktopSettingRows(), ["Test notification"]);
+  bridge({ openProject: () => {}, platform: "linux" });
+  assert.deepEqual(desktopSettingRows(), ["Editor for projects", "Terminal for projects"]);
+  assert.equal(searchSettings("vs code", desktopSettingRows())[0]?.label, "Editor for projects");
+  bridge({ showShortcut: () => {}, setShowShortcut: () => {} });
+  assert.deepEqual(desktopSettingRows(), ["Show Versionstead from any app"]);
+  assert.equal(
+    searchSettings("global hotkey", desktopSettingRows())[0]?.label,
+    "Show Versionstead from any app",
+  );
+  bridge({ openProject: () => {}, platform: "win32" });
+  assert.deepEqual(desktopSettingRows(), [], "Windows has no choice of either yet");
+  bridge({ sendTestNotification: () => {} });
+  assert.equal(
+    searchSettings("test notification", desktopSettingRows())[0]?.path,
+    "/settings/notifications",
+  );
+  assert.deepEqual(searchSettings("test notification"), [], "a browser has no such row");
 });
 
 test("Back keeps the last workspace filter and remote PC while rejecting utility and external URLs", () => {

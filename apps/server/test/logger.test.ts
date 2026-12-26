@@ -127,3 +127,13 @@ test("createCoordinatorLogger writes owner-only JSONL, scrubs registered secrets
     assert.equal(typeof parsed.event, "string");
   }
 });
+
+test("another process logs to its own file beside the coordinator's", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "vs-log-name-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const logger = createCoordinatorLogger(dir, { name: "desktop" });
+  logger.warn("desktop.error", { message: "x" });
+  assert.equal(logger.logPath, join(dir, "logs", "desktop.log"));
+  assert.match(await readFile(logger.logPath, "utf8"), /"event":"desktop.error"/);
+  assert.equal(existsSync(join(dir, "logs", "coordinator.log")), false);
+});

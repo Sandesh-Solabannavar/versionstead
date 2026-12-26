@@ -15,6 +15,7 @@ import {
   inspectGlobalSources,
 } from "@versionstead/server/adapters/inventory";
 import { toolExecutable } from "@versionstead/server/adapters/tool-paths";
+import { smokeProblems } from "./smoke-verdict.mjs";
 
 assert.equal(
   externalAdvisoryUrl("https://osv.dev/vulnerability/GHSA-abcd-1234-wxyz"),
@@ -106,47 +107,10 @@ async function launch(capture = false) {
         return null;
       }
     })
-    .find((item) => item?.independentCoordinator);
-  assert(
-    result?.connected &&
-      result.nativeFolderBridge &&
-      result.trayClose &&
-      result.trayReopen &&
-      result.nativePauseResume &&
-      result.nativeTitleBar &&
-      result.nativeSettingsSearch &&
-      result.nativeSettingsBack &&
-      result.nativeDeviceDefaults &&
-      result.nativeWindowPreferences &&
-      result.nativeToasts &&
-      result.nativeClosedAccordions &&
-      result.nativeLogo &&
-      result.nativeDialogEscape &&
-      result.nativeDialogFocusReturn &&
-      result.nativePcFilters &&
-      result.nativeGlobalToolManagers &&
-      result.nativeScanProgress &&
-      result.nativeSummaryDestination &&
-      result.nativeThemeSpacing &&
-      result.nativeSettings &&
-      result.nativeSourceControl &&
-      result.nativeProjectSources &&
-      result.nativeAppearanceSync &&
-      result.nativeConnectionsFlow &&
-      result.nativeProjectSettings &&
-      result.nativeProjectActions &&
-      result.nativeKeybindings &&
-      result.nativePalette &&
-      ["cancelled", "finished-first"].includes(result.nativeCancelScan) &&
-      result.nativeUpdatePanel &&
-      ["declined", "no-updates", "updated"].includes(result.nativeUpdateAll) &&
-      result.nativeClipboard &&
-      result.nativeExport &&
-      (!capture ||
-        (result.nativeGroupedProjects &&
-          result.nativeEvidenceSheet &&
-          result.nativeUpgradeCommands &&
-          result.nativeVersionDrift)),
+    .find((item) => item?.finished);
+  assert.deepEqual(
+    smokeProblems(result, capture),
+    [],
     "Real renderer, native bridge, and tray lifecycle must pass",
   );
   for (const line of output.split(/\r?\n/)) {
@@ -277,6 +241,7 @@ try {
     await delay(500);
   }
   assert(evidence?.inventory.evidence.lastAttempt, "PC scan must record a real attempt");
+  assert.notEqual(evidence.inventory.evidence.status, "failed", "The real PC scan must not fail");
   assert.equal(evidence.inventory.collector, "npm-bun-global-v1");
   assert.deepEqual(evidence.inventory.managers.map((item) => item.manager).sort(), ["bun", "npm"]);
   assert(
@@ -288,6 +253,11 @@ try {
   assert(
     evidence?.projects[0]?.evidence.lastAttempt,
     "Selected project scan must record a real attempt",
+  );
+  assert.notEqual(
+    evidence.projects[0].evidence.status,
+    "failed",
+    "The real project scan must not fail",
   );
   assert(
     !evidence.history.some((scan) => scan.status === "scanning"),
@@ -303,44 +273,14 @@ try {
   );
   const retained = decodeMonitoringSnapshot(await request("/api/monitoring"));
   assert.equal(retained.projects.length, 1, "Selected project must survive UI restart");
+  // Every check above threw if it failed; these are the outcomes that can differ between machines.
   console.log(
     JSON.stringify({
       desktopSmoke: "passed",
-      trayClose: true,
-      trayReopen: true,
-      inheritedEnvironment: true,
-      independentCoordinator: true,
-      existingCoordinatorAttach: true,
-      realPcScan: true,
-      realProjectScan: true,
-      nativePauseResume: true,
-      nativeDialogEscape: true,
-      nativeDialogFocusReturn: true,
-      advisoryLinkValidation: true,
-      nativePcFilters: true,
-      nativeGlobalToolManagers: true,
-      nativeScanProgress: true,
-      nativeSummaryDestination: true,
-      nativeThemeSpacing: true,
-      nativeGroupedProjects: true,
-      nativeEvidenceSheet: true,
-      nativeSettings: true,
-      nativeSourceControl: true,
-      nativeProjectSources: true,
-      nativeAppearanceSync: true,
-      nativeConnectionsFlow: true,
-      nativeProjectSettings: true,
-      nativeProjectActions: true,
-      nativeKeybindings: true,
-      nativeUpdatePanel: true,
-      nativeTitleBar: true,
-      nativeSettingsSearch: true,
-      nativeSettingsBack: true,
-      nativeDeviceDefaults: true,
-      nativeWindowPreferences: true,
-      nativeToasts: true,
-      nativeClosedAccordions: true,
-      nativeLogo: true,
+      cancelScan: first.nativeCancelScan,
+      updateAll: first.nativeUpdateAll,
+      pcScan: evidence.inventory.evidence.status,
+      projectScan: evidence.projects[0].evidence.status,
     }),
   );
 } finally {

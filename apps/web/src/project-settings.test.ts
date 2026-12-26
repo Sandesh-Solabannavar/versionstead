@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Project } from "@versionstead/contracts/monitoring";
 import {
+  commandOutputNote,
   commandRunnerNote,
   commandSyntaxNote,
+  commandTimeLimit,
   commandsNote,
   groupSettingsProjects,
   actionForChord,
@@ -40,6 +42,16 @@ test("project grouping preserves source/environment identity and shortcut confli
   assert.deepEqual(
     groups[0]!.members.map((m) => m.environment),
     ["local", "peer"],
+  );
+  // Another folder of the same repository is another project, with settings of its own.
+  const folder = { ...repo, id: "web", repository: { ...repo.repository!, directory: "apps/web" } };
+  assert.deepEqual(
+    groupSettingsProjects([
+      { environment: "local", label: "PC", project: repo },
+      { environment: "local", label: "PC", project: folder },
+      { environment: "peer", label: "Other PC", project: folder },
+    ]).map((group) => group.members.length),
+    [1, 2],
   );
   const actions = [
     { id: "one", name: "Test", icon: "test", command: "pnpm test", shortcut: "mod+alt+t" },
@@ -134,4 +146,18 @@ test("command notes name the shell that runs a command and the syntax to write",
   assert.doesNotMatch(commandSyntaxNote("linux"), /PowerShell/);
   assert.match(commandSyntaxNote(undefined), /login shell/);
   assert.doesNotMatch(commandsNote, /Windows/);
+});
+
+test("a command's time limit is empty for ten minutes, or whole minutes up to a day", () => {
+  assert.equal(commandTimeLimit(""), undefined);
+  assert.equal(commandTimeLimit(" 90 "), 90);
+  assert.equal(commandTimeLimit("1440"), 1440);
+  for (const wrong of ["0", "1441", "1.5", "-3", "ten", "1e2"])
+    assert.throws(() => commandTimeLimit(wrong), /from 1 to 1440 minutes/);
+});
+
+test("a finished command with nothing to show says that output is not kept after a quit", () => {
+  assert.equal(commandOutputNote("running"), "Waiting for output…");
+  for (const status of ["completed", "failed", "stopped"] as const)
+    assert.match(commandOutputNote(status), /kept only until Versionstead UI quits/);
 });

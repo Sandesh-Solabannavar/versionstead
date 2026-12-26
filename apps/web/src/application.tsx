@@ -12,6 +12,9 @@ import {
 import {
   decodeApplicationSnapshot,
   decodeComputerSnapshot,
+  decodePairedComputer,
+  decodeRemovedComputer,
+  parsePairingInvitation,
   type ApplicationSnapshot,
   type SshTarget,
 } from "@versionstead/contracts/application";
@@ -40,7 +43,13 @@ const Context = createContext<{
   refresh: () => Promise<void>;
   discovering: boolean;
   discover: () => Promise<void>;
-  connectComputer: (invitation: string, ssh?: SshTarget) => Promise<void>;
+  /** Forgets a connected PC and says whether that PC was told; false when the request failed. */
+  removeComputer: (
+    computer: { id: string; label: string },
+    options?: ActionOptions,
+  ) => Promise<boolean>;
+  /** `back`: also let that PC read this one, which its pairing link must have asked for. */
+  connectComputer: (invitation: string, ssh?: SshTarget, back?: boolean) => Promise<void>;
   change: (
     path: string,
     body: unknown,
@@ -266,18 +275,71 @@ export function ApplicationProvider({ children }: { children: ReactNode }) {
     },
     [invalidatePoll, mutate, refresh],
   );
+  const removeComputer = useCallback(
+    async ({ id, label }: { id: string; label: string }, options?: ActionOptions) => {
+      invalidatePoll();
+      // No fixed notice: what is said depends on whether the other PC was told.
+      const result = await mutate(
+        "/api/application/computers/remove",
+        { id },
+        decodeRemovedComputer,
+        "",
+        "POST",
+        options,
+      );
+      if (!result) {
+        await refresh();
+        return false;
+      }
+      const { revokeError, ...removed } = result;
+      setSnapshot(removed);
+      if (revokeError)
+        toast.add({
+          id: "action-feedback",
+          title: `Removed here, but ${label} still lists this PC.`,
+          description: `${revokeError} On ${label}, open Settings › Connections and revoke this PC under Authorized clients.`,
+          type: "warning",
+        });
+      else
+        toast.add({
+          id: "action-feedback",
+          title: `Environment removed, and ${label} no longer lists this PC.`,
+          type: "success",
+        });
+      return true;
+    },
+    [invalidatePoll, mutate, refresh],
+  );
   const connectComputer = useCallback(
-    async (invitation: string, ssh?: SshTarget) => {
-      const result = await request("/api/application/computers", decodeApplicationSnapshot, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ invitation, ...(ssh ? { ssh } : {}) }),
-        signal: AbortSignal.timeout(45000),
-      });
+    async (invitation: string, ssh?: SshTarget, back?: boolean) => {
+      const { backError, ...result } = await request(
+        "/api/application/computers",
+        decodePairedComputer,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ invitation, ...(ssh ? { ssh } : {}), ...(back ? { back } : {}) }),
+          signal: AbortSignal.timeout(45000),
+        },
+      );
       invalidatePoll();
       setSnapshot(result);
       setError(null);
-      toast.add({ id: "action-feedback", title: "Remote environment connected.", type: "success" });
+      // The pairing itself worked: only the way back is reported as failed, with the other PC's reason.
+      if (backError) {
+        const { label } = parsePairingInvitation(invitation).identity;
+        toast.add({
+          id: "action-feedback",
+          title: `Connected, but ${label} cannot read this PC.`,
+          description: backError,
+          type: "warning",
+        });
+      } else
+        toast.add({
+          id: "action-feedback",
+          title: back ? "Both PCs connected." : "Remote environment connected.",
+          type: "success",
+        });
     },
     [invalidatePoll],
   );
@@ -293,6 +355,7 @@ export function ApplicationProvider({ children }: { children: ReactNode }) {
       discover,
       discovering,
       connectComputer,
+      removeComputer,
     }),
     [
       snapshot,
@@ -305,6 +368,7 @@ export function ApplicationProvider({ children }: { children: ReactNode }) {
       discover,
       discovering,
       connectComputer,
+      removeComputer,
     ],
   );
   return <Context value={value}>{children}</Context>;

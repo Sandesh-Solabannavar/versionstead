@@ -172,6 +172,7 @@ const copied = [
   "packages/contracts/package.json",
   "scripts/versionstead.mjs",
   "scripts/run-as-node.cmd",
+  "LICENSE",
 ];
 // Workspace packages the deploy put in node_modules, refreshed from the repository's build.
 const workspacePackages = { server: "apps/server", contracts: "packages/contracts" };
@@ -248,6 +249,7 @@ async function stage(temp, version) {
       await rm(join(app, "apps/desktop/dist", file), { force: true });
     // From the repository: the deployed manifest names workspace packages by their path on this machine.
     const { dependencies } = await readJson("apps/desktop/package.json");
+    const { license } = await readJson("package.json");
     await writeFile(
       join(app, "package.json"),
       `${JSON.stringify(
@@ -255,6 +257,8 @@ async function stage(temp, version) {
           name: "versionstead",
           productName: "Versionstead",
           version,
+          // The .deb's control file says "unknown" without it.
+          license,
           private: true,
           type: "module",
           main: "apps/desktop/dist/bootstrap.js",

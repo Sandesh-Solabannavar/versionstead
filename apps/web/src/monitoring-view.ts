@@ -6,22 +6,40 @@ import {
 } from "@versionstead/contracts/attention";
 import type { AppUpdateState } from "@versionstead/contracts/desktop";
 import {
+  globalManagerNames,
   vendorTools,
   vendorUpdatable,
   type ActiveScan,
   type Dependency,
   type Finding,
-  type FindingRule,
   type GlobalToolSource,
   type Installation,
   type MonitoringSnapshot,
   type Project,
   type ScanEvidence,
+  type ScanRecord,
 } from "@versionstead/contracts/monitoring";
+import {
+  compareFindings,
+  findingsRetained,
+  isEffectiveDay,
+  severities,
+} from "@versionstead/contracts/exports";
 import { dependencyUpgradeCommand, globalUpgradeCommand } from "./upgrade-commands.ts";
 import { parseSemver, versionAtLeast } from "./versions.ts";
 
 export { dependencyFindings, evidenceStale };
+// These word a finding the same way in the window and in an export, so they live with the exports.
+export {
+  compareFindings,
+  findingSummary,
+  findingsRetained,
+  isEffectiveDay,
+  patternText,
+  ruleLabel,
+  supportStateLabel,
+  uniqueRowLabels,
+} from "@versionstead/contracts/exports";
 
 export type InventoryFilter = "updates" | "all" | "current" | "unverified";
 export type AttentionFilter =
@@ -56,19 +74,6 @@ export function relativeTime(value: string, now: number): string {
   return relativeFormat.format(-Math.sign(elapsed) * Math.max(1, Math.floor(age / size)), unit);
 }
 
-const severities = {
-  critical: { rank: 0, label: "Critical advisory", tone: "error" },
-  high: { rank: 1, label: "High advisory", tone: "error" },
-  moderate: { rank: 2, label: "Moderate advisory", tone: "warning" },
-  // Unassessed risk ranks above low, so an unknown severity is never buried under it.
-  unknown: { rank: 3, label: "Unknown severity", tone: "neutral" },
-  low: { rank: 4, label: "Low advisory", tone: "neutral" },
-  info: { rank: 5, label: "Info advisory", tone: "neutral" },
-} as const satisfies Record<
-  Finding["severity"],
-  { rank: number; label: string; tone: "error" | "warning" | "neutral" }
->;
-
 export function severityPresentation(severity: Finding["severity"]) {
   const { label, tone } = severities[severity];
   return { label, tone };
@@ -92,74 +97,21 @@ export function severitySegments(
     });
 }
 
-/** Most severe first, then by name. */
-export const compareFindings = (
-  a: Pick<Finding, "severity" | "name">,
-  b: Pick<Finding, "severity" | "name">,
-) => severities[a.severity].rank - severities[b.severity].rank || a.name.localeCompare(b.name);
-
+const dayFormat = (year: boolean) =>
+  new Intl.DateTimeFormat("en", {
+    month: "short",
+    day: "numeric",
+    ...(year ? { year: "numeric" as const } : {}),
+    // A day, not a moment: local time would show the evening before west of UTC.
+    timeZone: "UTC",
+  });
 /**
- * Whether a lifecycle finding's date is a real YYYY-MM-DD day. A paired PC's value is not trusted,
- * so anything else reads as undated: neither shown nor compared.
+ * A YYYY-MM-DD day as a snooze date reads: "Apr 30", with the year when it is not this one.
+ * Anything that is not a real day is returned as it came.
  */
-export function isEffectiveDay(value: string | undefined): value is string {
-  if (value === undefined || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const time = Date.parse(value);
-  // Date.parse rolls 2026-02-31 over into March, so a real day must come back unchanged.
-  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value);
-}
-
-/** A lifecycle finding's support state: a deprecated package, or where a runtime line stands. */
-export function supportStateLabel(
-  finding: Pick<Finding, "severity" | "packageName" | "lastSeenAt" | "effectiveDate">,
-): string {
-  if (finding.packageName !== null) return "Deprecated";
-  if (finding.severity === "high") return "End of life";
-  if (finding.severity === "moderate") return "End of life soon";
-  // Low is out of active support, or leaving it on a later day than the scan that saw it. A date
-  // that cannot be read does not say which, so it reads as already out.
-  return isEffectiveDay(finding.effectiveDate) &&
-    Date.parse(finding.effectiveDate) > Date.parse(finding.lastSeenAt)
-    ? "Leaving active support"
-    : "Out of active support";
-}
-
-/** What a finding says in a few words: severity for an advisory, support state for a lifecycle finding, a generic name for a kind this build does not know, else its kind. */
-export function findingSummary(
-  finding: Pick<Finding, "kind" | "severity" | "packageName" | "lastSeenAt" | "effectiveDate">,
-): string {
-  return finding.kind === "advisory"
-    ? severities[finding.severity].label
-    : finding.kind === "coverage"
-      ? "Incomplete check"
-      : finding.kind === "lifecycle"
-        ? supportStateLabel(finding)
-        : finding.kind === "other"
-          ? "Other finding"
-          : "Update available";
-}
-
-/**
- * A name for each item that is unique within the list, for a control that repeats on every row:
- * the base name, numbered ("(2 of 3)") only where it repeats. Keyed by the item's id.
- */
-export function uniqueRowLabels<T>(
-  items: readonly T[],
-  label: (item: T) => string,
-  id: (item: T) => string,
-): Map<string, string> {
-  const totals = new Map<string, number>();
-  for (const item of items) totals.set(label(item), (totals.get(label(item)) ?? 0) + 1);
-  const seen = new Map<string, number>();
-  return new Map(
-    items.map((item) => {
-      const base = label(item);
-      const total = totals.get(base) ?? 1;
-      const position = (seen.get(base) ?? 0) + 1;
-      seen.set(base, position);
-      return [id(item), total > 1 ? `${base} (${position} of ${total})` : base];
-    }),
-  );
+export function dayLabel(value: string, now = Date.now()): string {
+  if (!isEffectiveDay(value)) return value;
+  return dayFormat(!value.startsWith(`${new Date(now).getFullYear()}-`)).format(Date.parse(value));
 }
 
 /** The tone of a group of advisories: its most severe member decides. */
@@ -460,6 +412,21 @@ export function hostLabel(host: Runtime["host"], platform: string) {
   return "Background host";
 }
 
+/**
+ * What to say when a background host scans and nobody would hear of what it finds: the tray app is
+ * not opened at login and no notification address is set. Null otherwise, and while the login
+ * setting is unknown (a browser, or not read yet).
+ */
+export function silentHostNote(
+  host: Runtime["host"],
+  openAtLogin: boolean | null,
+  outbound: boolean,
+): string | null {
+  return host === "boot-task" && openAtLogin === false && !outbound
+    ? "Monitoring starts in the background when you sign in, but nothing announces what it finds until you open Versionstead. Turn on Open Versionstead at login, or set a notification address."
+    : null;
+}
+
 /** The singular or plural of a noun for a count, without the count. */
 export const noun = (count: number, one: string, many = `${one}s`) => (count === 1 ? one : many);
 
@@ -527,6 +494,55 @@ export function findingCounts(findings: readonly Finding[], deviceId: string) {
   };
 }
 
+export interface FindingTrend {
+  days: number;
+  opened: number;
+  resolved: number;
+  /** The median time from detection to resolution, in words; null when nothing was resolved. */
+  fix: string | null;
+}
+
+/**
+ * Findings first detected, and findings resolved, in the last 7 and 30 days, with the usual time to
+ * fix. Counts the problems the coordinator records as resolved (updates, advisories, lifecycle), not
+ * coverage gaps.
+ */
+// shortcut: reads the 30 days and 500 resolved findings the coordinator keeps, and it forgets one
+// whose problem came back; keep counts per day on the coordinator when a longer view is wanted.
+export function findingTrends(
+  snapshot: Pick<MonitoringSnapshot, "findings" | "resolvedFindings">,
+  now: number,
+): FindingTrend[] {
+  const resolved = snapshot.resolvedFindings ?? [];
+  const tracked = [...snapshot.findings, ...resolved].filter(
+    (finding) =>
+      finding.kind === "update" || finding.kind === "advisory" || finding.kind === "lifecycle",
+  );
+  return [7, 30].map((days) => {
+    const since = now - days * 24 * 60 * minute;
+    const spans = resolved
+      .filter((finding) => Date.parse(finding.resolvedAt) >= since)
+      .map((finding) => Date.parse(finding.resolvedAt) - Date.parse(finding.detectedAt))
+      .filter((span) => span >= 0)
+      .sort((a, b) => a - b);
+    const middle = spans.length >> 1;
+    const median = spans.length % 2 ? spans[middle] : (spans[middle - 1]! + spans[middle]!) / 2;
+    const hours = Math.floor((median ?? 0) / (60 * minute));
+    return {
+      days,
+      opened: tracked.filter((finding) => Date.parse(finding.detectedAt) >= since).length,
+      resolved: resolved.filter((finding) => Date.parse(finding.resolvedAt) >= since).length,
+      fix: !spans.length
+        ? null
+        : hours >= 24
+          ? plural(Math.floor(hours / 24), "day")
+          : hours >= 1
+            ? plural(hours, "hour")
+            : "under an hour",
+    };
+  });
+}
+
 /** A tab's badge for the findings it lists: unique package findings plus incomplete checks. */
 export function findingTotal(findings: readonly Finding[], deviceId: string): number {
   const counts = findingCounts(findings, deviceId);
@@ -535,18 +551,23 @@ export function findingTotal(findings: readonly Finding[], deviceId: string): nu
 
 /**
  * Whether the owner has not seen a finding yet: detected after the time they last marked everything
- * as seen. Until they first do, new means found after the target's previous successful scan. Null
- * means the latest success was the first, so everything is new; undefined (evidence saved before
- * this version) is unknown, so nothing is claimed as new until the next success.
+ * as seen. Until they first do, new means found after the target's previous successful scan. A
+ * target's first success is its baseline: what that scan found was already there, so it is never
+ * new (`previousSuccess` null while it is the latest success, `firstSuccess` after later ones).
+ * Undefined `previousSuccess` (evidence saved before Wave 4) is unknown, so nothing is claimed as
+ * new until the next success.
  */
 export function isNewFinding(
   finding: Pick<Finding, "detectedAt">,
   previousSuccess: string | null | undefined,
   reviewedAt?: string,
+  firstSuccess?: string,
 ): boolean {
-  if (reviewedAt !== undefined) return Date.parse(finding.detectedAt) > Date.parse(reviewedAt);
-  if (previousSuccess === undefined) return false;
-  return previousSuccess === null || Date.parse(finding.detectedAt) > Date.parse(previousSuccess);
+  const detected = Date.parse(finding.detectedAt);
+  if (previousSuccess === null) return false;
+  if (firstSuccess !== undefined && !(detected > Date.parse(firstSuccess))) return false;
+  if (reviewedAt !== undefined) return detected > Date.parse(reviewedAt);
+  return previousSuccess !== undefined && detected > Date.parse(previousSuccess);
 }
 
 /**
@@ -565,7 +586,19 @@ export function newestDetection(findings: readonly Pick<Finding, "detectedAt">[]
 }
 
 /** An advisory's ID, which its link ends with. */
+/** Where an advisory identifier is described: OSV holds every identifier a scan records, GitHub's included. */
+export const advisoryPage = (id: string) =>
+  `https://osv.dev/vulnerability/${encodeURIComponent(id)}`;
 export const advisoryName = (url: string) => url.split("/").filter(Boolean).at(-1) ?? "Advisory";
+
+/** The advisory's title without the package name it repeats and its Markdown code marks. */
+export const advisoryTitle = (finding: Pick<Finding, "description" | "name">) => {
+  const title = finding.description.replaceAll("`", "");
+  const prefix = `${finding.name}:`;
+  return title.toLowerCase().startsWith(prefix.toLowerCase())
+    ? title.slice(prefix.length).trim()
+    : title;
+};
 
 /** Dependencies whose update a snooze or ignore rule hides, so bulk commands leave them out. */
 export function heldDependencies(
@@ -585,12 +618,12 @@ export function heldDependencies(
 
 type GlobalTool = Pick<
   Installation,
-  "name" | "packageId" | "version" | "source" | "availableVersion"
+  "name" | "packageId" | "version" | "source" | "availableVersion" | "origin"
 >;
 
 /**
- * A global tool's own findings on this PC: its deprecation notice and its update to the candidate it
- * has now. A finding for another candidate is stale, so a row or sheet never marks it and Update now
+ * A global tool's own findings on this PC: its advisories, its deprecation notice and its update to
+ * the candidate it has now. A finding for another candidate is stale, so a row or sheet never marks it and Update now
  * never asks about it.
  */
 export function installationFindings(
@@ -602,14 +635,30 @@ export function installationFindings(
     (finding) =>
       finding.subjectId === deviceId &&
       (finding.kind === "lifecycle" ||
+        finding.kind === "advisory" ||
         (finding.kind === "update" &&
           installation.availableVersion !== null &&
           finding.availableVersion === installation.availableVersion)) &&
       finding.name === installation.name &&
       finding.packageName === (installation.packageId ?? null) &&
       finding.installedVersion === installation.version &&
-      finding.source === installation.source,
+      // An advisory names OSV as its source, so the package and version alone place it.
+      (finding.kind === "advisory"
+        ? installation.origin === "registry"
+        : finding.source === installation.source),
   );
+}
+
+/** A global tool's open advisories, one per advisory, without those a snooze or ignore rule hides. */
+export function installationAdvisories(
+  findings: readonly Finding[],
+  deviceId: string,
+  installation: GlobalTool,
+): Finding[] {
+  const open = installationFindings(findings, deviceId, installation).filter(
+    (finding) => finding.kind === "advisory" && finding.ruleId === undefined,
+  );
+  return [...new Map(open.map((finding) => [finding.advisoryUrl ?? finding.id, finding])).values()];
 }
 
 /**
@@ -731,26 +780,32 @@ export function findingUpgradeCommands(
       )
         options.set(option.command, option);
     }
-  } else if (finding.kind === "update" && !pcUpdatesUnverified(pc)) {
+  } else if (
+    (finding.kind === "update" || finding.kind === "advisory") &&
+    !pcUpdatesUnverified(pc)
+  ) {
     for (const tool of pc.inventory.installations) {
       if (
         tool.updateStatus !== "available" ||
         tool.name !== finding.name ||
         (tool.packageId ?? tool.name) !== (finding.packageName ?? finding.name) ||
         tool.version !== finding.installedVersion ||
-        tool.availableVersion !== finding.availableVersion
+        // As for a project: an advisory offers the tool's update only when it reaches the listed fix.
+        (finding.kind === "update"
+          ? tool.availableVersion !== finding.availableVersion
+          : tool.origin !== "registry" ||
+            finding.availableVersion === null ||
+            !versionAtLeast(tool.availableVersion, finding.availableVersion))
       )
         continue;
       const command = globalUpgradeCommand(tool, tool.availableVersion);
       if (command && tool.availableVersion)
         options.set(command, {
-          where: tool.vendor
-            ? vendorTools[tool.vendor].source
-            : tool.system
-              ? tool.source
-              : tool.manager === "bun"
-                ? "Bun"
-                : "npm",
+          where: tool.system
+            ? tool.source
+            : tool.vendor
+              ? vendorTools[tool.vendor].source
+              : globalManagerNames[tool.manager ?? "npm"],
           command,
           version: tool.availableVersion,
         });
@@ -759,19 +814,41 @@ export function findingUpgradeCommands(
   return [...options.values()];
 }
 
-/**
- * Whether a target's findings were kept from earlier scans rather than confirmed by its last one:
- * a failed or unsupported scan keeps them, so they read "previous, unverified".
- */
-export function findingsRetained(status: ScanEvidence["status"]): boolean {
-  return status === "failed" || status === "unsupported";
-}
-
 /** What a dialog built from earlier evidence adds when the latest scan did not confirm it; null when it did. */
 export function latestScanNotice(status: ScanEvidence["status"]): string | null {
   return findingsRetained(status)
     ? `The latest scan ${status === "failed" ? "failed" : "is unsupported"}.`
     : null;
+}
+
+/**
+ * Whether a project's inputs (its manifests and lockfile) differ between its last two scans that
+ * read them; `history` is newest first. Null with fewer than two readings: unknown, not "unchanged".
+ */
+export function inputsNote(
+  history: readonly Pick<ScanRecord, "targetId" | "inputFingerprint">[],
+  targetId: string,
+): string | null {
+  const [latest, before] = history.flatMap((item) =>
+    item.targetId === targetId && item.inputFingerprint ? [item.inputFingerprint] : [],
+  );
+  if (latest === undefined || before === undefined) return null;
+  return latest === before
+    ? "The inputs are the same as at the scan before it."
+    : "The inputs changed since the scan before it.";
+}
+
+/** What a status badge means and whether scanning again can help; null for a clean result or a running scan. */
+export function evidenceStatusNote(status: ScanEvidence["status"]): string | null {
+  if (status === "partial")
+    return "Some checks did not finish, so the result may have gaps. Retry failed checks runs it again.";
+  if (status === "failed")
+    return "The last scan did not finish. Earlier findings are kept, and Retry failed checks runs it again.";
+  if (status === "unsupported")
+    return "Versionstead cannot check this target as it is, for example a project with no supported lockfile. It is not retried by Retry failed checks; scan again once that changes.";
+  if (status === "not-scanned")
+    return "No scan has finished yet. Nothing is known about this target, good or bad.";
+  return null;
 }
 
 const retryable = (evidence: ScanEvidence | undefined) =>
@@ -815,6 +892,8 @@ export type AttentionGroup = {
   label: string;
   kind: "pc" | "project";
   project: Project | null;
+  /** This PC's global tools; empty for a project. */
+  tools: readonly Installation[];
   evidence: ScanEvidence;
   findings: Finding[];
   counts: ReturnType<typeof findingCounts>;
@@ -852,7 +931,12 @@ export function attentionGroups(
           (finding.ruleId !== undefined) === hiddenView &&
           (everyKind || finding.kind === kind) &&
           (filter !== "new" ||
-            isNewFinding(finding, target.newSince, snapshot.settings.reviewedAt)) &&
+            isNewFinding(
+              finding,
+              target.newSince,
+              snapshot.settings.reviewedAt,
+              target.baseline,
+            )) &&
           (matchesTarget ||
             `${finding.name} ${finding.packageName ?? ""} ${finding.source} ${finding.description}`
               .toLowerCase()
@@ -880,6 +964,7 @@ export function attentionGroups(
         label: target.label,
         kind: target.kind,
         project: target.project,
+        tools: target.kind === "pc" ? snapshot.inventory.installations : [],
         evidence: target.evidence,
         findings,
         counts: {
@@ -898,6 +983,8 @@ export function attentionGroups(
 export const localOnlyFilter = (filter: AttentionFilter) =>
   filter === "suppressed" || filter === "resolved";
 
+/** The Projects selection that stands for Version drift instead of one project. */
+export const driftView = "drift";
 const attentionFilters: readonly AttentionFilter[] = [
   "all",
   "new",
@@ -908,32 +995,44 @@ const attentionFilters: readonly AttentionFilter[] = [
   "suppressed",
   "resolved",
 ];
-export function attentionSearch(search: Record<string, unknown>): { filter?: AttentionFilter } {
+export function attentionSearch(search: Record<string, unknown>): {
+  filter?: AttentionFilter;
+  /** The finding whose evidence a notification's link opens. */
+  finding?: string;
+} {
   const filter = attentionFilters.find((item) => item === search.filter);
-  return filter ? { filter } : {};
-}
-
-const ruleDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
-const ruleDateAndYear = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
-
-/** What a rule says about its finding: until when it is snoozed, or why it is ignored. */
-export function ruleLabel(
-  rule: Pick<FindingRule, "mode" | "until" | "untilVersion" | "reason">,
-  now = Date.now(),
-): string {
-  if (rule.mode === "ignore") return rule.reason ? `Ignored: ${rule.reason}` : "Ignored";
-  if (rule.untilVersion !== undefined)
-    return `Snoozed until a version newer than ${rule.untilVersion}`;
-  // A date that cannot be read says only that the finding is snoozed; it never fails the page.
-  const until = Date.parse(rule.until ?? "");
-  if (Number.isNaN(until)) return "Snoozed";
-  const sameYear = new Date(until).getFullYear() === new Date(now).getFullYear();
-  return `Snoozed until ${(sameYear ? ruleDate : ruleDateAndYear).format(until)}`;
+  const { finding } = search;
+  return {
+    ...(filter ? { filter } : {}),
+    ...(typeof finding === "string" && finding.length > 0 && finding.length <= 200
+      ? { finding }
+      : {}),
+  };
 }
 
 /** How many findings a snooze or ignore rule hides now. */
 export const suppressedCount = (snapshot: Pick<MonitoringSnapshot, "findings">) =>
   snapshot.findings.filter((finding) => finding.ruleId !== undefined).length;
+
+/**
+ * The findings that were announced, newest first: the events a shown summary covered, each with
+ * whether its finding is still open. The coordinator keeps the newest 200.
+ */
+export function notificationHistory(snapshot: {
+  notifications: MonitoringSnapshot["notifications"];
+  findings: readonly Pick<Finding, "id">[];
+}) {
+  const open = new Set(snapshot.findings.map((finding) => finding.id));
+  // A time that cannot be read sorts last instead of dropping its event.
+  const at = (value: string) => Date.parse(value) || 0;
+  return snapshot.notifications
+    .flatMap((event) =>
+      event.deliveredAt === null
+        ? []
+        : [{ ...event, deliveredAt: event.deliveredAt, open: open.has(event.findingId) }],
+    )
+    .sort((a, b) => at(b.deliveredAt) - at(a.deliveredAt));
+}
 
 /** What the Background service page says about notifications waiting to be delivered, and whether a summary is pending. */
 export function deliveryStatus(
@@ -949,7 +1048,7 @@ export function deliveryStatus(
     snapshot.notifications.filter((item) => !item.deliveredAt).length;
   if (summary)
     return {
-      text: `${plural(summary.updateCount, "update")} and ${plural(summary.advisoryCount, "advisory finding")} are ready to review.${summary.quiet ? " The desktop notification waits until quiet hours end." : ""}`,
+      text: `${plural(summary.updateCount, "update")} and ${plural(summary.advisoryCount, "advisory finding")} are ready to review.${summary.endOfLifeCount ? ` ${plural(summary.endOfLifeCount, "runtime")} reached end of life.` : ""}${summary.quiet ? " The desktop notification waits until quiet hours end." : ""}`,
       pending: true,
     };
   if (waiting > 0)
@@ -1007,7 +1106,7 @@ export function filterInstallations(
 }
 
 export type InstallationGroup = {
-  source: "vendor" | "npm" | "bun" | "other";
+  source: "vendor" | "npm" | "bun" | "pnpm" | "other";
   items: Installation[];
 };
 
@@ -1017,6 +1116,7 @@ export function groupInstallations(installations: readonly Installation[]): Inst
     { source: "vendor", items: [] },
     { source: "npm", items: [] },
     { source: "bun", items: [] },
+    { source: "pnpm", items: [] },
     { source: "other", items: [] },
   ];
   for (const item of installations) {
@@ -1027,6 +1127,29 @@ export function groupInstallations(installations: readonly Installation[]): Inst
   for (const { items } of groups)
     items.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, "en"));
   return groups;
+}
+
+/**
+ * What a PC's last scan says about known vulnerabilities in installed tools, read from its
+ * coverage note. `vulnerable` is how many listed tools have an advisory. Without the note no
+ * check ran (an older coordinator, or no tool from the public npm registry), and it says so.
+ */
+export function pcAdvisoryNote(
+  inventory: Pick<MonitoringSnapshot["inventory"], "evidence" | "updateEvidence">,
+  vulnerable: number,
+): string {
+  const counts = (inventory.updateEvidence ?? inventory.evidence).coverage
+    .map((note) => /^OSV npm version queries: (\d+)\/(\d+) global tools$/.exec(note))
+    .find((match) => match !== null);
+  if (!counts)
+    return "Installed versions are not checked for known vulnerabilities; only the version an update would install is.";
+  const [checked, total] = [Number(counts[1]), Number(counts[2])];
+  const found = vulnerable
+    ? `${vulnerable} ${vulnerable === 1 ? "has" : "have"} a known advisory`
+    : "";
+  return checked < total
+    ? `Installed versions of ${checked} of ${total} npm, Bun and pnpm tools were checked for known vulnerabilities; ${found ? `${found}, and ` : ""}the rest are unknown.`
+    : `${total === 1 ? "The installed version of 1 npm, Bun or pnpm tool was" : `Installed versions of ${total} npm, Bun and pnpm tools were`} checked for known vulnerabilities; ${found || "none has a known advisory"}. Tools installed another way are not checked.`;
 }
 
 /**
@@ -1077,8 +1200,8 @@ export function pcHeadline(
  * a system package only ever offers its command.
  */
 export function canUpdateInstallation(item: Installation, remote: boolean): boolean {
-  if (item.vendor) return !remote && vendorUpdatable(item);
   if (item.system) return item.updateStatus === "available";
+  if (item.vendor) return !remote && vendorUpdatable(item);
   return (
     item.availableVersion !== null &&
     item.updateStatus === "available" &&
@@ -1229,6 +1352,10 @@ export function scanDuration(startedAt: string, endedAt: string): string {
 }
 
 /** Whether the sidebar shows the in-app updater: the bridge must be supported, and either the coordinator reports a release or the updater has moved past idle. */
+/** Whether a newer Versionstead is on offer: a release the owner skipped is not. */
+export const offersAppUpdate = (update: AppUpdate | undefined): boolean =>
+  update?.status === "available" && !update.skipped;
+
 export function showsAppUpdater(
   bridgeStatus: AppUpdateState["status"] | null,
   available: boolean,

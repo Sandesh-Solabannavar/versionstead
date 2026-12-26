@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // The versionstead command. From the repository root, with Node.js 24, after `pnpm build`:
-//   node scripts/versionstead.mjs <install|uninstall|pair|status|doctor|mcp|access|help>
+//   node scripts/versionstead.mjs <install|uninstall|pair|status|doctor|backup|restore|findings|scan|mcp|access|help>
 //   node scripts/versionstead.mjs service <install|start|stop|restart|status|uninstall> [--linger] [--data-dir ABSOLUTE]
 // `install` puts a `versionstead` launcher on your PATH that runs this script.
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { writeFile, readFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
@@ -45,6 +46,17 @@ const program = {
   appImage: ownAppImage !== null,
 };
 
+/** Starts the installed app with an address; a running one takes it over and this copy exits. */
+function openApp(address) {
+  const env = { ...process.env };
+  // Without this the exe starts as the app, not as Node.
+  delete env.ELECTRON_RUN_AS_NODE;
+  spawn(program.node, [address], { env, detached: true, stdio: "ignore", windowsHide: true })
+    // Nothing is left to tell once this command has exited.
+    .on("error", () => {})
+    .unref();
+}
+
 const command = cli.parseCommand(process.argv.slice(2));
 if (command.kind === "usage") fail(`${command.message}\n${cli.USAGE}`, 2);
 if (command.kind === "help") {
@@ -76,7 +88,7 @@ const resolveData = () => {
 const out = (line) => console.log(line);
 // Install pins a data directory: --data-dir, else the one this environment resolves. Every other action
 // works on the installed one and is given a data directory only when --data-dir names one to check against it.
-async function service(action, { linger = false, dataDir, coordinator, sink } = {}) {
+async function service(action, { linger = false, dataDir, coordinator, sink, report } = {}) {
   await host.runBackgroundHost(action, {
     platform: process.platform,
     home: homedir(),
@@ -91,6 +103,7 @@ async function service(action, { linger = false, dataDir, coordinator, sink } = 
     linger,
     run: host.runCommand,
     out: sink ?? out,
+    report,
     coordinator,
   });
 }
@@ -187,17 +200,42 @@ try {
         launcher: () => launcher.uninstallCommand(launcherContext()),
         err: (line) => console.error(line),
       });
+      // After the service is gone, so the background host is not holding the data folder.
+      if (command.credentials)
+        process.exitCode ||= await cli.forgetCredentialsCommand({
+          dataDir: resolveData(),
+          out,
+          err: (line) => console.error(line),
+        });
       break;
     default: {
       const context = {
         dataDir: resolveData(),
         out,
         err: (line) => console.error(line),
-        service: (sink) => service("status", { sink }),
+        service: (sink, report) => service("status", { sink, report }),
       };
       if (command.kind === "pair") process.exitCode = await cli.pairCommand(context);
       else if (command.kind === "mcp")
         process.exitCode = await (await import(dist("mcp.js"))).mcpCommand(context);
+      else if (command.kind === "findings")
+        process.exitCode = await cli.findingsCommand(context, command);
+      else if (command.kind === "scan") process.exitCode = await cli.scanCommand(context, command);
+      else if (command.kind === "export")
+        process.exitCode = await cli.exportCommand(context, command);
+      else if (command.kind === "open")
+        process.exitCode = await cli.openCommand(
+          {
+            ...context,
+            // Only an installed app runs this script with its own exe, which is what gets started.
+            ...(electron && { launch: openApp }),
+          },
+          command,
+        );
+      else if (command.kind === "backup")
+        process.exitCode = await cli.backupCommand(context, command);
+      else if (command.kind === "restore")
+        process.exitCode = await cli.restoreCommand(context, command);
       else if (command.kind === "doctor")
         process.exitCode = await cli.doctorCommand(context, {
           compact: command.compact,

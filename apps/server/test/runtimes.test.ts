@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { Dependency, Project } from "@versionstead/contracts/monitoring";
-import { declaredRuntimes, pcRuntimes } from "../dist/adapters/runtimes.js";
+import { declaredRuntimes, nodeConflict, pcRuntimes } from "../dist/adapters/runtimes.js";
 import { inspectProject, selectDirectory } from "../dist/adapters/projects.js";
 import { inspectRepository } from "../dist/adapters/repositories.js";
 
@@ -79,12 +79,8 @@ test("declared runtimes use the lowest engines major, numeric version files, pnp
     ],
   );
   assert.deepEqual(runtimes, [
-    {
-      product: "nodejs",
-      cycle: "20",
-      version: "^20.9.0 || >=22",
-      sources: ["engines.node", ".nvmrc"],
-    },
+    // The version file's own version is the one in use; the engines floor agrees with it.
+    { product: "nodejs", cycle: "20", version: "20.11.1", sources: [".nvmrc", "engines.node"] },
     { product: "nodejs", cycle: "22", version: "22", sources: [".node-version"] },
     { product: "pnpm", cycle: "9", version: "9.15.0", sources: ["packageManager"] },
     { product: "electron", cycle: "38", version: "38.2.1", sources: ["electron in the lockfile"] },
@@ -94,6 +90,185 @@ test("declared runtimes use the lowest engines major, numeric version files, pnp
     declaredRuntimes({ engines: { node: ">=18 <20 || >=22" } }, none, []).runtimes[0].cycle,
     "18",
   );
+});
+
+test("a project's own frameworks are checked by their locked version, a transitive copy is not", () => {
+  const direct = (name: string, resolved: string): Dependency => ({
+    ...locked(name, resolved),
+    role: "production",
+  });
+  const { runtimes, notes } = declaredRuntimes({}, none, [
+    direct("next", "14.2.3"),
+    direct("nuxt", "3.11.0"),
+    direct("@angular/core", "19.2.0"),
+    { ...direct("react", "18.3.1"), role: "development" },
+    direct("vue", "3.4.38"),
+    // Another package's React says nothing about the project's own.
+    locked("react", "17.0.2"),
+    { ...direct("vue", "2.7.16"), origin: "unknown" },
+    direct("preact", "10.0.0"),
+  ]);
+  assert.deepEqual(runtimes, [
+    { product: "nextjs", cycle: "14", version: "14.2.3", sources: ["next in the lockfile"] },
+    { product: "nuxt", cycle: "3", version: "3.11.0", sources: ["nuxt in the lockfile"] },
+    {
+      product: "angular",
+      cycle: "19",
+      version: "19.2.0",
+      sources: ["@angular/core in the lockfile"],
+    },
+    { product: "react", cycle: "18", version: "18.3.1", sources: ["react in the lockfile"] },
+    // endoflife.date lists Vue by minor line.
+    { product: "vue", cycle: "3.4", version: "3.4.38", sources: ["vue in the lockfile"] },
+  ]);
+  assert.deepEqual(notes, []);
+});
+
+test("volta.node, .tool-versions and engines.bun name runtimes too", () => {
+  const result = declaredRuntimes(
+    { volta: { node: "20.11.1" }, engines: { bun: ">=1.1", node: ">=22" } },
+    {
+      ...none,
+      toolVersions:
+        "# tools\nnodejs 22.3.0 20.1.0\nbun 1.2.3 # pinned\npnpm 9.15.0\npython 3.12.1\nnode lts\n",
+    },
+    [],
+  );
+  assert.deepEqual(result.runtimes, [
+    { product: "nodejs", cycle: "20", version: "20.11.1", sources: ["volta.node"] },
+    // The first version on a line is the one in use; the rest are fallbacks.
+    {
+      product: "nodejs",
+      cycle: "22",
+      version: "22.3.0",
+      sources: [".tool-versions", "engines.node"],
+    },
+    { product: "bun", cycle: "1", version: "1.2.3", sources: [".tool-versions", "engines.bun"] },
+    { product: "pnpm", cycle: "9", version: "9.15.0", sources: [".tool-versions"] },
+  ]);
+  assert.deepEqual(result.notes, [
+    '.tool-versions names "lts"; only numeric Node.js versions are checked for end of life.',
+    "engines.node (>=22) does not include Node.js 20.11.1 (volta.node).",
+  ]);
+  assert.equal("nodeRange" in result, false, "volta.node names the Node.js in use");
+  assert.equal(
+    "nodeRange" in
+      declaredRuntimes({ engines: { node: ">=22" } }, { ...none, toolVersions: "node 22" }, []),
+    false,
+  );
+  // A tool file that names no Node.js leaves This PC's to be held to the range.
+  assert.equal(
+    declaredRuntimes({ engines: { node: ">=22" } }, { ...none, toolVersions: "bun 1.2.3" }, [])
+      .nodeRange,
+    ">=22",
+  );
+  assert.deepEqual(declaredRuntimes({ engines: { bun: "^1.1.0" } }, none, []), {
+    runtimes: [{ product: "bun", cycle: "1", version: "^1.1.0", sources: ["engines.bun"] }],
+    notes: [],
+  });
+  assert.deepEqual(declaredRuntimes({ engines: { bun: "canary" } }, none, []), {
+    runtimes: [],
+    notes: ["engines.bun is not a valid SemVer range; its Bun end of life was not checked."],
+  });
+  const unsafe = declaredRuntimes(
+    { volta: { node: "$(id)" } },
+    { ...none, toolVersions: "bun $(id)\npnpm latest\n" },
+    [],
+  );
+  assert.deepEqual(unsafe.runtimes, []);
+  assert.deepEqual(unsafe.notes, [
+    "volta.node has an unsupported value; its Node.js end of life was not checked.",
+    ".tool-versions has an unsupported value; its Bun end of life was not checked.",
+    '.tool-versions names "latest"; only numeric pnpm versions are checked for end of life.',
+  ]);
+});
+
+test("a version file names the Node.js in use, so an engines.node floor below it is a note, not a runtime", () => {
+  const floor = { engines: { node: ">=16" } };
+  assert.deepEqual(declaredRuntimes(floor, { nvmrc: "22.3.0", nodeVersion: null }, []), {
+    runtimes: [{ product: "nodejs", cycle: "22", version: "22.3.0", sources: [".nvmrc"] }],
+    notes: [
+      "engines.node allows Node.js 16 and later; .nvmrc names the version in use, so only that is checked for end of life.",
+    ],
+  });
+  assert.deepEqual(declaredRuntimes(floor, { nvmrc: "20", nodeVersion: "22" }, []).notes, [
+    "engines.node allows Node.js 16 and later; .nvmrc and .node-version name the version in use, so only that is checked for end of life.",
+  ]);
+  // Nothing else names a version: the floor is all that is declared, and it is still checked.
+  assert.deepEqual(declaredRuntimes(floor, none, []), {
+    runtimes: [{ product: "nodejs", cycle: "16", version: ">=16", sources: ["engines.node"] }],
+    notes: [],
+    // No file names the Node.js in use, so the range is left for This PC's Node.js to be held to.
+    nodeRange: ">=16",
+  });
+  // A version file that names no number does not say what is in use.
+  const alias = declaredRuntimes(floor, { nvmrc: "lts/*", nodeVersion: null }, []);
+  assert.deepEqual(
+    alias.runtimes.map((runtime) => [runtime.cycle, runtime.sources]),
+    [["16", ["engines.node"]]],
+  );
+});
+
+test("a version file outside engines.node is a note, and the range is handed on only when no file names a version", () => {
+  const strict = { engines: { node: " >=22 " } };
+  const outside = declaredRuntimes(strict, { nvmrc: "20.11.1", nodeVersion: null }, []);
+  assert.ok(
+    outside.notes.includes("engines.node (>=22) does not include Node.js 20.11.1 (.nvmrc)."),
+    outside.notes.join(" | "),
+  );
+  assert.equal("nodeRange" in outside, false, "The file names the version in use, not This PC");
+  const inside = declaredRuntimes(strict, { nvmrc: "22", nodeVersion: null }, []);
+  assert.deepEqual(inside.notes, [], "Some Node.js 22 is allowed");
+  assert.equal("nodeRange" in inside, false);
+  // An alias names no number, yet it still says a version manager picks the Node.js.
+  assert.equal(
+    "nodeRange" in declaredRuntimes(strict, { nvmrc: "lts/*", nodeVersion: null }, []),
+    false,
+  );
+  assert.equal(declaredRuntimes(strict, none, []).nodeRange, ">=22");
+  assert.equal("nodeRange" in declaredRuntimes({ engines: { node: "soon" } }, none, []), false);
+});
+
+test("a Node.js range is held to each declared Node.js: a floor by its lowest version, a version by overlap", () => {
+  const node = (version: string, ...sources: string[]) => ({
+    product: "nodejs" as const,
+    cycle: "0",
+    version,
+    sources,
+  });
+  assert.equal(nodeConflict(">=22", [node("20.11.1", ".nvmrc")]), "20.11.1 (.nvmrc)");
+  assert.equal(
+    nodeConflict(">=22", [node("20.11.1", ".nvmrc", "engines.node")]),
+    "20.11.1 (.nvmrc)",
+  );
+  assert.equal(nodeConflict(">=22", [node("20", ".node-version")]), "20 (.node-version)");
+  assert.equal(
+    nodeConflict("^20.19.0 || >=22.12.0", [node("22", ".nvmrc")]),
+    null,
+    "Some Node.js 22 is in the range, and a bare major does not say which one runs",
+  );
+  assert.equal(
+    nodeConflict(">=20", [node(">=18", "engines.node")]),
+    "18.0.0, the lowest version engines.node allows",
+  );
+  assert.equal(nodeConflict(">=18", [node(">=20", "engines.node")]), null);
+  assert.equal(
+    nodeConflict(">=22", [
+      node("24.1.0", ".nvmrc"),
+      node("20.11.1", "Node.js on the owner's PATH"),
+    ]),
+    "20.11.1 (Node.js on the owner's PATH)",
+    "The first Node.js left out is named",
+  );
+  assert.equal(
+    nodeConflict(">=22", [
+      { product: "pnpm", cycle: "9", version: "9.15.0", sources: ["packageManager"] },
+    ]),
+    null,
+    "Only Node.js is held to a Node.js range",
+  );
+  assert.equal(nodeConflict(">=22", []), null);
+  assert.equal(nodeConflict("whenever", [node("20.11.1", ".nvmrc")]), null);
 });
 
 test("unusual runtime declarations become notes, never guesses", () => {
@@ -235,7 +410,24 @@ test("project inputs carry runtimes without failing on an unreadable runtime fil
   await writeFile(join(root, ".nvmrc"), "22\n");
   const changed = await inspectProject(root);
   assert.notEqual(changed.inputFingerprint, before, "Runtime files are collected inputs");
-  assert.equal(changed.runtimes.length, 2);
+  assert.deepEqual(
+    changed.runtimes.map((runtime) => [runtime.cycle, runtime.sources]),
+    [["22", [".nvmrc"]]],
+    "The readable file names the version in use, and the engines floor becomes a note",
+  );
+  assert.ok(
+    changed.coverage.some((line) => /^engines\.node allows Node\.js 20 and later/.test(line)),
+  );
+  await writeFile(join(root, ".tool-versions"), "bun 1.2.3\n");
+  const tools = await inspectProject(root);
+  assert.notEqual(tools.inputFingerprint, changed.inputFingerprint);
+  assert.deepEqual(
+    tools.runtimes.map((runtime) => [runtime.product, runtime.version, runtime.sources]),
+    [
+      ["nodejs", "22", [".nvmrc"]],
+      ["bun", "1.2.3", [".tool-versions"]],
+    ],
+  );
 });
 
 test("selected GitHub repositories read .nvmrc and .node-version at the resolved commit", async () => {
@@ -244,6 +436,7 @@ test("selected GitHub repositories read .nvmrc and .node-version at the resolved
     "package.json": JSON.stringify({ dependencies: { example: "^1.0.0" } }),
     "package-lock.json": lockfile,
     ".nvmrc": "v18.20.4\n",
+    ".tool-versions": "pnpm 9.15.0\n",
   };
   const requested = [];
   const fetcher = async (input) => {
@@ -260,6 +453,7 @@ test("selected GitHub repositories read .nvmrc and .node-version at the resolved
   assert.ok(requested.includes(".nvmrc") && requested.includes(".node-version"));
   assert.deepEqual(inputs.runtimes, [
     { product: "nodejs", cycle: "18", version: "18.20.4", sources: [".nvmrc"] },
+    { product: "pnpm", cycle: "9", version: "9.15.0", sources: [".tool-versions"] },
   ]);
 });
 

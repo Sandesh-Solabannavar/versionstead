@@ -3,6 +3,7 @@ import {
   BrowserWindow,
   clipboard,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
@@ -27,14 +28,17 @@ import {
   ensureCoordinator,
   forwardRequest,
   pollCoordinator,
+  releaseToAnnounce,
   readyCoordinator,
   recoverCoordinator,
   restartCoordinator,
   restartUpdatedCoordinator,
+  disconnectedResponse,
   StartupError,
   startupFailureMessage,
   stopMonitoringDetail,
   usePackagedRuntime,
+  summaryNotice,
   summaryToShow,
   webRoot,
   type CoordinatorPoll,
@@ -44,6 +48,7 @@ import { readWebFile, responseHeaders } from "@versionstead/server/web-files";
 import { readRuntime } from "@versionstead/server/runtime";
 import { ownAppImage } from "@versionstead/server/appimage";
 import { externalApplicationUrl } from "./navigation.js";
+import { keepDesktopLog } from "./log.js";
 import { decodeAcceptedResponse } from "@versionstead/contracts/monitoring";
 import {
   decodeActionRequest,
@@ -58,6 +63,8 @@ import {
   decodeGlobalToolUpdateBatch,
   decodeGlobalToolUpdateBatchRequest,
   decodeGlobalToolUpdateBatchStatus,
+  decodeGlobalToolUpdateHistory,
+  decodeGlobalToolUpdateOutput,
   decodeGlobalToolUpdateRequest,
   decodeGlobalToolUpdateRun,
   decodeGlobalToolUpdateRuns,
@@ -66,7 +73,9 @@ import {
   currentUpdateItems,
   GlobalToolUpdateRunner,
   globalToolUpdateDependencies,
+  previousVersionItem,
 } from "./global-tool-updates.js";
+import { readUpdateHistory, recordUpdate } from "./update-history.js";
 import { runRemoteUpdates } from "./remote-updates.js";
 import { AppUpdateController, createUpdater, relaunchAppImage } from "./app-updater.js";
 import {
@@ -78,6 +87,8 @@ import {
   decodeLoginItemState,
   desktopChannels,
   decodeWindowTheme,
+  decodeShowShortcutChange,
+  decodeShowShortcutState,
   decodeWindowPreferences,
   type WindowPreferences,
 } from "@versionstead/contracts/desktop";
@@ -96,16 +107,32 @@ import {
   initialWindowBounds,
   keypadZoomAction,
   loadWindowPreferences,
+  applyShowShortcut,
+  dockMenu,
+  showShortcutAvailable,
+  taskbarTasks,
+  windowRoute,
   makeAltMenuTap,
   maximizedToSave,
   rendererRecovery,
   roundWindowBounds,
   saveWindowPreferences,
+  launchAddressPath,
   secondInstanceAction,
   titleBarHeight,
   titleBarOptions,
   trayAttention,
+  monitorIsOlder,
+  notificationShown,
+  staleMonitoringAdvice,
+  trayCanRestart,
+  quitWarning,
+  showError,
+  trayIconPixels,
+  trayScan,
   traySignature,
+  trayState,
+  type TrayState,
   trayTooltip,
   windowBoundsFit,
   wireWindowReveal,
@@ -118,6 +145,8 @@ import {
   watchLinuxColorScheme,
 } from "./startup.js";
 
+// Before anything can fail: an installed app has no console, so its errors go to a file too.
+keepDesktopLog(dataDir);
 const smoke = !app.isPackaged && process.argv.includes("--smoke-test");
 // A login entry starts the tray app without a window; launching it by hand still shows one.
 const startHidden = process.argv.includes("--hidden");
@@ -153,6 +182,8 @@ export let tray: Tray | null = null;
 // Set once the protocol handler and first window exist.
 let started = false;
 let monitoringStopped = false;
+/** Why monitoring could not be reached at launch, for the window's banner; null once it answers. */
+let startupProblem: string | null = null;
 let quitting = false;
 let polling = false;
 // The last good tray poll; the full snapshot is read again only when its revision changes.
@@ -166,6 +197,7 @@ const notifications = new Map<string, Notification>();
 export const projectActionRunner = new ProjectActionRunner();
 export const globalToolUpdateRunner = new GlobalToolUpdateRunner({
   ...globalToolUpdateDependencies,
+  record: (entry) => recordUpdate(app.getPath("userData"), entry),
   refresh: async () => {
     const connected = await readyCoordinator();
     if (!connected) throw new Error("Monitoring is unavailable.");
@@ -190,6 +222,8 @@ let preferencesWrite: Promise<void> = Promise.resolve();
 let preferencesTimer: ReturnType<typeof setTimeout> | undefined;
 let lastTraySignature: string | null = null;
 let pendingSecondInstance: "show" | null = null;
+// The page a `versionstead://open/...` launch asked for before the first window existed.
+let pendingPath: string | null = null;
 let linuxThemeWatcher: { stop: () => void } | null = null;
 const stopLinuxThemeWatcher = () => {
   linuxThemeWatcher?.stop();
@@ -285,13 +319,20 @@ function trustedLocation(value: string) {
   }
 }
 
-export async function showWindow(path = "/") {
+export async function showWindow(path = "/", always = false) {
   // During startup the first window is about to appear; never load early or create a second one.
   if (!started) return;
   const created = !window || window.isDestroyed();
   if (created) await createWindow(!smoke, path);
   if (!window) return;
-  if (!created && path !== "/") await window.loadURL(`versionstead://app${path}`);
+  // A plain "show" keeps the page that is open; an address names its page, the first one included.
+  // The running app is told to go there, so a reload does not throw away what the owner was doing.
+  const contents = window.webContents;
+  const route = created
+    ? "keep"
+    : windowRoute(path, always, !contents.isLoading() && trustedLocation(contents.getURL()));
+  if (route === "send") contents.send(desktopChannels.navigate, path);
+  else if (route === "load") await window.loadURL(`versionstead://app${path}`);
   if (window.isMinimized()) window.restore();
   window.show();
   if (process.platform === "darwin") app.focus({ steal: true });
@@ -376,10 +417,7 @@ async function createWindow(show = !smoke, initialPath = "/") {
     const destination = externalApplicationUrl(url);
     if (destination && window && trustedLocation(window.webContents.getURL())) {
       void shell.openExternal(destination).catch(() => {
-        dialog.showErrorBox(
-          "Versionstead",
-          "The link could not open. Check your default browser and retry.",
-        );
+        showError(dialog, "The link could not open. Check your default browser and retry.");
       });
     }
     return { action: "deny" };
@@ -420,27 +458,8 @@ async function createWindow(show = !smoke, initialPath = "/") {
   await window.loadURL(`versionstead://app${initialPath}`);
 }
 
-export function trayIcon() {
-  // A small native bitmap avoids an asset pipeline while keeping the tray icon visible on Windows.
-  const pixels = Buffer.alloc(32 * 32 * 4);
-  for (let y = 3; y < 29; y++) {
-    for (let x = 3; x < 29; x++) {
-      const index = (y * 32 + x) * 4;
-      const letter =
-        y >= 9 &&
-        y <= 23 &&
-        (Math.abs(x - (9 + (y - 9) * 0.5)) < 2 || Math.abs(x - (23 - (y - 9) * 0.5)) < 2);
-      const cornerX = x < 9 ? 9 - x : x > 22 ? x - 22 : 0;
-      const cornerY = y < 9 ? 9 - y : y > 22 ? y - 22 : 0;
-      if (cornerX * cornerX + cornerY * cornerY > 36) continue;
-      // Electron's native Windows bitmap uses BGRA byte order.
-      pixels[index] = letter ? 255 : 245;
-      pixels[index + 1] = letter ? 255 : 104;
-      pixels[index + 2] = letter ? 255 : 48;
-      pixels[index + 3] = 255;
-    }
-  }
-  return nativeImage.createFromBitmap(pixels, {
+export function trayIcon(state?: TrayState) {
+  return nativeImage.createFromBitmap(trayIconPixels(state), {
     width: 32,
     height: 32,
     // macOS shows the 32 px bitmap at 2x: the 16 pt menu-bar size.
@@ -457,13 +476,27 @@ function reopenFailed() {
 /** The tray's Start and Restart monitoring failure: a StartupError's own message, else the generic advice. */
 function showStartupFailure(verb: "start" | "restart") {
   return (error: unknown) => {
-    dialog.showErrorBox(
-      "Versionstead",
+    showError(
+      dialog,
       error instanceof StartupError
         ? error.message
         : `Monitoring could not ${verb}. Check Node.js 24 and the background host status, then retry. Saved evidence is retained.`,
     );
   };
+}
+
+/**
+ * How many packages are to fix, on the app's own icon: the dock on macOS and launchers that take a
+ * count on Linux, and a dot on the Windows taskbar button, which takes a picture and its description
+ * instead of a number. Each is best effort: the tray and the window say the same.
+ */
+function showBadge(fixable: number) {
+  if (process.platform !== "win32") app.setBadgeCount(fixable);
+  else if (window && !window.isDestroyed())
+    window.setOverlayIcon(
+      fixable ? trayIcon("attention").crop({ x: 17, y: 17, width: 15, height: 15 }) : null,
+      fixable ? `${fixable} to fix` : "",
+    );
 }
 
 async function updateTray() {
@@ -472,6 +505,7 @@ async function updateTray() {
   const connected = await pollCoordinator(lastPoll, reconcile);
   if (connected) {
     lastPoll = connected;
+    startupProblem = null;
     if (reconcile && connected.projects) await projectActionRunner.reconcile(connected.projects);
   } else
     void recoverCoordinator(monitoringStopped)
@@ -481,16 +515,26 @@ async function updateTray() {
   const paused = connected?.settings.paused ?? false;
   const attention = connected?.attention ?? null;
   const counts = trayAttention(attention);
-  const signature = traySignature(runtime, paused, attention);
+  const release = connected?.appRelease?.version ?? null;
+  const scan = trayScan(connected?.scan ?? null, connected?.lastScanAt ?? null);
+  const signature = traySignature(runtime, paused, attention, release, scan);
+  // At every poll, so a window opened since the last one gets its dot. A monitor that cannot be
+  // reached leaves the last count: clearing it would read as nothing to fix.
+  if (connected) showBadge(attention?.fixable ?? 0);
   if (tray && signature !== lastTraySignature) {
     lastTraySignature = signature;
-    tray.setToolTip(trayTooltip(Boolean(connected), paused, attention));
+    tray.setToolTip(
+      trayTooltip(Boolean(connected), paused, attention, Boolean(connected?.scan?.active)),
+    );
+    tray.setImage(trayIcon(trayState(Boolean(connected), paused, attention)));
     tray.setContextMenu(
       Menu.buildFromTemplate([
         // Some Linux trays show no tooltip, so the menu says it too.
         ...(counts
           ? [{ label: counts, click: () => void showWindow("/?filter=all").catch(reopenFailed) }]
           : []),
+        ...(release ? [{ label: `Versionstead ${release} is available`, click: showUpdates }] : []),
+        ...(scan.line ? [{ label: scan.line, enabled: false }] : []),
         {
           label: "Open Versionstead",
           click: () => {
@@ -504,6 +548,18 @@ async function updateTray() {
             void action("/api/scans", "POST", { target: "all" });
           },
         },
+        // Shown only while a scan runs; greyed once it writes its evidence and cannot be stopped.
+        ...(connected?.scan?.active
+          ? [
+              {
+                label: "Cancel scan",
+                enabled: scan.cancel !== null,
+                click: () => {
+                  void action("/api/scans/cancel", "POST", { scanId: scan.cancel });
+                },
+              },
+            ]
+          : []),
         {
           label: paused ? "Resume scans" : "Pause scans",
           enabled: Boolean(runtime),
@@ -524,7 +580,7 @@ async function updateTray() {
         },
         {
           label: "Restart monitoring",
-          enabled: runtime?.host === "session" && runtime.mode === "interactive",
+          enabled: trayCanRestart(runtime),
           click: () => {
             monitoringStopped = false;
             void restartCoordinator()
@@ -539,7 +595,7 @@ async function updateTray() {
             void stopMonitoring();
           },
         },
-        { label: "Quit Versionstead UI", click: () => app.quit() },
+        { label: "Quit Versionstead UI", click: () => void quitWhenAsked() },
       ]),
     );
   }
@@ -560,11 +616,31 @@ async function action(path: string, method: string, body?: unknown) {
     if (!response.ok) throw new Error("Coordinator rejected the action");
     await updateTray();
   } catch {
-    dialog.showErrorBox(
-      "Versionstead",
+    showError(
+      dialog,
       "The action could not be completed. Open Background monitoring to inspect the current connection and retry.",
     );
   }
+}
+
+/**
+ * The owner's Quit. Asked only here: a signal, the end of the session and the installer's --quit
+ * must not wait for an answer nobody is there to give.
+ */
+async function quitWhenAsked() {
+  const warning = quitWarning(globalToolUpdateRunner.active, projectActionRunner.active);
+  if (warning) {
+    const { response } = await dialog.showMessageBox({
+      type: "warning",
+      buttons: ["Keep running", "Quit anyway"],
+      defaultId: 0,
+      cancelId: 0,
+      title: "Quit Versionstead?",
+      ...warning,
+    });
+    if (response !== 1) return;
+  }
+  app.quit();
 }
 
 async function stopMonitoring() {
@@ -585,6 +661,21 @@ async function stopMonitoring() {
   }
 }
 
+/** Opens the window with the update drawer, which the page shows for the `#updates` address. */
+const showUpdates = () =>
+  void (async () => {
+    if (!window || window.isDestroyed()) return showWindow("/#updates");
+    await showWindow();
+    // On the home page this changes the address inside the page, which listens for it. Electron 44
+    // rejects such a load although the address changed, so the rejection says nothing here.
+    await window.loadURL("versionstead://app/#updates").catch(() => {});
+  })().catch(reopenFailed);
+// Kept so the notification is not collected before it is clicked.
+let releaseNotice: Notification | null = null;
+let testNotice: Notification | null = null;
+// shortcut: a release is announced again after each start of the app, keep the version on disk if that nags.
+let announcedRelease: string | null = null;
+
 async function pollNotifications() {
   if (polling || quitting) return;
   polling = true;
@@ -599,6 +690,20 @@ async function pollNotifications() {
     }
     for (const id of pendingReceipts) await acknowledgeSummary(connected.runtime, id);
     if (!connected.settings.notifyNewFindings) return;
+    const release = releaseToAnnounce(connected.appRelease, announcedRelease);
+    if (release) {
+      announcedRelease = release;
+      releaseNotice = new Notification({
+        id: "versionstead-release",
+        groupId: "monitoring",
+        title: `Versionstead ${release} is available`,
+        body: "Open Versionstead to download it, or to skip this version.",
+        icon: trayIcon(),
+        silent: true,
+      });
+      releaseNotice.once("click", showUpdates);
+      releaseNotice.show();
+    }
     // Quiet hours hold the native notification until they end; the in-app summary is unaffected.
     const summary = summaryToShow(
       connected.notificationSummary,
@@ -606,13 +711,15 @@ async function pollNotifications() {
     );
     if (!summary) return;
     notifications.clear();
+    const notice = summaryNotice(summary);
     const notification = new Notification({
       id: "versionstead-summary",
       groupId: "monitoring",
       title: summary.title,
       body: summary.body,
       icon: trayIcon(),
-      silent: true,
+      silent: notice.silent,
+      urgency: notice.urgency,
     });
     notifications.set(summary.id, notification);
     notification.once("show", () => {
@@ -626,7 +733,7 @@ async function pollNotifications() {
     notification.once("failed", () => notifications.delete(summary.id));
     notification.once("close", () => notifications.delete(summary.id));
     notification.once("click", () => {
-      void showWindow(`/?filter=${summary.filter}`).catch(reopenFailed);
+      void showWindow(notice.path).catch(reopenFailed);
     });
     notification.show();
   } catch {
@@ -660,6 +767,7 @@ function fail(error: unknown) {
     console.error(
       `Desktop smoke diagnostic: ${error instanceof Error ? error.message : "unknown error"}`,
     );
+  // The one box that waits on purpose: the app exits right after, which would close any other kind.
   else if (!started) dialog.showErrorBox("Versionstead", message);
   stopLinuxThemeWatcher();
   app.exit(1);
@@ -674,6 +782,13 @@ if (!app.requestSingleInstanceLock()) {
   // Only the lock-holding instance may clear Chromium GPU caches for this userData profile.
   clearStaleGpuCachesSync(app.getPath("userData"), process.versions.electron);
   app.on("second-instance", (_event, argv) => {
+    // An address only chooses a page, and is read before --quit and --hidden so it cannot carry them.
+    const path = launchAddressPath(argv);
+    if (path) {
+      if (started) void showWindow(path, true).catch(reopenFailed);
+      else pendingPath = path;
+      return;
+    }
     const launchAction = secondInstanceAction(argv);
     if (launchAction === "quit") app.quit();
     else if (launchAction === "show") {
@@ -723,11 +838,31 @@ if (!app.requestSingleInstanceLock()) {
   void app
     .whenReady()
     .then(async () => {
-      Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenu()));
+      Menu.setApplicationMenu(
+        Menu.buildFromTemplate(applicationMenu(undefined, undefined, () => void quitWhenAsked())),
+      );
       // Read before anything saves window-settings.json: its absence is what marks a fresh install.
       const firstLaunch = !existsSync(join(app.getPath("userData"), "window-settings.json"));
       windowPreferences = await loadWindowPreferences(app.getPath("userData"));
       windowPreferencesLoaded = true;
+      await projectActionRunner.keep(app.getPath("userData"));
+      // The owner's shortcut from any app, and the taskbar's and Dock's own entries for the pages.
+      const showShortcut = () =>
+        decodeShowShortcutState(
+          applyShowShortcut(
+            globalShortcut,
+            windowPreferences.showShortcut === true,
+            showShortcutAvailable(process.platform, process.env),
+            () => void showWindow().catch(reopenFailed),
+          ),
+        );
+      if (windowPreferences.showShortcut) showShortcut();
+      app.once("will-quit", () => globalShortcut.unregisterAll());
+      if (process.platform === "win32" && app.isPackaged)
+        app.setUserTasks(taskbarTasks(process.execPath));
+      app.dock?.setMenu(
+        Menu.buildFromTemplate(dockMenu((path) => void showWindow(path, true).catch(reopenFailed))),
+      );
       if (commandAvailable())
         void (async () => {
           const directory = app.getPath("userData");
@@ -802,6 +937,16 @@ if (!app.requestSingleInstanceLock()) {
           await changeLoginItem(loginContext(), decodeLoginItemChange(input)),
         );
       });
+      ipcMain.handle(desktopChannels.showShortcut, (event) => {
+        assertActionSender(event);
+        return showShortcut();
+      });
+      ipcMain.handle(desktopChannels.showShortcutSet, async (event, input: unknown) => {
+        assertActionSender(event);
+        windowPreferences = { ...windowPreferences, showShortcut: decodeShowShortcutChange(input) };
+        await persistWindowPreferences();
+        return showShortcut();
+      });
       ipcMain.handle(desktopChannels.commandItem, async (event) => {
         assertActionSender(event);
         return commandState();
@@ -811,6 +956,26 @@ if (!app.requestSingleInstanceLock()) {
         // openPath answers with the reason it failed, which can name the path.
         if (await shell.openPath(join(dataDir, "logs")))
           throw new Error("The logs folder could not be opened.");
+      });
+      // AppRun passes --no-sandbox where the system blocks user namespaces (Ubuntu 24.04 and newer).
+      ipcMain.handle(desktopChannels.windowSandbox, (event) => {
+        assertActionSender(event);
+        return !app.commandLine.hasSwitch("no-sandbox");
+      });
+      ipcMain.handle(desktopChannels.testNotification, async (event) => {
+        assertActionSender(event);
+        if (!Notification.isSupported())
+          throw new Error("This system does not show desktop notifications.");
+        // Asked for by hand, so quiet hours and Notify about do not hold it.
+        testNotice = new Notification({
+          id: "versionstead-test",
+          groupId: "monitoring",
+          title: "Versionstead test notification",
+          body: "New findings are announced like this.",
+          icon: trayIcon(),
+          silent: true,
+        });
+        await notificationShown(testNotice);
       });
       ipcMain.handle(desktopChannels.commandItemSet, async (event, input: unknown) => {
         assertActionSender(event);
@@ -834,6 +999,7 @@ if (!app.requestSingleInstanceLock()) {
         userDataDir: app.getPath("userData"),
         currentVersion: app.getVersion(),
         toolUpdateActive: () => globalToolUpdateRunner.active,
+        commandActive: () => projectActionRunner.active,
         closeActions,
         // The closing work has already run, so this quit goes straight through before-quit.
         restart: () => {
@@ -856,6 +1022,10 @@ if (!app.requestSingleInstanceLock()) {
       ipcMain.handle(desktopChannels.appUpdateDownload, async (event) => {
         assertActionSender(event);
         return decodeAppUpdateState(await appUpdates.download());
+      });
+      ipcMain.handle(desktopChannels.appUpdateCancel, (event) => {
+        assertActionSender(event);
+        return decodeAppUpdateState(appUpdates.cancel());
       });
       ipcMain.handle(desktopChannels.appUpdateInstall, async (event) => {
         assertActionSender(event);
@@ -901,6 +1071,31 @@ if (!app.requestSingleInstanceLock()) {
         assertActionSender(event);
         return decodeGlobalToolUpdateRuns(globalToolUpdateRunner.read());
       });
+      ipcMain.handle(desktopChannels.globalToolUpdateOutput, (event, input: unknown) => {
+        assertActionSender(event);
+        return decodeGlobalToolUpdateOutput(
+          typeof input === "string" ? globalToolUpdateRunner.readOutput(input) : null,
+        );
+      });
+      ipcMain.handle(desktopChannels.globalToolUpdateHistory, async (event) => {
+        assertActionSender(event);
+        return decodeGlobalToolUpdateHistory(await readUpdateHistory(app.getPath("userData")));
+      });
+      ipcMain.handle(desktopChannels.globalToolUpdateBack, async (event, input: unknown) => {
+        assertActionSender(event);
+        const request = decodeGlobalToolUpdateRequest(input);
+        // The version asked for must be the one this app's own record says the last update replaced.
+        return decodeGlobalToolUpdateRun(
+          globalToolUpdateRunner.start(
+            previousVersionItem(
+              (await readyCoordinator())?.snapshot ?? null,
+              request,
+              await readUpdateHistory(app.getPath("userData")),
+            ),
+            true,
+          ),
+        );
+      });
       ipcMain.handle(desktopChannels.runProjectAction, async (event, input: unknown) => {
         assertActionSender(event);
         let request;
@@ -919,11 +1114,11 @@ if (!app.requestSingleInstanceLock()) {
       });
       ipcMain.handle(desktopChannels.openProject, async (event, input: unknown) => {
         assertActionSender(event);
-        const { projectId, target } = decodeOpenProjectRequest(input);
+        const { projectId, target, app: chosen } = decodeOpenProjectRequest(input);
         const connected = await readyCoordinator();
         const project = connected?.snapshot.projects.find((p) => p.id === projectId);
         if (!project) throw new Error("This selected project is unavailable. Refresh and retry.");
-        await openProject(project, target, shell);
+        await openProject(project, target, shell, process.platform, chosen);
       });
       ipcMain.handle(desktopChannels.projectActionShell, async (event) => {
         assertActionSender(event);
@@ -954,14 +1149,28 @@ if (!app.requestSingleInstanceLock()) {
           );
         });
       const appImage = ownAppImage();
-      if (updated && appImage)
-        await restartUpdatedCoordinator(appImage).catch(() =>
-          new Notification({
-            title: "Background monitoring still runs the previous version",
-            body: "Choose Restart monitoring in the tray menu, or run versionstead service restart.",
-          }).show(),
-        );
-      runtime = (await ensureCoordinator()).runtime;
+      // A package upgrade (a new .deb, or an installer run by hand) leaves the old monitor running too.
+      const older =
+        app.isPackaged &&
+        monitorIsOlder((await readyCoordinator())?.version ?? "", app.getVersion());
+      if ((updated && appImage) || older)
+        await restartUpdatedCoordinator(appImage).catch(async () => {
+          const body = staleMonitoringAdvice((await readyCoordinator())?.runtime ?? null);
+          if (body)
+            new Notification({
+              title: "Background monitoring still runs the previous version",
+              body,
+            }).show();
+        });
+      // Monitoring that cannot be reached must not close the app: the window opens and says why, the
+      // tray offers Start monitoring, and the next poll connects once the coordinator answers.
+      try {
+        runtime = (await ensureCoordinator()).runtime;
+      } catch (error) {
+        if (smoke) throw error;
+        startupProblem = startupFailureMessage(error);
+        console.error(startupProblem);
+      }
       if (smoke) console.log("Desktop smoke: coordinator ready");
       protocol.handle("versionstead", async (request) => {
         const url = new URL(request.url);
@@ -987,7 +1196,7 @@ if (!app.requestSingleInstanceLock()) {
           });
         }
         if (!runtime) runtime = (await readyCoordinator())?.runtime ?? null;
-        if (!runtime) return new Response("Coordinator disconnected", { status: 503 });
+        if (!runtime) return disconnectedResponse(startupProblem);
         const removingProject =
           request.method === "DELETE"
             ? /^\/api\/projects\/([a-zA-Z0-9-]{1,100})$/.exec(url.pathname)?.[1]
@@ -1020,7 +1229,7 @@ if (!app.requestSingleInstanceLock()) {
         );
         if (!response) {
           runtime = null;
-          return new Response("Coordinator disconnected", { status: 503 });
+          return disconnectedResponse(null);
         }
         if (
           response.ok &&
@@ -1039,9 +1248,20 @@ if (!app.requestSingleInstanceLock()) {
         void showWindow().catch(reopenFailed);
       });
       await updateTray();
-      await createWindow(!smoke && !startHidden);
+      // A failed start is shown even on a hidden launch, which has no other way to say so.
+      // A launch with an address opens at its page, and shows the window even on a hidden start.
+      const launchPath = launchAddressPath(process.argv);
+      await createWindow(
+        !smoke && (!startHidden || startupProblem !== null || launchPath !== null),
+        launchPath ?? "/",
+      );
       started = true;
-      if (pendingSecondInstance === "show") {
+      if (pendingPath) {
+        const path = pendingPath;
+        pendingPath = null;
+        pendingSecondInstance = null;
+        void showWindow(path, true).catch(reopenFailed);
+      } else if (pendingSecondInstance === "show") {
         pendingSecondInstance = null;
         void showWindow().catch(reopenFailed);
       }

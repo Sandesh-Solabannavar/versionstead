@@ -1,5 +1,16 @@
-import { highestVersion, listedFix } from "@versionstead/contracts/attention";
-import type { Dependency, Finding, Project } from "@versionstead/contracts/monitoring";
+import {
+  globalToolFix,
+  highestVersion,
+  listedFix,
+  toolAdvisories,
+} from "@versionstead/contracts/attention";
+import type {
+  Dependency,
+  Finding,
+  Installation,
+  Project,
+} from "@versionstead/contracts/monitoring";
+import { globalManagerNames } from "@versionstead/contracts/monitoring";
 import {
   compareFindings,
   dependencyFindings,
@@ -38,6 +49,8 @@ export type PackageItem = {
   ruleTargets: Finding[];
   /** Direct records with an advisory; empty when only other packages bring it in. */
   direct: Dependency[];
+  /** This PC's installed copies of a global tool with an advisory; empty in a project. */
+  tools: Installation[];
   fix: PackageFix | null;
   /** The last scan did not confirm these findings. */
   retained: boolean;
@@ -54,23 +67,39 @@ const advisoryId = (finding: Finding) => finding.advisoryUrl ?? finding.id;
  * needs an alias, another source, or a path that cannot be quoted gets no command.
  */
 function packageFix(
-  project: Project,
+  project: Project | null,
   direct: readonly Dependency[],
+  tools: readonly Installation[],
   advisories: readonly Finding[],
 ): PackageFix | null {
   const steps = new Map<string, FixStep>();
   const commands = new Map<string, UpgradeOption>();
   const newer: (string | null)[] = [];
-  for (const dependency of direct) {
-    const fix = listedFix(project, dependency, advisories);
-    if (!fix) continue;
+  const add = (
+    fix: { from: string; to: string; command: string } | null,
+    where: string,
+    update: string | null | undefined,
+  ) => {
+    if (!fix) return;
     const { from, to, command } = fix;
     steps.set(from, { from, to });
-    commands.set(command, { where: workspaceLabel(dependency.importer), command, version: to });
-    const option = dependencyUpgradeOption(project, dependency);
-    if (option && option.version !== to && versionAtLeast(option.version, to))
-      newer.push(option.version);
-  }
+    commands.set(command, { where, command, version: to });
+    if (update && update !== to && versionAtLeast(update, to)) newer.push(update);
+  };
+  if (project)
+    for (const dependency of direct)
+      add(
+        listedFix(project, dependency, advisories),
+        workspaceLabel(dependency.importer),
+        dependencyUpgradeOption(project, dependency)?.version,
+      );
+  // A global tool is installed at the listed version with the manager that holds it.
+  for (const tool of tools)
+    add(
+      globalToolFix(tool, advisories),
+      globalManagerNames[tool.manager ?? "npm"],
+      tool.availableVersion,
+    );
   if (!commands.size) return null;
   return {
     steps: [...steps.values()],
@@ -84,7 +113,10 @@ function packageFix(
 
 /** Packages with advisories, most severe first; among equals, the one with most advisories. */
 export function packageItems(
-  target: Pick<AttentionGroup, "id" | "label" | "project"> & { retained: boolean },
+  target: Pick<AttentionGroup, "id" | "label" | "project"> & {
+    retained: boolean;
+    tools?: readonly Installation[];
+  },
   findings: readonly Finding[],
 ): PackageItem[] {
   const byName = new Map<string, Finding[]>();
@@ -108,6 +140,9 @@ export function packageItems(
     const direct = (dependencies.get(name) ?? []).filter(
       (dependency) => dependencyFindings(dependency, advisories).length > 0,
     );
+    const tools = (target.tools ?? []).filter(
+      (tool) => toolAdvisories(tool, advisories).length > 0,
+    );
     return {
       key: `package:${target.id}:${name}`,
       subjectId: target.id,
@@ -118,14 +153,60 @@ export function packageItems(
       advisories,
       ruleTargets: unique(advisories, advisoryId).sort(compareFindings),
       direct,
-      fix: target.project ? packageFix(target.project, direct, advisories) : null,
+      tools,
+      fix: packageFix(target.project, direct, tools, advisories),
       retained: target.retained,
     };
   });
 }
 
+/** Every advisory of the package says only development dependencies lead to it; unknown is not that. */
+const developmentOnly = (item: PackageItem) =>
+  item.advisories.every((finding) => finding.developmentOnly === true);
+
+/** One of the package's advisories is on CISA's list of vulnerabilities known to be exploited. */
+export const knownExploited = (item: PackageItem) =>
+  item.advisories.some((finding) => finding.knownExploitedSince !== undefined);
+
+const roleLabels = {
+  production: "Dependency",
+  development: "Dev dependency",
+  optional: "Optional dependency",
+  transitive: "Indirect dependency",
+} as const;
+
+/**
+ * Only the repository's provider reported it (GitHub Dependabot alerts): it names a manifest but no
+ * installed version, so nothing here knows whether the package is direct, or how to update it.
+ */
+export const providerReported = (item: PackageItem) =>
+  item.direct.length === 0 &&
+  item.tools.length === 0 &&
+  item.advisories.every((finding) => finding.manifestPath !== undefined);
+
+/** "Dev dependency in 2 workspaces", or that another package brings it in, and where it ends up. */
+export function packageRole(item: PackageItem): string {
+  if (!item.project) return "Global tool";
+  if (providerReported(item)) return `In ${item.advisories[0]!.manifestPath}`;
+  const lead = item.direct[0];
+  if (!lead) return `${roleLabels.transitive}${developmentOnly(item) ? ", development only" : ""}`;
+  const workspaces = new Set(item.direct.map((dependency) => dependency.importer)).size;
+  const shipped =
+    item.direct.every((dependency) => dependency.role === "development") &&
+    item.advisories.some((finding) => finding.developmentOnly === false);
+  return `${roleLabels[lead.role]}${workspaces > 1 ? ` in ${workspaces} workspaces` : ""}${
+    shipped ? ", also needed by shipped code" : ""
+  }`;
+}
+
+/**
+ * Most severe first; at the same severity, what is known to be exploited, then what ships before
+ * what only development uses.
+ */
 export const comparePackages = (a: PackageItem, b: PackageItem) =>
   compareFindings({ ...a.advisories[0]!, name: "" }, { ...b.advisories[0]!, name: "" }) ||
+  Number(knownExploited(b)) - Number(knownExploited(a)) ||
+  Number(developmentOnly(a)) - Number(developmentOnly(b)) ||
   b.advisories.length - a.advisories.length ||
   a.name.localeCompare(b.name, "en") ||
   a.subjectLabel.localeCompare(b.subjectLabel, "en");
@@ -163,8 +244,15 @@ export function attentionQueue(groups: readonly AttentionGroup[], gaps: boolean)
     });
   return {
     fixable: packages.filter((item) => item.fix !== null),
-    unresolved: packages.filter((item) => item.fix === null && item.direct.length > 0),
-    indirect: packages.filter((item) => item.direct.length === 0),
+    // Nothing brings a global tool in: This PC's packages are never indirect.
+    unresolved: packages.filter(
+      (item) =>
+        item.fix === null &&
+        (item.direct.length > 0 || item.project === null || providerReported(item)),
+    ),
+    indirect: packages.filter(
+      (item) => item.project !== null && item.direct.length === 0 && !providerReported(item),
+    ),
     updates: sections("update"),
     lifecycle: sections("lifecycle"),
     other: sections("other"),

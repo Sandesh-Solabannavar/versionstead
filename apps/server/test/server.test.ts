@@ -139,7 +139,29 @@ test("private monitoring validates capabilities, origins, bodies, and durable mu
         .status,
       403,
     );
+    // A page on another local port is the same site, so the browser sends it the session cookie.
+    for (const [site, status] of [
+      ["same-site", 403],
+      ["something-new", 403],
+      ["same-origin", 200],
+      ["none", 200],
+    ] as const)
+      assert.equal(
+        (await call("/api/monitoring", "GET", undefined, { "Sec-Fetch-Site": site })).status,
+        status,
+        site,
+      );
     assert.equal((await call("/api/settings", "PATCH", { pcIntervalMinutes: 0 })).status, 400);
+    for (const body of [{}, { label: 5 }, { label: "" }, { label: "x".repeat(101) }])
+      assert.equal((await call("/api/device", "PATCH", body)).status, 400, JSON.stringify(body));
+    assert.equal(
+      (await call("/api/device", "PATCH", { label: "Den" }, { "Sec-Fetch-Site": "cross-site" }))
+        .status,
+      403,
+    );
+    const renamed = await call("/api/device", "PATCH", { label: " Den " });
+    assert.equal(renamed.status, 200);
+    assert.equal(((await renamed.json()) as { label: string }).label, "Den");
     for (const body of [
       { notificationScope: "everything" },
       { notificationScope: null },
@@ -369,18 +391,22 @@ test(
       authToken: token,
       application,
     });
-    const call = (path: string, method = "GET", body?: unknown) =>
+    const call = (path: string, method = "GET", body?: unknown, app?: string) =>
       fetch(`${server.origin}${path}`, {
         method,
         headers: {
           Authorization: `Bearer ${token}`,
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+          ...(app === undefined ? {} : { "X-Versionstead-App": app }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
+    const items = [
+      { installationId: "a".repeat(32), expectedVersion: "5.6.0", targetVersion: "5.7.2" },
+    ];
     try {
       assert.equal((await fetch(`${server.origin}/api/remote-updates/next`)).status, 401);
-      const poll = call("/api/remote-updates/next");
+      const poll = call("/api/remote-updates/next", "GET", undefined, "1".repeat(36));
       await new Promise((resolve) => setTimeout(resolve, 100));
       const started = application.remoteUpdates.start({ id: "c", label: "Laptop" }, "Desk", [
         { installationId: "a".repeat(32), expectedVersion: "5.6.0", targetVersion: "5.7.2" },
@@ -414,7 +440,20 @@ test(
       const missing = await call(unknown, "POST", {});
       assert.equal(missing.status, 400);
       assert.match(await missing.text(), /This PC is no longer connected\./);
-      assert.equal((await call("/api/remote-updates/next")).status, 204);
+      // The accepted start keeps this PC busy while the same app polls; a name that is not an id is none.
+      const same = call("/api/remote-updates/next", "GET", undefined, "not an id");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await assert.rejects(
+        application.remoteUpdates.start({ id: "d", label: "Other" }, "Desk", items),
+        /already running on Desk/,
+      );
+      // The app relaunched: it polls under another id, its batch went with it, and the PC is free.
+      const relaunched = call("/api/remote-updates/next", "GET", undefined, "2".repeat(36));
+      assert.equal((await same).status, 204);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      // Never answered here; closing the server settles it.
+      application.remoteUpdates.start({ id: "e", label: "Third" }, "Desk", items).catch(() => {});
+      assert.equal((await relaunched).status, 200);
     } finally {
       await server.close();
       await coordinator.close();
@@ -600,7 +639,7 @@ test("snapshot revisions drive ETag/304 responses while live progress has its ow
     assert.match(tag, /^"[^"]+"$/, "The revision is one quoted entity tag");
     const body =
       (await initial.json()) as import("@versionstead/contracts/monitoring").MonitoringSnapshot;
-    assert.equal(body.features, "settings-repositories-connections-v10");
+    assert.equal(body.features, "settings-repositories-connections-v11");
     assert.deepEqual(body, first.coordinator.snapshot(), "Cached and live parts form the snapshot");
     for (const [method, headers, status] of [
       ["GET", { "If-None-Match": tag }, 304],
@@ -831,14 +870,9 @@ test("a coordinator that cannot open its monitoring database says why, without l
        INSERT INTO monitoring_state VALUES (1, '{}', '{}', '[]');`,
       "The monitoring database contains an invalid monitoring snapshot.",
     ],
-    ...["not json", '{"preferences":{}}'].map((value) => [
-      `CREATE TABLE application_state (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
-       INSERT INTO application_state VALUES (1, '${value}');`,
-      "The monitoring database contains an invalid application state.",
-    ]),
     [
       randomBytes(4096),
-      "The monitoring database is damaged. Restore it from a backup or move it aside to start fresh.",
+      "The monitoring database is damaged. To fix it, run versionstead restore FILE with a backup made by versionstead backup, or move the database aside to start fresh.",
     ],
   ] as [string | Buffer, string][]) {
     for (const suffix of ["", "-wal", "-shm"])
@@ -1337,7 +1371,7 @@ test("a request that hits a damaged database names the fix, not the generic fail
   assert.equal(response.status, 500);
   assert.deepEqual(await response.json(), {
     error:
-      "The monitoring database is damaged, so changes are not being saved. Quit Versionstead, then restore it from a backup or move it aside to start fresh.",
+      "The monitoring database is damaged, so changes are not being saved. Quit Versionstead, then run versionstead restore FILE with a backup made by versionstead backup, or move the database aside to start fresh.",
   });
   write.mock.restore(); // Shutdown saves too.
 });

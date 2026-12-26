@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  appUpdatesManager,
   vendorTools,
   vendorUpdatable,
   type Installation,
@@ -8,6 +9,7 @@ import {
 import {
   globalToolUpdateActive,
   type GlobalToolUpdateBatch,
+  type GlobalToolUpdateRecord,
   type GlobalToolUpdateRequest,
   type GlobalToolUpdateRun,
 } from "@versionstead/contracts/global-tool-updates";
@@ -15,6 +17,7 @@ import {
   resolveGlobalToolUpdate,
   executeGlobalToolUpdate,
   verifyGlobalToolUpdate,
+  UpdateFailure,
 } from "@versionstead/server/adapters/global-tool-updates";
 import { InputError } from "@versionstead/server/adapters/projects";
 
@@ -27,6 +30,8 @@ type Dependencies = {
    * coordinator requests (read, then scan), each limited to 10 s, so about 20 s.
    */
   refresh: () => Promise<void>;
+  /** Keeps what an update that ran changed and when. A failure to keep it never fails the update. */
+  record?: (entry: GlobalToolUpdateRecord) => Promise<void>;
 };
 type Stage = Pick<GlobalToolUpdateRun, "status" | "message"> & { command?: string };
 type BatchItem = {
@@ -54,8 +59,9 @@ type BatchState = {
  * Whether an installation carries a verified public-registry update the runner may start. Update all
  * and paired PCs use this alone; only `start` also accepts a `vendorUpdatable` one.
  */
-const updatable = (item: Installation) =>
-  Boolean(item.rootId && item.packageId && item.manager && item.availableVersion) &&
+const updatable = (item: Installation): item is Installation & { manager: "npm" | "bun" } =>
+  Boolean(item.rootId && item.packageId && item.availableVersion) &&
+  appUpdatesManager(item.manager) &&
   item.updateStatus === "available" &&
   item.origin === "registry";
 
@@ -86,6 +92,12 @@ export function currentUpdateItems(
       throw new Error("This update changed. Scan this PC and review the current version.");
     return item;
   });
+  assertSettled(snapshot);
+  return items;
+}
+
+function assertSettled(snapshot: Pick<MonitoringSnapshot, "inventory" | "scanProgress"> | null) {
+  const inventory = snapshot?.inventory;
   if (
     inventory?.evidence.status === "scanning" ||
     snapshot?.scanProgress?.active?.kind === "pc" ||
@@ -94,12 +106,45 @@ export function currentUpdateItems(
     throw new Error("Wait for the PC scan to finish before updating.");
   if (inventory?.evidence.status === "failed" || inventory?.updateEvidence?.status === "failed")
     throw new Error("Scan this PC successfully before updating a previous result.");
-  return items;
+}
+
+/**
+ * The installation a "previous version back" request names, with that version as its target. Only
+ * the reverse of the newest recorded update of that tool is accepted: it must have succeeded, the
+ * tool must still be at the version it installed, and the request must name the version it replaced.
+ */
+export function previousVersionItem(
+  snapshot: Pick<MonitoringSnapshot, "inventory" | "scanProgress"> | null,
+  request: GlobalToolUpdateRequest,
+  history: readonly GlobalToolUpdateRecord[],
+): Installation {
+  const item = snapshot?.inventory.installations.find(
+    (candidate) => candidate.id === request.installationId,
+  );
+  const last = history.findLast(
+    (entry) => entry.rootId === item?.rootId && entry.name === item?.name,
+  );
+  if (
+    !item ||
+    item.version !== request.expectedVersion ||
+    !appUpdatesManager(item.manager) ||
+    !last?.ok ||
+    last.to !== item.version ||
+    last.from !== request.targetVersion ||
+    last.from === last.to
+  )
+    throw new Error(
+      "This tool changed since that update. Scan this PC and review the current version.",
+    );
+  assertSettled(snapshot);
+  return { ...item, availableVersion: request.targetVersion, updateStatus: "available" };
 }
 
 /** Provider updater: re-resolve ownership, lock the installer, execute, verify, refresh. */
 export class GlobalToolUpdateRunner {
   private runs = new Map<string, GlobalToolUpdateRun>();
+  /** By installation: the end of its last failed installer run. Memory only, and never in a status. */
+  private outputs = new Map<string, string>();
   private work = new Map<string, { controller: AbortController; done: Promise<void> }>();
   private batch: { state: BatchState; controller: AbortController; done: Promise<void> } | null =
     null;
@@ -121,7 +166,11 @@ export class GlobalToolUpdateRunner {
   readBatch(): GlobalToolUpdateBatch | null {
     return this.batch ? structuredClone(this.batch.state) : null;
   }
-  start(item: Installation) {
+  readOutput(installationId: string): string | null {
+    return this.outputs.get(installationId) ?? null;
+  }
+  /** `back`: `availableVersion` is the previous version to install again (see previousVersionItem). */
+  start(item: Installation, back = false) {
     if (this.closing) throw new Error("The desktop is shutting down.");
     if (this.batchRunning)
       throw new Error("Update all is running. Wait for it to finish or stop it.");
@@ -134,7 +183,7 @@ export class GlobalToolUpdateRunner {
     const state: GlobalToolUpdateRun = {
       installationId: item.id,
       rootId,
-      manager: item.manager ?? "vendor",
+      manager: appUpdatesManager(item.manager) ? item.manager : "vendor",
       name: item.name,
       packageId: item.packageId ?? item.vendor!,
       previousVersion: item.version,
@@ -151,7 +200,7 @@ export class GlobalToolUpdateRunner {
     const controller = new AbortController();
     const done = (async () => {
       try {
-        await this.perform(item, controller.signal, change);
+        await this.perform(item, controller.signal, change, back);
         // Closing leaves a vendor's updater running: a scan would read the CLI it is replacing.
         if (this.closing && item.vendor) return;
         // Also rescan after failure: an interrupted installation may have changed files.
@@ -262,9 +311,28 @@ export class GlobalToolUpdateRunner {
     item: Installation,
     signal: AbortSignal,
     report: (stage: Stage) => void,
+    back = false,
   ): Promise<boolean> {
+    this.outputs.delete(item.id);
+    // Only a run whose command started is recorded: a refusal before it changed nothing.
+    let ran = false;
+    const record = async (ok: boolean) => {
+      if (ran)
+        await this.dependencies
+          .record?.({
+            at: new Date().toISOString(),
+            rootId: item.rootId!,
+            manager: appUpdatesManager(item.manager) ? item.manager : "vendor",
+            name: item.name,
+            packageId: item.packageId ?? item.vendor!,
+            from: item.version,
+            to: item.availableVersion!,
+            ok,
+          })
+          .catch(() => {});
+    };
     try {
-      const plan = await this.dependencies.resolve(item, signal);
+      const plan = await this.dependencies.resolve(item, signal, { back });
       if (signal.aborted) throw new Error("The update was stopped. Scan this PC before retrying.");
       report({
         status: "updating",
@@ -272,19 +340,31 @@ export class GlobalToolUpdateRunner {
         // A vendor's updater installs the newest release, which may be newer than the one shown.
         message: item.vendor
           ? `Updating ${item.name}…`
-          : `Installing ${item.name} ${item.availableVersion}…`,
+          : back
+            ? `Installing ${item.name} ${item.availableVersion} back…`
+            : `Installing ${item.name} ${item.availableVersion}…`,
       });
+      ran = true;
       await this.dependencies.execute(plan, signal);
       report({ status: "verifying", message: "Verifying the installed version…" });
       await this.dependencies.verify(plan, item);
+      await record(true);
       report({
         status: "succeeded",
         message: item.vendor
           ? `${item.name} updated.`
-          : `${item.name} updated to ${item.availableVersion}.`,
+          : back
+            ? `${item.name} is back at ${item.availableVersion}.`
+            : `${item.name} updated to ${item.availableVersion}.`,
       });
       return true;
     } catch (error) {
+      if (error instanceof UpdateFailure && error.output) {
+        // Insertion order is age: the oldest goes first.
+        if (this.outputs.size >= 20) this.outputs.delete(this.outputs.keys().next().value!);
+        this.outputs.set(item.id, error.output);
+      }
+      await record(false);
       report({
         status: "failed",
         message:

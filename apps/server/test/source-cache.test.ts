@@ -269,7 +269,10 @@ test("a failed revalidation fails the check instead of serving old data as curre
   const renewed = await get("pkg", fetcher, cache);
   assert.equal(renewed.checkedAt, Date.now(), "The old entry still revalidates later");
   assert.ok(renewed.checkedAt > start + minutes(31));
-  assert.equal(calls.at(-1).headers["If-None-Match"], 'W/"v1"');
+  assert.equal(
+    calls.findLast((call) => call.kind === "registry").headers["If-None-Match"],
+    'W/"v1"',
+  );
 });
 
 test("invalid responses are validated like fresh ones and are never cached", async (t) => {
@@ -587,7 +590,8 @@ test("a failed OSV batch is retried instead of leaving every record unchecked", 
     undefined,
     time.cache(),
   );
-  assert.equal(count("querybatch"), 2);
+  // The failed call, its retry, and the question about the update candidate.
+  assert.equal(count("querybatch"), 3);
   assert.equal(result.dependencies[0].advisoryStatus, "checked");
   assert.deepEqual(result.errors, []);
   assert.equal(time.waits.length, 1);
@@ -624,7 +628,11 @@ test("advisory details are cached by id and modified time and shared by projects
     assert.equal(found[0].fixed, "1.5.0");
     assert.equal(found[0].detailsUnavailable, false);
   }
-  assert.equal(count("querybatch"), 2, "Queries depend on each project's own packages");
+  assert.equal(
+    count("querybatch"),
+    4,
+    "Each project asks about its own installed versions, then about its update candidates",
+  );
 
   modified = "2026-09-20T00:00:00Z";
   await run(["shared-a"]);
@@ -687,6 +695,42 @@ test("advisory details without a modified time are not reused, and failures are 
   assert.equal(flaky.count("detail"), 2);
 });
 
+test("a malicious-package advisory is critical although its record lists no severity", async () => {
+  // The shape of OSV's MAL-2025-20690 (flatmap-stream): no severity anywhere and no fixed version.
+  const malware = {
+    summary: "Malicious code in bad-pkg (npm)",
+    database_specific: { "malicious-packages-origins": [] },
+    affected: [
+      {
+        package: { ecosystem: "npm", name: "bad-pkg" },
+        ranges: [{ type: "SEMVER", events: [{ introduced: "0" }] }],
+      },
+    ],
+  };
+  const severityOf = async (id: string, detail: () => Response) => {
+    const { fetcher } = sources({
+      answer: {
+        querybatch: (queries) =>
+          Response.json({ results: queries.map(() => ({ vulns: [{ id }] })) }),
+        detail,
+      },
+    });
+    const result = await lookupDependencies([dependency("bad-pkg")], fetcher);
+    return result.advisories.get("bad-pkg@1.0.0")[0].severity;
+  };
+  assert.equal(await severityOf("MAL-2025-20690", () => Response.json(malware)), "critical");
+  assert.equal(
+    await severityOf("MAL-2025-20690", () => new Response("", { status: 404 })),
+    "critical",
+    "The ID alone names malware, so unavailable details do not lower it",
+  );
+  assert.equal(
+    await severityOf("GHSA-no-severity", () => Response.json(malware)),
+    "unknown",
+    "Any other advisory without a listed severity stays unknown",
+  );
+});
+
 test("projects scanned at the same time share one advisory-detail and one registry request", async (t) => {
   const time = clock(t);
   let release;
@@ -744,8 +788,9 @@ test("two projects sharing dependencies send fewer requests with the shared cach
   const before = await scanBoth(() => createSourceCache()); // a private cache per scan: the old behavior
   const shared = time.cache();
   const after = await scanBoth(() => shared);
-  assert.deepEqual(before, { registry: 8, querybatch: 2, detail: 2 });
-  assert.deepEqual(after, { registry: 5, querybatch: 2, detail: 1 });
+  // Each project asks OSV twice: about its installed versions, then about its update candidates.
+  assert.deepEqual(before, { registry: 8, querybatch: 4, detail: 2 });
+  assert.deepEqual(after, { registry: 5, querybatch: 4, detail: 1 });
   t.diagnostic(
     `requests for two projects sharing dependencies: before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`,
   );
@@ -818,7 +863,10 @@ test("This PC reuses project metadata and reports when it was actually checked",
 
   time.tick(minutes(25));
   const revalidated = await inspectGlobalSources(managers(), undefined, undefined, fetcher, cache);
-  assert.equal(calls.at(-1).headers["If-None-Match"], 'W/"v1"');
+  assert.equal(
+    calls.findLast((call) => call.kind === "registry").headers["If-None-Match"],
+    'W/"v1"',
+  );
   assert.equal(
     revalidated.installations[0].updateCheckedAt,
     new Date(start + minutes(35)).toISOString(),
@@ -876,8 +924,18 @@ test("one coordinator shares registry and advisory data between its project and 
     dataDir: join(base, "state"),
     mode: "background",
     nativeVersionLookup: false,
-    // No real vendor CLI is run or asked about.
-    vendorLookup: async () => ({ installations: [], unreadRoots: [], coverage: [], errors: [] }),
+    // No real vendor CLI, system package manager or pnpm folder of this machine is read.
+    inventoryReaders: {
+      vendors: async () => ({ installations: [], unreadRoots: [], coverage: [], errors: [] }),
+      system: async () => null,
+      pnpm: async () => ({
+        installations: [],
+        coverage: [],
+        errors: [],
+        rootId: "pnpm",
+        complete: true,
+      }),
+    },
   });
   coordinator.changeSettings({ paused: true });
   await coordinator.changeGlobalToolSources([

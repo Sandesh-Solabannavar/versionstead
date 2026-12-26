@@ -1,10 +1,13 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { Package as PackageIcon } from "lucide-react";
 import type { Finding, FindingRule, Project } from "@versionstead/contracts/monitoring";
 import { plainText } from "../exports";
 import { useMonitoring } from "../monitoring";
 import {
+  advisoryName,
   findingSummary,
+  dayLabel,
   isEffectiveDay,
   plural,
   ruleLabel,
@@ -24,7 +27,7 @@ import {
   useFailure,
   useNow,
 } from "../ui";
-import { FindingMenuItems, PagedTable } from "./shared";
+import { byText, FindingMenuItems, PagedTable, useTableSort } from "./shared";
 import { focusNeighborRow } from "../lib/workspace-focus";
 
 export function FindingDetails({ finding, close }: { finding: Finding; close: () => void }) {
@@ -47,15 +50,24 @@ export function FindingDetails({ finding, close }: { finding: Finding; close: ()
       <dl className="details-list">
         <dt>Affected target</dt>
         <dd>{finding.subjectLabel}</dd>
+        {finding.manifestPath !== undefined && (
+          <>
+            <dt>Reported for</dt>
+            <dd className="mono">{finding.manifestPath}</dd>
+          </>
+        )}
         <dt>{runtime ? "Declared or installed version" : "Observed version"}</dt>
-        <dd className="mono">{finding.installedVersion ?? "Unknown"}</dd>
+        <dd className="mono">
+          {finding.installedVersion ??
+            (finding.manifestPath !== undefined ? "Not reported by the provider" : "Unknown")}
+        </dd>
         {runtime ? (
           <>
             <dt>Effective date</dt>
             <dd>
               {/* A day, not a moment: a local-time tooltip would show the evening before west of UTC. */}
               {isEffectiveDay(finding.effectiveDate) ? (
-                <time dateTime={finding.effectiveDate}>{finding.effectiveDate}</time>
+                <time dateTime={finding.effectiveDate}>{dayLabel(finding.effectiveDate)}</time>
               ) : (
                 "No date announced"
               )}
@@ -73,6 +85,58 @@ export function FindingDetails({ finding, close }: { finding: Finding; close: ()
               <dd className="mono">{finding.availableVersion ?? "Not established"}</dd>
             </>
           )
+        )}
+        {finding.aliases?.length ? (
+          <>
+            <dt>Also known as</dt>
+            <dd className="mono">{finding.aliases.join(", ")}</dd>
+          </>
+        ) : null}
+        {finding.kind === "advisory" && finding.advisoryUrl && (
+          <>
+            <dt>Other places</dt>
+            <dd>
+              <Link
+                className="text-link"
+                to="/find"
+                search={{ q: advisoryName(finding.advisoryUrl) }}
+              >
+                Find everywhere it applies
+              </Link>
+            </dd>
+          </>
+        )}
+        {finding.cvss && (
+          <>
+            <dt>CVSS</dt>
+            <dd>
+              {finding.cvss.score !== undefined && `${finding.cvss.score.toFixed(1)} · `}
+              <span className="mono">{finding.cvss.vector}</span>
+            </dd>
+          </>
+        )}
+        {finding.knownExploitedSince && (
+          <>
+            <dt>Known exploited</dt>
+            <dd>
+              On CISA's list since{" "}
+              <time dateTime={finding.knownExploitedSince}>
+                {dayLabel(finding.knownExploitedSince)}
+              </time>
+            </dd>
+          </>
+        )}
+        {finding.advisoryPublishedAt && (
+          <>
+            <dt>Advisory published</dt>
+            <dd>{timestamp(finding.advisoryPublishedAt)}</dd>
+          </>
+        )}
+        {finding.advisoryModifiedAt && (
+          <>
+            <dt>Advisory last changed</dt>
+            <dd>{timestamp(finding.advisoryModifiedAt)}</dd>
+          </>
         )}
         <dt>Source</dt>
         <dd>{finding.source}</dd>
@@ -400,7 +464,7 @@ export const FindingsTable = memo(
                     <> → {finding.availableVersion}</>
                   ))}
                 {finding.kind === "lifecycle" && isEffectiveDay(finding.effectiveDate) && (
-                  <span className="table-subtext">Effective {finding.effectiveDate}</span>
+                  <span className="table-subtext">Effective {dayLabel(finding.effectiveDate)}</span>
                 )}
                 {retained && <span className="table-subtext">Previous, unverified</span>}
               </td>
@@ -453,36 +517,57 @@ export function ResolvedTable({
   findings: readonly Finding[];
   resolvedAt: ReadonlyMap<string, string>;
 }) {
+  const sorts = useMemo(
+    () => ({
+      "Affected package": byText((finding: Finding) => finding.name),
+      Resolved: byText((finding: Finding) => resolvedAt.get(finding.id) ?? ""),
+    }),
+    [resolvedAt],
+  );
+  const sort = useTableSort(`resolved.${label}`, findings, sorts);
   return (
     <PagedTable
       label={label}
       head={
         <tr>
-          <th scope="col">Affected package</th>
+          {sort.th("Affected package")}
           <th scope="col">Version evidence</th>
           <th scope="col">Reported as</th>
-          <th scope="col">Resolved</th>
+          {sort.th("Resolved")}
         </tr>
       }
-      rows={findings}
-      renderRow={(finding) => (
-        <tr key={finding.id} tabIndex={-1}>
-          <td>
-            {finding.name}
-            {finding.packageName && finding.packageName !== finding.name && (
-              <span className="table-subtext mono">{finding.packageName}</span>
-            )}
-          </td>
-          <td className="mono">
-            {finding.installedVersion ?? "Unknown"}
-            {finding.kind === "update" && finding.availableVersion && (
-              <> → {finding.availableVersion}</>
-            )}
-          </td>
-          <td>{findingSummary(finding)}</td>
-          <td className="muted">{timestamp(resolvedAt.get(finding.id) ?? null)}</td>
-        </tr>
-      )}
+      rows={sort.rows}
+      renderRow={(finding) => {
+        const advisory = finding.kind === "advisory" && safeExternalUrl(finding.advisoryUrl);
+        return (
+          <tr key={finding.id} tabIndex={-1}>
+            <td>
+              {finding.name}
+              {finding.packageName && finding.packageName !== finding.name && (
+                <span className="table-subtext mono">{finding.packageName}</span>
+              )}
+            </td>
+            <td className="mono">
+              {finding.installedVersion ?? "Unknown"}
+              {finding.kind === "update" && finding.availableVersion && (
+                <> → {finding.availableVersion}</>
+              )}
+            </td>
+            <td>
+              {findingSummary(finding)}
+              {advisory && (
+                <>
+                  {" · "}
+                  <a className="text-link" href={advisory} target="_blank" rel="noreferrer">
+                    {advisoryName(advisory)}
+                  </a>
+                </>
+              )}
+            </td>
+            <td className="muted">{timestamp(resolvedAt.get(finding.id) ?? null)}</td>
+          </tr>
+        );
+      }}
     />
   );
 }

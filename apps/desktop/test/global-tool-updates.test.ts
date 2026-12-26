@@ -2,8 +2,13 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { GlobalToolUpdateRunner, currentUpdateItems } from "../dist/global-tool-updates.js";
+import {
+  GlobalToolUpdateRunner,
+  currentUpdateItems,
+  previousVersionItem,
+} from "../dist/global-tool-updates.js";
 import { InputError } from "../../server/dist/adapters/projects.js";
+import { UpdateFailure } from "../../server/dist/adapters/global-tool-updates.js";
 import type { Installation } from "@versionstead/contracts/monitoring";
 import {
   decodeGlobalToolUpdateBatch,
@@ -289,6 +294,9 @@ test("Update all refuses empty, repeated, and unverified packages before anythin
     () => runner.startAll([tool("tsx", "npm", { origin: "local" })]),
     /no verified update/,
   );
+  // pnpm's tools get a command to copy; the app runs only npm's and Bun's updates.
+  assert.throws(() => runner.startAll([tool("tsx", "pnpm")]), /no verified update/);
+  assert.throws(() => runner.start(tool("tsx", "pnpm")), /no verified update/);
   assert.equal(runner.readBatch(), null);
   assert.throws(() => decodeGlobalToolUpdateBatchRequest({ items: [] }));
   assert.throws(() =>
@@ -715,4 +723,157 @@ test("quitting during a vendor update settles at once and does not scan the CLI 
     runner.read()[0].message,
     "Versionstead closed while the updater was running. Scan this PC to see the result.",
   );
+});
+
+test("a failed installer's output is kept in memory for its owner, apart from the status, until that tool runs again", async () => {
+  let fail = true;
+  const runner = new GlobalToolUpdateRunner({
+    resolve: async () => ({ command: "fixture" }) as any,
+    execute: async () => {
+      if (fail)
+        throw new UpdateFailure("The package manager exited with code 1.", "npm error E404");
+    },
+    verify: async () => {},
+    refresh: async () => {},
+  });
+  assert.equal(runner.readOutput(item.id), null);
+  runner.start(item);
+  await settle(runner);
+  assert.equal(runner.readOutput(item.id), "npm error E404");
+  assert.equal(JSON.stringify(runner.read()).includes("E404"), false);
+  // Update all keeps it the same way, and never in the batch a paired PC reads.
+  runner.startAll([item]);
+  await settle(runner);
+  assert.equal(runner.readBatch()!.items[0]!.status, "failed");
+  assert.equal(runner.readOutput(item.id), "npm error E404");
+  assert.equal(JSON.stringify(runner.readBatch()).includes("E404"), false);
+  fail = false;
+  runner.start(item);
+  await settle(runner);
+  assert.equal(runner.read()[0].status, "succeeded");
+  assert.equal(runner.readOutput(item.id), null);
+});
+
+test("each update that ran is recorded with its time and result; one refused before it ran is not", async () => {
+  const records: any[] = [];
+  let stage = "ok";
+  const runner = new GlobalToolUpdateRunner({
+    resolve: async () => {
+      if (stage === "refused") throw new InputError("This installation changed.");
+      return { command: "fixture" } as any;
+    },
+    execute: async () => {},
+    verify: async () => {
+      if (stage === "unverified") throw new InputError("Not verified.");
+    },
+    refresh: async () => {},
+    record: async (entry) => {
+      records.push(entry);
+      // A record that cannot be written never fails the update.
+      throw new Error("disk full");
+    },
+  });
+  for (stage of ["ok", "unverified", "refused"]) {
+    runner.start(item);
+    await settle(runner);
+  }
+  assert.equal(runner.read()[0].status, "failed");
+  assert.deepEqual(
+    records.map(({ at: _at, ...rest }) => rest),
+    [true, false].map((ok) => ({
+      rootId: item.rootId,
+      manager: "npm",
+      name: "tool",
+      packageId: "tool",
+      from: "1.0.0",
+      to: "2.0.0",
+      ok,
+    })),
+  );
+  assert.ok(records.every(({ at }) => new Date(at).toISOString() === at));
+  stage = "ok";
+  runner.startAll([item]);
+  await settle(runner);
+  assert.equal(records.length, 3, "Update all records its packages too");
+});
+
+test("the previous version comes back only as the reverse of the newest recorded update of that tool", async () => {
+  const installed = tool("tsx", "npm", {
+    version: "2.0.0",
+    availableVersion: null,
+    updateStatus: "current",
+  });
+  const snapshot = (changes = {}) =>
+    ({
+      inventory: {
+        evidence: { status: "complete" },
+        updateEvidence: { status: "complete" },
+        installations: [installed],
+      },
+      scanProgress: { active: null, queued: [] },
+      ...changes,
+    }) as any;
+  const made = {
+    at: "2026-12-25T10:00:00.000Z",
+    rootId: installed.rootId,
+    manager: "npm",
+    name: "tsx",
+    packageId: "tsx",
+    from: "1.0.0",
+    to: "2.0.0",
+    ok: true,
+  } as const;
+  const request = {
+    installationId: installed.id,
+    expectedVersion: "2.0.0",
+    targetVersion: "1.0.0",
+  };
+  const back = previousVersionItem(snapshot(), request, [made]);
+  assert.deepEqual(back, { ...installed, availableVersion: "1.0.0", updateStatus: "available" });
+  for (const [history, why] of [
+    [[], "no record"],
+    [[{ ...made, ok: false }], "the update failed"],
+    [[{ ...made, from: "0.9.0" }], "another previous version"],
+    [[made, { ...made, from: "2.0.0", to: "3.0.0" }], "a later update of the tool"],
+    [[{ ...made, name: "other" }], "another tool"],
+    [[{ ...made, rootId: "c".repeat(32) }], "another global location"],
+    [[{ ...made, from: "2.0.0", to: "2.0.0" }], "not an earlier version"],
+  ] as const)
+    assert.throws(() => previousVersionItem(snapshot(), request, history), /changed since/, why);
+  assert.throws(
+    () => previousVersionItem(snapshot(), { ...request, expectedVersion: "2.0.1" }, [made]),
+    /changed since/,
+  );
+  assert.throws(
+    () =>
+      previousVersionItem(
+        snapshot({ scanProgress: { active: { kind: "pc" }, queued: [] } }),
+        request,
+        [made],
+      ),
+    /Wait for the PC scan/,
+  );
+
+  const options: unknown[] = [];
+  const records: any[] = [];
+  const runner = new GlobalToolUpdateRunner({
+    resolve: async (_item, _signal, given) => {
+      options.push(given);
+      return { command: "fixture" } as any;
+    },
+    execute: async () => {},
+    verify: async () => {},
+    refresh: async () => {},
+    record: async (entry) => void records.push(entry),
+  });
+  const run = runner.start(back, true);
+  assert.deepEqual([run.previousVersion, run.targetVersion], ["2.0.0", "1.0.0"]);
+  await settle(runner);
+  assert.deepEqual(options, [{ back: true }]);
+  assert.equal(runner.read()[0].message, "tsx is back at 1.0.0.");
+  assert.deepEqual([records[0].from, records[0].to, records[0].ok], ["2.0.0", "1.0.0", true]);
+  // An ordinary update asks for no way back.
+  runner.start(item);
+  await settle(runner);
+  assert.deepEqual(options[1], { back: false });
 });

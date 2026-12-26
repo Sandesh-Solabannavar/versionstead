@@ -1,17 +1,26 @@
 import { ExternalLink, Laptop, ShieldAlert, ShieldCheck } from "lucide-react";
-import type { Finding, ScanEvidence } from "@versionstead/contracts/monitoring";
+import { projectScanInterval } from "@versionstead/contracts/attention";
+import type { Finding, Project, ScanEvidence } from "@versionstead/contracts/monitoring";
 import {
   installedCopies,
   onlyStale,
+  packageRole,
+  providerReported,
   type FindingSection,
   type PackageItem,
 } from "../attention-queue";
 import { ToolIcon } from "../components/tool-icons";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
 import { useMonitoring } from "../monitoring";
-import { advisoryName, plural, ruleLabel, type AttentionGroup } from "../monitoring-view";
+import {
+  advisoryName,
+  advisoryTitle,
+  plural,
+  ruleLabel,
+  type AttentionGroup,
+} from "../monitoring-view";
 import { ProjectBadge } from "../project-icons";
-import { dependencyWhyCommand } from "../upgrade-commands";
+import { dependencyWhyCommand, indirectFix, indirectPath } from "../upgrade-commands";
 import {
   Badge,
   Button,
@@ -39,14 +48,23 @@ export function TargetIcon({ group }: { group: Pick<AttentionGroup, "project"> }
 }
 
 /** Says when a target's evidence is too old to rely on. */
-function TargetStale({ pc, lastSuccess }: { pc: boolean; lastSuccess: string | null }) {
+function TargetStale({
+  project,
+  lastSuccess,
+}: {
+  /** Null for This PC. */
+  project: Pick<Project, "schedule"> | null;
+  lastSuccess: string | null;
+}) {
   const { snapshot } = useMonitoring();
   return (
     snapshot && (
       <StaleBadge
         lastSuccess={lastSuccess}
         intervalMinutes={
-          pc ? snapshot.settings.pcIntervalMinutes : snapshot.settings.projectIntervalMinutes
+          project
+            ? projectScanInterval(project, snapshot.settings)
+            : snapshot.settings.pcIntervalMinutes
         }
       />
     )
@@ -56,35 +74,11 @@ function TargetStale({ pc, lastSuccess }: { pc: boolean; lastSuccess: string | n
 function TargetBadges({ group }: { group: AttentionGroup }) {
   return (
     <>
-      <TargetStale pc={group.kind === "pc"} lastSuccess={group.evidence.lastSuccess} />
+      <TargetStale project={group.project} lastSuccess={group.evidence.lastSuccess} />
       {group.queued && <Badge tone="info">Queued</Badge>}
     </>
   );
 }
-
-const roleLabels = {
-  production: "Dependency",
-  development: "Dev dependency",
-  optional: "Optional dependency",
-  transitive: "Indirect dependency",
-} as const;
-
-/** "Dev dependency in 2 workspaces", or that another package brings it in. */
-export function packageRole(item: PackageItem): string {
-  const lead = item.direct[0];
-  if (!lead) return roleLabels.transitive;
-  const workspaces = new Set(item.direct.map((dependency) => dependency.importer)).size;
-  return `${roleLabels[lead.role]}${workspaces > 1 ? ` in ${workspaces} workspaces` : ""}`;
-}
-
-/** The advisory's title without the package name it repeats and its Markdown code marks. */
-const advisoryTitle = (finding: Finding) => {
-  const title = finding.description.replaceAll("`", "");
-  const prefix = `${finding.name}:`;
-  return title.toLowerCase().startsWith(prefix.toLowerCase())
-    ? title.slice(prefix.length).trim()
-    : title;
-};
 
 type PackageActions = {
   item: PackageItem;
@@ -104,6 +98,8 @@ export function PackageRowMenu({ item, busy, snooze, snoozeUntil, ignore }: Pack
         packageName={item.packageName}
         upgrades={item.fix?.commands ?? []}
         project={item.project}
+        // shortcut: the issue describes the package's most severe advisory, list the others in it when asked for.
+        issueFor={item.advisories[0]}
       />
       {([7, 30, 90] as const).map((days) => (
         <MenuItem key={days} disabled={held} onClick={() => snooze(item.ruleTargets, days)}>
@@ -141,7 +137,16 @@ export function PackageDetail({
   const held = busy || connection !== "connected";
   const complete = fix?.covered === advisories.length;
   const copies = installedCopies(advisories);
-  const why = item.project ? dependencyWhyCommand(item.project, item.packageName) : null;
+  // The repository's provider names no installed version, so nothing is built from its alert.
+  const reported = providerReported(item);
+  const why =
+    item.project && !reported ? dependencyWhyCommand(item.project, item.packageName) : null;
+  const indirect =
+    item.project && !item.direct.length && !reported
+      ? indirectFix(item.project, item.name, item.packageName, copies)
+      : null;
+  const own = item.direct.length > 0 || !item.project || reported;
+  const path = indirectPath(advisories);
   return (
     <>
       <div className="split-detail-head">
@@ -185,7 +190,12 @@ export function PackageDetail({
             Ignore…
           </Button>
           <RowActions label={`More actions for ${item.name}`}>
-            <PackageMenuItems packageName={item.packageName} upgrades={[]} project={item.project} />
+            <PackageMenuItems
+              packageName={item.packageName}
+              upgrades={[]}
+              project={item.project}
+              issueFor={item.advisories[0]}
+            />
           </RowActions>
         </div>
       </div>
@@ -239,19 +249,56 @@ export function PackageDetail({
       ) : (
         <div className="fix-card">
           <h3>
-            {item.direct.length
+            {own
               ? copies.some((copy) => copy.fix)
                 ? "No command to copy"
                 : "No fixed version listed"
               : "Another package brings this in"}
           </h3>
           <p className="muted">
-            {item.direct.length
+            {own
               ? copies.some((copy) => copy.fix)
-                ? "It is an alias, comes from another source, or sits in a workspace path that cannot be quoted safely. Update it in the project's own files."
+                ? reported
+                  ? `${item.advisories[0]!.source.split(" ")[0]} reports the alert without the installed version, so no command is built. Update it in ${item.advisories[0]!.manifestPath} with the package manager that owns that file.`
+                  : item.project
+                    ? "It is an alias, comes from another source, or sits in a workspace path that cannot be quoted safely. Update it in the project's own files."
+                    : "It is installed under another name, so no command is safe to copy. Update it with the package manager that installed it."
                 : "The advisory lists no version that fixes it. Read the advisory for a workaround, or plan a replacement."
-              : "Update the package that depends on it, or add an override in this project."}
+              : `${path.via ? `Brought in by ${path.via}. ` : ""}${
+                  !indirect
+                    ? "Update the package that depends on it, or add an override in this project."
+                    : path.refresh === true
+                      ? "Refresh it: every package that depends on it accepts a fixed version."
+                      : path.refresh === false
+                        ? "A refresh is not enough: a package that depends on it does not accept the fixed version. Update what brings it in, or add the override."
+                        : `Refresh it first. That is enough when the packages that depend on it accept ${indirect.to}.`
+                }`}
           </p>
+          {indirect && (
+            <>
+              {path.refresh !== false && (
+                <CommandBlock
+                  command={indirect.update}
+                  label={`Copy update command for ${item.name}`}
+                />
+              )}
+              <p className="muted">
+                {path.refresh === false
+                  ? `Add this to ${indirect.file}`
+                  : `If the installed version does not change, add this to ${indirect.file}`}
+                , merged into any overrides already there, and install again.
+                {indirect.major && " It moves every copy, one of them to another major version."}
+                {item.project?.packageManager === "pnpm" &&
+                  " pnpm 9 and older read it from pnpm.overrides in package.json."}
+              </p>
+              <CommandBlock
+                command={indirect.override}
+                label={`Copy override for ${item.name}`}
+                copied="Override copied."
+              />
+              <p className="muted small">Versionstead does not run or add these.</p>
+            </>
+          )}
           <ul className="fix-copies">
             {copies.map((copy) => (
               <li key={copy.version}>
@@ -295,6 +342,7 @@ export function PackageDetail({
                   <span className="table-subtext mono">{finding.installedVersion}</span>
                 )}
               </div>
+              {finding.knownExploitedSince && <Badge tone="error">Known exploited</Badge>}
               {url && (
                 <a href={url} target="_blank" rel="noreferrer">
                   {advisoryName(url)}
@@ -309,7 +357,7 @@ export function PackageDetail({
         <span>Source: {[...new Set(advisories.map((finding) => finding.source))].join(", ")}</span>
         <span>
           Checked {timestamp(checkedAt)}{" "}
-          <TargetStale pc={item.project === null} lastSuccess={checkedAt} />
+          <TargetStale project={item.project} lastSuccess={checkedAt} />
         </span>
         {alsoIn.length > 0 && (
           <span>

@@ -1,45 +1,77 @@
-import { useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, ChevronRight, FolderPlus, FolderTree, Link2, Search } from "lucide-react";
-import type { ProviderKind } from "@versionstead/contracts/application";
+import type { ProviderKind, ProviderSlot } from "@versionstead/contracts/application";
 import { decodeProject, type Project } from "@versionstead/contracts/monitoring";
 import { useApplication } from "./application";
 import { useMonitoring } from "./monitoring";
 import { actionKeys } from "./monitoring-actions";
-import { Button, Badge, Dialog, Input, useFailure } from "./ui";
-import {
-  GitHubIcon,
-  GitLabIcon,
-  AzureDevOpsIcon,
-  BitbucketIcon,
-  ForgejoIcon,
-} from "./components/source-control-icons";
+import { Button, Dialog, hasOpenModal, Input, useFailure } from "./ui";
+import { GitHubIcon, GitLabIcon } from "./components/source-control-icons";
 import { RepositorySelection } from "./repository-picker";
 import { FolderField, MaintenanceIntent, ParentFolderForm } from "./parent-folder";
 import { repositoryLocation } from "./project-sources";
 
 type Source = "sources" | "local" | "parent" | "url" | ProviderKind;
+
+/**
+ * Desktop only: calls `dropped` with the path of a folder dropped anywhere on the window. A browser
+ * cannot learn that path, so there the drop is left alone.
+ */
+export function useDroppedFolder(dropped: (path: string) => void) {
+  const handle = useEffectEvent((event: DragEvent) => {
+    const pathForFile = window.versionstead?.pathForFile;
+    if (!pathForFile || !event.dataTransfer?.types.includes("Files")) return;
+    // Taking the dragover is what makes the window a drop target; taking the drop keeps the
+    // window from trying to open the folder as a page.
+    event.preventDefault();
+    if (event.type !== "drop" || hasOpenModal()) return;
+    const file = event.dataTransfer.files[0];
+    const path = file ? pathForFile(file) : "";
+    if (path) dropped(path);
+  });
+  useEffect(() => {
+    window.addEventListener("dragover", handle);
+    window.addEventListener("drop", handle);
+    return () => {
+      window.removeEventListener("dragover", handle);
+      window.removeEventListener("drop", handle);
+    };
+  }, []);
+}
+
 export function AddProjectDialog({
   close,
   added,
   initialSource,
+  initialSlot,
+  initialPath,
 }: {
   close: () => void;
   added: (id: string) => void;
   initialSource?: ProviderKind;
+  /** With `initialSource`: the provider's second account. */
+  initialSlot?: ProviderSlot;
+  /** A folder the owner already pointed at: the dialog opens on the folder form with it filled in. */
+  initialPath?: string;
 }) {
   const { snapshot: app } = useApplication();
   const { connection, pending } = useMonitoring();
   const navigate = useNavigate();
   // Adding a project, from a folder or a repository, is one action with one key.
   const adding = pending.has(actionKeys.addProject);
-  const [source, setSource] = useState<Source>(initialSource ?? "sources");
+  const [source, setSource] = useState<Source>(
+    initialPath ? "local" : (initialSource ?? "sources"),
+  );
+  // Which account of the chosen provider: its second one, or the first when absent.
+  const [slot, setSlot] = useState<ProviderSlot>(initialSlot);
   const [query, setQuery] = useState("");
   const [url, setUrl] = useState("");
   const [repositoryName, setRepositoryName] = useState<string | undefined>();
   const [error, setError] = useState<string | null>(null);
   const back = () => {
     setSource("sources");
+    setSlot(undefined);
     setRepositoryName(undefined);
     setError(null);
     setQuery("");
@@ -49,11 +81,19 @@ export function AddProjectDialog({
     void navigate({ to: "/settings/source-control" });
   };
   const disabled = connection !== "connected";
+  // The first account of each provider always has a row; a second one only while it is connected.
   const providers = (["github", "gitlab"] as const)
-    .map((kind) => {
-      const provider = app?.providers.find((p) => p.kind === kind);
+    .flatMap((kind) => [
+      { kind, slot: undefined },
+      ...(app?.providers.some((p) => p.kind === kind && p.slot)
+        ? [{ kind, slot: 2 as const }]
+        : []),
+    ])
+    .map(({ kind, slot: account }) => {
+      const provider = app?.providers.find((p) => p.kind === kind && p.slot === account);
       return {
         kind,
+        slot: account,
         name: kind === "github" ? "GitHub" : "GitLab",
         icon: kind === "github" ? <GitHubIcon /> : <GitLabIcon />,
         ready: !!provider?.account && provider.enabled && !provider.error,
@@ -156,18 +196,21 @@ export function AddProjectDialog({
             {providers
               .filter((p) => `${p.name} repository`.toLowerCase().includes(query.toLowerCase()))
               .map((provider) => (
-                <div className="project-source-option" key={provider.kind}>
+                <div className="project-source-option" key={`${provider.kind}:${provider.slot}`}>
                   <Button
                     variant="ghost"
                     disabled={disabled || !provider.ready}
                     onClick={() => {
                       setSource(provider.kind);
+                      setSlot(provider.slot);
                       setRepositoryName(undefined);
                     }}
                   >
                     {provider.icon}
                     <span>
-                      <strong>{provider.name} repository</strong>
+                      <strong>
+                        {provider.name} repository{provider.slot ? " (second account)" : ""}
+                      </strong>
                       <span className="table-subtext">
                         {provider.ready
                           ? "Choose repositories from your connected account"
@@ -179,7 +222,7 @@ export function AddProjectDialog({
                   {!provider.ready && (
                     <Button
                       size="sm"
-                      aria-label={`Setup required for ${provider.name}`}
+                      aria-label={`Setup required for ${provider.name}${provider.slot ? " (second account)" : ""}`}
                       disabled={disabled}
                       onClick={setup}
                     >
@@ -188,32 +231,17 @@ export function AddProjectDialog({
                   )}
                 </div>
               ))}
-            {[
-              { name: "Azure DevOps", icon: <AzureDevOpsIcon /> },
-              { name: "Bitbucket", icon: <BitbucketIcon /> },
-              { name: "Forgejo / Gitea", icon: <ForgejoIcon /> },
-            ]
-              .filter((p) => p.name.toLowerCase().includes(query.toLowerCase()))
-              .map((provider) => (
-                <div className="project-source-option" key={provider.name}>
-                  <Button variant="ghost" disabled>
-                    {provider.icon}
-                    <span>
-                      <strong>{provider.name} repository</strong>
-                      <span className="table-subtext">Repository monitoring is planned</span>
-                    </span>
-                  </Button>
-                  <Badge tone="warning">Coming soon</Badge>
-                </div>
-              ))}
           </div>
           <div className="project-picker-footer">
             <span className="muted small">Choose a source before selecting a project.</span>
+            <span className="muted small">
+              Not supported yet: Azure DevOps, Bitbucket, Forgejo and Gitea.
+            </span>
             <kbd>Esc to close</kbd>
           </div>
         </div>
       ) : source === "local" ? (
-        <LocalProjectForm close={close} added={added} back={back} />
+        <LocalProjectForm close={close} added={added} back={back} initialPath={initialPath ?? ""} />
       ) : source === "parent" ? (
         <ParentFolderForm close={close} added={added} back={back} />
       ) : source === "url" ? (
@@ -228,10 +256,14 @@ export function AddProjectDialog({
               );
               return;
             }
-            if (!providers.find((p) => p.kind === parsed.kind)?.ready) {
+            // shortcut: an address is asked of the provider's first ready account only, when a
+            // repository only the second can read is added by address, ask each in turn.
+            const account = providers.find((p) => p.kind === parsed.kind && p.ready);
+            if (!account) {
               setError("Connect and enable this provider in Source Control first.");
               return;
             }
+            setSlot(account.slot);
             setRepositoryName(parsed.name);
             setSource(parsed.kind);
             setError(null);
@@ -279,8 +311,9 @@ export function AddProjectDialog({
         </form>
       ) : (
         <RepositorySelection
-          key={`${source}:${repositoryName ?? ""}`}
+          key={`${source}:${slot ?? ""}:${repositoryName ?? ""}`}
           kind={source}
+          slot={slot}
           onBack={back}
           onDone={close}
           onAdded={added}
@@ -295,13 +328,15 @@ function LocalProjectForm({
   close,
   added,
   back,
+  initialPath,
 }: {
   close: () => void;
   added: (id: string) => void;
   back: () => void;
+  initialPath: string;
 }) {
   const { connection, pending, mutate } = useMonitoring();
-  const [path, setPath] = useState("");
+  const [path, setPath] = useState(initialPath);
   const [mode, setMode] = useState<Project["mode"]>("maintained");
   // Why the last attempt failed. It belongs to this form, so it never outlives it or leaks elsewhere.
   const [error, fail, clearError] = useFailure();

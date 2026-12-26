@@ -76,14 +76,24 @@ const windowsItem = (context: LoginItemContext) => ({
 });
 
 /** Read back from the OS: on for an entry that starts this app and checkout, off otherwise (including
- * one left by a moved checkout or an older Electron). */
+ * one left by a moved checkout or an older Electron, and one Windows Startup apps switched off). */
 export async function readLoginItem(context: LoginItemContext) {
-  // openAtLogin compares the whole Run command line. executableWillLaunchAtLogin ignores the arguments and,
-  // in Electron 44, never matches an executable path containing spaces (fixed later, electron#54364).
-  // ponytail: an entry switched off under Windows Startup apps still reads on; also require
-  // executableWillLaunchAtLogin once the pinned Electron matches paths with spaces.
-  if (context.platform === "win32")
-    return { openAtLogin: context.app.getLoginItemSettings(windowsItem(context)).openAtLogin };
+  // openAtLogin compares the whole Run command line, but not whether Windows still starts it:
+  // Settings > Startup apps and Task Manager switch an entry off without removing it, and Electron
+  // then lists this executable's entry with `enabled: false`. (executableWillLaunchAtLogin says the
+  // same but ignores the arguments, so it cannot stand in for openAtLogin.)
+  // shortcut: Electron 44 does not match an executable path with spaces (electron#54364), so an entry
+  // switched off for such a path still reads on, drop this note once the pinned Electron matches it.
+  if (context.platform === "win32") {
+    const { openAtLogin, launchItems = [] } = context.app.getLoginItemSettings(
+      windowsItem(context),
+    );
+    const mine = launchItems.filter(
+      (item) => item.path.toLowerCase() === context.executable.toLowerCase(),
+    );
+    const switchedOff = mine.length > 0 && mine.every((item) => !item.enabled);
+    return { openAtLogin: openAtLogin && !switchedOff };
+  }
   let entry;
   try {
     entry = loginEntry(context);

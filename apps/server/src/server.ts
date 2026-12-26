@@ -5,6 +5,10 @@ import * as Schema from "effect/Schema";
 import { decodeStatus } from "@versionstead/contracts/status";
 import {
   AddProject,
+  CheckFolder,
+  CheckPackage,
+  decodePackageCheck,
+  decodeFolderCheck,
   decodeFoundProjects,
   FindProjects,
   AcknowledgeNotificationSummary,
@@ -13,11 +17,14 @@ import {
   ChangeSettings,
   ChangeGlobalToolSources,
   CreateFindingRule,
+  RemoveFindingRules,
   RequestScan,
   decodeDiagnostics,
   decodeFindingRule,
   decodeMonitoringSnapshot,
+  decodeDevice,
   decodeMonitoringSettings,
+  RenameDevice,
   decodeProject,
 } from "@versionstead/contracts/monitoring";
 import { InputError, type MonitoringCoordinator } from "./monitoring.ts";
@@ -25,9 +32,12 @@ import { findProjects } from "./adapters/find-projects.ts";
 import { getStatus } from "./status.ts";
 import { damagedWhileRunning, isDamaged } from "./storage.ts";
 import { ApplicationService } from "./application.ts";
+import { inQuietHours } from "./notification-policy.ts";
+import { recordEvents } from "./events.ts";
 import type { CoordinatorLogger } from "./logger.ts";
 import { readWebFile, responseHeaders } from "./web-files.ts";
 import {
+  ChangeOutbound,
   ConnectProvider,
   ChangeProvider,
   SelectRepository,
@@ -36,12 +46,18 @@ import {
   PairComputer,
   ChangeClientUpdates,
   ChangeComputer,
+  ChangeComputerAddress,
+  CreateInvitation,
   decodeSshHostList,
   ComputerAction,
   ProviderKind,
   decodeApplicationSnapshot,
+  decodePairedComputer,
+  decodeRemovedComputer,
   decodeComputerSnapshot,
   decodeRepositoryList,
+  decodeFoundRepository,
+  FindRepository,
   decodeInvitation,
 } from "@versionstead/contracts/application";
 import {
@@ -213,6 +229,10 @@ export async function startServer(
   };
   const unsubMonitoring = options.monitoring?.subscribe((kind) => scheduleSse(kind));
   const unsubApplication = application?.subscribe(() => scheduleSse("application"));
+  const stopEvents =
+    options.logger && options.monitoring && application
+      ? recordEvents(options.logger, options.monitoring, application)
+      : undefined;
   const sseKeepalive = setInterval(() => {
     if (!closing && sseClients.size > 0) writeSse(": keepalive\n\n");
   }, 20_000);
@@ -231,6 +251,7 @@ export async function startServer(
     pendingProgress = false;
     unsubMonitoring?.();
     unsubApplication?.();
+    stopEvents?.();
     for (const client of sseClients) {
       if (!client.destroyed && !client.writableEnded) client.end();
     }
@@ -258,9 +279,13 @@ export async function startServer(
         return;
       }
       const requestOrigin = request.headers.origin;
+      // A browser says where a request came from. Only this page itself (same-origin) or the owner
+      // opening the address (none) may ask: a page on another local port is "same-site", and the
+      // browser sends it the session cookie. Clients that send no such header are not browsers.
+      const fetchSite = request.headers["sec-fetch-site"];
       if (
         request.headers.host !== localHost ||
-        request.headers["sec-fetch-site"] === "cross-site" ||
+        (fetchSite !== undefined && fetchSite !== "same-origin" && fetchSite !== "none") ||
         (requestOrigin && requestOrigin !== origin && requestOrigin !== options.devOrigin)
       ) {
         response.writeHead(403).end("Forbidden");
@@ -360,6 +385,11 @@ export async function startServer(
             );
             return;
           }
+          if (path === "/api/application/outbound" && request.method === "POST") {
+            const input = decode(ChangeOutbound, await readJson(request));
+            json(decodeApplicationSnapshot(await application.changeOutbound(input.address)));
+            return;
+          }
           if (path === "/api/application/discover" && request.method === "POST") {
             decode(Schema.Struct({}), await readJson(request));
             json(decodeApplicationSnapshot(await application.discover(true)));
@@ -369,7 +399,12 @@ export async function startServer(
             const input = decode(ConnectProvider, await readJson(request));
             json(
               decodeApplicationSnapshot(
-                await application.connectProvider(input.kind, input.token, input.useCli),
+                await application.connectProvider(
+                  input.kind,
+                  input.token,
+                  input.useCli,
+                  input.slot,
+                ),
               ),
             );
             return;
@@ -378,15 +413,35 @@ export async function startServer(
             const input = decode(ChangeProvider, await readJson(request));
             json(
               decodeApplicationSnapshot(
-                await application.changeProvider(input.kind, input.enabled, input.disconnect),
+                await application.changeProvider(
+                  input.kind,
+                  input.enabled,
+                  input.disconnect,
+                  input.slot,
+                ),
               ),
             );
             return;
           }
-          const provider = /^\/api\/application\/repositories\/(github|gitlab)$/.exec(path)?.[1];
-          if (provider && request.method === "GET") {
+          // A trailing /2 names the provider's second account.
+          const listed = /^\/api\/application\/repositories\/(github|gitlab)(\/2)?$/.exec(path);
+          if (listed && request.method === "GET") {
             json(
-              decodeRepositoryList(await application.repositories(decode(ProviderKind, provider))),
+              decodeRepositoryList(
+                await application.repositories(
+                  decode(ProviderKind, listed[1]),
+                  listed[2] ? 2 : undefined,
+                ),
+              ),
+            );
+            return;
+          }
+          if (path === "/api/application/repositories/find" && request.method === "POST") {
+            const input = decode(FindRepository, await readJson(request));
+            json(
+              decodeFoundRepository(
+                await application.findRepository(input.kind, input.name, input.slot),
+              ),
             );
             return;
           }
@@ -399,10 +454,17 @@ export async function startServer(
                   input.repositoryId,
                   input.ref,
                   input.mode,
+                  input.directory,
+                  input.slot,
                 ),
               ),
               201,
             );
+            return;
+          }
+          if (path === "/api/application/connections-lost" && request.method === "POST") {
+            decode(Schema.Struct({}), await readJson(request));
+            json(decodeApplicationSnapshot(application.acknowledgeLostConnections()));
             return;
           }
           if (path === "/api/application/update" && request.method === "POST") {
@@ -420,19 +482,30 @@ export async function startServer(
             return;
           }
           if (path === "/api/application/invitation" && request.method === "POST") {
-            decode(Schema.Struct({}), await readJson(request));
-            json(decodeInvitation(application.createInvitation()));
+            const input = decode(CreateInvitation, await readJson(request));
+            json(decodeInvitation(application.createInvitation(input.mutual)));
             return;
           }
           if (path === "/api/application/ssh-hosts" && request.method === "GET") {
             json(decodeSshHostList(await application.sshHosts()));
             return;
           }
-          if (path === "/api/application/clients/updates" && request.method === "PATCH") {
+          const permission = /^\/api\/application\/clients\/(updates|triage)$/.exec(path)?.[1];
+          if (permission && request.method === "PATCH") {
             const input = decode(ChangeClientUpdates, await readJson(request));
             json(
-              decodeApplicationSnapshot(application.changeClientUpdates(input.id, input.allowed)),
+              decodeApplicationSnapshot(
+                permission === "updates"
+                  ? application.changeClientUpdates(input.id, input.allowed)
+                  : application.changeClientTriage(input.id, input.allowed),
+              ),
             );
+            return;
+          }
+          const rulesOf = /^\/api\/application\/computers\/([a-f0-9-]{36})\/rules$/.exec(path)?.[1];
+          if (rulesOf && request.method === "POST") {
+            const input = decode(CreateFindingRule, await readJson(request));
+            json(decodeApplicationSnapshot(await application.ruleComputer(rulesOf, input)));
             return;
           }
           if (path === "/api/application/computers/enabled" && request.method === "PATCH") {
@@ -442,11 +515,20 @@ export async function startServer(
             );
             return;
           }
+          if (path === "/api/application/computers/address" && request.method === "PATCH") {
+            const input = decode(ChangeComputerAddress, await readJson(request));
+            json(
+              decodeApplicationSnapshot(
+                await application.changeComputerAddress(input.id, input.address),
+              ),
+            );
+            return;
+          }
           if (path === "/api/application/computers" && request.method === "POST") {
             const input = decode(PairComputer, await readJson(request));
             json(
-              decodeApplicationSnapshot(
-                await application.pairComputer(input.invitation, input.ssh),
+              decodePairedComputer(
+                await application.pairComputer(input.invitation, input.ssh, input.back),
               ),
             );
             return;
@@ -494,11 +576,12 @@ export async function startServer(
               application.revokeClient(input.id);
               json(decodeApplicationSnapshot(application.snapshot()));
             } else {
-              const result = decodeApplicationSnapshot(
+              // A removal also says whether the other PC was told; the decoder keeps that field.
+              const result = decodeRemovedComputer(
                 await (action === "refresh"
                   ? application.refreshComputer(input.id)
                   : action === "scan"
-                    ? application.scanComputer(input.id)
+                    ? application.scanComputer(input.id, input.projectId)
                     : application.removeComputer(input.id)),
               );
               // A refresh records why it failed instead of throwing; whoever asked for it is told.
@@ -526,7 +609,15 @@ export async function startServer(
           path === "/api/monitoring/progress" &&
           (request.method === "GET" || request.method === "HEAD")
         ) {
-          json(coordinator.progressSnapshot());
+          const progress = coordinator.progressSnapshot();
+          const version = application?.offeredRelease() ?? null;
+          json({
+            ...progress,
+            appRelease: version && {
+              version,
+              quiet: inQuietHours(progress.settings?.quietHours ?? null, new Date()),
+            },
+          });
           return;
         }
         if (path === "/api/diagnostics" && request.method === "GET") {
@@ -538,6 +629,18 @@ export async function startServer(
           if (body.path.length > 4096 || body.path.includes("\0"))
             throw new HttpError(400, "Invalid project path");
           json(decodeProject(await coordinator.addProject(body)), 201);
+          return;
+        }
+        // One read of a folder for whoever holds the owner's access code; nothing of it is kept.
+        if (path === "/api/folder-checks" && request.method === "POST") {
+          const body = decode(CheckFolder, await readJson(request));
+          if (body.path.includes("\0")) throw new HttpError(400, "Invalid folder path");
+          json(decodeFolderCheck(await coordinator.checkFolder(body.path)));
+          return;
+        }
+        if (path === "/api/package-checks" && request.method === "POST") {
+          const body = decode(CheckPackage, await readJson(request));
+          json(decodePackageCheck(await coordinator.checkPackage(body.name, body.version)));
           return;
         }
         // Reads folder names for the owner to choose from; a POST keeps the path out of the address.
@@ -574,6 +677,11 @@ export async function startServer(
           json({ accepted: true });
           return;
         }
+        if (path === "/api/device" && request.method === "PATCH") {
+          const body = decode(RenameDevice, await readJson(request));
+          json(decodeDevice(coordinator.renameDevice(body.label)));
+          return;
+        }
         if (path === "/api/settings" && request.method === "PATCH") {
           const body = decode(ChangeSettings, await readJson(request));
           json(
@@ -599,6 +707,9 @@ export async function startServer(
                 ...(body.notifyWatchOnly === undefined
                   ? {}
                   : { notifyWatchOnly: body.notifyWatchOnly }),
+                ...(body.notifyEndOfLife === undefined
+                  ? {}
+                  : { notifyEndOfLife: body.notifyEndOfLife }),
                 ...(body.quietHours === undefined ? {} : { quietHours: body.quietHours }),
                 ...(body.digestAt === undefined ? {} : { digestAt: body.digestAt }),
                 ...(body.reviewedAt === undefined ? {} : { reviewedAt: body.reviewedAt }),
@@ -614,7 +725,12 @@ export async function startServer(
           const abort = () => controller.abort();
           request.once("close", abort);
           try {
-            const delivery = await application.remoteUpdates.next(controller.signal);
+            // The desktop app names itself, so one that relaunched is told from the one before.
+            const named = request.headers["x-versionstead-app"];
+            const delivery = await application.remoteUpdates.next(
+              controller.signal,
+              typeof named === "string" && /^[0-9a-f-]{36}$/.test(named) ? named : undefined,
+            );
             if (delivery === null) response.writeHead(204).end();
             else json(decodeRemoteUpdateDelivery(delivery));
           } finally {
@@ -654,6 +770,9 @@ export async function startServer(
           const body = decode(AcknowledgeNotificationSummary, await readJson(request));
           if (!/^[a-zA-Z0-9-]{1,100}$/.test(body.summaryId))
             throw new HttpError(400, "Invalid notification summary identity");
+          // The desktop showed this summary: the notification address gets it too, read before the
+          // receipt below takes it off offer.
+          void application?.deliverOutbound().catch(() => {});
           coordinator.acknowledgeNotificationSummary(body.summaryId);
           json({ accepted: true });
           return;
@@ -668,6 +787,11 @@ export async function startServer(
         if (path === "/api/findings/rules" && request.method === "POST") {
           const body = decode(CreateFindingRule, await readJson(request));
           json(decodeFindingRule(coordinator.addFindingRule(body)), 201);
+          return;
+        }
+        if (path === "/api/findings/rules" && request.method === "DELETE") {
+          coordinator.removeFindingRules(decode(RemoveFindingRules, await readJson(request)).ids);
+          json({ accepted: true });
           return;
         }
         const ruleId = /^\/api\/findings\/rules\/([^/]+)$/.exec(path)?.[1];

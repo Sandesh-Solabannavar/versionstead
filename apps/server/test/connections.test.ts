@@ -549,6 +549,7 @@ test("a scan requested again within the peer's cooldown reads as recent, not as 
       scans++;
     },
     revoke: () => {},
+    rule: () => {},
     updates: noUpdates,
   });
   t.after(() => peer.close());
@@ -603,6 +604,7 @@ async function updatePeer(
     authenticate: (token) => (token === "fixture-token" ? "fixture-client" : null),
     scan: () => {},
     revoke: () => {},
+    rule: () => {},
     updates: { ...noUpdates, ...updates },
   });
   t.after(() => peer.close());
@@ -830,6 +832,7 @@ test(
       authenticate: (token) => (token === "fixture-token" ? "fixture-client" : null),
       scan: () => {},
       revoke: () => {},
+      rule: () => {},
       updates: noUpdates,
     });
     t.after(() => peer.close());
@@ -869,6 +872,45 @@ test("environment endpoints require local authentication and validate fields", a
       await call(
         "/api/application/computers/enabled",
         { id: randomUUID(), enabled: "yes" },
+        true,
+        "PATCH",
+      )
+    ).status,
+    400,
+  );
+  assert.equal((await call("/api/application/invitation", { mutual: "yes" })).status, 400);
+  for (const body of [{ kind: "bitbucket", name: "a/b" }, { kind: "github" }, { name: "a/b" }])
+    assert.equal(
+      (await call("/api/application/repositories/find", body)).status,
+      400,
+      JSON.stringify(body),
+    );
+  // Only a first and a second account exist; any other number is refused before anything is read.
+  for (const slot of [1, 3, "2"]) {
+    assert.equal(
+      (await call("/api/application/repositories/find", { kind: "github", name: "a/b", slot }))
+        .status,
+      400,
+    );
+    assert.equal(
+      (await call("/api/application/providers/connect", { kind: "github", token: "t", slot }))
+        .status,
+      400,
+    );
+  }
+  assert.equal(
+    (await call("/api/application/computers/scan", { id: randomUUID(), projectId: 5 })).status,
+    400,
+  );
+  assert.equal(
+    (await call("/api/application/computers", { invitation: "invalid", back: "yes" })).status,
+    400,
+  );
+  assert.equal(
+    (
+      await call(
+        "/api/application/computers/address",
+        { id: randomUUID(), address: "" },
         true,
         "PATCH",
       )

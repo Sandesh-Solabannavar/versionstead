@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
+import { stat } from "node:fs/promises";
 import { hostname } from "node:os";
-import { attentionCounts } from "@versionstead/contracts/attention";
+import { join } from "node:path";
+import {
+  attentionCounts,
+  dependencyUpgradeCommand,
+  highestVersion,
+  parseSemver,
+  projectScanInterval,
+} from "@versionstead/contracts/attention";
 import { validateProjectChanges } from "@versionstead/contracts/project-settings";
 import {
   decodeMonitoringProgress,
@@ -13,17 +21,21 @@ import {
   type Diagnostics,
   type Finding,
   type FindingRule,
+  type FolderCheck,
   type GlobalToolSource,
+  type SystemPackages,
   type MonitoringProgress,
   type MonitoringSettings,
   type MonitoringSnapshot,
   type NotificationSummary,
+  type PackageCheck,
   type Project,
   type ScanEvidence,
   type ScanProgress,
   type ScanRecord,
   type ScanTarget,
   systemUpdaters,
+  monitoringFeatures,
 } from "@versionstead/contracts/monitoring";
 import {
   damagedWhileRunning,
@@ -32,13 +44,22 @@ import {
   type StoredMonitoring,
 } from "./storage.ts";
 import { readDiagnostics } from "./diagnostics.ts";
-import { createRule, expiredRuleIds, matchingRule, ruleIndex, scopeKey } from "./finding-rules.ts";
-import { inQuietHours, latestDailyTime, notificationEligible } from "./notification-policy.ts";
-import { keepResolved, newlyResolved, resolvedDays } from "./resolved-findings.ts";
+import { createRule, expiredRuleIds, matchingRule, ruleIndex, ruleKey } from "./finding-rules.ts";
 import {
+  advisoryTitle,
+  endOfLifeTitle,
+  worstAdvisory,
+  inQuietHours,
+  latestDailyTime,
+  notificationEligible,
+} from "./notification-policy.ts";
+import { keepResolved, newlyResolved, problem, resolvedDays } from "./resolved-findings.ts";
+import {
+  fixPaths,
   identity,
   InputError,
   inspectProject,
+  packageName,
   projectLabel,
   selectDirectory,
   type ProjectInputs,
@@ -48,20 +69,27 @@ import { checkNativeVersions } from "./adapters/outdated.ts";
 import {
   createSourceCache,
   lookupDependencies,
+  newerLatest,
+  type Advisory,
   type DependencyLookup,
   type LookupResult,
   type PackageSignals,
+  plainMessage,
 } from "./adapters/lookups.ts";
 import {
   lifecycleLabels,
   lifecycleVerdict,
   loadLifecycle,
+  patchNote,
   type DeclaredRuntime,
   type LifecycleProduct,
 } from "./adapters/lifecycle.ts";
 import { lookupReleaseFacts } from "./adapters/release-facts.ts";
-import { pcRuntimes } from "./adapters/runtimes.ts";
+import { isCve, loadExploited } from "./adapters/exploited.ts";
+import type { ProviderAlert, ProviderAlerts } from "./adapters/repositories.ts";
+import { nodeConflict, pcRuntimes } from "./adapters/runtimes.ts";
 import { StartupFailure } from "./runtime.ts";
+import { severities } from "./targets.ts";
 export { InputError } from "./adapters/projects.ts";
 
 type Mutable<T> = T extends readonly (infer U)[]
@@ -69,11 +97,21 @@ type Mutable<T> = T extends readonly (infer U)[]
   : T extends object
     ? { -readonly [K in keyof T]: Mutable<T[K]> }
     : T;
+// Findings carry a list (a candidate's advisory ids), which the contract types as read-only.
+type StoredResolved = NonNullable<Mutable<MonitoringSnapshot>["resolvedFindings"]>;
 const timestamp = () => new Date().toISOString();
-export const features = "settings-repositories-connections-v10" as const;
+export const features = monitoringFeatures;
 const evidenceNotSaved = "Evidence could not be saved; the previous saved evidence is retained.";
 const notSaved = (error: unknown) => (isDamaged(error) ? damagedWhileRunning : evidenceNotSaved);
 const cancelledByOwner = "Cancelled by you";
+// When every lookup of a scan failed, the network was usually not up yet (a PC that just woke): the
+// next automatic scan comes after these minutes instead of a full interval, once each.
+const offlineRetryMinutes = [1, 5, 15];
+/** The longest a notification summary waits for running and queued scans. */
+const summaryWaitMs = 5 * 60_000;
+// How often local projects are checked for a changed lockfile or manifest.
+const inputCheckMs = 15_000;
+
 // What Retry failed checks rescans: a target whose last attempt failed or left gaps.
 const retryable = (evidence: ScanEvidence | undefined) =>
   evidence?.status === "failed" || evidence?.status === "partial";
@@ -89,7 +127,9 @@ const emptyEvidence = (): Mutable<ScanEvidence> => ({
  * The update finding with the install-script and deprecated-candidate answers read in this scan. An
  * answer this scan did not read (no metadata, or one the metadata could not give: null for the
  * install script, undefined for the candidate) keeps the previous finding's, and one neither has is
- * left out (shown as "Not checked"), never written as "none" or "not deprecated".
+ * left out (shown as "Not checked"), never written as "none" or "not deprecated". The candidate's
+ * Node.js range is held to `nodes`, the Node.js declared or installed where the update would run,
+ * afresh on every scan.
  * ponytail: a kept answer has no age of its own, and only the incomplete-check error says that the
  * read failed; record when each answer was read if the app should show how old it is.
  */
@@ -97,16 +137,34 @@ function withSignals(
   update: Finding,
   signals: PackageSignals | undefined,
   previous: Finding | undefined,
+  nodes: readonly DeclaredRuntime[],
 ): Finding {
   const installScript = signals?.installScript ?? previous?.installScript;
+  const candidateNode =
+    signals?.candidateNode === undefined ? previous?.candidateNode : signals.candidateNode;
+  const candidateNodeConflict = candidateNode ? nodeConflict(candidateNode, nodes) : null;
   const candidateDeprecated =
     signals?.candidateDeprecated === undefined
       ? previous?.candidateDeprecated
       : signals.candidateDeprecated;
+  // The finding's id names its candidate version, so a previous answer is about the same release.
+  const candidateAdvisories = signals?.candidateAdvisories ?? previous?.candidateAdvisories;
+  // The latest release is not part of the id: a previous answer counts only for the same version.
+  const latestAdvisories =
+    signals?.latestAdvisories ??
+    (previous?.latest?.version === update.latest?.version
+      ? previous?.latest?.advisories
+      : undefined);
   return {
     ...update,
     ...(typeof installScript === "boolean" ? { installScript } : {}),
     ...(candidateDeprecated !== undefined ? { candidateDeprecated } : {}),
+    ...(candidateNode !== undefined ? { candidateNode } : {}),
+    ...(candidateNodeConflict ? { candidateNodeConflict } : {}),
+    ...(candidateAdvisories ? { candidateAdvisories: [...candidateAdvisories] } : {}),
+    ...(update.latest && latestAdvisories
+      ? { latest: { ...update.latest, advisories: [...latestAdvisories] } }
+      : {}),
   };
 }
 
@@ -118,8 +176,8 @@ export type MonitoringOptions = {
   lookup?: boolean;
   dependencyLookup?: DependencyLookup;
   inventoryLookup?: typeof inspectInventory;
-  /** Finds the vendor-installed AI CLIs for the default inventory lookup; tests pass a stand-in. */
-  vendorLookup?: Parameters<typeof inspectInventory>[6];
+  /** What reads AI CLIs, system packages and pnpm's folder for the default inventory lookup; tests pass stand-ins. */
+  inventoryReaders?: Parameters<typeof inspectInventory>[6];
   nativeVersionLookup?: typeof checkNativeVersions | false;
   /** Fetch for endoflife.date and deps.dev; absent disables both (tests), and bin.ts passes fetch. */
   sourceFetch?: typeof fetch;
@@ -127,9 +185,104 @@ export type MonitoringOptions = {
   now?: () => number;
 };
 
+/**
+ * The attempts scan history keeps, newest first: the newest 200 of all targets, and beyond those
+ * each target's newest 20, so a busy target cannot push out when a quiet one started failing.
+ */
+export function keepHistory<T extends { targetId: string }>(history: readonly T[]): T[] {
+  const seen = new Map<string, number>();
+  return history.filter((scan, index) => {
+    const count = (seen.get(scan.targetId) ?? 0) + 1;
+    seen.set(scan.targetId, count);
+    return index < 200 || count <= 20;
+  });
+}
+
+// Under the 60 seconds after which some MCP clients give up on a tool call.
+const FOLDER_CHECK_MS = 40_000;
+
+/** What one read of a folder found, as its caller gets it: one advisory or update for each package version. */
+function folderCheck(
+  path: string,
+  inputs: ProjectInputs,
+  lookedUp: LookupResult,
+  checkedAt: string,
+): FolderCheck {
+  const dependencies = lookedUp.dependencies.filter(
+    (dep): dep is typeof dep & { resolved: string } => dep.resolved !== null,
+  );
+  const project = { ...inputs, dependencies: lookedUp.dependencies };
+  const copy = (dep: { packageName: string; resolved: string }) =>
+    JSON.stringify([dep.packageName, dep.resolved]);
+  const declaredIn = (of: string, to: string | null) =>
+    dependencies
+      .filter((dep) => dep.role !== "transitive" && copy(dep) === of)
+      .map((dep) => {
+        const command = dependencyUpgradeCommand(project, dep, to);
+        return {
+          importer: dep.importer,
+          role: dep.role,
+          requested: dep.requested,
+          ...(command && { command }),
+        };
+      });
+  const advisories = new Map<string, FolderCheck["advisories"][number]>();
+  const updates = new Map<string, FolderCheck["updates"][number]>();
+  for (const dep of dependencies) {
+    const found = lookedUp.advisories.get(dep.id) ?? [];
+    // One command reaches every listed fix of this copy, so each advisory names the highest.
+    const fix = highestVersion(found.map((advisory) => advisory.fixed));
+    for (const advisory of found)
+      advisories.set(JSON.stringify([copy(dep), advisory.id]), {
+        id: advisory.id,
+        packageName: dep.packageName,
+        installedVersion: dep.resolved,
+        severity: advisory.severity,
+        summary: advisory.summary,
+        fixedVersion: advisory.fixed,
+        url: advisory.url,
+        declaredIn: declaredIn(copy(dep), fix),
+      });
+    const available = dep.availableVersion ?? dep.latestVersion;
+    if (available)
+      updates.set(copy(dep), {
+        packageName: dep.packageName,
+        installedVersion: dep.resolved,
+        availableVersion: available,
+        latestVersion: dep.latestVersion,
+        // No command: nothing here knows how old the release is or whether it has advisories of its own.
+        declaredIn: declaredIn(copy(dep), null),
+      });
+  }
+  const registry = dependencies.filter((dep) => dep.origin === "registry");
+  return {
+    path,
+    packageManager: inputs.packageManager,
+    checkedAt,
+    packages: {
+      total: dependencies.length,
+      advisoriesUnchecked: dependencies.filter((dep) => dep.advisoryStatus !== "checked").length,
+      versionsUnchecked: registry.filter(
+        (dep) => dep.role !== "transitive" && dep.versionStatus !== "checked",
+      ).length,
+    },
+    coverage: [...inputs.coverage, ...lookedUp.coverage],
+    errors: [...new Set([...inputs.errors, ...lookedUp.errors])],
+    advisories: [...advisories.values()].sort(
+      (a, b) =>
+        severities.indexOf(a.severity) - severities.indexOf(b.severity) ||
+        a.packageName.localeCompare(b.packageName),
+    ),
+    updates: [...updates.values()].sort((a, b) => a.packageName.localeCompare(b.packageName)),
+  };
+}
+
 export class MonitoringCoordinator {
-  private projectInspection = (project: Project, signal?: AbortSignal) =>
-    inspectProject(project.path, signal);
+  private projectInspection = (
+    project: Project,
+    signal?: AbortSignal,
+    ownerScopes?: readonly string[],
+  ) => inspectProject(project.path, signal, ownerScopes);
   private automaticProjectAllowed = (_project: Project) => true;
   private readonly dataDir: string;
   private readonly storage: MonitoringStorage;
@@ -138,17 +291,25 @@ export class MonitoringCoordinator {
   private due: Record<string, number>;
   private notified: Set<string>;
   private readonly queue = new Map<string, boolean>();
+  /** Quick retries already used per target; a scan that gets through clears it. */
+  private readonly offlineRetries = new Map<string, number>();
+  private inputsCheckedAt = 0;
+  /** The file time each project was last queued for, so one change starts one scan. */
+  private readonly inputsSeen = new Map<string, number>();
   private active: string | null = null;
   private activeScan: AbortController | null = null;
   private worker: Promise<void> | null = null;
   private readonly timer: ReturnType<typeof setInterval>;
   private closed = false;
+  private checkingFolder = false;
   private readonly lookup: DependencyLookup | null;
   private readonly listeners = new Set<(kind: "monitoring" | "progress") => void>();
   private readonly inventoryLookup: typeof inspectInventory;
   private readonly sourceFetch: typeof fetch | null;
   // When each endoflife.date product last failed; a failed product waits an hour.
   private readonly lifecycleAttempts = new Map<LifecycleProduct, number>();
+  // When CISA's list last failed to load; it waits an hour too.
+  private readonly exploitedAttempt: { failedAt?: number } = {};
   private readonly shutdown = new AbortController();
   private progress: Mutable<ActiveScan> | null = null;
   // A random boot id keeps revisions of different instances on one database distinct.
@@ -220,7 +381,7 @@ export class MonitoringCoordinator {
           progress,
           previous,
           sources,
-          options.vendorLookup,
+          options.inventoryReaders,
         ));
     this.sourceFetch = options.sourceFetch ?? null;
     this.state = stored
@@ -292,10 +453,11 @@ export class MonitoringCoordinator {
       this.state.resolvedFindings ?? [],
       this.state.findings,
       this.now(),
-    );
+    ) as StoredResolved;
     this.state.findingRules ??= [];
     this.state.settings.notificationScope ??= "all";
     this.state.settings.notifyWatchOnly ??= false;
+    this.state.settings.notifyEndOfLife ??= false;
     this.state.settings.quietHours ??= null;
     this.state.settings.digestAt ??= null;
     this.state.settings.releaseCooldownDays ??= 3;
@@ -355,6 +517,10 @@ export class MonitoringCoordinator {
   get mode() {
     return this.state.runtime.mode;
   }
+  /** The kept scan attempts, newest first, for a reader that must not pay for a whole snapshot. */
+  get history(): readonly ScanRecord[] {
+    return this.state.history;
+  }
   get device(): MonitoringSnapshot["device"] {
     return { ...this.state.device };
   }
@@ -388,6 +554,9 @@ export class MonitoringCoordinator {
         this.now(),
       ),
       scanProgress,
+      lastScanAt:
+        this.state.history.find((scan) => scan.status === "complete" || scan.status === "partial")
+          ?.finishedAt ?? null,
       notificationSummary: this.prepareNotificationSummary(),
       notificationNextAt: this.state.notificationNextAt ?? null,
     });
@@ -413,7 +582,11 @@ export class MonitoringCoordinator {
   }
 
   configureProjectInspection(
-    inspect: (project: Project, signal?: AbortSignal) => Promise<ProjectInputs>,
+    inspect: (
+      project: Project,
+      signal?: AbortSignal,
+      ownerScopes?: readonly string[],
+    ) => Promise<ProjectInputs>,
     automatic: (project: Project) => boolean,
   ) {
     this.projectInspection = inspect;
@@ -423,6 +596,9 @@ export class MonitoringCoordinator {
 
   readApplication(): unknown {
     return this.storage.readApplication();
+  }
+  setAsideApplication(at: string) {
+    this.storage.setAsideApplication(at);
   }
   writeApplication(
     value: unknown,
@@ -440,6 +616,30 @@ export class MonitoringCoordinator {
     return this.storage.readPeerSnapshot(computerId);
   }
 
+  /**
+   * A local project is named after its folder when it is added. The first time its package.json is
+   * read it takes that name instead, unless the owner renamed it meanwhile; when another project
+   * already has the name (a second checkout or a Git worktree) the folder stays beside it, so the
+   * two sort together and still read apart. Later scans never rename.
+   */
+  private nameFromManifest(project: Mutable<Project>, name: string | undefined) {
+    if (
+      project.repository ||
+      project.manifestPath !== null ||
+      project.name !== projectLabel(project.path)
+    )
+      return;
+    try {
+      name = validateProjectChanges({ name }).name?.trim();
+    } catch {
+      return;
+    }
+    if (!name || name === project.name) return;
+    const taken = this.state.projects.some((other) => other.name === name);
+    const label = taken ? `${name} (${project.name})` : name;
+    if (label.length <= 160) project.name = label;
+  }
+
   addRepository(
     repository: NonNullable<Project["repository"]>,
     mode: "maintained" | "watch",
@@ -450,14 +650,15 @@ export class MonitoringCoordinator {
       (p) =>
         p.repository?.provider === repository.provider &&
         p.repository.repositoryId === repository.repositoryId &&
-        p.repository.ref === repository.ref,
+        p.repository.ref === repository.ref &&
+        p.repository.directory === repository.directory,
     );
     if (existing) return structuredClone(existing);
     if (this.state.projects.length >= maxProjects)
       throw new InputError(`A maximum of ${maxProjects} selected projects is supported.`);
     const project: Mutable<Project> = {
       id: randomUUID(),
-      name: repository.name,
+      name: repository.directory ? `${repository.name}/${repository.directory}` : repository.name,
       path: repository.url,
       mode,
       packageManager: "unknown",
@@ -507,6 +708,138 @@ export class MonitoringCoordinator {
     return structuredClone(project);
   }
 
+  /**
+   * Reads a folder's manifest and lockfile and asks the public sources about them, as a project
+   * scan does, without selecting the folder: nothing is stored, no scan is recorded, and the
+   * owner's snoozes and ignores do not apply. For a checkout a coding agent works in.
+   */
+  async checkFolder(path: string): Promise<FolderCheck> {
+    this.assertOpen();
+    // shortcut: one folder at a time, queue them when agents check folders in parallel.
+    if (this.checkingFolder)
+      throw new InputError("Another folder is being checked; ask again when it has finished.");
+    this.checkingFolder = true;
+    const signal = AbortSignal.timeout(FOLDER_CHECK_MS);
+    try {
+      const root = await selectDirectory(path);
+      // Scopes the last This PC scan found routed away from the public registry stay private here.
+      const inputs = await inspectProject(root, signal, [
+        ...new Set((this.state.inventory.managers ?? []).flatMap((m) => m.blockedScopes)),
+      ]);
+      const lookedUp: LookupResult = this.lookup
+        ? await this.lookup(inputs.dependencies, signal)
+        : {
+            dependencies: inputs.dependencies,
+            advisories: new Map(),
+            coverage: [],
+            errors: [
+              "Public-registry and advisory lookups are disabled; update and security status are unknown.",
+            ],
+          };
+      signal.throwIfAborted();
+      return folderCheck(root, inputs, lookedUp, timestamp());
+    } catch (error) {
+      if (signal.aborted)
+        throw new InputError(
+          "Checking this folder took longer than 40 seconds, so there is no answer for it. Ask again, or have its owner select it as a project.",
+        );
+      throw error;
+    } finally {
+      this.checkingFolder = false;
+    }
+  }
+
+  /**
+   * Asks the public sources about one release of a package nobody has installed: the version named,
+   * else the registry's latest. For a coding agent about to add it. Nothing is stored.
+   */
+  async checkPackage(name: string, version?: string): Promise<PackageCheck> {
+    this.assertOpen();
+    if (!packageName(name))
+      throw new InputError(
+        "Name one npm package as it is installed, such as left-pad or @scope/name.",
+      );
+    if (version !== undefined && !parseSemver(version))
+      throw new InputError("Give one exact version such as 1.2.3, or none for the latest release.");
+    const scope = name.startsWith("@") ? name.slice(0, name.indexOf("/")).toLowerCase() : null;
+    if (
+      scope &&
+      (this.state.inventory.managers ?? []).some((manager) =>
+        manager.blockedScopes.some((blocked) => blocked.toLowerCase() === scope),
+      )
+    )
+      throw new InputError(
+        "This PC's npm or Bun settings send that scope to a private registry, so the public one is not asked about it.",
+      );
+    const lookup = this.lookup;
+    if (!lookup)
+      throw new InputError(
+        "Public-registry and advisory lookups are disabled; nothing is known about this package.",
+      );
+    const signal = AbortSignal.timeout(FOLDER_CHECK_MS);
+    const ask = async (resolved: string) => {
+      const result = await lookup(
+        [
+          {
+            id: "package-check",
+            name,
+            packageName: name,
+            requested: null,
+            resolved,
+            origin: "registry",
+            role: "production",
+            importer: ".",
+            availableVersion: null,
+            latestVersion: null,
+            advisoryStatus: "not-checked",
+            advisoryIds: [],
+          },
+        ],
+        signal,
+      );
+      return { result, checked: result.dependencies[0]! };
+    };
+    try {
+      // shortcut: the latest release is learned by asking about a version below every release,
+      // which costs one advisory query for nothing; read the registry directly if that matters.
+      let { result, checked } = await ask(version ?? "0.0.0-0");
+      if (version === undefined) {
+        if (!checked.latestVersion)
+          throw new InputError(
+            "The public npm registry named no latest release of this package, so nothing was checked. It may not exist there, or the registry could not be read.",
+          );
+        ({ result, checked } = await ask(checked.latestVersion));
+      }
+      const deprecated = result.signals?.get(checked.id)?.deprecated;
+      return {
+        name,
+        version: checked.resolved!,
+        newerVersion: checked.latestVersion,
+        checkedAt: timestamp(),
+        advisoryStatus: checked.advisoryStatus,
+        advisories: (result.advisories.get(checked.id) ?? [])
+          .map((advisory) => ({
+            id: advisory.id,
+            severity: advisory.severity,
+            summary: advisory.summary,
+            fixedVersion: advisory.fixed,
+            url: advisory.url,
+          }))
+          .sort((a, b) => severities.indexOf(a.severity) - severities.indexOf(b.severity)),
+        ...(deprecated !== undefined && { deprecated }),
+        coverage: [
+          ...result.coverage,
+          "This describes the package on the public npm registry; release age, license, provenance and install scripts are not checked here.",
+        ],
+        errors: result.errors,
+      };
+    } catch (error) {
+      if (signal.aborted)
+        throw new InputError("Checking this package took longer than 40 seconds; ask again.");
+      throw error;
+    }
+  }
+
   changeProject(id: string, input: unknown): Project {
     this.assertOpen();
     const project = this.project(id);
@@ -521,6 +854,13 @@ export class MonitoringCoordinator {
     if (project.repository && changes.actions?.length)
       throw new InputError("Custom commands require a local project checkout.");
     if (changes.mode !== undefined) project.mode = changes.mode;
+    if (changes.schedule !== undefined) {
+      if (changes.schedule === null) delete project.schedule;
+      else project.schedule = changes.schedule;
+      this.due[id] = this.nextDue(project.evidence, this.projectInterval(project));
+    }
+    if (changes.pinned) project.pinned = true;
+    else if (changes.pinned === false) delete project.pinned;
     if (changes.name !== undefined) {
       project.name = changes.name.trim();
       for (const finding of this.state.findings)
@@ -532,6 +872,22 @@ export class MonitoringCoordinator {
       project.actions = structuredClone(changes.actions) as Mutable<Project>["actions"];
     this.persist();
     return structuredClone(project);
+  }
+
+  /**
+   * Names this PC, which starts as its host name. The identity paired PCs know it by is its id, so a
+   * new name reaches them with the next evidence they read and no pairing changes.
+   */
+  renameDevice(input: unknown) {
+    this.assertOpen();
+    const label = typeof input === "string" ? input.trim() : "";
+    if (!label || label.length > 100 || Array.from(label).some((c) => c.charCodeAt(0) < 32))
+      throw new InputError("Name this PC in 1 to 100 characters, on one line.");
+    this.state.device.label = label;
+    for (const finding of this.state.findings)
+      if (finding.subjectId === this.state.device.id) finding.subjectLabel = label;
+    this.persist();
+    return structuredClone(this.state.device);
   }
 
   removeProject(id: string): void {
@@ -615,7 +971,8 @@ export class MonitoringCoordinator {
     if (
       (input.notificationScope !== undefined &&
         !notificationScopes.includes(input.notificationScope)) ||
-      (input.notifyWatchOnly !== undefined && typeof input.notifyWatchOnly !== "boolean")
+      (input.notifyWatchOnly !== undefined && typeof input.notifyWatchOnly !== "boolean") ||
+      (input.notifyEndOfLife !== undefined && typeof input.notifyEndOfLife !== "boolean")
     )
       throw new InputError("Invalid monitoring settings.");
     // The type is checked here too: a direct call must not store a value the next start refuses to read.
@@ -647,7 +1004,7 @@ export class MonitoringCoordinator {
       this.due.pc = this.nextDue(this.state.inventory.evidence, input.pcIntervalMinutes);
     if (input.projectIntervalMinutes !== undefined)
       for (const project of this.state.projects)
-        this.due[project.id] = this.nextDue(project.evidence, input.projectIntervalMinutes);
+        this.due[project.id] = this.nextDue(project.evidence, this.projectInterval(project));
     this.persist();
     if (input.paused === false) this.schedule();
     return structuredClone(this.state.settings);
@@ -713,13 +1070,24 @@ export class MonitoringCoordinator {
   }
 
   /** Snoozes or ignores a finding's scope; a rule for the same scope is replaced. */
-  addFindingRule(request: CreateFindingRule): FindingRule {
+  /** `from` names the paired PC that asked, and is kept at the start of the rule's reason. */
+  addFindingRule(request: CreateFindingRule, from?: string): FindingRule {
     this.assertOpen();
     const finding = this.state.findings.find((item) => item.id === request.findingId);
     if (!finding) throw new InputError("The finding no longer exists. Refresh and try again.");
-    const rule = createRule(request, finding, this.now(), randomUUID());
-    const key = scopeKey(rule.scope);
-    const others = (this.state.findingRules ?? []).filter((item) => scopeKey(item.scope) !== key);
+    // A paired PC was allowed one finding at a time; a standing rule is the owner's to make.
+    if (from && request.pattern)
+      throw new InputError("A rule by pattern is made on the PC that owns the findings.");
+    // The owner's own reason is checked first, so the name in front never stands in for one.
+    const made = createRule(request, finding, this.now(), randomUUID());
+    const rule = from
+      ? {
+          ...made,
+          reason: plainMessage(`From ${from}${made.reason ? `: ${made.reason}` : ""}`, 200),
+        }
+      : made;
+    const key = ruleKey(rule);
+    const others = (this.state.findingRules ?? []).filter((item) => ruleKey(item) !== key);
     if (others.length >= 500)
       throw new InputError("At most 500 snooze and ignore rules are supported. Remove one first.");
     this.state.findingRules = [...others, rule];
@@ -733,6 +1101,17 @@ export class MonitoringCoordinator {
     if (!rules.some((rule) => rule.id === id))
       throw new InputError("The snooze or ignore rule no longer exists.");
     this.state.findingRules = rules.filter((rule) => rule.id !== id);
+    this.persist();
+  }
+
+  /** Removes every listed rule that still exists, saving once; one already gone does not stop the others. */
+  removeFindingRules(ids: readonly string[]): void {
+    this.assertOpen();
+    const rules = this.state.findingRules ?? [];
+    const kept = rules.filter((rule) => !ids.includes(rule.id));
+    if (kept.length === rules.length)
+      throw new InputError("The snooze or ignore rules no longer exist.");
+    this.state.findingRules = kept;
     this.persist();
   }
 
@@ -772,10 +1151,18 @@ export class MonitoringCoordinator {
   private nextDue(evidence: ScanEvidence, interval: number) {
     return evidence.lastAttempt ? Date.parse(evidence.lastAttempt) + interval * 60000 : Date.now();
   }
+  private projectInterval(project: Pick<Project, "schedule">) {
+    return projectScanInterval(project, this.state.settings);
+  }
   // Due entries of removed projects or projects without automatic scans are stale.
   private scansAutomatically(id: string) {
     const project = this.state.projects.find((p) => p.id === id);
-    return id === "pc" || (project !== undefined && this.automaticProjectAllowed(project));
+    return (
+      id === "pc" ||
+      (project !== undefined &&
+        project.schedule !== "paused" &&
+        this.automaticProjectAllowed(project))
+    );
   }
   private updateNextDue() {
     const values = Object.entries(this.due)
@@ -836,7 +1223,7 @@ export class MonitoringCoordinator {
       this.state.resolvedFindings!,
       this.state.findings,
       this.now(),
-    );
+    ) as StoredResolved;
     try {
       this.persist();
     } catch {
@@ -870,7 +1257,7 @@ export class MonitoringCoordinator {
   private scanProgress(): ScanProgress {
     return {
       active: this.progress,
-      queued: [...this.queue.keys()].flatMap<ScanTarget>((id) => {
+      queued: this.queueOrder().flatMap<ScanTarget>((id) => {
         const project = this.state.projects.find((p) => p.id === id);
         return id === "pc"
           ? [{ targetId: this.state.device.id, targetLabel: this.state.device.label, kind: "pc" }]
@@ -887,6 +1274,11 @@ export class MonitoringCoordinator {
       this.emit("progress");
     }
   }
+  /** What the owner asked for goes before what the schedule queued; each group keeps its order. */
+  private queueOrder() {
+    const ids = [...this.queue.keys()];
+    return [...ids.filter((id) => this.queue.get(id)), ...ids.filter((id) => !this.queue.get(id))];
+  }
   private schedule() {
     if (this.closed) return;
     this.pruneRules();
@@ -894,13 +1286,53 @@ export class MonitoringCoordinator {
     if (this.state.settings.paused) return;
     for (const [id, due] of Object.entries(this.due))
       if (due <= Date.now() && this.scansAutomatically(id)) this.enqueue(id);
+    if (Date.now() - this.inputsCheckedAt >= inputCheckMs) {
+      this.inputsCheckedAt = Date.now();
+      // File times that cannot be read are skipped inside; nothing may reject unobserved.
+      void this.rescanChangedInputs().catch(() => {});
+    }
+    this.runQueue();
+  }
+  /**
+   * Queues each local project whose lockfile or manifest changed after its last scan started, so a
+   * fix the owner just installed shows without waiting for the interval. Reads file times only.
+   */
+  private async rescanChangedInputs() {
+    for (const project of this.state.projects) {
+      const { lastAttempt } = project.evidence;
+      if (project.repository || !lastAttempt) continue;
+      const times = await Promise.all(
+        [project.manifestPath, project.lockfilePath].map((name) =>
+          name
+            ? stat(join(project.path, name)).then(
+                (file) => file.mtimeMs,
+                () => 0,
+              )
+            : 0,
+        ),
+      );
+      const changed = Math.max(...times);
+      // Decided after the wait above. A scan now running is asked again next time; a change already
+      // queued for is not, because a cancelled scan keeps its earlier attempt time.
+      if (
+        this.closed ||
+        this.state.settings.paused ||
+        this.active === project.id ||
+        !this.scansAutomatically(project.id) ||
+        changed <= Date.parse(lastAttempt) ||
+        this.inputsSeen.get(project.id) === changed
+      )
+        continue;
+      this.inputsSeen.set(project.id, changed);
+      this.enqueue(project.id);
+    }
     this.runQueue();
   }
   private runQueue() {
     if (this.worker || this.closed || !this.queue.size) return;
     this.worker = (async () => {
       while (this.queue.size && !this.closed) {
-        const id = this.queue.keys().next().value!;
+        const id = this.queueOrder()[0]!;
         const manual = this.queue.get(id);
         this.queue.delete(id);
         const project = this.state.projects.find((p) => p.id === id);
@@ -910,7 +1342,7 @@ export class MonitoringCoordinator {
         )
           continue;
         this.active = id;
-        await this.scan(id);
+        await this.scan(id, manual === true);
         this.active = null;
       }
     })()
@@ -928,7 +1360,7 @@ export class MonitoringCoordinator {
       });
   }
 
-  private async scan(id: string) {
+  private async scan(id: string, manual: boolean) {
     const project = id === "pc" ? null : this.state.projects.find((p) => p.id === id);
     if (id !== "pc" && !project) return;
     const evidence = project?.evidence ?? this.state.inventory.evidence;
@@ -950,6 +1382,7 @@ export class MonitoringCoordinator {
       status: "scanning",
       coverage: [],
       errors: [],
+      trigger: manual ? "manual" : "automatic",
     };
     this.progress = {
       scanId: attempt.id,
@@ -968,15 +1401,11 @@ export class MonitoringCoordinator {
       this.state.inventory.updateEvidence!.status = "scanning";
       this.state.inventory.updateEvidence!.lastAttempt = attempt.startedAt;
     }
-    this.state.history.unshift(attempt);
-    this.state.history.length = Math.min(this.state.history.length, 200);
+    this.state.history = keepHistory([attempt, ...this.state.history]);
     // Advance on start to prevent a schedule tick from queuing the same active scan.
     this.due[id] =
       Date.now() +
-      (project
-        ? this.state.settings.projectIntervalMinutes
-        : this.state.settings.pcIntervalMinutes) *
-        60000;
+      (project ? this.projectInterval(project) : this.state.settings.pcIntervalMinutes) * 60000;
     // A storage failure fails this attempt instead of throwing out of the worker.
     // ponytail: due is advanced before this write, so a transient failure costs one automatic
     // cycle; restore the previous due on start failure if that matters.
@@ -992,12 +1421,21 @@ export class MonitoringCoordinator {
     let freshUpdates = false;
     let freshAdvisories = false;
     let freshLifecycle = false;
+    // A local project follows what is checked out. A finding that differs after a branch change was
+    // not fixed or introduced there, so that scan records no resolution and announces nothing.
+    // ponytail: a finding that returns with the earlier branch is first detected anew, and a real
+    // fix that arrives with a branch change is not listed as resolved; keep findings per branch
+    // if that misleads.
+    let switched = false;
     let retainedFindingIds: Set<string> | null = null;
     let inventoryStatus: "complete" | "partial" | "failed" | null = null;
     try {
       if (unsaved) throw new InputError(unsaved);
       if (project) {
-        const inputs = await this.projectInspection(project, signal);
+        // Scopes the last This PC scan found routed away from the public registry stay private here.
+        const inputs = await this.projectInspection(project, signal, [
+          ...new Set((this.state.inventory.managers ?? []).flatMap((m) => m.blockedScopes)),
+        ]);
         attempt.inputFingerprint = inputs.inputFingerprint;
         let lookedUp: LookupResult = {
           dependencies: inputs.dependencies,
@@ -1019,12 +1457,15 @@ export class MonitoringCoordinator {
             "Public-registry and advisory lookups are disabled; update and security status are unknown.",
           );
         this.commit(signal);
+        this.nameFromManifest(project, inputs.name);
         project.packageManager = inputs.packageManager;
         if (inputs.pnpmWorkspace) project.pnpmWorkspace = true;
         else delete project.pnpmWorkspace;
         project.manifestPath = inputs.manifestPath;
         project.lockfilePath = inputs.lockfilePath;
         project.inputFingerprint = inputs.inputFingerprint;
+        const checkout = (git: Project["git"]) => git && (git.branch ?? git.commit);
+        switched = !!project.git && !!inputs.git && checkout(project.git) !== checkout(inputs.git);
         if (inputs.git) project.git = inputs.git;
         else delete project.git;
         if (project.repository && inputs.repositoryCommit)
@@ -1090,7 +1531,15 @@ export class MonitoringCoordinator {
             ...(versionSource ? { versionSource } : {}),
           };
         });
-        attempt.coverage = [...inputs.coverage, ...lookedUp.coverage];
+        attempt.coverage = [
+          ...inputs.coverage,
+          ...lookedUp.coverage,
+          ...(switched
+            ? [
+                "The checked-out branch changed since the last scan: what differs is not recorded as resolved or announced.",
+              ]
+            : []),
+        ];
         attempt.errors = [...new Set([...inputs.errors, ...lookedUp.errors])];
         freshAdvisories =
           this.lookup !== null &&
@@ -1103,6 +1552,20 @@ export class MonitoringCoordinator {
             .filter((f) => f.subjectId === project.id && f.kind === "update")
             .map((f) => [f.id, f]),
         );
+        const fixPath = fixPaths(inputs);
+        // What an update's Node.js range is held to: the Node.js the project declares, else, for a
+        // folder on this PC, the one this PC runs. A repository names no PC.
+        const pcNode = project.repository
+          ? []
+          : pcRuntimes(this.state.inventory.managers ?? []).runtimes;
+        const nodes = inputs.runtimes?.some((runtime) => runtime.product === "nodejs")
+          ? inputs.runtimes
+          : pcNode;
+        const outside = inputs.nodeRange ? nodeConflict(inputs.nodeRange, pcNode) : null;
+        if (outside)
+          attempt.coverage.push(
+            `engines.node (${inputs.nodeRange}) does not include Node.js ${outside}.`,
+          );
         for (const dep of lookedUp.dependencies) {
           const signals = lookedUp.signals?.get(dep.id);
           const available = dep.availableVersion ?? dep.latestVersion;
@@ -1125,7 +1588,19 @@ export class MonitoringCoordinator {
                 : "A newer latest release requires reviewing the requested range.",
               null,
             );
-            findings.push(withSignals(update, signals, priorUpdates.get(update.id)));
+            const prior = priorUpdates.get(update.id);
+            // ponytail: first seen restarts when the candidate changes, since the finding does;
+            // key it by package and version if the longer wait is noticed.
+            const latest = newerLatest(dep) && {
+              version: dep.latestVersion!,
+              firstSeenAt:
+                prior?.latest?.version === dep.latestVersion
+                  ? prior.latest.firstSeenAt
+                  : timestamp(),
+            };
+            findings.push(
+              withSignals(latest ? { ...update, latest } : update, signals, prior, nodes),
+            );
             if (dep.origin === "registry") publicUpdates.add(update.id);
           }
           if (signals?.deprecated)
@@ -1146,35 +1621,29 @@ export class MonitoringCoordinator {
               ),
             );
           for (const advisory of lookedUp.advisories.get(dep.id) ?? []) {
-            const previousDetails = advisory.detailsUnavailable
-              ? this.state.findings.find(
-                  (f) =>
-                    f.kind === "advisory" &&
-                    f.subjectId === project.id &&
-                    f.advisoryUrl === advisory.url &&
-                    f.installedVersion === dep.resolved &&
-                    f.packageName === dep.packageName,
-                )
-              : undefined;
-            findings.push(
-              this.finding(
-                project.id,
-                project.name,
-                "advisory",
-                `${dep.id}/${advisory.id}`,
-                dep.name,
-                dep.packageName,
-                dep.resolved,
-                previousDetails?.availableVersion ?? advisory.fixed,
-                previousDetails?.severity ?? advisory.severity,
-                "OSV",
-                previousDetails?.description ?? advisory.summary,
-                advisory.url,
-              ),
+            const finding = this.advisoryFinding(
+              project.id,
+              project.name,
+              dep.id,
+              dep.name,
+              dep.packageName,
+              dep.resolved,
+              advisory,
             );
+            findings.push({ ...finding, ...fixPath(dep, finding.availableVersion) });
           }
         }
+        findings.push(
+          ...this.alertFindings(
+            project,
+            inputs.providerAlerts,
+            findings,
+            attempt,
+            retainedFindingIds,
+          ),
+        );
         findings = await this.withReleaseFacts(findings, publicUpdates, attempt, signal);
+        findings = await this.withExploited(findings, attempt, signal);
         const lifecycle = await this.lifecycleFindings(
           project.id,
           project.name,
@@ -1226,6 +1695,12 @@ export class MonitoringCoordinator {
         this.state.inventory.managers = structuredClone(
           inventory.managers,
         ) as Mutable<GlobalToolSource>[];
+        // Not read keeps the earlier list, which carries its own time; no package manager removes it.
+        if (inventory.system)
+          this.state.inventory.system = structuredClone(
+            inventory.system,
+          ) as Mutable<SystemPackages>;
+        else if (inventory.system === null) delete this.state.inventory.system;
         this.state.inventory.installations = [
           ...inventory.installations.map((installation) => {
             const old = previousById.get(installation.id);
@@ -1266,6 +1741,7 @@ export class MonitoringCoordinator {
         // Keep failed roots; remove missing tools only after their actual global root was inspected.
         freshUpdates = true;
         const previousFindings = new Map(this.state.findings.map((f) => [f.id, f]));
+        const pcNode = pcRuntimes(this.state.inventory.managers ?? []).runtimes;
         for (const installation of this.state.inventory.installations) {
           if (!installation.packageId && !installation.vendor) continue;
           const signals = inventory.signals?.get(installation.id);
@@ -1296,6 +1772,38 @@ export class MonitoringCoordinator {
             )
               findings.push(previousDeprecation);
           }
+          const advisories = inventory.advisories?.get(installation.id);
+          if (advisories)
+            for (const advisory of advisories)
+              findings.push(
+                this.advisoryFinding(
+                  this.state.device.id,
+                  this.state.device.label,
+                  installation.id,
+                  installation.name,
+                  installation.packageId ?? null,
+                  installation.version,
+                  advisory,
+                ),
+              );
+          // Not answered in this scan: what the last check found for this version of the published
+          // package stays. A tool since linked from a checkout is no longer that package.
+          else if (installation.origin === "registry")
+            for (const old of this.state.findings)
+              if (
+                old.kind === "advisory" &&
+                old.installedVersion === installation.version &&
+                old.id ===
+                  identity(
+                    this.state.device.id,
+                    "advisory",
+                    `${installation.id}/${decodeURIComponent(old.advisoryUrl?.split("/").pop() ?? "")}`,
+                    old.installedVersion,
+                    old.availableVersion ?? "",
+                    old.severity,
+                  )
+              )
+                findings.push(old);
           if (!installation.availableVersion) continue;
           const finding = this.finding(
             this.state.device.id,
@@ -1309,25 +1817,34 @@ export class MonitoringCoordinator {
             "info",
             installation.source,
             installation.updateStatus === "available"
-              ? installation.vendor
-                ? "A newer release is available from the vendor."
-                : installation.system
-                  ? `A newer version is in this PC's package lists. "${systemUpdaters[installation.system.updater]}" updates it with the rest of the system.`
+              ? installation.system
+                ? `A newer version is in this PC's package lists. "${systemUpdaters[installation.system.updater]}" updates it with the rest of the system.`
+                : installation.vendor
+                  ? "A newer release is available from the vendor."
                   : "A newer stable release is available from the public npm registry."
               : "A previously reported global tool update is retained; current coverage is unverified.",
             null,
           );
           const old = previousFindings.get(finding.id);
-          const update = withSignals(finding, signals, old);
+          // Bun runs its own tools, and a vendor's or the system's are not npm installs.
+          const update = withSignals(
+            finding,
+            signals,
+            old,
+            installation.manager === "npm" || installation.manager === "pnpm" ? pcNode : [],
+          );
           // Only a public npm package is asked about, an update kept from an earlier scan included:
           // a tool since linked from a checkout, or moved to a private scope, is not.
           if (installation.origin === "registry") publicUpdates.add(update.id);
           if (installation.updateStatus === "available") findings.push(update);
           else if (old) findings.push({ ...update, lastSeenAt: old.lastSeenAt });
         }
+        // Every tool's advisories were rebuilt or kept above, so one left out is gone or was cleared.
+        freshAdvisories = true;
         attempt.coverage = inventory.coverage;
         attempt.errors = inventory.errors;
         findings = await this.withReleaseFacts(findings, publicUpdates, attempt, signal);
+        findings = await this.withExploited(findings, attempt, signal);
         const runtimes = pcRuntimes(this.state.inventory.managers ?? []);
         const lifecycle = await this.lifecycleFindings(
           this.state.device.id,
@@ -1453,12 +1970,32 @@ export class MonitoringCoordinator {
                 )
                 .map((i) => i.packageId ?? i.name),
         );
-        this.mergeFindings(subjectId, [...retained, ...findings], unresolved);
+        attempt.findings = this.mergeFindings(
+          subjectId,
+          [...retained, ...findings],
+          unresolved,
+          switched,
+        );
+        const checkable = project?.dependencies.filter((d) => d.origin === "registry") ?? [];
+        const offline = project
+          ? checkable.length > 0 && checkable.every((d) => d.advisoryStatus === "failed")
+          : this.state.inventory.updateEvidence!.status === "failed";
+        const used = this.offlineRetries.get(id) ?? 0;
+        const retry = offlineRetryMinutes[used];
+        if (!offline) this.offlineRetries.delete(id);
+        else if (retry !== undefined) {
+          this.offlineRetries.set(id, used + 1);
+          this.due[id] = Math.min(this.due[id]!, Date.now() + retry * 60000);
+        }
         // New since last scan compares detection times with the success before this one. Stamped after
         // the incomplete-checks finding above, so nothing this scan found is detected later than it.
-        if (attempt.status === "complete" || attempt.status === "partial") {
+        // A scan that reached no lookup at all read the files but checked nothing: it is not a
+        // success, so a target that stays offline goes stale instead of reading as freshly checked.
+        if ((attempt.status === "complete" || attempt.status === "partial") && !offline) {
           evidence.previousSuccess = evidence.lastSuccess;
           evidence.lastSuccess = timestamp();
+          // The first success is the target's baseline: New never lists what it found.
+          if (evidence.previousSuccess === null) evidence.firstSuccess = evidence.lastSuccess;
         }
       }
       try {
@@ -1515,6 +2052,139 @@ export class MonitoringCoordinator {
     };
   }
 
+  /** An advisory of one installed copy; what its record could not give this scan stays as it was. */
+  private advisoryFinding(
+    subjectId: string,
+    subjectLabel: string,
+    copyId: string,
+    name: string,
+    pkg: string | null,
+    installed: string | null,
+    advisory: Advisory,
+  ): Finding {
+    const previousDetails = advisory.detailsUnavailable
+      ? this.state.findings.find(
+          (f) =>
+            f.kind === "advisory" &&
+            f.subjectId === subjectId &&
+            f.advisoryUrl === advisory.url &&
+            f.installedVersion === installed &&
+            f.packageName === pkg,
+        )
+      : undefined;
+    return {
+      ...this.finding(
+        subjectId,
+        subjectLabel,
+        "advisory",
+        `${copyId}/${advisory.id}`,
+        name,
+        pkg,
+        installed,
+        previousDetails?.availableVersion ?? advisory.fixed,
+        previousDetails?.severity ?? advisory.severity,
+        "OSV",
+        previousDetails?.description ?? advisory.summary,
+        advisory.url,
+      ),
+      // What the record says besides the fix; kept from before while it cannot be read.
+      ...Object.fromEntries(
+        Object.entries({
+          aliases: (previousDetails ?? advisory).aliases,
+          advisoryPublishedAt: previousDetails?.advisoryPublishedAt ?? advisory.published,
+          advisoryModifiedAt: previousDetails?.advisoryModifiedAt ?? advisory.modified,
+          cvss: (previousDetails ?? advisory).cvss,
+        }).filter(([, value]) => value !== undefined),
+      ),
+    };
+  }
+
+  /**
+   * The open alerts a repository's provider reports, as advisory findings beside OSV's. The provider
+   * names the package and its manifest but not the installed version, so these carry none and no
+   * command is built from them. An alert OSV already lists for that npm package is not repeated.
+   * Alerts that were not read are a note and keep the earlier ones: unread is never none.
+   */
+  private alertFindings(
+    project: Project,
+    reported: ProviderAlerts | undefined,
+    found: readonly Finding[],
+    attempt: Mutable<ScanRecord>,
+    retained: Set<string>,
+  ): Finding[] {
+    if (!reported) return [];
+    if (!reported.alerts) {
+      if (reported.note) attempt.coverage.push(reported.note);
+      for (const old of this.state.findings)
+        if (
+          old.subjectId === project.id &&
+          old.kind === "advisory" &&
+          old.source === reported.source
+        )
+          retained.add(old.id);
+      return [];
+    }
+    // What OSV holds for each package: the IDs it files advisories under, and their other IDs.
+    const listed = new Set<string>();
+    for (const dependency of project.dependencies)
+      for (const id of dependency.advisoryIds) listed.add(`${dependency.packageName}\n${id}`);
+    for (const finding of found)
+      if (finding.kind === "advisory")
+        for (const id of finding.aliases ?? []) listed.add(`${finding.packageName}\n${id}`);
+    const fresh = reported.alerts.filter(
+      (alert) =>
+        alert.ecosystem !== "npm" ||
+        ![alert.id, ...alert.aliases].some((id) => listed.has(`${alert.packageName}\n${id}`)),
+    );
+    const repeated = reported.alerts.length - fresh.length;
+    attempt.coverage.push(
+      `${reported.source} read: ${reported.alerts.length ? `${reported.alerts.length} open` : "none open"}${
+        repeated ? `, ${repeated} already listed by OSV` : ""
+      }. GitHub reports them for the default branch.`,
+    );
+    // One finding per advisory, package and listed fix, naming every manifest it was reported for.
+    const grouped = new Map<string, { alert: ProviderAlert; manifests: string[] }>();
+    for (const alert of fresh) {
+      const key = `alert/${alert.ecosystem}/${alert.packageName}/${alert.id}/${alert.fixed ?? ""}`;
+      const group = grouped.get(key) ?? { alert, manifests: [] };
+      grouped.set(key, group);
+      if (!group.manifests.includes(alert.manifestPath)) group.manifests.push(alert.manifestPath);
+    }
+    return [...grouped].map(([key, { alert, manifests }]) => {
+      const npm = alert.ecosystem === "npm";
+      // As many manifests as fit the field, and how many more.
+      let shown = manifests.length;
+      const named = () =>
+        manifests.slice(0, shown).join(", ") +
+        (shown < manifests.length ? ` and ${manifests.length - shown} more` : "");
+      while (shown > 1 && named().length > 300) shown -= 1;
+      return {
+        ...this.finding(
+          project.id,
+          project.name,
+          "advisory",
+          key,
+          // Another package manager's package is named with it, and is never offered npm's links.
+          npm ? alert.packageName : `${alert.packageName} (${alert.ecosystem})`,
+          npm ? alert.packageName : null,
+          null,
+          alert.fixed,
+          alert.severity,
+          reported.source,
+          `${alert.summary}${alert.range ? ` Affected versions: ${alert.range}.` : ""}`,
+          // OSV holds every GitHub advisory under the same ID.
+          `https://osv.dev/vulnerability/${alert.id}`,
+        ),
+        manifestPath: named(),
+        ...(alert.aliases.length ? { aliases: alert.aliases } : {}),
+        ...(alert.published ? { advisoryPublishedAt: alert.published } : {}),
+        ...(alert.modified ? { advisoryModifiedAt: alert.modified } : {}),
+        ...(alert.cvss ? { cvss: alert.cvss } : {}),
+        ...(alert.developmentOnly !== undefined ? { developmentOnly: alert.developmentOnly } : {}),
+      };
+    });
+  }
+
   /**
    * Lifecycle findings for runtime lines, and the notes that say what could not be checked, or, when
    * every product had data, how many were. `complete` is false when a runtime's product has no data,
@@ -1541,6 +2211,8 @@ export class MonitoringCoordinator {
     for (const runtime of runtimes) {
       const data = loaded.data.get(runtime.product);
       const verdict = data ? lifecycleVerdict(runtime, data, now) : null;
+      const behind = data && patchNote(runtime, data);
+      if (behind) notes.push(behind);
       if (verdict?.kind === "note") notes.push(verdict.text);
       else if (verdict) {
         const finding = this.finding(
@@ -1573,6 +2245,52 @@ export class MonitoringCoordinator {
   }
 
   /**
+   * Marks the advisory findings whose CVE number is on CISA's list of vulnerabilities known to be
+   * exploited. The list is loaded only when a finding has a CVE number. Without a list nothing is
+   * marked and a note says so: an unmarked finding is not known to be unexploited.
+   */
+  private async withExploited(
+    findings: Finding[],
+    attempt: Mutable<ScanRecord>,
+    signal: AbortSignal,
+  ): Promise<Finding[]> {
+    // The ID the advisory is filed under, then its other IDs.
+    const cves = (finding: Finding) =>
+      finding.kind === "advisory"
+        ? [
+            decodeURIComponent(finding.advisoryUrl?.split("/").pop() ?? ""),
+            ...(finding.aliases ?? []),
+          ].filter(isCve)
+        : [];
+    const asked = new Set(findings.flatMap(cves));
+    if (!asked.size) return findings;
+    const { listed, released, note } = await loadExploited(
+      this.storage,
+      this.sourceFetch,
+      this.exploitedAttempt,
+      Date.now(),
+      signal,
+    );
+    attempt.coverage = [
+      ...attempt.coverage,
+      ...(note ? [note] : []),
+      ...(listed
+        ? [
+            `Known exploitation checked against CISA's list of ${released} (${asked.size} CVE number${asked.size === 1 ? "" : "s"}).`,
+          ]
+        : []),
+    ];
+    if (!listed) return findings;
+    return findings.map((finding) => {
+      // The earliest day, where an advisory covers several listed CVE numbers.
+      const since = cves(finding)
+        .flatMap((cve) => listed.get(cve) ?? [])
+        .sort()[0];
+      return since ? { ...finding, knownExploitedSince: since } : finding;
+    });
+  }
+
+  /**
    * deps.dev facts for the update findings in `publicUpdates` while the owner allows the lookup.
    * What deps.dev does not answer stays unknown: no fact is invented, and a gap, or a stop, is never
    * an error.
@@ -1589,8 +2307,16 @@ export class MonitoringCoordinator {
       finding.availableVersion !== null
         ? `${finding.packageName}@${finding.availableVersion}`
         : null;
+    // A newer latest release is asked about too: Include major updates installs it instead. So is
+    // the installed version, to show what the update changes.
     const candidates = findings.flatMap((finding) =>
-      key(finding) ? [{ name: finding.packageName!, version: finding.availableVersion! }] : [],
+      key(finding)
+        ? [
+            finding.availableVersion!,
+            ...(finding.latest ? [finding.latest.version] : []),
+            ...(finding.installedVersion ? [finding.installedVersion] : []),
+          ].map((version) => ({ name: finding.packageName!, version }))
+        : [],
     );
     if (!candidates.length) return findings;
     // The notes go on a new list: on This PC `attempt.coverage` is the inventory result's own array.
@@ -1613,40 +2339,94 @@ export class MonitoringCoordinator {
     // that arrived are used, the rest read unknown, and the count below says how many were checked.
     attempt.coverage = [
       ...attempt.coverage,
-      `Release age, license and provenance (deps.dev): ${checked}/${total} update candidates`,
+      `Release age, license and provenance (deps.dev): ${checked}/${total} releases, the installed versions included`,
     ];
     return findings.map((finding) => {
       const name = key(finding);
       const fact = name === null ? undefined : facts.get(name);
-      return fact
-        ? {
-            ...finding,
-            ...(fact.publishedAt ? { publishedAt: fact.publishedAt } : {}),
-            ...(fact.license ? { license: fact.license } : {}),
-            ...(fact.provenance ? { provenance: true as const } : {}),
-          }
-        : finding;
+      const latestAt =
+        name !== null && finding.latest
+          ? facts.get(`${finding.packageName}@${finding.latest.version}`)?.publishedAt
+          : undefined;
+      const installed =
+        name !== null && finding.installedVersion
+          ? facts.get(`${finding.packageName}@${finding.installedVersion}`)
+          : undefined;
+      const installedRelease = {
+        ...(installed?.publishedAt ? { publishedAt: installed.publishedAt } : {}),
+        ...(installed?.license ? { license: installed.license } : {}),
+        ...(installed?.provenance ? { provenance: true as const } : {}),
+      };
+      return {
+        ...finding,
+        ...(Object.keys(installedRelease).length ? { installedRelease } : {}),
+        ...(fact?.publishedAt ? { publishedAt: fact.publishedAt } : {}),
+        ...(fact?.license ? { license: fact.license } : {}),
+        ...(fact?.provenance ? { provenance: true as const } : {}),
+        ...(fact?.repository ? { sourceRepository: fact.repository } : {}),
+        ...(finding.latest && latestAt
+          ? { latest: { ...finding.latest, publishedAt: latestAt } }
+          : {}),
+      };
     });
   }
 
-  private mergeFindings(subjectId: string, findings: Finding[], unresolved?: ReadonlySet<string>) {
+  private mergeFindings(
+    subjectId: string,
+    findings: Finding[],
+    unresolved?: ReadonlySet<string>,
+    switched = false,
+  ) {
     const previous = new Map(this.state.findings.map((f) => [f.id, f]));
     const deduped = [...new Map(findings.map((f) => [f.id, f])).values()];
-    const resolved = newlyResolved(
-      this.state.findings.filter((f) => f.subjectId === subjectId),
-      deduped,
-      new Date(this.now()).toISOString(),
-      unresolved,
+    const resolved = switched
+      ? []
+      : newlyResolved(
+          this.state.findings.filter((f) => f.subjectId === subjectId),
+          deduped,
+          new Date(this.now()).toISOString(),
+          unresolved,
+        );
+    // A newer release for the same installed version continues the update it replaces: outdated
+    // since that one was first seen, and announced once.
+    const earlier = new Map<string, Finding[]>();
+    for (const f of this.state.findings)
+      if (f.kind === "update" && f.subjectId === subjectId)
+        earlier.set(problem(f), [...(earlier.get(problem(f)) ?? []), f]);
+    const replaced = (f: Finding) =>
+      f.kind === "update" && !previous.has(f.id) ? (earlier.get(problem(f)) ?? []) : [];
+    // A notification not shown yet is dropped with its finding, so its successor takes its place.
+    const waiting = new Set(
+      this.state.notifications.filter((n) => n.deliveredAt === null).map((n) => n.findingId),
+    );
+    const announced = new Set(
+      deduped
+        .filter((f) => replaced(f).some((old) => this.notified.has(old.id) && !waiting.has(old.id)))
+        .map((f) => f.id),
     );
     this.state.findings = [
       ...this.state.findings.filter((f) => f.subjectId !== subjectId),
-      ...deduped.map((f) => ({ ...f, detectedAt: previous.get(f.id)?.detectedAt ?? f.detectedAt })),
-    ];
+      ...deduped.map((f) => {
+        const same = previous.get(f.id);
+        const first = replaced(f)
+          .map((old) => old.detectedAt)
+          .sort()[0];
+        return same
+          ? {
+              ...f,
+              detectedAt: same.detectedAt,
+              ...(same.candidateSeenAt ? { candidateSeenAt: same.candidateSeenAt } : {}),
+            }
+          : first
+            ? { ...f, detectedAt: first, candidateSeenAt: f.detectedAt }
+            : f;
+      }),
+    ] as Mutable<Finding>[];
     this.state.resolvedFindings = keepResolved(
       [...resolved, ...(this.state.resolvedFindings ?? [])],
       this.state.findings,
       this.now(),
-    );
+    ) as StoredResolved;
     const eligible = this.notificationFilter();
     for (const finding of deduped) {
       // Coverage gaps are visible in the app; `eligible` lets only new updates and advisories notify.
@@ -1654,6 +2434,7 @@ export class MonitoringCoordinator {
       // Recorded even when it does not notify (notifications off, a hidden, watch-only or
       // out-of-scope finding, any lifecycle finding), so a later change announces only newer findings.
       this.notified.add(finding.id);
+      if (switched || announced.has(finding.id)) continue;
       if (!this.state.settings.notifyNewFindings || !eligible(finding)) continue;
       this.state.notifications.push({
         id: randomUUID(),
@@ -1665,6 +2446,15 @@ export class MonitoringCoordinator {
       });
     }
     this.pruneNotifications();
+    // What the attempt's history row says; coverage gaps are not findings to fix.
+    const counted = deduped.filter((f) => f.kind !== "coverage");
+    return {
+      open: counted.length,
+      opened: switched
+        ? 0
+        : counted.filter((f) => !previous.has(f.id) && !replaced(f).length).length,
+      resolved: resolved.length,
+    };
   }
 
   private reportProgress(progress: Pick<ActiveScan, "stage" | "completed" | "total">) {
@@ -1692,12 +2482,13 @@ export class MonitoringCoordinator {
     const now = this.now();
     if (
       !this.state.settings.notifyNewFindings ||
-      this.worker ||
-      this.queue.size ||
       now - this.settledAt < 2000 ||
-      (this.state.notificationNextAt !== null && Date.parse(this.state.notificationNextAt!) > now)
+      (this.state.notificationNextAt !== null &&
+        Date.parse(this.state.notificationNextAt!) > now) ||
+      !this.state.notifications.some((n) => n.deliveredAt === null)
     )
       return null;
+    const scanning = this.worker !== null || this.queue.size > 0;
     const findings = new Map(this.state.findings.map((f) => [f.id, f]));
     const eligible = this.notificationFilter();
     const digestAt = this.state.settings.digestAt ?? null;
@@ -1717,6 +2508,22 @@ export class MonitoringCoordinator {
       );
     });
     if (!pending.length) return null;
+    // One scan cycle makes one summary, so it waits while scans run. A critical or high advisory
+    // does not wait for the other targets, and nothing waits past five minutes: a queue that never
+    // empties must not keep a finding quiet. With a daily digest the wait counts from the digest's
+    // time, which is when its events could first be shown.
+    if (
+      scanning &&
+      !pending.some((n) => {
+        const { kind, severity } = findings.get(n.findingId)!;
+        return (
+          (kind === "advisory" && (severity === "critical" || severity === "high")) ||
+          // `!(a < b)`: an event whose time cannot be read is presented, not held.
+          !(now - (digestAt === null ? Date.parse(n.createdAt) : cutoff) < summaryWaitMs)
+        );
+      })
+    )
+      return null;
     const pendingIds = new Set(pending.map((n) => n.id));
     const quiet = inQuietHours(this.state.settings.quietHours ?? null, new Date(now));
     const frozen = this.summaries.find(
@@ -1745,7 +2552,7 @@ export class MonitoringCoordinator {
             f.availableVersion ?? "",
             f.kind === "advisory" ? (f.advisoryUrl ?? f.id) : "update",
           );
-    const unique = (items: readonly Finding[], kind: "update" | "advisory") => [
+    const unique = (items: readonly Finding[], kind: "update" | "advisory" | "lifecycle") => [
       ...new Map(items.filter((f) => f.kind === kind).map((f) => [key(f), f])).values(),
     ];
     // Totals count what may notify: hidden, watch-only, and out-of-scope findings are left out.
@@ -1755,11 +2562,13 @@ export class MonitoringCoordinator {
     const newFindings = pending.map((n) => findings.get(n.findingId)!);
     const newUpdates = unique(newFindings, "update");
     const newAdvisories = unique(newFindings, "advisory");
-    const subjects = new Set([...updates, ...advisories].map((f) => f.subjectId));
+    // Only runtimes that reached end of life get this far, and only when the owner asked for them.
+    const ended = unique(newFindings, "lifecycle");
+    const subjects = new Set([...updates, ...advisories, ...ended].map((f) => f.subjectId));
     const pcCount = subjects.has(this.state.device.id) ? 1 : 0;
     const projectCount = this.state.projects.filter((p) => subjects.has(p.id)).length;
     const updateTitle = `${updates.length} update${updates.length === 1 ? "" : "s"} available`;
-    const advisoryTitle = `${advisories.length} security advisor${advisories.length === 1 ? "y" : "ies"}`;
+    const worst = worstAdvisory(newAdvisories);
     const summary: NotificationSummary = {
       id,
       updateCount: updates.length,
@@ -1768,7 +2577,11 @@ export class MonitoringCoordinator {
       pcCount,
       advisoryCount: advisories.length,
       newAdvisoryCount: newAdvisories.length,
-      title: newAdvisories.length ? advisoryTitle : updateTitle,
+      title: newAdvisories.length
+        ? advisoryTitle(newAdvisories)
+        : ended.length
+          ? endOfLifeTitle(ended)
+          : updateTitle,
       body: [
         newUpdates.length
           ? `${newUpdates.length} newly detected update${newUpdates.length === 1 ? "" : "s"}.`
@@ -1776,16 +2589,21 @@ export class MonitoringCoordinator {
         newAdvisories.length
           ? `${newAdvisories.length} newly detected security advisor${newAdvisories.length === 1 ? "y" : "ies"}.`
           : "",
+        ended.length
+          ? `${ended.length} runtime${ended.length === 1 ? "" : "s"} reached end of life.`
+          : "",
         `Across ${[pcCount ? "this PC" : "", projectCount ? `${projectCount} project${projectCount === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ")}. Click to review.`,
       ]
         .filter(Boolean)
         .join(" "),
       filter:
-        newUpdates.length && newAdvisories.length
+        ended.length || (newUpdates.length && newAdvisories.length)
           ? "all"
           : newUpdates.length
             ? "updates"
             : "advisories",
+      ...(worst ? { worst: { findingId: worst.id, severity: worst.severity } } : {}),
+      ...(ended.length ? { endOfLifeCount: ended.length } : {}),
       // Native notifications wait for quiet hours to end; the in-app summary does not.
       quiet,
     };

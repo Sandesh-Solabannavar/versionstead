@@ -194,6 +194,26 @@ test("GitHub and GitLab Bun scans read every workspace at one immutable commit t
   }
 });
 
+test("a repository scan applies the owner's private scopes, also to a commit it already parsed", async () => {
+  const files = fixture();
+  const fetcher = async (input) => {
+    const url = new URL(input);
+    if (url.pathname.includes("/commits/")) return Response.json({ sha });
+    const name = decodeURIComponent(url.pathname.split("/contents/")[1]);
+    return name in files ? new Response(files[name]) : new Response("", { status: 404 });
+  };
+  const scanned = {
+    ...project("github"),
+    repository: { ...project("github").repository, commit: sha },
+  };
+  const tool = (inputs) => inputs.dependencies.find((d) => d.name === "@types/tool");
+  assert.equal(tool(await inspectRepository(scanned, "fake-token", fetcher)).origin, "registry");
+  assert.equal(
+    tool(await inspectRepository(scanned, "fake-token", fetcher, undefined, ["@types"])).origin,
+    "unknown",
+  );
+});
+
 test("Bun missing and stale manifest/catalog evidence remains partial instead of silently dropping direct dependencies", async () => {
   const files = fixture();
   delete files["apps/web/package.json"];

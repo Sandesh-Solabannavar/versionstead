@@ -3,6 +3,7 @@ import type {
   MonitoringProgress,
   MonitoringSnapshot,
 } from "@versionstead/contracts/monitoring";
+import { useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -14,6 +15,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
+import { AddProjectDialog, useDroppedFolder } from "./add-project";
 import { ApplicationProvider } from "./application";
 import { SharedTooltip, SharedTooltipProvider } from "./components/ui/shared-tooltip";
 import { Toaster, toast } from "./components/ui/toast";
@@ -32,7 +34,7 @@ import {
 import { pcUpdateHold } from "./monitoring-view";
 import { Attention } from "./pages/attention-page";
 import { RuleMenuItems } from "./pages/shared";
-import { Dialog, RowActions } from "./ui";
+import { CommandBlock, Dialog, RowActions } from "./ui";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -1072,4 +1074,114 @@ test("MonitoringProvider resets sseConnected to false and keeps 5 s polling afte
   await userEvent.click(page.getByRole("button", { name: "Poll" }));
   await expect.element(page.getByTestId("conn-state")).toHaveTextContent("disconnected");
   expect(intervals.at(-1)).toBe(5_000);
+});
+
+test("when an action removes its own row, focus moves to the row after it, the one before the last, and the page for the only one", async () => {
+  const show = (names: string[]) =>
+    root.render(
+      <main id="content" tabIndex={-1}>
+        <ul>
+          {names.map((name) => (
+            <li key={name}>
+              {name}
+              <RowActions label={`Actions for ${name}`}>{null}</RowActions>
+            </li>
+          ))}
+        </ul>
+      </main>,
+    );
+  const menu = (name: string) => page.getByRole("button", { name: `Actions for ${name}` });
+  show(["alpha", "beta", "gamma"]);
+  await expect.element(menu("alpha")).toBeVisible();
+  menu("alpha").element().focus();
+  show(["beta", "gamma"]);
+  await expect.element(menu("beta")).toHaveFocus();
+  menu("gamma").element().focus();
+  show(["beta"]);
+  await expect.element(menu("beta")).toHaveFocus();
+  show([]);
+  await expect.poll(() => document.activeElement?.id).toBe("content");
+});
+
+test("the check mark after a copy goes back to the copy icon", async () => {
+  vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  root.render(
+    <Toaster>
+      <CommandBlock command="pnpm add zod@4.0.0" label="Copy the command" />
+    </Toaster>,
+  );
+  const button = page.getByRole("button", { name: "Copy the command" });
+  const icon = () => button.element().querySelector("svg")?.getAttribute("class") ?? "";
+  await expect.element(button).toBeVisible();
+  expect(icon()).toContain("lucide-copy");
+  await button.click();
+  await expect.poll(icon).toContain("lucide-check");
+  // It says the copy happened, then offers the copy again.
+  await expect.poll(icon, { timeout: 4000 }).toContain("lucide-copy");
+});
+
+test("a folder dropped on the desktop window opens Add project with its path filled in, and a browser's drop is left alone", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(
+    async () => new Response("down", { status: 503 }),
+  );
+  function Shell() {
+    const [path, setPath] = useState("");
+    useDroppedFolder(setPath);
+    return path ? (
+      <AddProjectDialog close={() => setPath("")} added={() => {}} initialPath={path} />
+    ) : (
+      <p>Nothing dropped</p>
+    );
+  }
+  const testRoot = createRootRoute({
+    component: () => (
+      <MonitoringProvider>
+        <ApplicationProvider>
+          <Shell />
+        </ApplicationProvider>
+      </MonitoringProvider>
+    ),
+  });
+  const testRouter = createRouter({
+    routeTree: testRoot.addChildren([createRoute({ getParentRoute: () => testRoot, path: "/" })]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  root.render(<RouterProvider router={testRouter} />);
+  await expect.element(page.getByText("Nothing dropped")).toBeVisible();
+  const send = (type: "dragover" | "drop") => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([""], "app"));
+    const event = new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true });
+    document.body.dispatchEvent(event);
+    return event;
+  };
+
+  // A browser cannot learn a dropped folder's path, so it keeps its own handling of the drop.
+  expect(send("dragover").defaultPrevented).toBe(false);
+  expect(send("drop").defaultPrevented).toBe(false);
+  await expect.element(page.getByText("Nothing dropped")).toBeVisible();
+
+  const seen: unknown[] = [];
+  window.versionstead = {
+    pathForFile: (file: unknown) => {
+      seen.push(file);
+      return "/home/me/app";
+    },
+  } as unknown as NonNullable<typeof window.versionstead>;
+  try {
+    // Without this the window never gets the drop.
+    expect(send("dragover").defaultPrevented).toBe(true);
+    expect(send("drop").defaultPrevented).toBe(true);
+    await expect
+      .element(page.getByRole("textbox", { name: "Local folder path" }))
+      .toHaveValue("/home/me/app");
+    expect(seen[0]).toBeInstanceOf(File);
+    // The owner still confirms: nothing was added by the drop alone.
+    await expect.element(page.getByRole("button", { name: "Add project" })).toBeVisible();
+    // A second drop while the dialog is open changes nothing.
+    send("drop");
+    expect(seen).toHaveLength(1);
+  } finally {
+    delete window.versionstead;
+  }
 });

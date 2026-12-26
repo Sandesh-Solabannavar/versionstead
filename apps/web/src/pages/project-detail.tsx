@@ -16,21 +16,31 @@ import { Switch } from "../components/ui/switch";
 import { useLiveMonitoringSnapshot, useMonitoring } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import {
+  advisoryPage,
   advisoryTone,
   compareFindings,
   dependencyFindings,
   dependencyUpgradeOption,
   findingsRetained,
   findingSummary,
+  inputsNote,
   latestScanNotice,
   plural,
   ruleLabel,
+  advisoryTitle,
   runtimeNotices,
   uniqueRowLabels,
   workspaceLabel,
 } from "../monitoring-view";
 import { ProjectBadge } from "../project-icons";
-import { dependencyRows, type DependencyRow, type DependencyView } from "../project-rows";
+import {
+  dependencyRows,
+  scheduleChange,
+  scheduleChoices,
+  scheduleValue,
+  type DependencyRow,
+  type DependencyView,
+} from "../project-rows";
 import { ProjectCommands } from "../project-settings";
 import { upgradeEmptyText } from "../upgrade-commands";
 import { copyAllText, projectUpgradePlan } from "../upgrade-plan";
@@ -61,7 +71,9 @@ import {
   matchesProject,
   PackageMenuItems,
   PackageSignals,
+  byText,
   PagedTable,
+  useTableSort,
   ScanButton,
   SelectControl,
   useOpenProject,
@@ -127,8 +139,32 @@ export function DependencyDetails({
                 ? "No registry version coverage"
                 : "Not checked"}
         </dd>
+        {dependency.versionSource !== undefined && (
+          <>
+            <dt>Version source</dt>
+            <dd>{dependency.versionSource}</dd>
+          </>
+        )}
         <dt>Origin</dt>
         <dd>{dependency.origin}</dd>
+        {dependency.deprecated !== undefined && (
+          <>
+            <dt>Deprecation in the lockfile</dt>
+            <dd>{dependency.deprecated}</dd>
+          </>
+        )}
+        {dependency.installScript && (
+          <>
+            <dt>Install script</dt>
+            <dd>Runs a script when installed</dd>
+          </>
+        )}
+        {dependency.license !== undefined && (
+          <>
+            <dt>License in the lockfile</dt>
+            <dd>{dependency.license}</dd>
+          </>
+        )}
         <dt>{uses.length > 1 ? "Workspaces" : "Workspace"}</dt>
         <dd>
           <ul className="dependency-uses">
@@ -149,7 +185,14 @@ export function DependencyDetails({
         <dt>Advisory identifiers</dt>
         <dd>
           {dependency.advisoryIds.length
-            ? dependency.advisoryIds.join(", ")
+            ? dependency.advisoryIds.map((id, index) => (
+                <span key={id}>
+                  {index > 0 && ", "}
+                  <a className="text-link" href={advisoryPage(id)} target="_blank" rel="noreferrer">
+                    {id}
+                  </a>
+                </span>
+              ))
             : dependency.advisoryStatus === "checked"
               ? "No known matches at scan time"
               : "Not established"}
@@ -195,6 +238,7 @@ export function DependencyDetails({
         level={3}
         evidence={project.evidence}
         inputFingerprint={project.inputFingerprint ?? null}
+        inputs={inputsNote(snapshot?.history ?? [], project.id)}
       />
       <p className="notice">
         Requested ranges and resolved versions are separate evidence. Git, workspace, local, and
@@ -268,7 +312,17 @@ export function UpgradeCommandsDialog({
             ))}
           </ul>
           <p className="muted small">
-            Run from {project.repository ? "your clone of" : "the folder"}{" "}
+            Run from{" "}
+            {project.repository?.directory ? (
+              <>
+                the folder <span className="mono">{project.repository.directory}</span> in your
+                clone of
+              </>
+            ) : project.repository ? (
+              "your clone of"
+            ) : (
+              "the folder"
+            )}{" "}
             <span className="mono">{project.repository?.url ?? project.path}</span>.
           </p>
         </>
@@ -294,18 +348,26 @@ export function UpgradeCommandsDialog({
           out.
         </p>
       )}
+      {plan.affected > 0 && (
+        <p className="muted small">
+          {plural(plan.affected, "package")} {plan.affected === 1 ? "is" : "are"} left out because
+          the version {plan.affected === 1 ? "it" : "each"} would move to has a known advisory of
+          its own; {plan.affected === 1 ? "its" : "their"} details name it.
+        </p>
+      )}
       {plan.tooNew > 0 && (
         <p className="muted small">
-          {plural(plan.tooNew, "package")} released within the release cooldown{" "}
+          {plural(plan.tooNew, "package")} inside the release cooldown{" "}
           {plan.tooNew === 1 ? "is" : "are"} left out until{" "}
-          {plan.tooNew === 1 ? "it is" : "they are"} old enough (Settings › Scanning); the Projects
-          table says when.
+          {plan.tooNew === 1 ? "it is" : "they are"} old enough (Settings › Scanning);{" "}
+          {plan.tooNew === 1 ? "its" : "their"} details say when.
         </p>
       )}
       {plan.commands.length > 0 && (
         <p className="muted small">
-          The release cooldown holds back only releases with a known date. A release with no known
-          date{major ? ", or a latest release newer than the compatible update," : ""} is included.
+          A release with no known date waits until Versionstead has known of it for the release
+          cooldown. A version is left out for its own advisories only when that check ran. Each
+          package's details say what was checked.
         </p>
       )}
       {status}
@@ -375,20 +437,20 @@ const DependencyTable = memo(function DependencyTable({
       ),
     [rows],
   );
+  const sort = useTableSort("dependencies", rows, dependencySorts);
   return (
     <PagedTable
       label={`${project.name} dependencies`}
       head={
         <tr>
-          <th scope="col">Package</th>
-          <th scope="col">Version</th>
+          {Object.keys(dependencySorts).map(sort.th)}
           <th scope="col">Checks and findings</th>
           <th scope="col">
             <span className="sr-only">Actions</span>
           </th>
         </tr>
       }
-      rows={rows}
+      rows={sort.rows}
       renderRow={(row) => {
         const lead = row.items[0]!;
         const candidate = lead.availableVersion ?? lead.latestVersion;
@@ -465,6 +527,12 @@ const DependencyTable = memo(function DependencyTable({
                   )
                 )}
                 <PackageSignals findings={row.findings} cooldownDays={cooldownDays} />
+                {/* From the lockfile itself, where no deprecation finding already says so. */}
+                {lead.deprecated !== undefined &&
+                  !row.findings.some((finding) => finding.kind === "lifecycle") && (
+                    <Badge>Deprecated</Badge>
+                  )}
+                {lead.installScript && <Badge>Install script</Badge>}
               </div>
             </td>
             <td>
@@ -617,6 +685,10 @@ function NextSteps({
 
 const byName = (a: DependencyRow, b: DependencyRow) =>
   a.items[0]!.name.localeCompare(b.items[0]!.name, "en");
+const dependencySorts = {
+  Package: byName,
+  Version: byText((row: DependencyRow) => row.items[0]!.resolved ?? ""),
+};
 /** Worst advisory first, then by name. */
 function bySeverity(a: DependencyRow, b: DependencyRow): number {
   const worst = (row: DependencyRow) =>
@@ -635,10 +707,28 @@ export function ProjectMenuItems({
   project: Project;
   remove?: (() => void) | undefined;
 }) {
-  const { connection, pending } = useMonitoring();
+  const { connection, pending, mutate } = useMonitoring();
   return (
     <>
       <PackageMenuItems packageName={null} upgrades={[]} project={project} />
+      {/* Only this PC's own projects: a paired PC keeps its own list and order. */}
+      {remove && (
+        <MenuItem
+          disabled={connection !== "connected" || pending.has(actionKeys.projectMode(project.id))}
+          onClick={() =>
+            void mutate(
+              "/api/projects/" + encodeURIComponent(project.id),
+              { pinned: !project.pinned },
+              decodeProject,
+              project.pinned ? "Unpinned." : "Pinned to the top of Projects.",
+              "PATCH",
+              { key: actionKeys.projectMode(project.id) },
+            )
+          }
+        >
+          {project.pinned ? "Unpin" : "Pin to top"}
+        </MenuItem>
+      )}
       {remove && (
         <MenuItem
           disabled={connection !== "connected" || pending.has(actionKeys.removeProject(project.id))}
@@ -659,15 +749,17 @@ export function ProjectDetail({
   select,
   remove,
   remote,
+  scan,
 }: {
   project: Project;
   findings: readonly Finding[];
   search: string;
   select: (projectId: string, dependencyId: string) => void;
 } & (
-  | { remove: () => void; remote?: undefined }
-  // A paired PC's project is view-only here: its scans and settings belong to that PC.
-  | { remove?: undefined; remote: MonitoringSnapshot }
+  | { remove: () => void; remote?: undefined; scan?: undefined }
+  // A paired PC's project is view-only here: its settings belong to that PC, and a scan is asked
+  // of it (`scan`, absent while that PC cannot be asked).
+  | { remove?: undefined; remote: MonitoringSnapshot; scan: (() => void) | undefined }
 )) {
   const { connection, pending, mutate } = useMonitoring();
   const own = useLiveMonitoringSnapshot();
@@ -694,6 +786,10 @@ export function ProjectDetail({
   const visible = view === "security" ? inView.toSorted(bySeverity) : inView;
   const rules = new Map((snapshot?.findingRules ?? []).map((rule) => [rule.id, rule]));
   const notices = runtimeNotices(findings);
+  // What the repository's provider reported has no package row: it names no installed version.
+  const alerts = findings.filter(
+    (finding) => finding.kind === "advisory" && finding.manifestPath !== undefined,
+  );
   const scanning =
     project.evidence.status === "scanning" ||
     snapshot?.scanProgress?.active?.targetId === project.id;
@@ -727,6 +823,11 @@ export function ProjectDetail({
           )}
           <RowActions label={`More actions for ${project.name}`}>
             <ProjectMenuItems project={project} remove={remove} />
+            {remote && (
+              <MenuItem disabled={!scan} onClick={scan}>
+                Scan this project now
+              </MenuItem>
+            )}
           </RowActions>
         </div>
       </div>
@@ -749,6 +850,27 @@ export function ProjectDetail({
                   { mode },
                   decodeProject,
                   "Maintenance intent saved.",
+                  "PATCH",
+                  { key: actionKeys.projectMode(project.id) },
+                );
+              }}
+            />
+            <SelectControl
+              label={"Automatic scans for " + project.name}
+              value={scheduleValue(project.schedule)}
+              items={scheduleChoices(
+                project.schedule,
+                snapshot?.settings.projectIntervalMinutes ?? 60,
+              )}
+              disabled={
+                connection !== "connected" || pending.has(actionKeys.projectMode(project.id))
+              }
+              onChange={(value) => {
+                void mutate(
+                  "/api/projects/" + encodeURIComponent(project.id),
+                  { schedule: scheduleChange(value) },
+                  decodeProject,
+                  "Scan schedule saved.",
                   "PATCH",
                   { key: actionKeys.projectMode(project.id) },
                 );
@@ -792,6 +914,35 @@ export function ProjectDetail({
                     : "suppressed",
                 }}
                 aria-label={`Review in Needs attention: ${project.name}`}
+              >
+                Review in Needs attention
+              </Link>
+            </div>
+          )}
+        </section>
+      )}
+      {alerts.length > 0 && (
+        <section className="notice">
+          <h3>{alerts[0]!.source}</h3>
+          <ul>
+            {alerts.map((alert) => (
+              <li key={alert.id}>
+                {alert.name}: {advisoryTitle(alert)} In {alert.manifestPath}.
+                {alert.ruleId !== undefined &&
+                  rules.get(alert.ruleId) &&
+                  ` (${ruleLabel(rules.get(alert.ruleId)!)})`}
+              </li>
+            ))}
+          </ul>
+          {!remote && (
+            <div className="mt-2">
+              <Link
+                className="text-link"
+                to="/"
+                search={
+                  alerts.some((alert) => alert.ruleId === undefined) ? {} : { filter: "suppressed" }
+                }
+                aria-label={`Review in Needs attention: ${project.name} alerts`}
               >
                 Review in Needs attention
               </Link>
@@ -877,7 +1028,9 @@ export function ProjectDetail({
         {project.repository && (
           <p className="muted">
             {project.repository.provider === "github" ? "GitHub" : "GitLab"} ·{" "}
-            {project.repository.ref} · Commit {project.repository.commit ?? "not yet checked"}
+            {project.repository.ref}
+            {project.repository.directory && ` · Folder ${project.repository.directory}`} · Commit{" "}
+            {project.repository.commit ?? "not yet checked"}
           </p>
         )}
         {project.git && (
@@ -901,6 +1054,7 @@ export function ProjectDetail({
           level={3}
           evidence={project.evidence}
           inputFingerprint={project.inputFingerprint ?? null}
+          inputs={inputsNote(snapshot?.history ?? [], project.id)}
         />
       </details>
       {upgrading && (

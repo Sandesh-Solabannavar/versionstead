@@ -1,10 +1,20 @@
-import { X509Certificate } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import { createServer, request as httpsRequest, Agent } from "node:https";
 import { connect } from "node:tls";
+import { promisify } from "node:util";
+import { gunzip, gzip } from "node:zlib";
 import { networkInterfaces } from "node:os";
 import type { IncomingMessage } from "node:http";
-import type { ActiveScan, Finding, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
-import { decodeMonitoringSnapshot } from "@versionstead/contracts/monitoring";
+import type {
+  ActiveScan,
+  CreateFindingRule,
+  Finding,
+  MonitoringSnapshot,
+} from "@versionstead/contracts/monitoring";
+import {
+  decodeCreateFindingRule,
+  decodeMonitoringSnapshot,
+} from "@versionstead/contracts/monitoring";
 import {
   isTailscalePeerAddress,
   normalizePeerOrigin,
@@ -121,17 +131,18 @@ export function peerCertificate(value: unknown): PeerCertificate {
 }
 
 /**
- * True once a PEM certificate's validity has ended, which paired PCs refuse; a certificate that cannot
+ * When a PEM certificate's validity ends, after which paired PCs refuse it; a certificate that cannot
  * be parsed throws.
  *
- * ponytail: a legacy PFX certificate cannot be dated here without a PKCS#12 reader, so it is never
- * reported expired; read its expiry too if hosts from earlier Windows builds are seen to expire.
+ * ponytail: a legacy PFX certificate cannot be dated here without a PKCS#12 reader, so it has no date
+ * and is never reported expired; read its expiry too if hosts from earlier Windows builds are seen to expire.
  */
+export function peerCertificateExpiry(certificate: PeerCertificate) {
+  return "cert" in certificate ? new X509Certificate(certificate.cert).validToDate.getTime() : null;
+}
 export function peerCertificateExpired(certificate: PeerCertificate) {
-  return (
-    "cert" in certificate &&
-    new X509Certificate(certificate.cert).validToDate.getTime() <= Date.now()
-  );
+  const expiry = peerCertificateExpiry(certificate);
+  return expiry !== null && expiry <= Date.now();
 }
 
 // The header a paired client declares its feature marker in; clients older than Wave 4 send none.
@@ -190,8 +201,12 @@ const olderScanSteps: ReadonlySet<ActiveScan["stage"]> = new Set([
  * their original fields, and live progress in which a scan step it does not know reads as no active
  * step. Everything else stays, including the rest of `scanProgress`.
  *
- * ponytail: one cut, at v10; when a later marker adds what v10 clients cannot decode (a new scan
- * step, say), cut there too.
+ * A client that declares no marker of v11 or later does not know a Yarn project or a pnpm global
+ * tool, and would refuse the whole snapshot over either: it gets the project with an unknown package
+ * manager, and the tool without its manager.
+ *
+ * ponytail: two cuts, at v10 and v11; when a later marker adds what v11 clients cannot decode (a new
+ * scan step, say), cut there too.
  */
 export function sharedEvidence(
   snapshot: MonitoringSnapshot,
@@ -218,6 +233,7 @@ export function sharedEvidence(
   // The declared value is request input: only an exact marker counts, anything else reads as none.
   const declared = /^settings-repositories-connections-v([1-9]\d{0,3})$/.exec(clientFeatures ?? "");
   const readsWave4 = declared !== null && Number(declared[1]) >= 10;
+  const readsYarn = declared !== null && Number(declared[1]) >= 11;
   const progress = snapshot.scanProgress;
   return decodeMonitoringSnapshot({
     ...evidence,
@@ -235,9 +251,13 @@ export function sharedEvidence(
     inventory: {
       ...snapshot.inventory,
       managers: (snapshot.inventory.managers ?? []).map((m) => ({ ...m, root: null })),
+      installations: snapshot.inventory.installations.map(({ manager, ...tool }) =>
+        manager === undefined || (manager === "pnpm" && !readsYarn) ? tool : { ...tool, manager },
+      ),
     },
     projects: snapshot.projects.map((p) => ({
       ...p,
+      packageManager: p.packageManager === "yarn" && !readsYarn ? "unknown" : p.packageManager,
       actions: [],
       path: p.repository?.url ?? "Selected on remote PC",
       manifestPath: p.manifestPath ? "package.json" : null,
@@ -275,14 +295,59 @@ async function body(request: IncomingMessage, limit = 4096) {
   }
 }
 
+/**
+ * Names one PC's evidence. The host computes it over what it would send and the reader over what it
+ * decoded, and the two agree when both run the same build; otherwise the evidence is sent in full.
+ */
+export const evidenceDigest = (snapshot: MonitoringSnapshot) =>
+  createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
+const haveHeader = "x-versionstead-have";
+
+const mebibyte = 1024 * 1024;
+/** The most a reader takes off the wire for one answer. */
+const wireLimit = 16 * mebibyte;
+/**
+ * The most a compressed answer may unpack to. A package record is roughly 400 bytes of JSON (an
+ * estimate), so this is about 160,000 of them: 50 projects of 3,200 packages.
+ */
+const unpackedLimit = 64 * mebibyte;
+const tooLarge = (size: string, advice: string) =>
+  new InputError(`That PC's evidence is too large to read here: ${size}. ${advice}`);
+const fewerProjects = "Monitor fewer projects on that PC.";
+
+/** The text of a paired PC's answer: unpacked when the host compressed it, and never past `limit`. */
+export async function peerBody(
+  received: Buffer,
+  encoding: string | undefined,
+  limit = unpackedLimit,
+) {
+  if (encoding !== "gzip") return received.toString("utf8");
+  try {
+    return (await promisify(gunzip)(received, { maxOutputLength: limit })).toString("utf8");
+  } catch (error) {
+    throw (error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE"
+      ? tooLarge(`it unpacks to more than ${limit / mebibyte} MiB`, fewerProjects)
+      : new PeerRequestError("malformed", "The paired PC returned malformed evidence.");
+  }
+}
+
+type PairAnswer = { token: string; deviceId: string; back?: true | string };
+
 export async function startPeerServer(options: {
   address: string;
   port: number;
   certificate: PeerCertificate;
   snapshot: () => MonitoringSnapshot;
-  pair: (code: string, label: string, deviceId: string) => { token: string; deviceId: string };
+  /** `back` is the client's own invitation, offered so this PC can read it in return. */
+  pair: (
+    code: string,
+    label: string,
+    deviceId: string,
+    back?: string,
+  ) => PairAnswer | Promise<PairAnswer>;
   authenticate: (token: string) => string | null;
-  scan: () => void;
+  /** Everything this PC monitors, or the one project named; a refusal is thrown as `RemoteUpdateRefused`. */
+  scan: (projectId?: string) => void;
   revoke: (id: string) => void;
   /** Called with the authenticated client's id; the application checks its permission. */
   updates: {
@@ -293,6 +358,8 @@ export async function startPeerServer(options: {
     read(client: string): RemoteUpdateStatus;
     stop(client: string): void;
   };
+  /** Snoozes or ignores one of this PC's findings for the authenticated client; throws the host's `RemoteUpdateRefused` when it may not. */
+  rule: (client: string, request: CreateFindingRule) => void;
 }) {
   if (
     !privateAddress(options.address) ||
@@ -337,10 +404,11 @@ export async function startPeerServer(options: {
             typeof data.deviceId !== "string" ||
             data.label.length > 100 ||
             Array.from(data.label).some((char) => char.charCodeAt(0) < 32) ||
-            !/^[a-f0-9-]{36}$/.test(data.deviceId)
+            !/^[a-f0-9-]{36}$/.test(data.deviceId) ||
+            (data.back !== undefined && (typeof data.back !== "string" || data.back.length > 4096))
           )
             throw new InputError("Invalid pairing identity.");
-          reply(options.pair(data.code, data.label, data.deviceId));
+          reply(await options.pair(data.code, data.label, data.deviceId, data.back));
           return;
         }
         const authorization = request.headers.authorization;
@@ -355,23 +423,43 @@ export async function startPeerServer(options: {
           if (typeof nonce !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(nonce))
             throw new InputError("Invalid evidence nonce.");
           const declared = request.headers[featuresHeader];
-          reply({
+          const evidence = {
             nonce,
             snapshot: sharedEvidence(
               options.snapshot(),
               typeof declared === "string" ? declared : undefined,
             ),
-          });
+          };
+          // A reader polls every 30 seconds, and mostly nothing has changed since its last read.
+          if (request.headers[haveHeader] === evidenceDigest(evidence.snapshot)) {
+            reply({ nonce, unchanged: true });
+            return;
+          }
+          // Evidence is the same fields for every package, so it packs to a fraction of its size.
+          // Only a reader that asks gets it packed: one from before this reads plain JSON.
+          if (/\bgzip\b/.test(String(request.headers["accept-encoding"] ?? ""))) {
+            const packed = await promisify(gzip)(JSON.stringify(evidence));
+            // The length lets the reader refuse an answer it cannot take before downloading it.
+            response
+              .writeHead(200, { "Content-Encoding": "gzip", "Content-Length": packed.length })
+              .end(packed);
+          } else reply(evidence);
           return;
         }
         if (request.url === "/scan" && request.method === "POST") {
-          await body(request);
+          const { projectId } = await body(request);
+          if (
+            projectId !== undefined &&
+            (typeof projectId !== "string" || !projectId || projectId.length > 200)
+          )
+            throw new InputError("Invalid project.");
           if ((lastScan.get(client) ?? 0) + 10000 > Date.now()) {
             reply({ error: "A scan was requested recently." }, 429);
             return;
           }
+          // Before the turn is taken: a request this PC refuses does not delay the next one.
+          options.scan(projectId);
           lastScan.set(client, Date.now());
-          options.scan();
           reply({ accepted: true }, 202);
           return;
         }
@@ -379,6 +467,11 @@ export async function startPeerServer(options: {
           await body(request);
           options.revoke(client);
           reply({ accepted: true });
+          return;
+        }
+        if (request.url === "/rules" && request.method === "POST") {
+          options.rule(client, decodeCreateFindingRule(await body(request)));
+          reply({ accepted: true }, 201);
           return;
         }
         if (request.url === "/updates" && request.method === "POST") {
@@ -445,13 +538,23 @@ export async function startPeerServer(options: {
 export async function peerRequest(
   origin: string,
   fingerprint: string,
-  path: "/pair" | "/evidence" | "/scan" | "/revoke" | "/updates" | "/updates/app" | "/updates/stop",
+  path:
+    | "/pair"
+    | "/evidence"
+    | "/scan"
+    | "/revoke"
+    | "/rules"
+    | "/updates"
+    | "/updates/app"
+    | "/updates/stop",
   options: {
     token?: string;
     body?: unknown;
     nonce?: string;
     /** The client's feature marker; the host shapes its evidence by it. */
     features?: string;
+    /** The digest of the evidence the reader holds; a host with the same evidence answers "unchanged". */
+    have?: string;
     signal?: AbortSignal;
     tunnelPort?: number;
     /** The message for a 404, which an older host gives for a route it does not have. */
@@ -520,19 +623,39 @@ export async function peerRequest(
           signal,
           headers: {
             "Content-Type": "application/json",
+            "Accept-Encoding": "gzip",
             ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
             ...(options.nonce ? { "X-Versionstead-Nonce": options.nonce } : {}),
             ...(options.features ? { [featuresHeader]: options.features } : {}),
+            ...(options.have ? { [haveHeader]: options.have } : {}),
           },
         },
         (response) => {
           const chunks: Buffer[] = [];
           let size = 0;
+          const encoding = response.headers["content-encoding"];
+          // A host from before compression sends plain JSON, which a newer one would pack.
+          const advice =
+            encoding === "gzip"
+              ? fewerProjects
+              : "Update Versionstead on that PC, which then sends it compressed, or monitor fewer projects there.";
+          const declared = Number(response.headers["content-length"]);
+          if (declared > wireLimit) {
+            // Refused by its declared size, so a retry does not download it again.
+            response.destroy();
+            reject(
+              tooLarge(
+                `${Math.ceil(declared / mebibyte)} MiB, and at most ${wireLimit / mebibyte} MiB can be read`,
+                advice,
+              ),
+            );
+            return;
+          }
           response.on("data", (chunk) => {
             size += chunk.length;
-            if (size > 16 * 1024 * 1024) {
+            if (size > wireLimit) {
               response.destroy();
-              reject(new InputError("Paired-PC evidence exceeds its supported size."));
+              reject(tooLarge(`more than ${wireLimit / mebibyte} MiB`, advice));
             } else chunks.push(Buffer.from(chunk));
           });
           response.on("error", reject);
@@ -551,7 +674,11 @@ export async function peerRequest(
                   kind,
                   response.statusCode === 404 && options.notFound !== undefined
                     ? options.notFound
-                    : path === "/updates" || path.startsWith("/updates/")
+                    : path === "/rules" ||
+                        path === "/updates" ||
+                        path.startsWith("/updates/") ||
+                        // A scan of one project that the host no longer monitors.
+                        (path === "/scan" && response.statusCode === 409)
                       ? (hostError(chunks) ?? "The paired PC rejected access or is unavailable.")
                       : // The listener's per-client scan cooldown; the PC itself is reachable and paired.
                         response.statusCode === 429
@@ -561,13 +688,15 @@ export async function peerRequest(
               );
               return;
             }
-            try {
-              resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-            } catch {
-              reject(
-                new PeerRequestError("malformed", "The paired PC returned malformed evidence."),
-              );
-            }
+            peerBody(Buffer.concat(chunks), encoding).then((text) => {
+              try {
+                resolve(JSON.parse(text));
+              } catch {
+                reject(
+                  new PeerRequestError("malformed", "The paired PC returned malformed evidence."),
+                );
+              }
+            }, reject);
           });
         },
       );

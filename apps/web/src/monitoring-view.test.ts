@@ -15,7 +15,9 @@ import type {
 import {
   appUpdateProgress,
   appUpdateReadyNote,
+  offersAppUpdate,
   showsAppUpdater,
+  silentHostNote,
   updateHeadline,
   updateInstructions,
   advisoryTone,
@@ -31,13 +33,18 @@ import {
   deliveryStatus,
   dependencyFindings,
   dependencyUpgradeOption,
+  advisoryPage,
   evidenceStale,
+  dayLabel,
+  evidenceStatusNote,
+  inputsNote,
   failedTargetCount,
   filterInstallations,
   groupInstallations,
   findingCounts,
   findingSummary,
   findingTotal,
+  findingTrends,
   findingsRetained,
   findingUpgradeCommands,
   firewallName,
@@ -47,6 +54,7 @@ import {
   installationCandidate,
   latestScanNotice,
   installationFindings,
+  pcAdvisoryNote,
   installationUpdate,
   isNewFinding,
   newestDetection,
@@ -55,6 +63,7 @@ import {
   lifecycleNote,
   lifecycleRows,
   localOnlyFilter,
+  notificationHistory,
   noun,
   pcHeadline,
   pcUpdateState,
@@ -64,6 +73,7 @@ import {
   platformLabel,
   relativeTime,
   restartAdvice,
+  patternText,
   ruleLabel,
   runtimeNotices,
   scanDuration,
@@ -353,11 +363,20 @@ test("global tool views combine update, manager, and search filters without trea
   };
   assert.equal(canUpdateInstallation(npm, false), true);
   assert.equal(canUpdateInstallation(npm, true), true);
+  // A pnpm tool's update is a command to copy, here and for a paired PC.
+  assert.equal(canUpdateInstallation({ ...npm, manager: "pnpm" }, true), true);
   assert.equal(canUpdateInstallation({ ...npm, origin: "local" }, false), false);
   const proven = { ...claude, rootId: "a".repeat(32) };
   assert.equal(canUpdateInstallation(proven, false), true);
   assert.equal(canUpdateInstallation(proven, true), false);
   assert.equal(canUpdateInstallation({ ...proven, origin: "unknown" }, false), false);
+  // An AI CLI the system installed offers the system's command, as any system package does.
+  const owned = {
+    ...proven,
+    origin: "unknown" as const,
+    system: { package: "claude-code", updater: "pacman" as const },
+  };
+  assert.equal(canUpdateInstallation(owned, false), true);
   assert.equal(canUpdateInstallation({ ...proven, updateStatus: "unknown" }, false), false);
   assert.equal(canUpdateInstallation({ ...proven, availableVersion: null }, false), false);
   assert.equal(canUpdateInstallation({ ...proven, rootId: undefined }, false), false);
@@ -487,13 +506,21 @@ test("global tools group by source with updates first, and only a full check say
   });
   const update = { availableVersion: "2.0.0", updateStatus: "available" as const };
   const vendor = row("codex", { manager: undefined, vendor: "codex" });
-  const rows = [row("b"), row("z", update), row("a"), row("bun-tool", { manager: "bun" }), vendor];
+  const rows = [
+    row("b"),
+    row("z", update),
+    row("a"),
+    row("bun-tool", { manager: "bun" }),
+    row("pnpm-tool", { manager: "pnpm" }),
+    vendor,
+  ];
   assert.deepEqual(
     groupInstallations(rows).map(({ source, items }) => [source, items.map((item) => item.id)]),
     [
       ["vendor", ["codex"]],
       ["npm", ["z", "a", "b"]],
       ["bun", ["bun-tool"]],
+      ["pnpm", ["pnpm-tool"]],
       ["other", []],
     ],
   );
@@ -567,6 +594,64 @@ test("a PC finding without a row in the tool list is listed on its own, unless a
   assert.deepEqual(unlisted([{ ...own, availableVersion: "1.0.9" }]), [], "a replaced candidate");
   assert.deepEqual(unlisted([{ ...runtime, ruleId: "r" }]), []);
   assert.deepEqual(unlisted([{ ...runtime, subjectId: "project" }]), []);
+});
+
+test("a global tool's advisory belongs to its row, and offers the update only when that reaches the listed fix", () => {
+  const { tool, pc, advisory } = upgradeFixture();
+  const flaw = (fixed: string | null): Finding => ({
+    ...advisory(fixed),
+    subjectId: "pc",
+    source: "OSV",
+  });
+  const installed = tool();
+  assert.deepEqual(installationFindings([flaw("1.0.5")], "pc", installed), [flaw("1.0.5")]);
+  assert.deepEqual(
+    installationFindings([flaw("1.0.5")], "pc", tool({ version: "1.0.6" })),
+    [],
+    "An advisory is about the version it names",
+  );
+  assert.deepEqual(
+    unlistedPcFindings({
+      device: { id: "pc", label: "PC", platform: "linux" },
+      inventory: pc([installed]).inventory,
+      findings: [flaw("1.0.5")],
+    }),
+    [],
+    "It is shown on the tool's row, not as a notice of its own",
+  );
+  assert.deepEqual(findingUpgradeCommands(flaw("1.0.5"), null, pc([installed])), [
+    { where: "npm", command: "npm install --global tool@1.1.0", version: "1.1.0" },
+  ]);
+  assert.deepEqual(
+    findingUpgradeCommands(flaw("1.2.0"), null, pc([installed])),
+    [],
+    "The update stops short of the fix",
+  );
+  assert.deepEqual(findingUpgradeCommands(flaw(null), null, pc([installed])), []);
+});
+
+test("This PC says how many tools were checked for known vulnerabilities, and that none were when no check ran", () => {
+  const { pc } = upgradeFixture();
+  const note = (coverage: string[], vulnerable = 0) =>
+    pcAdvisoryNote(pc([], { coverage }).inventory, vulnerable);
+  assert.equal(
+    note([]),
+    "Installed versions are not checked for known vulnerabilities; only the version an update would install is.",
+    "An older coordinator, or no tool from the public npm registry",
+  );
+  assert.equal(
+    note(["npm: installed metadata", "OSV npm version queries: 3/3 global tools"]),
+    "Installed versions of 3 npm, Bun and pnpm tools were checked for known vulnerabilities; none has a known advisory. Tools installed another way are not checked.",
+  );
+  assert.equal(
+    note(["OSV npm version queries: 1/1 global tools"], 1),
+    "The installed version of 1 npm, Bun or pnpm tool was checked for known vulnerabilities; 1 has a known advisory. Tools installed another way are not checked.",
+  );
+  assert.equal(
+    note(["OSV npm version queries: 1/3 global tools"], 1),
+    "Installed versions of 1 of 3 npm, Bun and pnpm tools were checked for known vulnerabilities; 1 has a known advisory, and the rest are unknown.",
+    "An unanswered check is never read as clean",
+  );
 });
 
 test("a vendor update's finding offers the vendor's own command", () => {
@@ -1083,10 +1168,15 @@ test("This PC commands are withheld while its update results are unverified or i
 
 test("This PC commands follow the installation behind a finding, one per manager", () => {
   const { tool, pc, pcUpdate } = upgradeFixture();
-  const both = pc([tool(), tool({ id: "tool-bun", manager: "bun", source: "bun" })]);
+  const both = pc([
+    tool(),
+    tool({ id: "tool-bun", manager: "bun", source: "bun" }),
+    tool({ id: "tool-pnpm", manager: "pnpm", source: "pnpm global" }),
+  ]);
   assert.deepEqual(findingUpgradeCommands(pcUpdate, null, both), [
     { where: "npm", command: "npm install --global tool@1.1.0", version: "1.1.0" },
     { where: "Bun", command: "bun add --global tool@1.1.0", version: "1.1.0" },
+    { where: "pnpm", command: "pnpm add -g tool@1.1.0", version: "1.1.0" },
   ]);
   assert.deepEqual(
     findingUpgradeCommands(
@@ -2150,6 +2240,20 @@ test("snoozed and ignored findings leave counts and badges, and a snoozed gap ke
     ruleLabel({ mode: "snooze", untilVersion: "1.3.0" }),
     "Snoozed until a version newer than 1.3.0",
   );
+  // A rule by pattern says what it covers, so a finding hidden by it is not a surprise.
+  assert.equal(
+    ruleLabel({
+      mode: "ignore",
+      reason: "Types follow the runtime",
+      pattern: { packages: "@types/*", level: "patch", everywhere: true },
+    }),
+    "Ignored: Types follow the runtime — rule for patch updates of @types/*, in every project and on This PC",
+  );
+  assert.equal(
+    ruleLabel({ mode: "snooze", untilVersion: undefined, pattern: { packages: "left-pad" } }),
+    "Snoozed — rule for every update of left-pad",
+  );
+  assert.equal(patternText({ packages: "react*", level: "major" }), "major updates of react*");
   assert.equal(
     ruleLabel({ mode: "ignore", reason: "Pinned for compatibility" }),
     "Ignored: Pinned for compatibility",
@@ -2428,13 +2532,31 @@ test("New since last scan compares detection with each target's previous success
   };
   const ids = (filter: AttentionFilter, query = "") =>
     attentionGroups(snapshot, filter, query).flatMap((group) => group.findings.map((f) => f.id));
-  // Null: the latest success was the first, so all is new. Absent: unknown, so nothing is claimed.
-  assert.deepEqual(ids("new"), ["pc-new", "compared-new", "first-any"]);
+  // Null: the latest success was the first, the target's baseline, so nothing it found is new.
+  // Absent: unknown, so nothing is claimed.
+  assert.deepEqual(ids("new"), ["pc-new", "compared-new"]);
   assert.deepEqual(ids("resolved"), ["compared-fixed"], "a removed target's history is not shown");
   assert.deepEqual(ids("resolved", "nothing like this"), []);
   assert.ok(!ids("all").includes("compared-fixed"), "resolved findings are not current findings");
   assert.equal(isNewFinding({ detectedAt: "2026-10-08T10:02:00Z" }, undefined), false);
-  assert.equal(isNewFinding({ detectedAt: "2026-10-01T00:00:00Z" }, null), true);
+  assert.equal(isNewFinding({ detectedAt: "2026-10-01T00:00:00Z" }, null), false);
+  // A project added after the owner last marked findings as seen: what its first scan found was
+  // already there, at that scan and after later ones; what a later scan finds is new.
+  const reviewed = "2026-10-02T00:00:00Z";
+  const baseline = "2026-10-05T00:00:00Z";
+  const found = { detectedAt: "2026-10-04T23:59:00Z" };
+  assert.equal(isNewFinding(found, null, reviewed, baseline), false);
+  assert.equal(isNewFinding(found, "2026-10-05T00:00:00Z", reviewed, baseline), false);
+  assert.equal(
+    isNewFinding({ detectedAt: "2026-10-06T00:00:00Z" }, baseline, reviewed, baseline),
+    true,
+  );
+  assert.equal(
+    isNewFinding({ detectedAt: "2026-10-06T00:00:00Z" }, baseline, undefined, baseline),
+    true,
+  );
+  // A baseline that cannot be read claims nothing.
+  assert.equal(isNewFinding(found, baseline, reviewed, "not a time"), false);
   // Detected at the previous success is not after it; a time that cannot be read claims nothing.
   assert.equal(isNewFinding({ detectedAt: "2026-10-07T10:05:00Z" }, "2026-10-07T10:05:00Z"), false);
   assert.equal(isNewFinding({ detectedAt: "2026-10-07T10:05:01Z" }, "2026-10-07T10:05:00Z"), true);
@@ -2448,6 +2570,19 @@ test("New since last scan compares detection with each target's previous success
     attentionGroups(seen, "new").flatMap((group) => group.findings.map((f) => f.id)),
     ["compared-new", "older-unknown"],
   );
+  // A target first scanned after that: what the first scan found is its baseline, not news.
+  const added: MonitoringSnapshot = {
+    ...seen,
+    projects: seen.projects.map((item) =>
+      item.id === "older"
+        ? { ...item, evidence: { ...item.evidence, firstSuccess: "2026-10-08T10:05:00Z" } }
+        : item,
+    ),
+  };
+  assert.deepEqual(
+    attentionGroups(added, "new").flatMap((group) => group.findings.map((f) => f.id)),
+    ["compared-new"],
+  );
   assert.equal(newestDetection(snapshot.findings), "2026-10-08T10:03:00Z");
   assert.equal(newestDetection([{ detectedAt: "not a time" }]), null);
   assert.equal(isNewFinding({ detectedAt: "2026-10-08T10:02:00Z" }, "not a time"), false);
@@ -2456,7 +2591,7 @@ test("New since last scan compares detection with each target's previous success
       attentionGroups(snapshot, "new").flatMap((g) => g.findings),
       "pc",
     ),
-    3,
+    2,
   );
   // A tab badge counts every kind: updates, advisories, lifecycle, unknown kinds and incomplete checks.
   assert.equal(
@@ -2471,6 +2606,13 @@ test("New since last scan compares detection with each target's previous success
   assert.deepEqual(attentionSearch({ filter: "new" }), { filter: "new" });
   assert.deepEqual(attentionSearch({ filter: "resolved" }), { filter: "resolved" });
   assert.deepEqual(attentionSearch({ filter: "recent" }), {});
+  // A notification links to one finding; anything but a short text is dropped.
+  assert.deepEqual(attentionSearch({ filter: "advisories", finding: "abc" }), {
+    filter: "advisories",
+    finding: "abc",
+  });
+  assert.deepEqual(attentionSearch({ finding: 7 }), {});
+  assert.deepEqual(attentionSearch({ finding: "a".repeat(201) }), {});
   // This PC compares against its inventory's previous success even while its update checks are
   // incomplete, and a target with nothing new or resolved stays out of both views however incomplete
   // it is.
@@ -2486,8 +2628,168 @@ test("New since last scan compares detection with each target's previous success
   };
   const gapGroups = (filter: AttentionFilter) =>
     attentionGroups(gaps, filter).map((group) => group.id);
-  assert.deepEqual(gapGroups("new"), ["pc", "compared", "first"]);
+  assert.deepEqual(gapGroups("new"), ["pc", "compared"]);
   assert.deepEqual(gapGroups("resolved"), ["compared"]);
+});
+
+test("each status that is not a clean result says what it means and whether a retry can help", () => {
+  assert.match(
+    evidenceStatusNote("partial") ?? "",
+    /Some checks did not finish.*Retry failed checks/,
+  );
+  assert.match(evidenceStatusNote("failed") ?? "", /did not finish.*Earlier findings are kept/);
+  // Scanning again does not help until the target itself changes.
+  assert.match(evidenceStatusNote("unsupported") ?? "", /cannot check this target.*not retried/);
+  assert.match(evidenceStatusNote("not-scanned") ?? "", /Nothing is known/);
+  // A clean result and a running scan need no explanation.
+  assert.equal(evidenceStatusNote("complete"), null);
+  assert.equal(evidenceStatusNote("scanning"), null);
+});
+
+test("an advisory identifier links to its OSV page, whatever characters it holds", () => {
+  assert.equal(advisoryPage("GHSA-abcd-1234"), "https://osv.dev/vulnerability/GHSA-abcd-1234");
+  assert.equal(advisoryPage("a/b c"), "https://osv.dev/vulnerability/a%2Fb%20c");
+});
+
+test("a project says whether its inputs changed between its last two scans that read them", () => {
+  const attempt = (targetId: string, inputFingerprint?: string | null) => ({
+    targetId,
+    ...(inputFingerprint === undefined ? {} : { inputFingerprint }),
+  });
+  // Newest first, as the coordinator keeps them; another target and an attempt that read nothing are skipped.
+  assert.match(
+    inputsNote(
+      [attempt("shop", "b"), attempt("api", "z"), attempt("shop", null), attempt("shop", "a")],
+      "shop",
+    ) ?? "",
+    /changed since the scan before/,
+  );
+  assert.match(
+    inputsNote([attempt("shop", "a"), attempt("shop"), attempt("shop", "a")], "shop") ?? "",
+    /same as at the scan before/,
+  );
+  // One reading has nothing to compare with: unknown is not "unchanged".
+  assert.equal(inputsNote([attempt("shop", "a"), attempt("api", "a")], "shop"), null);
+});
+
+test("a calendar day reads the way a snooze date does: month and day, with the year when it is another one", () => {
+  const now = Date.parse("2026-12-25T12:00:00Z");
+  assert.equal(dayLabel("2026-04-30", now), "Apr 30");
+  assert.equal(dayLabel("2027-04-30", now), "Apr 30, 2027");
+  // A day, not a moment: it is the same day in every time zone, the first and last of a year included.
+  assert.equal(dayLabel("2026-01-01", now), "Jan 1");
+  assert.equal(dayLabel("2025-12-31", now), "Dec 31, 2025");
+  // What is not a real day is shown as it came, never as an invented date.
+  assert.equal(dayLabel("2026-02-31", now), "2026-02-31");
+  assert.equal(dayLabel("soon", now), "soon");
+});
+
+test("a background host that nobody hears from is said, and only then", () => {
+  // The host scans from sign-in, the tray app is not opened at login, and no address is set.
+  assert.match(silentHostNote("boot-task", false, false) ?? "", /nothing announces what it finds/);
+  // The tray app opens at login, or a notification address gets the summaries.
+  assert.equal(silentHostNote("boot-task", true, false), null);
+  assert.equal(silentHostNote("boot-task", false, true), null);
+  // The login setting is not known (a browser, or not read yet): nothing is claimed.
+  assert.equal(silentHostNote("boot-task", null, false), null);
+  // Without a background host the app itself scans, so it is open whenever something is found.
+  assert.equal(silentHostNote("session", false, false), null);
+  assert.equal(silentHostNote("unconfigured", false, false), null);
+});
+
+test("notification history is what was announced, newest first, and says which findings are still open", () => {
+  const event = (id: string, findingId: string, deliveredAt: string | null) => ({
+    id,
+    findingId,
+    title: `shop: ${id}`,
+    body: `${id} body`,
+    createdAt: "2026-10-08T10:00:00Z",
+    deliveredAt,
+  });
+  assert.deepEqual(
+    notificationHistory({
+      notifications: [
+        event("old", "gone", "2026-10-08T10:05:00Z"),
+        // Not announced yet: it is waiting, not history.
+        event("waiting", "a", null),
+        event("new", "a", "2026-10-09T10:05:00Z"),
+        // A time that cannot be read is listed last, not lost.
+        event("unread", "a", "not a time"),
+      ],
+      findings: [{ id: "a" }],
+    }).map((item) => [item.id, item.open]),
+    [
+      ["new", true],
+      ["old", false],
+      ["unread", true],
+    ],
+  );
+});
+
+test("trends count what opened and resolved in the last 7 and 30 days, and the usual time to fix", () => {
+  const now = Date.parse("2026-10-31T00:00:00Z");
+  const found = (detectedAt: string, kind: Finding["kind"] = "update"): Finding => ({
+    id: detectedAt + kind,
+    kind,
+    subjectId: "pc",
+    subjectLabel: "This PC",
+    name: "zod",
+    packageName: "zod",
+    installedVersion: "1.0.0",
+    availableVersion: "1.1.0",
+    severity: "info",
+    source: "npm registry",
+    description: "",
+    advisoryUrl: null,
+    detectedAt,
+    lastSeenAt: detectedAt,
+  });
+  const fixed = (detectedAt: string, resolvedAt: string) => ({ ...found(detectedAt), resolvedAt });
+  assert.deepEqual(
+    findingTrends(
+      {
+        findings: [
+          found("2026-10-29T00:00:00Z"),
+          found("2026-09-01T00:00:00Z"),
+          // A coverage gap is not a problem that gets fixed, and an unreadable time claims nothing.
+          found("2026-10-30T00:00:00Z", "coverage"),
+          found("not a time"),
+        ],
+        resolvedFindings: [
+          fixed("2026-09-20T00:00:00Z", "2026-10-28T00:00:00Z"),
+          fixed("2026-10-20T00:00:00Z", "2026-10-22T00:00:00Z"),
+          fixed("2026-10-10T00:00:00Z", "2026-10-11T00:00:00Z"),
+        ],
+      },
+      now,
+    ),
+    [
+      { days: 7, opened: 1, resolved: 1, fix: "38 days" },
+      { days: 30, opened: 3, resolved: 3, fix: "2 days" },
+    ],
+  );
+  // Two fixes: the middle of 3 and 9 hours. None: no time to fix is claimed.
+  assert.deepEqual(
+    findingTrends(
+      {
+        findings: [],
+        resolvedFindings: [
+          fixed("2026-10-30T00:00:00Z", "2026-10-30T03:00:00Z"),
+          fixed("2026-10-30T00:00:00Z", "2026-10-30T09:00:00Z"),
+        ],
+      },
+      now,
+    ).map((trend) => trend.fix),
+    ["6 hours", "6 hours"],
+  );
+  assert.deepEqual(
+    findingTrends(
+      { findings: [], resolvedFindings: [fixed("2026-10-30T00:00:00Z", "2026-10-30T00:20:00Z")] },
+      now,
+    )[0],
+    { days: 7, opened: 1, resolved: 1, fix: "under an hour" },
+  );
+  assert.equal(findingTrends({ findings: [] }, now)[1]?.fix, null);
 });
 
 test("a connected PC's evidence fills neither Snoozed & ignored nor Resolved", () => {
@@ -2599,6 +2901,15 @@ test("the Background service page says what waits for delivery and why, counting
     }).text,
     "2 updates and 0 advisory findings are ready to review. The desktop notification waits until quiet hours end.",
   );
+  // A runtime that reached end of life is neither an update nor an advisory, so it is said apart.
+  assert.equal(
+    deliveryStatus({
+      ...base,
+      notificationsWaiting: 1,
+      notificationSummary: { ...summary, endOfLifeCount: 1 },
+    }).text,
+    "2 updates and 0 advisory findings are ready to review. 1 runtime reached end of life.",
+  );
 });
 
 test("an installed app's background setup uses the versionstead command", () => {
@@ -2689,6 +3000,14 @@ test("the update drawer's download and ready text", () => {
     appUpdateReadyNote("0.5.0"),
     "Versionstead closes, installs 0.5.0 and opens again. Your settings, data and background service are kept.",
   );
+});
+
+test("a skipped release is not offered; any other newer release is", () => {
+  const release = { status: "available", latestVersion: "0.5.0" } as AppUpdate;
+  assert.equal(offersAppUpdate(release), true);
+  assert.equal(offersAppUpdate({ ...release, skipped: true }), false);
+  assert.equal(offersAppUpdate({ ...release, status: "current", skipped: false }), false);
+  assert.equal(offersAppUpdate(undefined), false);
 });
 
 test("showsAppUpdater gates the drawer on a supported bridge and a release or non-idle state", () => {

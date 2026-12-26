@@ -1,4 +1,4 @@
-import { useDeferredValue, useState, type ReactNode } from "react";
+import { useDeferredValue, type ReactNode } from "react";
 import {
   ArrowRight,
   ArrowUpCircle,
@@ -7,20 +7,33 @@ import {
   CircleDashed,
   TriangleAlert,
 } from "lucide-react";
-import type { Installation, MonitoringSnapshot } from "@versionstead/contracts/monitoring";
+import {
+  globalManagerNames,
+  systemUpdaters,
+  type Finding,
+  type Installation,
+  type MonitoringSnapshot,
+  type SystemPackages,
+} from "@versionstead/contracts/monitoring";
+import { usePlaceState } from "../lib/place-state";
 import { ToolIcon } from "../components/tool-icons";
 import {
   GlobalToolUpdateButton,
   GlobalToolUpdateDetails,
+  GlobalToolUpdateHistory,
   type Updater,
 } from "../global-tool-updates";
 import {
   filterInstallations,
   globalToolSourceState,
+  advisoryName,
+  advisoryTone,
   groupInstallations,
+  installationAdvisories,
   installationCandidate,
   installationFindings,
   installationUpdate,
+  pcAdvisoryNote,
   pcHeadline,
   pcUpdateState,
   plural,
@@ -28,16 +41,25 @@ import {
 } from "../monitoring-view";
 import {
   Badge,
+  CommandBlock,
   Dialog,
   EmptyState,
   Evidence,
   Input,
   ReleaseFacts,
+  RowActions,
+  safeExternalUrl,
   StaleBadge,
   timestamp,
   UpdateKindBadge,
 } from "../ui";
-import { PackageSignals, PagedTable, SelectControl } from "./shared";
+import {
+  FindingMenuItems,
+  PackageMenuItems,
+  PackageSignals,
+  PagedTable,
+  SelectControl,
+} from "./shared";
 
 const filters: { value: InventoryFilter; label: string }[] = [
   { value: "all", label: "All tools" },
@@ -45,7 +67,11 @@ const filters: { value: InventoryFilter; label: string }[] = [
   { value: "current", label: "Up to date" },
   { value: "unverified", label: "Unverified" },
 ];
-const groupNames = { vendor: "AI tools", npm: "npm", bun: "Bun", other: "Other tools" } as const;
+const groupNames = {
+  vendor: "AI tools",
+  ...globalManagerNames,
+  other: "Other tools",
+} as const;
 const headlineIcons = {
   success: CircleCheck,
   info: ArrowUpCircle,
@@ -66,26 +92,114 @@ const toolDetail = (item: Installation) =>
     ...(item.channel.toLowerCase() === "stable" ? [] : [item.channel]),
   ].join(" · ");
 
+/** How many known advisories a tool's installed version has, toned by the most severe. */
+function AdvisoryBadge({ advisories }: { advisories: readonly Finding[] }) {
+  return advisories.length > 0 ? (
+    <Badge tone={advisoryTone(advisories)}>
+      {plural(advisories.length, "known advisory", "known advisories")}
+    </Badge>
+  ) : null;
+}
+
+/**
+ * What the PC's system package manager holds an update for. Versionstead only reads it: the owner's
+ * own command updates the whole system, and no advisory source is asked about these packages.
+ */
+function SystemPackagesSection({ system }: { system: SystemPackages }) {
+  const { updates } = system;
+  const pending = updates.length > 0 ? plural(updates.length, "update") : "No updates";
+  const unlisted = [
+    system.foreign > 0 &&
+      `${system.foreign} installed from outside the repositories (the AUR or a local build) have no list to compare with.`,
+    system.held > 0 && `${plural(system.held, "update")} held back by this PC's settings.`,
+  ].filter(Boolean);
+  return (
+    <section className="tool-group" aria-labelledby="system-packages">
+      <div className="tool-group-head">
+        <h2 id="system-packages">System packages</h2>
+        <span className="tool-group-count">{system.installed} installed with pacman</span>
+      </div>
+      <p className="tool-group-note">
+        {system.refreshed
+          ? `${pending} in the package lists, checked`
+          : `${pending} in this PC's own package lists, last refreshed`}{" "}
+        {system.listsCheckedAt ? timestamp(system.listsCheckedAt) : "at an unknown time"}.
+        {!system.refreshed &&
+          " A scan did not refresh them, so newer updates may exist; with pacman-contrib installed, scans check a private copy of the lists instead."}{" "}
+        {unlisted.join(" ")} Security advisories for system packages are not checked.
+      </p>
+      {updates.length > 0 && (
+        <PagedTable
+          label="System packages with an update"
+          head={
+            <tr>
+              {["System package", "Version", "Update check", ""].map((column) => (
+                <th scope="col" key={column}>
+                  <span className="sr-only">{column}</span>
+                </th>
+              ))}
+            </tr>
+          }
+          rows={updates}
+          renderRow={(item) => (
+            <tr key={item.name} className="tool-row system-package-row">
+              <td>{item.name}</td>
+              <td className="tool-row-version mono">
+                {item.installed}
+                <ArrowRight aria-hidden="true" />
+                <span className="sr-only"> to </span>
+                <strong>{item.available}</strong>
+              </td>
+              <td>
+                <Badge tone="info">Update available</Badge>
+              </td>
+              <td />
+            </tr>
+          )}
+        />
+      )}
+      {updates.length > 0 && (
+        <div className="tool-group-note mt-3">
+          <p className="mb-2">
+            System packages update together, with the owner&apos;s own command. Versionstead does
+            not run it:
+          </p>
+          <CommandBlock
+            command={systemUpdaters[system.updater]}
+            label="Copy the system update command"
+          />
+        </div>
+      )}
+    </section>
+  );
+}
+
 /** A PC's result, filters, and global tools, for This PC and for a connected PC's page. */
 export function ToolList({
   snapshot,
   updater,
   retained = false,
   scan,
+  rules,
   select,
 }: {
   snapshot: MonitoringSnapshot;
   updater: Updater;
+  /** Opens the dialogs that snooze or ignore a tool's update; only this PC's own tools take a rule here. */
+  rules?: {
+    snoozeUntil: (findings: readonly Finding[]) => void;
+    ignore: (finding: Finding) => void;
+  };
   /** The PC cannot be read now, so its results are earlier ones. */
   retained?: boolean;
   /** The scan button an empty list offers. */
   scan?: ReactNode;
   select: (id: string) => void;
 }) {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = usePlaceState("tools.query", "");
   const search = useDeferredValue(query);
-  const [source, setSource] = useState("all");
-  const [filter, setFilter] = useState<InventoryFilter>("all");
+  const [source, setSource] = usePlaceState("tools.source", "all");
+  const [filter, setFilter] = usePlaceState<InventoryFilter>("tools.filter", "all");
   const { findings, inventory } = snapshot;
   const { installations } = inventory;
   const managers = inventory.managers ?? [];
@@ -129,6 +243,17 @@ export function ToolList({
               </>
             )}
           </p>
+          {installations.length > 0 && (
+            // The headline is about updates alone, so "up to date" must not read as "safe".
+            <p className="muted small">
+              {pcAdvisoryNote(
+                inventory,
+                installations.filter(
+                  (item) => installationAdvisories(findings, deviceId, item).length > 0,
+                ).length,
+              )}
+            </p>
+          )}
           {unverified > 0 && (
             <p className="muted small">
               Unverified means no confirmed update result, as for private, linked and unsupported
@@ -163,6 +288,7 @@ export function ToolList({
             { value: "vendor", label: "AI tools" },
             { value: "npm", label: "npm" },
             { value: "bun", label: "Bun" },
+            { value: "pnpm", label: "pnpm" },
           ]}
         />
         <label className="search-control">
@@ -203,6 +329,7 @@ export function ToolList({
                   : manager?.status === "detected"
                     ? "No global tools installed"
                     : null}
+                {name === "pnpm" && " · read from pnpm's lockfiles"}
               </span>
               {state &&
                 (state.tone === "warning" ? (
@@ -225,65 +352,85 @@ export function ToolList({
                   </tr>
                 }
                 rows={items}
-                renderRow={(item) => (
-                  <tr key={item.id} className="tool-row">
-                    <td className="tool-row-name">
-                      <ToolIcon item={item} />
-                      <div className="min-w-0">
-                        {/* Stretched over the row by CSS, so a click anywhere opens the details. */}
-                        <button className="item-label" onClick={() => select(item.id)}>
-                          {item.name}
-                        </button>
-                        <span className="table-subtext">{toolDetail(item)}</span>
-                      </div>
-                    </td>
-                    <td className="tool-row-version mono">
-                      {item.version}
-                      {item.availableVersion && (
-                        <>
-                          <ArrowRight aria-hidden="true" />
-                          <span className="sr-only"> to </span>
-                          <strong>{installationCandidate(item, previous)}</strong>
-                        </>
-                      )}
-                    </td>
-                    <td className="tool-row-status">
-                      <div className="package-checks">
-                        {item.updateStatus === "unknown" ? (
-                          <span className="tool-status">
-                            <CircleDashed aria-hidden="true" />
-                            Unverified
-                          </span>
-                        ) : previous ? (
-                          <Badge>Previous result</Badge>
-                        ) : item.updateStatus === "available" ? (
+                renderRow={(item) => {
+                  const update = rules && installationUpdate(findings, deviceId, item);
+                  return (
+                    <tr key={item.id} className="tool-row">
+                      <td className="tool-row-name">
+                        <ToolIcon item={item} />
+                        <div className="min-w-0">
+                          {/* Stretched over the row by CSS, so a click anywhere opens the details. */}
+                          <button className="item-label" onClick={() => select(item.id)}>
+                            {item.name}
+                          </button>
+                          <span className="table-subtext">{toolDetail(item)}</span>
+                        </div>
+                      </td>
+                      <td className="tool-row-version mono">
+                        {item.version}
+                        {item.availableVersion && (
                           <>
-                            <Badge tone="info">Update available</Badge>
-                            <UpdateKindBadge
-                              installed={item.version}
-                              candidate={item.availableVersion}
-                            />
+                            <ArrowRight aria-hidden="true" />
+                            <span className="sr-only"> to </span>
+                            <strong>{installationCandidate(item, previous)}</strong>
                           </>
-                        ) : (
-                          <span className="tool-status" data-tone="success">
-                            <CircleCheck aria-hidden="true" />
-                            Up to date
-                          </span>
                         )}
-                        <PackageSignals
-                          findings={installationFindings(findings, deviceId, item)}
-                          cooldownDays={cooldownDays}
-                        />
-                      </div>
-                    </td>
-                    <td className="tool-row-action">
-                      <div>
-                        <GlobalToolUpdateButton item={item} updater={updater} />
-                        <ChevronRight className="tool-row-chevron" aria-hidden="true" />
-                      </div>
-                    </td>
-                  </tr>
-                )}
+                      </td>
+                      <td className="tool-row-status">
+                        <div className="package-checks">
+                          {item.updateStatus === "unknown" ? (
+                            <span className="tool-status">
+                              <CircleDashed aria-hidden="true" />
+                              Unverified
+                            </span>
+                          ) : previous ? (
+                            <Badge>Previous result</Badge>
+                          ) : item.updateStatus === "available" ? (
+                            <>
+                              <Badge tone="info">Update available</Badge>
+                              <UpdateKindBadge
+                                installed={item.version}
+                                candidate={item.availableVersion}
+                              />
+                            </>
+                          ) : (
+                            <span className="tool-status" data-tone="success">
+                              <CircleCheck aria-hidden="true" />
+                              Up to date
+                            </span>
+                          )}
+                          <AdvisoryBadge
+                            advisories={installationAdvisories(findings, deviceId, item)}
+                          />
+                          <PackageSignals
+                            findings={installationFindings(findings, deviceId, item)}
+                            cooldownDays={cooldownDays}
+                          />
+                        </div>
+                      </td>
+                      <td className="tool-row-action">
+                        <div>
+                          <GlobalToolUpdateButton item={item} updater={updater} />
+                          {/* A tool that is no registry package and has no update has nothing to offer. */}
+                          {(update || item.packageId) && (
+                            <RowActions label={`Actions for ${item.name}`}>
+                              {update ? (
+                                <FindingMenuItems finding={update} project={null} {...rules} />
+                              ) : (
+                                <PackageMenuItems
+                                  packageName={item.packageId ?? null}
+                                  upgrades={[]}
+                                  project={null}
+                                />
+                              )}
+                            </RowActions>
+                          )}
+                          <ChevronRight className="tool-row-chevron" aria-hidden="true" />
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                }}
               />
             )}
             {state && manager.status !== "detected" && (
@@ -295,6 +442,7 @@ export function ToolList({
           </section>
         );
       })}
+      {inventory.system && <SystemPackagesSection system={inventory.system} />}
     </>
   );
 }
@@ -310,6 +458,26 @@ export function ToolCoverage({ snapshot }: { snapshot: MonitoringSnapshot }) {
               <strong>{groupNames[manager.manager]} global location</strong>
               <span className="mono">{manager.root}</span>
               <span className="muted">Read {timestamp(manager.checkedAt)}</span>
+            </p>
+          ),
+      )}
+      {(snapshot.inventory.managers ?? []).map(
+        (manager) =>
+          (manager.nodeVersion !== undefined || manager.blockedScopes.length > 0) && (
+            <p className="tool-location small" key={`facts-${manager.manager}`}>
+              {manager.nodeVersion !== undefined && (
+                <span>
+                  Node.js on the search path:{" "}
+                  <span className="mono">{manager.nodeVersion ?? "not found"}</span>
+                </span>
+              )}
+              {manager.blockedScopes.length > 0 && (
+                // These scopes point at a registry that is not the public one, so nothing is asked about them.
+                <span>
+                  {groupNames[manager.manager]} scopes not checked:{" "}
+                  <span className="mono">{manager.blockedScopes.join(", ")}</span>
+                </span>
+              )}
             </p>
           ),
       )}
@@ -345,6 +513,7 @@ export function ToolSheet({
   const selectedDeprecation = installationFindings(findings, deviceId, selected).find(
     (finding) => finding.kind === "lifecycle",
   );
+  const selectedAdvisories = installationAdvisories(findings, deviceId, selected);
   return (
     <Dialog title="Installation evidence" onClose={close} drawer>
       <div className="tool-heading">
@@ -352,6 +521,7 @@ export function ToolSheet({
         <h3>{selected.name}</h3>
       </div>
       <GlobalToolUpdateDetails key={selected.id} item={selected} updater={updater} />
+      <GlobalToolUpdateHistory item={selected} updater={updater} />
       <dl className="details-list">
         <dt>Installation identity</dt>
         <dd className="mono">{selected.id}</dd>
@@ -394,6 +564,37 @@ export function ToolSheet({
           <>
             <dt>Installed version deprecation</dt>
             <dd>{selectedDeprecation.description}</dd>
+          </>
+        )}
+        {selectedAdvisories.length > 0 && (
+          <>
+            <dt>Known advisories for the installed version</dt>
+            <dd>
+              <ul>
+                {selectedAdvisories.map((finding) => {
+                  const url = safeExternalUrl(finding.advisoryUrl);
+                  return (
+                    <li key={finding.id}>
+                      <span>{finding.description}</span>
+                      {finding.availableVersion && (
+                        <>
+                          {" · fixed in "}
+                          <span className="mono">{finding.availableVersion}</span>
+                        </>
+                      )}
+                      {url && (
+                        <>
+                          {" · "}
+                          <a href={url} target="_blank" rel="noreferrer">
+                            {advisoryName(url)}
+                          </a>
+                        </>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </dd>
           </>
         )}
       </dl>

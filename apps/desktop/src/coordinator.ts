@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
-import { access, open } from "node:fs/promises";
+import { access, open, readFile } from "node:fs/promises";
 import { closeSync, constants, existsSync, openSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -23,10 +23,18 @@ import {
   type MonitoringSettings,
   type NotificationSummary,
   type Project,
+  currentBuild,
 } from "@versionstead/contracts/monitoring";
 import { decodeStatus } from "@versionstead/contracts/status";
 import { appImageScript, ownAppImage } from "@versionstead/server/appimage";
-import { runBackgroundHost, runCommand } from "@versionstead/server/adapters/background-host";
+import {
+  agentDataDir,
+  hostFile,
+  runBackgroundHost,
+  runCommand,
+  unitDataDir,
+  type HostContext,
+} from "@versionstead/server/adapters/background-host";
 import { discoverGlobalToolSources } from "@versionstead/server/adapters/inventory";
 import {
   inspectNode,
@@ -130,6 +138,13 @@ export function startupFailureMessage(error: unknown) {
     : "Versionstead desktop initialization failed. Check Node.js 24, data-directory access, and background host status.";
 }
 
+/** What the window's requests get while no coordinator answers: the reason the start failed, when there is one, for its banner. */
+export function disconnectedResponse(problem: string | null): Response {
+  return problem
+    ? Response.json({ error: problem }, { status: 503 })
+    : new Response("Coordinator disconnected", { status: 503 });
+}
+
 /**
  * What must hold before a coordinator is started on Windows: PowerShell runs in full language mode, and
  * a data folder that does not exist yet can be restricted to its owner. Checking them before it starts
@@ -161,9 +176,9 @@ export async function readyCoordinator() {
       coordinatorRequest(runtime, "/api/monitoring"),
     ]);
     if (!status.ok || !response.ok) return null;
-    decodeStatus(await status.json());
+    const version = decodeStatus(await status.json()).appVersion;
     const snapshot = decodeMonitoringSnapshot(await response.json());
-    return { runtime, snapshot };
+    return { runtime, snapshot, version };
   } catch {
     return null;
   }
@@ -182,6 +197,12 @@ export type CoordinatorPoll = TrayCache & {
   notificationSummary: NotificationSummary | null;
   /** Null from a coordinator that does not count what needs attention. */
   attention: AttentionCounts | null;
+  /** The newer Versionstead release on offer; null when none, or from a coordinator that names none. */
+  appRelease: { version: string; quiet: boolean } | null;
+  /** The scan that runs and those waiting; null from a coordinator without the progress read. */
+  scan: MonitoringProgress["scanProgress"] | null;
+  /** When a scan last saved its results; null before the first, or from a coordinator that names none. */
+  lastScanAt: string | null;
 };
 
 /**
@@ -251,10 +272,24 @@ export async function pollCoordinator(
       runtime,
       notificationSummary,
       attention: progress?.attention ?? null,
+      appRelease: progress?.appRelease ?? null,
+      scan: progress?.scanProgress ?? null,
+      lastScanAt: progress?.lastScanAt ?? null,
     };
   } catch {
     return null;
   }
+}
+
+/**
+ * The release to announce as a native notification now, or null: none on offer, quiet hours hold it,
+ * or `announced` says this run of the app said it already.
+ */
+export function releaseToAnnounce(
+  release: CoordinatorPoll["appRelease"],
+  announced: string | null,
+): string | null {
+  return release && !release.quiet && release.version !== announced ? release.version : null;
 }
 
 /**
@@ -267,6 +302,25 @@ export function summaryToShow(
   shown: (id: string) => boolean,
 ): NotificationSummary | null {
   return summary && !summary.quiet && !shown(summary.id) ? summary : null;
+}
+
+/**
+ * How a summary arrives: with the system's sound and as urgent when its worst new advisory is
+ * critical or high, quietly otherwise; and the page a click opens, which is that advisory's
+ * evidence when the monitor names one.
+ */
+export function summaryNotice(summary: NotificationSummary): {
+  silent: boolean;
+  urgency: "normal" | "critical";
+  path: string;
+} {
+  const severity = summary.worst?.severity;
+  const urgent = severity === "critical" || severity === "high";
+  return {
+    silent: !urgent,
+    urgency: urgent ? "critical" : "normal",
+    path: `/?filter=${summary.filter}${summary.worst ? `&finding=${encodeURIComponent(summary.worst.findingId)}` : ""}`,
+  };
 }
 
 let packaged = false;
@@ -338,25 +392,76 @@ export function restartCoordinator() {
   return connectOnce(true);
 }
 
-/** After an AppImage update: the coordinator still runs from the old file, so its service, or the one the
- * old app started, starts again from the new one. */
-export async function restartUpdatedCoordinator(appImage: string) {
+/** How this app asks the service manager about the background host, as the app that would run it. */
+const hostContext = (appImage: string | null): HostContext => ({
+  platform: process.platform,
+  home: homedir(),
+  uid: process.getuid?.() ?? -1,
+  user: userInfo().username,
+  node: appImage ?? process.execPath,
+  workspace: fileURLToPath(new URL("../../..", import.meta.url)),
+  electron: true,
+  appImage: appImage !== null,
+  linger: false,
+  run: runCommand,
+  out: () => {},
+});
+
+/** After an update: the coordinator still runs the old version (for an AppImage, from the old file), so
+ * its service, or the one the old app started, starts again from this app. */
+export async function restartUpdatedCoordinator(appImage: string | null) {
   const host = (await readRuntime(dataDir))?.host;
   if (host === "session") await restartCoordinator();
-  else if (host === "boot-task")
-    await runBackgroundHost("restart", {
-      platform: process.platform,
-      home: homedir(),
-      uid: process.getuid?.() ?? -1,
-      user: userInfo().username,
-      node: appImage,
-      workspace: fileURLToPath(new URL("../../..", import.meta.url)),
-      electron: true,
-      appImage: true,
-      linger: false,
-      run: runCommand,
-      out: () => {},
-    });
+  else if (host === "boot-task") await runBackgroundHost("restart", hostContext(appImage));
+}
+
+/**
+ * Starts the background service installed for this data directory, and returns its coordinator; null
+ * when there is none, or it could not be started, and the app must start its own. Without this the
+ * app and the service race at sign-in: when the app's coordinator takes the lock first, the service
+ * exits cleanly, is not retried on macOS and Linux, and monitoring ends with the session.
+ * Windows is left out: its sign-in task starts again every minute, and asking Task Scheduler
+ * whether one is installed means starting PowerShell at every launch.
+ */
+export async function startInstalledHost({
+  platform = process.platform,
+  home = homedir(),
+  configHome = process.env.XDG_CONFIG_HOME,
+  dataDir: directory = dataDir,
+  read = (path: string) => readFile(path, "utf8"),
+  start = () =>
+    runBackgroundHost("start", {
+      ...hostContext(ownAppImage(process.env, process.execPath)),
+      dataDir: directory,
+    }),
+  ready = readyCoordinator,
+  report = (line: string) => console.error(line),
+}: {
+  platform?: NodeJS.Platform;
+  home?: string;
+  configHome?: string | undefined;
+  dataDir?: string;
+  read?: (path: string) => Promise<string>;
+  start?: () => Promise<void>;
+  ready?: typeof readyCoordinator;
+  report?: (line: string) => void;
+} = {}) {
+  if (platform !== "darwin" && platform !== "linux") return null;
+  const definition = await read(hostFile(platform, home, configHome)).catch(() => null);
+  const pinned =
+    definition && (platform === "darwin" ? agentDataDir(definition) : unitDataDir(definition));
+  if (!pinned || resolve(pinned) !== resolve(directory)) return null;
+  try {
+    await start();
+    const connected = await ready();
+    if (connected) return connected;
+  } catch {
+    // Reported below without the reason, which can name a path.
+  }
+  report(
+    "The background service could not be started, so the app is running its own monitoring. Run versionstead service status.",
+  );
+  return null;
 }
 
 function startConnect(restart: boolean): ReturnType<typeof connectCoordinator> {
@@ -408,10 +513,7 @@ async function syncOwnerSources(
       body: JSON.stringify({ sources }),
     });
     if (response.ok)
-      return {
-        runtime: connected.runtime,
-        snapshot: decodeMonitoringSnapshot(await response.json()),
-      };
+      return { ...connected, snapshot: decodeMonitoringSnapshot(await response.json()) };
   } catch {
     // Retain the boot host's saved owner locations when discovery or access is unavailable.
   }
@@ -423,16 +525,17 @@ async function connectCoordinator(restart: boolean) {
   if (!existing) {
     const descriptor = await readRuntime(dataDir);
     if (descriptor && (descriptor.host !== "session" || descriptor.mode !== "interactive"))
-      throw new Error(backgroundRestartMessage());
+      throw new StartupError(backgroundRestartMessage());
   }
   if (existing) {
     const session = existing.runtime.host === "session" && existing.runtime.mode === "interactive";
-    const current =
-      existing.snapshot.scanProgress &&
-      existing.snapshot.features === "settings-repositories-connections-v10" &&
-      existing.snapshot.inventory.collector === "npm-bun-global-v1";
+    const current = currentBuild(existing.snapshot);
     if (!restart && (current || !session)) return existing;
-    if (!session) throw new Error(backgroundRestartMessage());
+    if (!session) throw new StartupError(backgroundRestartMessage());
+  }
+  if (!existing) {
+    const hosted = await startInstalledHost();
+    if (hosted) return hosted;
   }
   if (process.platform === "win32") await checkWindowsStartup(dataDir);
   const launch = await coordinatorLaunch(packaged);

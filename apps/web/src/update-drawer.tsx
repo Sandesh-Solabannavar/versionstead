@@ -6,7 +6,7 @@ import {
   type AppUpdateState,
 } from "@versionstead/contracts/desktop";
 import { Check, Download, ExternalLink, RefreshCw, RotateCcw } from "lucide-react";
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { AppLogo } from "./components/app-logo";
 import {
   appUpdateProgress,
@@ -62,6 +62,24 @@ export function useAppUpdateState(enabled = true) {
   return { state, refusal, setRefusal };
 }
 
+/**
+ * Calls `open` when the address asks for the update drawer (`#updates`): the tray's release line and
+ * its notification open the window there, at load or while the window is already showing.
+ */
+export function useUpdatesRequested(open: () => void) {
+  const show = useEffectEvent(() => {
+    if (window.location.hash !== "#updates") return;
+    open();
+    // Taken off the address, so asking again after the drawer was closed is a change again.
+    history.replaceState(history.state, "", window.location.pathname + window.location.search);
+  });
+  useEffect(() => {
+    show();
+    window.addEventListener("hashchange", show);
+    return () => window.removeEventListener("hashchange", show);
+  }, []);
+}
+
 /** Versionstead's own release: what is running, the one next step, and what the release changed. */
 export function UpdateDrawer({
   update,
@@ -72,6 +90,7 @@ export function UpdateDrawer({
   onClose,
   bridge: externalBridge,
   locked = false,
+  onSkip,
   children,
 }: {
   update: AppUpdate | undefined;
@@ -84,6 +103,8 @@ export function UpdateDrawer({
   bridge?: ReturnType<typeof useAppUpdateState>;
   /** Update everything is running and has this PC's update in hand. */
   locked?: boolean;
+  /** Skips the named release, or with null offers the skipped one again. */
+  onSkip?: (version: string | null) => void;
   /** Update everything, for an owner with paired PCs. */
   children?: ReactNode;
 }) {
@@ -136,6 +157,22 @@ export function UpdateDrawer({
           refusal={bridge.refusal}
           onRefusal={bridge.setRefusal}
         />
+      )}
+      {available && update.latestVersion && onSkip && (!app || app.status === "idle") && (
+        <div className="update-action">
+          {update.skipped ? (
+            <>
+              <p className="muted">{`You skipped ${update.latestVersion}. A newer release is offered again.`}</p>
+              <Button variant="ghost" onClick={() => onSkip(null)}>
+                Offer it again
+              </Button>
+            </>
+          ) : (
+            <Button variant="ghost" onClick={() => onSkip(update.latestVersion)}>
+              Skip this version
+            </Button>
+          )}
+        </div>
       )}
       {manual && update.latestVersion && (
         <div className="update-action">
@@ -198,6 +235,8 @@ function AppUpdateAction({
         state={state}
         busy={busy || locked}
         download={() => start(api?.downloadAppUpdate, false)}
+        // A cancel that fails leaves the download in view, which says so by itself.
+        cancel={() => void api?.cancelAppUpdate?.().catch(() => {})}
         install={() => start(api?.installAppUpdate, true)}
       />
       {refusal && (
@@ -213,11 +252,13 @@ function AppUpdateStep({
   state,
   busy,
   download,
+  cancel,
   install,
 }: {
   state: AppUpdateState;
   busy: boolean;
   download: () => void;
+  cancel: () => void;
   install: () => void;
 }) {
   switch (state.status) {
@@ -237,6 +278,7 @@ function AppUpdateStep({
             aria-valuetext={progress}
           />
           <p className="muted">You can keep working or close this panel.</p>
+          <Button onClick={cancel}>Cancel download</Button>
         </>
       );
     }

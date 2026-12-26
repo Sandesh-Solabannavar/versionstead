@@ -15,6 +15,7 @@ import {
   exportFindings,
   exportNotice,
   markdownText,
+  newIssueUrl,
   plainText,
   scopeChoice,
   type ExportFormat,
@@ -919,9 +920,30 @@ const fullFinding: Finding = finding({
   effectiveDate: "2026-12-31",
   installScript: true,
   candidateDeprecated: "Use 6.x instead.",
+  candidateNode: ">=22",
+  candidateNodeConflict: "20.11.1 (.nvmrc)",
+  candidateAdvisories: ["GHSA-next"],
+  candidateSeenAt: "2026-10-08T10:30:00.000Z",
+  latest: {
+    version: "6.0.0",
+    firstSeenAt: "2026-10-07T09:00:00.000Z",
+    publishedAt: "2026-10-07T08:00:00.000Z",
+    advisories: [],
+  },
   publishedAt: "2026-10-01T08:00:00.000Z",
   license: "Apache-2.0",
   provenance: true,
+  sourceRepository: "github.com/microsoft/typescript",
+  installedRelease: { license: "MIT" },
+  aliases: ["CVE-2026-12345"],
+  advisoryPublishedAt: "2026-03-01T10:00:00.000Z",
+  advisoryModifiedAt: "2026-04-02T11:30:00.000Z",
+  cvss: { vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", score: 9.8 },
+  knownExploitedSince: "2021-12-10",
+  manifestPath: "services/api/requirements.txt",
+  developmentOnly: false,
+  broughtInBy: { names: ["express"], total: 1 },
+  refreshReachesFix: false,
 });
 
 test("JSON lists the finding fields it carries, and every contract field is carried or left out on purpose", () => {
@@ -936,13 +958,29 @@ test("JSON lists the finding fields it carries, and every contract field is carr
     "description",
     "advisoryUrl",
     "detectedAt",
+    "candidateSeenAt",
     "lastSeenAt",
     "effectiveDate",
     "installScript",
     "candidateDeprecated",
+    "candidateNode",
+    "candidateNodeConflict",
+    "candidateAdvisories",
+    "latest",
     "publishedAt",
     "license",
     "provenance",
+    "sourceRepository",
+    "installedRelease",
+    "aliases",
+    "advisoryPublishedAt",
+    "advisoryModifiedAt",
+    "cvss",
+    "knownExploitedSince",
+    "manifestPath",
+    "developmentOnly",
+    "broughtInBy",
+    "refreshReachesFix",
   ];
   // They name this PC or join findings internally.
   const leftOut = ["id", "subjectId", "subjectLabel", "ruleId"];
@@ -975,13 +1013,34 @@ test("JSON lists the finding fields it carries, and every contract field is carr
     description: "A newer stable release is available from the public npm registry.",
     advisoryUrl: "https://osv.dev/vulnerability/GHSA-full",
     detectedAt: "2026-10-08T10:00:00.000Z",
+    candidateSeenAt: "2026-10-08T10:30:00.000Z",
     lastSeenAt: "2026-10-08T11:00:00.000Z",
     effectiveDate: "2026-12-31",
     installScript: true,
     candidateDeprecated: "Use 6.x instead.",
+    candidateNode: ">=22",
+    candidateNodeConflict: "20.11.1 (.nvmrc)",
+    candidateAdvisories: ["GHSA-next"],
+    latest: {
+      version: "6.0.0",
+      firstSeenAt: "2026-10-07T09:00:00.000Z",
+      publishedAt: "2026-10-07T08:00:00.000Z",
+      advisories: [],
+    },
     publishedAt: "2026-10-01T08:00:00.000Z",
     license: "Apache-2.0",
     provenance: true,
+    sourceRepository: "github.com/microsoft/typescript",
+    installedRelease: { license: "MIT" },
+    aliases: ["CVE-2026-12345"],
+    advisoryPublishedAt: "2026-03-01T10:00:00.000Z",
+    advisoryModifiedAt: "2026-04-02T11:30:00.000Z",
+    cvss: { vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", score: 9.8 },
+    knownExploitedSince: "2021-12-10",
+    manifestPath: "services/api/requirements.txt",
+    developmentOnly: false,
+    broughtInBy: { names: ["express"], total: 1 },
+    refreshReachesFix: false,
     summary: "Update available",
     snoozedOrIgnored: "Ignored: Not reachable in our build",
   });
@@ -1084,4 +1143,87 @@ test("the export names what it holds: not everything, and twin projects stay apa
     JSON.parse(exportOf({ kind: "project", projectId: "t1" }, "json").text).scope.project,
     "twin (1 of 2)",
   );
+});
+
+test("a connected PC exports from its own evidence and is not named", () => {
+  const scope: ExportScope = { kind: "computer", computerId: "work" };
+  assert.deepEqual(choiceScope(scopeChoice(scope)), scope);
+  // The snapshot handed over is the connected PC's own; its "This PC" is that PC.
+  const file = exportFindings(snapshot, scope, "json", generatedAt);
+  const parsed = JSON.parse(file.text);
+  assert.deepEqual(parsed.scope, { kind: "computer" });
+  assert.deepEqual(
+    parsed.targets.map((target: { label: string }) => target.label),
+    ["Connected PC", ...snapshot.projects.map((item) => item.name)],
+  );
+  assert.equal(file.filename, "versionstead-connected-pc-2026-10-08.json");
+  const text = exportFindings(snapshot, scope, "markdown", generatedAt).text;
+  assert.ok(text.startsWith("# Versionstead findings: A connected PC and its projects\n"));
+  assert.ok(!text.includes("This PC"));
+});
+
+test("a finding becomes a prefilled new-issue address of its GitHub or GitLab repository", () => {
+  const advisory = finding({
+    kind: "advisory",
+    name: "lodash",
+    packageName: "lodash",
+    installedVersion: "4.17.20",
+    availableVersion: "4.17.21",
+    severity: "high",
+    source: "OSV",
+    // What an advisory says is not ours: a mention, a reference and markup must stay text.
+    description: "lodash: Prototype pollution in `merge` @octocat #12 <b>bold</b>\nsecond line",
+    advisoryUrl: "https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm",
+    detectedAt: "2026-12-01T10:00:00.000Z",
+    subjectLabel: "OWNER-LAPTOP",
+  });
+  const body = [
+    "- Package: `lodash`",
+    "- Installed version: `4.17.20`",
+    "- Available version: `4.17.21`",
+    "- Severity: high",
+    "- Source: `OSV`",
+    "- Advisory: <https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm>",
+    "- Details: `lodash: Prototype pollution in 'merge' @octocat #12 <b>bold</b> second line`",
+    "- First detected: 2026-12-01",
+    "",
+    "Found by Versionstead, which only reads. Check the source and the affected versions before acting.",
+  ].join("\n");
+
+  const github = new URL(newIssueUrl({ provider: "github", name: "owner/repo.js" }, advisory)!);
+  assert.equal(github.origin + github.pathname, "https://github.com/owner/repo.js/issues/new");
+  assert.deepEqual([...github.searchParams.keys()], ["title", "body"]);
+  assert.equal(github.searchParams.get("title"), "High severity advisory: lodash 4.17.20");
+  assert.equal(github.searchParams.get("body"), body);
+  assert.equal(github.hash, "");
+  // This PC's name stays out, as it does in every export.
+  assert(!github.href.includes("OWNER-LAPTOP"));
+
+  const gitlab = new URL(newIssueUrl({ provider: "gitlab", name: "group/sub/project" }, advisory)!);
+  assert.equal(
+    gitlab.origin + gitlab.pathname,
+    "https://gitlab.com/group/sub/project/-/issues/new",
+  );
+  assert.deepEqual([...gitlab.searchParams.keys()], ["issue[title]", "issue[description]"]);
+  assert.equal(gitlab.searchParams.get("issue[description]"), body);
+
+  // Other kinds are titled by what they are, and absent facts leave no empty line.
+  const update = new URL(
+    newIssueUrl({ provider: "github", name: "owner/repo" }, finding({ installedVersion: null }))!,
+  );
+  assert.equal(update.searchParams.get("title"), "Update available: typescript");
+  assert(!update.searchParams.get("body")!.includes("Installed version"));
+  assert(!update.searchParams.get("body")!.includes("Advisory:"));
+
+  // A long description cannot grow the address past what a server takes.
+  const long = newIssueUrl(
+    { provider: "github", name: "owner/repo" },
+    finding({ name: "n".repeat(900), description: "%".repeat(5000) }),
+  )!;
+  assert(long.length < 6000, String(long.length));
+
+  // A repository name that is not owner/name leads nowhere.
+  for (const name of ["owner", "owner/../admin", "owner/repo?x=1", "owner/repo#x", "-/profile", ""])
+    assert.equal(newIssueUrl({ provider: "github", name }, advisory), null, name);
+  assert.equal(newIssueUrl({ provider: "github", name: "a/b/c" }, advisory), null);
 });

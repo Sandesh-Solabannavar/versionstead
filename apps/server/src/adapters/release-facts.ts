@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import semver from "semver";
+import { isSourceRepository } from "@versionstead/contracts/monitoring";
 import type { SourceStore } from "../storage.ts";
 import { inParallel, json, pause, plainMessage } from "./lookups.ts";
 import { packageName } from "./projects.ts";
@@ -8,6 +9,8 @@ export type ReleaseFacts = {
   publishedAt: string | null;
   license: string | null;
   provenance: boolean;
+  /** The source repository, as `github.com/owner/repo`; absent when deps.dev names none that is usable. */
+  repository?: string;
 };
 export type ReleaseCandidate = { name: string; version: string };
 
@@ -49,22 +52,38 @@ const decodeVersion = Schema.decodeUnknownSync(
     ),
     slsaProvenances: Schema.optional(Verified),
     attestations: Schema.optional(Verified),
+    // Checked 2026-12-25 against the documentation and four public packages.
+    relatedProjects: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          projectKey: Schema.optional(Schema.Struct({ id: Schema.optional(Schema.String) })),
+          relationProvenance: Schema.optional(Schema.String),
+          relationType: Schema.optional(Schema.String),
+        }),
+      ).check(Schema.isMaxLength(100)),
+    ),
   }),
 );
-// A cached answer always has its publish time; one without it is damaged and asked again.
+// A cached answer always has its publish time; one without it is damaged and asked again. So is one
+// from before repositories were kept, once, which is how its repository arrives.
 const decodeFacts = Schema.decodeUnknownSync(
   Schema.Struct({
     publishedAt: Schema.String,
     license: Schema.NullOr(Schema.String),
     provenance: Schema.Boolean,
+    repository: Schema.NullOr(
+      Schema.String.check(
+        Schema.makeFilter(isSourceRepository, { expected: "a GitHub or GitLab project" }),
+      ),
+    ),
   }),
 );
 const cacheKey = (candidate: ReleaseCandidate) =>
   `deps.dev:npm:${candidate.name}@${candidate.version}`;
 
 /**
- * deps.dev facts for public npm update candidates: publish time, declared licenses, and verified
- * provenance. A released version never changes, so an answer with its publish time is cached for good
+ * deps.dev facts for public npm update candidates: publish time, declared licenses, verified
+ * provenance, and the source repository. A released version never changes, so an answer with its publish time is cached for good
  * (the newest 10,000 are kept). A failure, a malformed answer, a version deps.dev does not know yet,
  * and an answer without a publish time (the cooldown needs it, and deps.dev may date a new release
  * later) are not cached and are asked again on a later scan; the last is still used for this scan but
@@ -92,7 +111,11 @@ export async function lookupReleaseFacts(
     try {
       const row = cache.readSource(cacheKey(candidate));
       if (row) {
-        facts.set(`${candidate.name}@${candidate.version}`, decodeFacts(row.value));
+        const { repository, ...known } = decodeFacts(row.value);
+        facts.set(`${candidate.name}@${candidate.version}`, {
+          ...known,
+          ...(repository ? { repository } : {}),
+        });
         continue;
       }
     } catch {
@@ -130,18 +153,34 @@ export async function lookupReleaseFacts(
             .map((value) => plainMessage(value, 100))
             .filter(Boolean)
             .join(", ");
+          const sources = (body.relatedProjects ?? []).filter(
+            (project) => project.relationType === "SOURCE_REPO",
+          );
+          // The repository the release is attested to be built from goes before one that only the
+          // package's own metadata names.
+          const repository = [
+            ...sources.filter((project) => project.relationProvenance === "SLSA_ATTESTATION"),
+            ...sources,
+          ]
+            .map((project) => project.projectKey?.id)
+            .find((id) => id !== undefined && isSourceRepository(id));
           const value: ReleaseFacts = {
             publishedAt: published === null ? null : new Date(published).toISOString(),
             license: license ? plainMessage(license, 200) : null,
             provenance: [...(body.slsaProvenances ?? []), ...(body.attestations ?? [])].some(
               (item) => item.verified === true,
             ),
+            ...(repository ? { repository } : {}),
           };
           facts.set(`${candidate.name}@${candidate.version}`, value);
           // Used for this scan either way; without its publish time the release is asked again.
           if (value.publishedAt !== null)
             try {
-              cache.writeSource(cacheKey(candidate), value, new Date().toISOString());
+              cache.writeSource(
+                cacheKey(candidate),
+                { ...value, repository: repository ?? null },
+                new Date().toISOString(),
+              );
             } catch {
               // Used for this scan; an unsaved answer is asked again next time.
             }

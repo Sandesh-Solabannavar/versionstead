@@ -1,6 +1,7 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { Copy, FileDown, RefreshCw } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import { ArrowDown, ArrowUp, Copy, FileDown, RefreshCw } from "lucide-react";
 import {
   decodeAcceptedResponse,
   decodeFindingRule,
@@ -10,12 +11,15 @@ import {
 } from "@versionstead/contracts/monitoring";
 import type { DesktopBridge } from "@versionstead/contracts/desktop";
 import type { OpenProjectTarget } from "@versionstead/contracts/project-settings";
+import { usePlaceState } from "../lib/place-state";
+import { useApplication } from "../application";
 import { useLiveMonitoringSnapshot, useMonitoring, useMonitoringProgress } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import {
   choiceScope,
   copyableText,
   exportFindings,
+  newIssueUrl,
   plainText,
   scopeChoice,
   type ExportFile,
@@ -31,11 +35,17 @@ import {
   findingSummary,
   findingUpgradeCommands,
   canIgnore,
+  ruleLabel,
   snoozeChoices,
   uniqueRowLabels,
   type UpgradeOption,
 } from "../monitoring-view";
+import { scanIntervalMinutes } from "../project-rows";
+import { candidateSeen } from "../release-signals";
+import { Choice } from "../components/settings-controls";
+import { openerChoices, readOpener } from "../project-openers";
 import {
+  AffectedCandidateBadge,
   Badge,
   Button,
   CopyMenuItem,
@@ -62,16 +72,14 @@ export const maintenanceItems = [
   { value: "watch", label: "Watch only" },
 ];
 
-export function intervalOptions(values: number[]) {
-  return [...new Set(values)]
-    .sort((a, b) => a - b)
-    .map((value) => ({
-      value: String(value),
-      label:
-        value === 60
-          ? "Every hour"
-          : "Every " + (value >= 60 ? value / 60 + " hours" : value + " min"),
-    }));
+export function intervalOptions(current: number) {
+  return scanIntervalMinutes(current).map((value) => ({
+    value: String(value),
+    label:
+      value === 60
+        ? "Every hour"
+        : "Every " + (value >= 60 ? value / 60 + " hours" : value + " min"),
+  }));
 }
 
 export function SelectControl({
@@ -152,6 +160,64 @@ export function PagedTable<T>({
   );
 }
 
+/**
+ * Click-to-sort headings for a table. A heading sorts ascending, then descending, then gives the
+ * rows back in the order they came in. `by` maps a column's name to its comparison and must keep
+ * its identity between renders; `name` tells this table's order apart on its page.
+ */
+export function useTableSort<T>(
+  name: string,
+  rows: readonly T[],
+  by: Readonly<Record<string, (a: T, b: T) => number>>,
+) {
+  const [order, setOrder] = usePlaceState<{ column: string; descending: boolean } | null>(
+    `sort.${name}`,
+    null,
+  );
+  const compare = order ? by[order.column] : undefined;
+  const descending = order?.descending === true;
+  const sorted = useMemo(
+    () => (compare ? rows.toSorted((a, b) => (descending ? compare(b, a) : compare(a, b))) : rows),
+    [rows, compare, descending],
+  );
+  const th = (column: string) => {
+    const active = order?.column === column && compare !== undefined;
+    const Arrow = descending ? ArrowDown : ArrowUp;
+    return (
+      <th
+        scope="col"
+        key={column}
+        aria-sort={active ? (descending ? "descending" : "ascending") : undefined}
+      >
+        <button
+          type="button"
+          className="sort-heading"
+          onClick={() =>
+            setOrder(
+              !active
+                ? { column, descending: false }
+                : descending
+                  ? null
+                  : { column, descending: true },
+            )
+          }
+        >
+          {column}
+          {active && <Arrow aria-hidden="true" />}
+        </button>
+      </th>
+    );
+  };
+  return { rows: sorted, th };
+}
+
+const collator = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+/** Compares by a text each row gives, with numbers inside it in numeric order (1.9 before 1.10). */
+export const byText =
+  <T,>(read: (row: T) => string) =>
+  (a: T, b: T) =>
+    collator.compare(read(a), read(b));
+
 // How a version or advisory lookup ended, in words rather than enum values.
 export const lookupLabels = {
   checked: "Checked",
@@ -166,7 +232,15 @@ export const matchesDependency = (item: Dependency, search: string) =>
   `${item.name} ${item.packageName} ${item.importer} ${item.origin}`.toLowerCase().includes(search);
 export const noFindings: readonly Finding[] = [];
 
-/** Opens a project's folder, or a terminal in it; null where that is not possible. */
+const openFailures: Readonly<Record<OpenProjectTarget, string>> = {
+  folder: "The folder could not be opened. Check that it still exists.",
+  terminal:
+    "A terminal could not be opened. Check that the folder still exists and that this PC has a terminal app, or the one chosen in Settings.",
+  editor:
+    "An editor could not be opened. Check that the folder still exists and that the editor (the one chosen in Settings, if any) is installed with its command on PATH.",
+};
+
+/** Opens a project's folder, or a terminal or an editor in it; null where that is not possible. */
 export function useOpenProject(project: Project | null) {
   const { snapshot } = useMonitoring();
   const openProject = window.versionstead?.openProject;
@@ -179,14 +253,13 @@ export function useOpenProject(project: Project | null) {
     !snapshot?.projects.some(({ id, path }) => id === project.id && path === project.path)
   )
     return null;
-  return (target: OpenProjectTarget, onError: (message: string) => void = reportError) =>
-    void openProject(project.id, target).catch(() =>
-      onError(
-        target === "folder"
-          ? "The folder could not be opened. Check that it still exists."
-          : "A terminal could not be opened. Check that the folder still exists and that this PC has a terminal app.",
-      ),
+  return (target: OpenProjectTarget, onError: (message: string) => void = reportError) => {
+    const chosen =
+      target === "folder" ? undefined : readOpener(target, window.versionstead?.platform);
+    void (chosen ? openProject(project.id, target, chosen) : openProject(project.id, target)).catch(
+      () => onError(openFailures[target]),
     );
+  };
 }
 
 /** Where a package can be copied or opened from; items mount only while the menu is open. */
@@ -195,16 +268,21 @@ export function PackageMenuItems({
   upgrades,
   advisoryUrl = null,
   project,
+  issueFor,
 }: {
   packageName: string | null;
   upgrades: readonly UpgradeOption[];
   advisoryUrl?: string | null;
   project: Project | null;
+  /** The finding a new issue in the project's repository would describe. */
+  issueFor?: Finding | undefined;
 }) {
   const npm = packageName ? npmPackageUrl(packageName) : null;
   const advisory = safeExternalUrl(advisoryUrl);
   const repository = safeExternalUrl(project?.repository?.url ?? null);
+  const issue = project?.repository && issueFor ? newIssueUrl(project.repository, issueFor) : null;
   const openProject = useOpenProject(project);
+  const navigate = useNavigate();
   return (
     <>
       {upgrades.map(({ where, command }) => (
@@ -219,9 +297,17 @@ export function PackageMenuItems({
       {upgrades.length === 0 && npm && packageName && (
         <CopyMenuItem label="Copy package name" text={packageName} done="Package name copied." />
       )}
+      {/* Every project and PC that uses it, indirect copies and paired PCs included. */}
+      {packageName && (
+        <MenuItem onClick={() => void navigate({ to: "/find", search: { q: packageName } })}>
+          Find everywhere
+        </MenuItem>
+      )}
       {npm && <LinkMenuItem label="Open on npm" href={npm} />}
       {advisory && <LinkMenuItem label="Open advisory" href={advisory} />}
       {repository && <LinkMenuItem label="Open repository" href={repository} />}
+      {/* A draft in the repository's own tracker: the owner reads and submits it there. */}
+      {issue && <LinkMenuItem label="Open an issue for this finding" href={issue} />}
       {project && !project.repository && (
         <CopyMenuItem label="Copy path" text={project.path} done="Path copied." />
       )}
@@ -229,6 +315,9 @@ export function PackageMenuItems({
         <>
           <MenuItem onClick={() => openProject("folder")}>Open folder</MenuItem>
           <MenuItem onClick={() => openProject("terminal")}>Open terminal here</MenuItem>
+          {openerChoices("editor", window.versionstead?.platform) && (
+            <MenuItem onClick={() => openProject("editor")}>Open in editor</MenuItem>
+          )}
         </>
       )}
     </>
@@ -274,6 +363,7 @@ export function FindingMenuItems({
         upgrades={snapshot ? findingUpgradeCommands(finding, project, snapshot) : []}
         advisoryUrl={finding.advisoryUrl}
         project={project}
+        issueFor={finding}
       />
       <RuleMenuItems
         finding={finding}
@@ -387,6 +477,11 @@ export function IgnoreFindingDialog({
   const { connection, pending, mutate } = useMonitoring();
   const [error, fail, clearError] = useFailure();
   const [reason, setReason] = useState("");
+  // An update can be ignored together with the others like it; the coordinator checks the pattern.
+  const update = finding.kind === "update";
+  const [packages, setPackages] = useState(finding.packageName ?? finding.name);
+  const [level, setLevel] = useState("every");
+  const [where, setWhere] = useState("here");
   const key = actionKeys.findingRule(finding.id);
   const saving = pending.has(key);
   // The coordinator keeps a reason without control, zero-width and bidirectional characters, so the
@@ -406,7 +501,20 @@ export function IgnoreFindingDialog({
           clearError();
           void mutate(
             "/api/findings/rules",
-            { findingId: finding.id, mode: "ignore", reason: trimmed },
+            {
+              findingId: finding.id,
+              mode: "ignore",
+              reason: trimmed,
+              ...(update
+                ? {
+                    pattern: {
+                      packages: packages.trim(),
+                      ...(level === "every" ? {} : { level }),
+                      ...(where === "everywhere" ? { everywhere: true } : {}),
+                    },
+                  }
+                : {}),
+            },
             decodeFindingRule,
             "",
             "POST",
@@ -445,6 +553,57 @@ export function IgnoreFindingDialog({
             onChange={(event) => setReason(event.target.value)}
           />
         </label>
+        {update && (
+          <>
+            <label className="field">
+              <span>Packages</span>
+              <Input
+                value={packages}
+                maxLength={214}
+                required
+                autoComplete="off"
+                spellCheck={false}
+                aria-describedby="rule-packages-hint"
+                onChange={(event) => setPackages(event.target.value)}
+              />
+            </label>
+            <p className="muted small" id="rule-packages-hint">
+              A * stands for any characters: @types/* covers every package under @types.
+            </p>
+            <label className="field">
+              <span>Updates</span>
+              <Choice
+                label="Updates to ignore"
+                value={level}
+                disabled={saving}
+                items={[
+                  { value: "every", label: "Every update" },
+                  { value: "major", label: "Major updates only" },
+                  { value: "minor", label: "Minor updates only" },
+                  { value: "patch", label: "Patch updates only" },
+                ]}
+                onChange={setLevel}
+              />
+            </label>
+            <label className="field">
+              <span>Where</span>
+              <Choice
+                label="Where to ignore them"
+                value={where}
+                disabled={saving}
+                items={[
+                  { value: "here", label: `Only ${finding.subjectLabel}` },
+                  { value: "everywhere", label: "Every project and This PC" },
+                ]}
+                onChange={setWhere}
+              />
+            </label>
+            <p className="muted small">
+              Changing any of these makes a rule that also hides later updates it covers. It stays
+              listed under Snoozed &amp; ignored until you remove it.
+            </p>
+          </>
+        )}
         {error && (
           <p className="error-text" role="alert">
             {error}
@@ -467,7 +626,54 @@ export function IgnoreFindingDialog({
   );
 }
 
-/** A package's deprecation, install-script, and release-age markers, from its own findings. */
+/**
+ * The rules by pattern, each with its way out. Unlike other rules they stay while they hide
+ * nothing, so they are listed by themselves and not only beside a hidden finding.
+ */
+export function PatternRules() {
+  const { snapshot, connection, pending, mutate } = useMonitoring();
+  const rules = (snapshot?.findingRules ?? []).filter((rule) => rule.pattern);
+  if (!snapshot || !rules.length) return null;
+  const target = (id: string) =>
+    id === snapshot.device.id
+      ? "This PC"
+      : (snapshot.projects.find((project) => project.id === id)?.name ?? "a removed project");
+  return (
+    <section className="notice group-coverage" aria-label="Rules by pattern">
+      <strong>Rules by pattern</strong>
+      <ul>
+        {rules.map((rule) => {
+          const key = actionKeys.findingRule(rule.id);
+          return (
+            <li key={rule.id}>
+              {ruleLabel(rule)}
+              {!rule.pattern?.everywhere && `, in ${target(rule.scope.subjectId)}`}{" "}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={connection !== "connected" || pending.has(key)}
+                onClick={() =>
+                  void mutate(
+                    `/api/findings/rules/${encodeURIComponent(rule.id)}`,
+                    {},
+                    decodeAcceptedResponse,
+                    "Rule removed. What it hid is back in Needs attention.",
+                    "DELETE",
+                    { key },
+                  )
+                }
+              >
+                Remove rule
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+/** A package's deprecation, affected-update, install-script, and release-age markers, from its own findings. */
 export function PackageSignals({
   findings,
   cooldownDays,
@@ -483,8 +689,18 @@ export function PackageSignals({
     <>
       {/* Toned by severity, as its finding is in Needs attention. */}
       {deprecations.length > 0 && <Badge tone={advisoryTone(deprecations)}>Deprecated</Badge>}
+      <AffectedCandidateBadge advisories={update?.candidateAdvisories} />
       {update?.installScript === true && <Badge tone="warning">Adds an install script</Badge>}
-      {update && <ReleaseAgeBadge publishedAt={update.publishedAt} cooldownDays={cooldownDays} />}
+      {update?.candidateNodeConflict !== undefined && (
+        <Badge tone="warning">Needs another Node.js</Badge>
+      )}
+      {update && (
+        <ReleaseAgeBadge
+          publishedAt={update.publishedAt}
+          firstSeenAt={candidateSeen(update)}
+          cooldownDays={cooldownDays}
+        />
+      )}
     </>
   );
 }
@@ -666,13 +882,17 @@ export function ExportDialog({
   close: () => void;
 }) {
   const { snapshot, connection } = useMonitoring();
+  const { snapshot: application, computerEvidence } = useApplication();
   const [scope, setScope] = useState<string>(scopeChoice(initialScope));
   const [format, setFormat] = useState<ExportFormat>("markdown");
   const [status, say] = useStatusLine();
-  const build = () =>
-    snapshot
-      ? exportFindings(snapshot, choiceScope(scope), format, new Date().toISOString())
-      : null;
+  const build = () => {
+    const chosen = choiceScope(scope);
+    // A connected PC is exported from the evidence it sent, which is a snapshot of its own.
+    const source =
+      chosen.kind === "computer" ? computerEvidence.get(chosen.computerId)?.snapshot : snapshot;
+    return source ? exportFindings(source, chosen, format, new Date().toISOString()) : null;
+  };
   // Folders can share a name; the list numbers the ones that do ("twin (1 of 2)").
   const projectLabels = uniqueRowLabels(
     snapshot?.projects ?? [],
@@ -699,6 +919,13 @@ export function ExportDialog({
                 value: `project:${project.id}`,
                 label: projectLabels.get(project.id) ?? project.name,
               })),
+              // Only a PC that has sent evidence: there is nothing to export of the others.
+              ...(application?.computers ?? [])
+                .filter((computer) => computerEvidence.has(computer.id))
+                .map((computer) => ({
+                  value: `computer:${computer.id}`,
+                  label: `${computer.label} and its projects`,
+                })),
             ]}
             onChange={(value) => {
               setScope(value);

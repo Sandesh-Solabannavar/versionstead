@@ -1,10 +1,24 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { chmod, mkdtemp, rm, readFile, realpath, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  rm,
+  readFile,
+  realpath,
+  stat as fileStat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { ProjectActionRunner, actionEnvironment, loginShell } from "../dist/project-actions.js";
+import {
+  ProjectActionRunner,
+  actionEnvironment,
+  commandLine,
+  loginShell,
+} from "../dist/project-actions.js";
 
 async function fixture(t: TestContext, timeout?: number, grace?: number) {
   const root = await mkdtemp(join(tmpdir(), "versionstead-manual-action-"));
@@ -108,7 +122,7 @@ test(
     assert.equal(runner.active, false);
     const timed = await runner.start(project, "test");
     assert.equal((await waitRun(runner, timed.id)).status, "stopped");
-    assert.match(runner.read(timed.id).error, /runtime limit/);
+    assert.match(runner.read(timed.id).error, /longer than its limit of 10 minutes/);
     const removed = await runner.start(project, "test");
     await runner.reconcile([]);
     assert.equal(runner.read(removed.id).status, "stopped");
@@ -116,13 +130,15 @@ test(
     await runner.reconcile([{ ...project, actions: [] }]);
     assert.equal(runner.read(deletedAction.id).status, "stopped");
     // Its own roomy deadline: under load PowerShell can take longer than 700 ms to start and print,
-    // and the runtime limit would then win over the output bound.
+    // and the time limit would then stop it before it printed everything.
     const roomy = await fixture(t, 30_000);
-    roomy.project.actions[0].command = "[Console]::Write('x' * 70000)";
+    roomy.project.actions[0].command = "[Console]::Write('x' * 70000); 'the-end'";
     const large = await roomy.runner.start(roomy.project, "test");
     const limited = await waitRun(roomy.runner, large.id, 1200);
+    assert.equal(limited.status, "completed");
     assert(limited.output.length <= 65536);
-    assert.match(limited.error, /64 KiB/);
+    assert.match(limited.output, /^\[Earlier output is not kept\.\]\n/);
+    assert.match(limited.output, /the-end\r?\n$/);
     project.actions[0].command = "Start-Sleep -Seconds 30";
     const quitting = await runner.start(project, "test");
     await runner.close();
@@ -216,6 +232,48 @@ test(
 );
 
 test(
+  "a login profile that resets PATH, as Debian's does, does not lose the tool directories",
+  { skip: !bash },
+  async (t) => {
+    const { runner, project, path } = await fixture(t);
+    const saved = { HOME: process.env.HOME, PATH: process.env.PATH };
+    t.after(() => {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    });
+    const tools = join(path, "tools");
+    await mkdir(tools);
+    await writeFile(join(tools, "versionstead-fixture-tool"), "#!/bin/sh\necho tool-ran\n");
+    await chmod(join(tools, "versionstead-fixture-tool"), 0o755);
+    await writeFile(join(path, ".bash_profile"), "PATH=/usr/local/bin:/usr/bin:/bin\n");
+    process.env.SHELL = "/bin/bash";
+    process.env.HOME = path;
+    process.env.PATH = `${tools}:${saved.PATH}`;
+    project.actions[0].command =
+      'versionstead-fixture-tool; echo "first=${PATH%%:*}"; echo "left=${VERSIONSTEAD_TOOL_PATH-unset}"';
+    const done = await waitRun(runner, (await runner.start(project, "test")).id);
+    assert.equal(done.status, "completed", done.output);
+    assert.match(done.output, /^tool-ran$/m);
+    // The profile's own folders stay first, and the helper variable does not reach the command.
+    assert.match(done.output, /^first=\/usr\/local\/bin$/m);
+    assert.match(done.output, /^left=unset$/m);
+    assert.equal(done.command, project.actions[0].command);
+  },
+);
+
+test("only sh-family shells get the line that restores the tool directories", () => {
+  for (const shell of ["/bin/sh", "/usr/bin/bash", "/bin/zsh", "/bin/dash", "/usr/bin/ksh"])
+    assert.match(
+      commandLine(shell, "pnpm test"),
+      /^PATH="\$\{PATH:\+\$PATH:\}\$VERSIONSTEAD_TOOL_PATH"; .*; pnpm test$/,
+    );
+  for (const shell of ["/usr/bin/fish", "/usr/bin/nu", "/usr/bin/xonsh"])
+    assert.equal(commandLine(shell, "pnpm test"), "pnpm test");
+});
+
+test(
   "POSIX action stop, deadline, output bounds, removal and shutdown terminate the process group",
   { skip: process.platform === "win32" },
   async (t) => {
@@ -228,26 +286,93 @@ test(
     assert.equal(runner.active, false);
     const timed = await runner.start(project, "test");
     assert.equal((await waitRun(runner, timed.id)).status, "stopped");
-    assert.match(runner.read(timed.id).error, /runtime limit/);
+    assert.match(runner.read(timed.id).error, /longer than its limit of 10 minutes/);
     const removed = await runner.start(project, "test");
     await runner.reconcile([]);
     assert.equal(runner.read(removed.id).status, "stopped");
     const deletedAction = await runner.start(project, "test");
     await runner.reconcile([{ ...project, actions: [] }]);
     assert.equal(runner.read(deletedAction.id).status, "stopped");
-    // Its own roomy deadline, so a slow start under load cannot hit the runtime limit first.
-    const roomy = await fixture(t, 30_000, 200);
-    roomy.project.actions[0].command = "yes | head -c 70000";
-    const large = await roomy.runner.start(roomy.project, "test");
-    const limited = await waitRun(roomy.runner, large.id, 1200);
-    assert(limited.output.length <= 65536);
-    assert.match(limited.error, /64 KiB/);
     project.actions[0].command = "sleep 30";
     const quitting = await runner.start(project, "test");
     await runner.close();
     assert.equal(runner.read(quitting.id).status, "stopped");
     assert.equal(runner.active, false);
     await assert.rejects(runner.start(project, "test"), /shutting down/);
+  },
+);
+
+test(
+  "a POSIX command that prints more than 64 KiB runs to its end and keeps the last part",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { runner, project } = await fixture(t, 30_000, 200);
+    project.actions[0].command = "echo the-start; yes | head -c 200000; echo the-end";
+    const done = await waitRun(runner, (await runner.start(project, "test")).id, 1200);
+    assert.equal(done.status, "completed");
+    assert.equal(done.error, null);
+    assert(done.output.length <= 65536);
+    assert(done.output.length > 50_000, "most of the limit is used for the last part");
+    assert.match(done.output, /^\[Earlier output is not kept\.\]\n/);
+    assert.match(done.output, /y\nthe-end\n$/);
+    assert.doesNotMatch(done.output, /the-start/);
+  },
+);
+
+test(
+  "a command's own time limit replaces the ten-minute one, and the stop names the limit",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    // The runner's own limit is 300 ms here, so only the command's limit lets it finish.
+    const { runner, project } = await fixture(t, 300, 200);
+    project.actions[0].command = "sleep 1; echo done";
+    const cut = await waitRun(runner, (await runner.start(project, "test")).id);
+    assert.equal(cut.status, "stopped");
+    assert.equal(cut.error, "The command ran longer than its limit of 10 minutes.");
+    project.actions[0].timeoutMinutes = 1;
+    const done = await waitRun(runner, (await runner.start(project, "test")).id);
+    assert.equal(done.status, "completed");
+    assert.match(done.output, /^done$/m);
+  },
+);
+
+test(
+  "a new runner reads back each command's last result, without its output",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { runner, project, path } = await fixture(t);
+    const file = join(path, "project-command-history.json");
+    await runner.keep(path);
+    assert.equal(runner.latest(project.id, "test"), null);
+    project.actions[0].command = "echo secret-$((1+1))-output; exit 3";
+    const done = await waitRun(runner, (await runner.start(project, "test")).id);
+    assert.match(done.output, /secret-2-output/);
+    assert.match(done.finishedAt, /^\d{4}-\d\d-\d\dT/);
+    await runner.close();
+    assert.doesNotMatch(await readFile(file, "utf8"), /secret-2-output/);
+    if (process.platform !== "win32") assert.equal((await fileStat(file)).mode & 0o777, 0o600);
+
+    const next = new ProjectActionRunner();
+    t.after(() => next.close());
+    await next.keep(path);
+    assert.deepEqual(next.latest(project.id, "test"), { ...done, output: "" });
+    assert.equal(next.latest(project.id, "other"), null);
+    // A second run of the same command replaces its record; this session's output is still shown.
+    project.actions[0].command = "echo again";
+    const again = await waitRun(next, (await next.start(project, "test")).id);
+    assert.match(next.latest(project.id, "test").output, /again/);
+    await next.stopProject(project.id);
+    const last = new ProjectActionRunner();
+    await last.keep(path);
+    assert.equal(last.latest(project.id, "test"), null, "a removed project's results go too");
+    assert.equal(again.status, "completed");
+
+    // An unreadable file is no history, and the next result replaces it.
+    await writeFile(file, "{not json");
+    const fresh = new ProjectActionRunner();
+    t.after(() => fresh.close());
+    await fresh.keep(path);
+    assert.equal(fresh.latest(project.id, "test"), null);
   },
 );
 

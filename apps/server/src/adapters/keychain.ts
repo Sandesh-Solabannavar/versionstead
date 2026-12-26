@@ -9,7 +9,7 @@ export const unsupportedCredentialStorage =
 const SECURITY = "/usr/bin/security";
 // Fixed trusted system locations, as for systemctl and loginctl in background-host.ts: the tool
 // holds every credential, so an arbitrary PATH entry must not be able to stand in for it.
-const SECRET_TOOLS = ["/usr/bin/secret-tool", "/bin/secret-tool", "/usr/local/bin/secret-tool"];
+const SECRET_TOOLS = ["/usr/bin/secret-tool", "/bin/secret-tool"];
 // `security -i` reads each command line into a 4096-byte buffer (MAX_LINE_LEN in Apple's
 // SecurityTool/macOS/security.c); a longer line would be cut and its rest run as another command.
 const MAX_SECURITY_LINE = 4000;

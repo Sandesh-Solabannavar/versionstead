@@ -13,7 +13,8 @@ import {
   pathNodeVersion,
   validateGlobalToolSources,
 } from "../dist/adapters/inventory.js";
-import { readSystemPackages } from "../dist/adapters/system-packages.js";
+import type { PnpmGlobals } from "../dist/adapters/pnpm-globals.js";
+import { readSystemInventory, readSystemPackages } from "../dist/adapters/system-packages.js";
 import { createSourceCache } from "../dist/adapters/lookups.js";
 
 const checkedAt = "2026-10-02T10:00:00.000Z";
@@ -101,8 +102,11 @@ async function packageAt(root, alias, manifest = {}) {
 }
 function registry(calls) {
   return async (url, options) => {
-    assert.equal(new URL(url).origin, "https://registry.npmjs.org");
     assert.equal(options.redirect, "error");
+    // OSV lists nothing for any version asked about, installed or candidate.
+    if (String(url) === "https://api.osv.dev/v1/querybatch")
+      return Response.json({ results: JSON.parse(String(options.body)).queries.map(() => ({})) });
+    assert.equal(new URL(url).origin, "https://registry.npmjs.org");
     const name = decodeURIComponent(new URL(url).pathname.slice(1));
     calls.push(name);
     return Response.json({
@@ -192,6 +196,25 @@ test("private, local, blocked-scope, unknown and prerelease names never reach pu
   assert.ok(result.installations.every((item) => item.updateStatus === "unknown"));
   assert.equal(result.installations.find((item) => item.name === "copied-local").origin, "local");
   assert.equal(result.updateChecks, "unsupported");
+});
+
+test("a linked or prerelease tool beside checked ones is a coverage note, not an error", async (t) => {
+  const { npm } = await fixture(t);
+  await packageAt(npm, "checked");
+  await packageAt(npm, "beta", { version: "2.0.0-beta.1" });
+  await packageAt(npm, "local-tool", { _from: "file:../source" });
+  const result = await inspectGlobalSources(
+    [source("npm", npm), absent("bun")],
+    undefined,
+    undefined,
+    registry([]),
+  );
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.inventoryChecks, "complete");
+  assert.equal(result.updateChecks, "complete");
+  assert.ok(
+    result.coverage.some((line) => /^2 private, linked, unknown-source or prerelease/.test(line)),
+  );
 });
 
 test("all global names are checked with bounded concurrency despite individual source failures", async (t) => {
@@ -471,12 +494,24 @@ test("global tool checks report deprecation, added install scripts, and deprecat
   await packageAt(npm, "old-tool");
   await packageAt(npm, "fresh-tool");
   const calls = [];
+  const candidates = [];
   const result = await inspectGlobalSources(
     [source("npm", npm), absent("bun")],
     undefined,
     undefined,
     async (url, options) => {
       assert.equal(options.redirect, "error");
+      if (String(url) === "https://api.osv.dev/v1/querybatch") {
+        const queries = JSON.parse(String(options.body)).queries;
+        // The installed versions are asked about on their own, and are clean here.
+        if (queries[0].version === "1.0.0")
+          return Response.json({ results: queries.map(() => ({})) });
+        // The version each tool would update to is asked about, and only that.
+        candidates.push(...queries.map((q) => `${q.package.name}@${q.version}`));
+        return Response.json({
+          results: [{ vulns: [{ id: "GHSA-tool-0001" }] }, {}],
+        });
+      }
       const name = decodeURIComponent(new URL(url).pathname.slice(1));
       calls.push(name);
       return Response.json({
@@ -498,11 +533,21 @@ test("global tool checks report deprecation, added install scripts, and deprecat
   assert.equal(old.installScript, false);
   assert.equal(old.candidateDeprecated.length, 300, "Candidate messages are bounded plain text");
   assert.ok(old.candidateDeprecated.startsWith("<b>Use</b> new-tool. <b>Use</b>"));
-  assert.deepEqual(result.signals.get(id("fresh-tool")), {
-    deprecated: null,
-    installScript: true,
-    candidateDeprecated: null,
-  });
+  const [affected, clean] = candidates.map((asked) => asked.split("@")[0]);
+  assert.deepEqual(candidates.toSorted(), ["fresh-tool@2.0.0", "old-tool@2.0.0"]);
+  assert.deepEqual(result.signals.get(id(affected)).candidateAdvisories, ["GHSA-tool-0001"]);
+  assert.deepEqual(result.signals.get(id(clean)).candidateAdvisories, []);
+  assert.deepEqual(
+    { ...result.signals.get(id("fresh-tool")), candidateAdvisories: undefined },
+    {
+      deprecated: null,
+      installScript: true,
+      candidateDeprecated: null,
+      candidateNode: null,
+      candidateAdvisories: undefined,
+    },
+  );
+  assert.ok(result.coverage.includes("Known advisories for update candidates (OSV): 2/2 versions"));
   assert.deepEqual(calls.sort(), ["fresh-tool", "old-tool"]);
   assert.equal(result.updateChecks, "complete");
 });
@@ -539,14 +584,23 @@ test("a tool that is current has no candidate to check, and an unreadable name r
 // A stand-in pacman over /pc: it owns three packages, two of them in its repositories.
 const systemPc = (upgrades = "", changes = {}) => {
   const calls = [];
+  // Which package lists each update query read: null for this PC's own, else the refreshed copy.
+  const lists = [];
   return {
     calls,
+    lists,
     host: {
       omarchy: false,
       checkedAt,
-      run: async ([query, separator, ...names]) => {
+      run: async (args) => {
+        const [query] = args;
         calls.push(query);
-        assert.equal(separator, "--");
+        if (query === "-Q")
+          return { stdout: "npm 1:1.0.0-1\nnode-gyp 1:1.0.0-1\naur-tool 2.0-1\n", stderr: "" };
+        if (query === "-Qm") return { stdout: "aur-tool 2.0-1\n", stderr: "" };
+        assert.ok(args.includes("--"));
+        const names = args.slice(args.indexOf("--") + 1);
+        if (query === "-Qu") lists.push(args[1] === "--dbpath" ? args[2] : null);
         if (query === "-Qo") {
           const owner = { npm: "npm", gyp: "node-gyp", aur: "aur-tool" };
           const of = (path) => owner[path.split("/").at(-2)];
@@ -625,6 +679,186 @@ test("a pacman that does not answer for every file is a failed check, and withou
   const { host, calls } = systemPc();
   assert.equal((await readSystemPackages(systemFiles("mine"), undefined, host)).size, 0);
   assert.deepEqual(calls, ["-Qo"]);
+});
+
+test("pacman's package list: how many are installed, which have an update, and how old the lists are", async () => {
+  const { host } = systemPc(
+    "node-gyp 1:1.0.0-1 -> 1:1.1.0-2\nnpm 1:1.0.0-1 -> 1:2.0.0-1 [ignored]\n",
+  );
+  assert.deepEqual(await readSystemInventory(undefined, host), {
+    updater: "pacman",
+    installed: 3,
+    foreign: 1,
+    held: 1,
+    updates: [{ name: "node-gyp", installed: "1:1.0.0-1", available: "1:1.1.0-2" }],
+    listsCheckedAt: checkedAt,
+    refreshed: false,
+  });
+  assert.equal(await readSystemInventory(undefined, null), null, "No pacman: nothing to list");
+});
+
+test("updates are compared with a refreshed private copy of the lists; a failed refresh falls back to this PC's own", async () => {
+  const fresh = systemPc("node-gyp 1:1.0.0-1 -> 1:1.1.0-2\n", { refresh: async () => "/copy" });
+  const before = Date.now();
+  const list = await readSystemInventory(undefined, fresh.host);
+  assert.equal(list.refreshed, true);
+  assert.ok(Date.parse(list.listsCheckedAt) >= before);
+  const [tool] = (await readSystemPackages(systemFiles("gyp"), undefined, fresh.host)).values();
+  assert.equal(tool.availableVersion, "1.1.0");
+  assert.ok(
+    Date.parse(tool.checkedAt) >= before,
+    "A tool pacman owns is compared with the same copy",
+  );
+  assert.deepEqual(fresh.lists, ["/copy", "/copy"]);
+
+  const offline = systemPc("", {
+    refresh: async () => {
+      throw new Error("offline");
+    },
+  });
+  const stale = await readSystemInventory(undefined, offline.host);
+  assert.deepEqual([stale.refreshed, stale.listsCheckedAt, stale.updates], [false, checkedAt, []]);
+  assert.deepEqual(offline.lists, [null]);
+});
+
+test("a pacman that fails or prints something else is a failed read, never an empty list", async () => {
+  const failed = { run: async () => ({ stdout: "", stderr: "error: failed to initialize\n" }) };
+  await assert.rejects(
+    readSystemInventory(undefined, systemPc("", failed).host),
+    /could not be read/,
+  );
+  await assert.rejects(
+    readSystemInventory(undefined, systemPc("warning: something else\n").host),
+    /could not be read/,
+  );
+});
+
+// What a pnpm read gives a PC scan: no install folder, or the tools named here.
+const pnpmRoot = "pnpm-root";
+const pnpmTools = (names: string[] = [], changes: Partial<PnpmGlobals> = {}): PnpmGlobals => ({
+  installations: names.map((name) => ({
+    id: `pnpm-${name}`,
+    name,
+    packageId: name,
+    manager: "pnpm",
+    rootId: pnpmRoot,
+    origin: "registry",
+    version: "1.0.0",
+    source: "pnpm global",
+    scope: "user",
+    channel: "Stable",
+    availableVersion: null,
+    updateStatus: "unknown",
+    updateCheckedAt: null,
+  })),
+  coverage: ["pnpm coverage"],
+  errors: [],
+  rootId: pnpmRoot,
+  complete: true,
+  ...changes,
+});
+const noPnpm = async () => pnpmTools();
+
+test("pnpm's global tools join the PC scan and get the same public version and advisory checks", async () => {
+  const calls = [];
+  const scan = (pnpm) =>
+    inspectGlobalSources(
+      [absent("npm"), absent("bun")],
+      undefined,
+      undefined,
+      registry(calls),
+      undefined,
+      async () => new Map(),
+      pnpm,
+    );
+  const result = await scan(pnpmTools(["tool"]));
+  assert.deepEqual(calls, ["tool"]);
+  const [tool] = result.installations;
+  assert.deepEqual(
+    [tool.manager, tool.updateStatus, tool.availableVersion],
+    ["pnpm", "available", "2.0.0"],
+  );
+  assert.deepEqual(result.advisories.get("pnpm-tool"), []);
+  assert.ok(
+    result.checkedRoots.includes(pnpmRoot),
+    "Read completely: a tool no longer listed is gone",
+  );
+  assert.ok(result.coverage.includes("pnpm coverage"));
+  assert.equal(result.inventoryChecks, "complete");
+  assert.equal(result.updateChecks, "complete");
+
+  const unread = await scan(pnpmTools(["tool"], { complete: false, errors: ["pnpm error"] }));
+  assert.equal(unread.checkedRoots.includes(pnpmRoot), false, "Earlier rows are kept");
+  assert.equal(unread.inventoryChecks, "partial");
+  assert.ok(unread.errors.includes("pnpm error"));
+});
+
+test("a PC scan reads pnpm's global folder once and hands its tools to the checks", async () => {
+  const result = await inspectInventory(
+    process.platform,
+    "background",
+    undefined,
+    undefined,
+    [absent("npm"), absent("bun")],
+    undefined,
+    {
+      vendors: async (listed) => ({
+        installations: [],
+        unreadRoots: [],
+        coverage: [`vendors saw ${listed.map((item) => item.name).join()}`],
+        errors: [],
+      }),
+      system: async () => null,
+      pnpm: async () =>
+        pnpmTools(["tool"], {
+          installations: pnpmTools(["tool"]).installations.map((item) => ({
+            ...item,
+            origin: "unknown",
+          })),
+        }),
+    },
+  );
+  assert.deepEqual(
+    result.installations.map((item) => [item.name, item.manager]),
+    [["tool", "pnpm"]],
+  );
+  assert.ok(result.coverage.includes("vendors saw tool"));
+});
+
+test("the system package list joins the PC scan; one that cannot be read is an error, not an empty list", async () => {
+  const list = {
+    updater: "pacman",
+    installed: 3,
+    foreign: 0,
+    held: 0,
+    updates: [],
+    listsCheckedAt: checkedAt,
+    refreshed: true,
+  };
+  const scan = (system) =>
+    inspectInventory(
+      process.platform,
+      "background",
+      undefined,
+      undefined,
+      [absent("npm"), absent("bun")],
+      undefined,
+      {
+        vendors: async () => ({ installations: [], unreadRoots: [], coverage: [], errors: [] }),
+        system,
+        pnpm: noPnpm,
+      },
+    );
+  const read = await scan(async () => list);
+  assert.deepEqual(read.system, list);
+  assert.equal(read.inventoryChecks, "complete");
+  assert.equal((await scan(async () => null)).system, null);
+  const failed = await scan(async () => {
+    throw new Error("pacman");
+  });
+  assert.equal(failed.system, undefined);
+  assert.match(failed.errors.join(), /System packages could not be read/);
+  assert.equal(failed.inventoryChecks, "partial");
 });
 
 test(
@@ -711,9 +945,13 @@ test("vendor-installed CLIs join the PC scan and soften a failed one", async () 
       undefined,
       previous,
       undefined,
-      async (listed) => {
-        calls.push([...listed]);
-        return { installations: [], unreadRoots: [], coverage: [], errors: [], ...vendor };
+      {
+        vendors: async (listed) => {
+          calls.push([...listed]);
+          return { installations: [], unreadRoots: [], coverage: [], errors: [], ...vendor };
+        },
+        system: async () => null,
+        pnpm: noPnpm,
       },
     );
     return { result, calls };
@@ -780,15 +1018,11 @@ test("npm and Bun rows reach the vendor search, and a checked vendor row softens
     };
   const sources = [source("npm", npm), source("bun", bun)];
   const inspect = (updateStatus) =>
-    inspectInventory(
-      process.platform,
-      "background",
-      undefined,
-      undefined,
-      sources,
-      undefined,
-      vendor(updateStatus),
-    );
+    inspectInventory(process.platform, "background", undefined, undefined, sources, undefined, {
+      vendors: vendor(updateStatus),
+      system: async () => null,
+      pnpm: noPnpm,
+    });
   const checked = await inspect("current");
   assert.deepEqual(listed, [["bun:copied-local"]]);
   assert.equal(checked.updateChecks, "partial");
