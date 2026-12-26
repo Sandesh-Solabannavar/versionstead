@@ -35,6 +35,7 @@ import {
   type RemoteUpdateStatus,
 } from "@versionstead/contracts/global-tool-updates";
 import { RemoteUpdateBroker, RemoteUpdateRefused } from "./remote-updates.ts";
+import type { LogEvent } from "./events.ts";
 import { features, type MonitoringCoordinator } from "./monitoring.ts";
 import { InputError, inspectProject, object } from "./adapters/projects.ts";
 import { discoverTools, inspectGit, runTool } from "./adapters/development-tools.ts";
@@ -278,6 +279,13 @@ export class ApplicationService {
   // would otherwise run the keychain tool, a Linux probe or DPAPI for it every 30 seconds.
   private readonly unreadable = new Map<string, number>();
   private readonly listeners = new Set<() => void>();
+  // shortcut: kept in memory, so a restart forgets it until that PC reads again (30 seconds), save it if a PC that stopped reading must be told apart after a restart.
+  private readonly clientReads = new Map<string, string>();
+  /**
+   * Told what a paired PC did through the listener, and each pairing code refused: nothing in a
+   * snapshot shows those. The event recorder writes them to the log; by client id, never by name.
+   */
+  audit: (event: LogEvent) => void = () => {};
   /** The last summary sent to the notification address, and how sending stands. */
   private outbound: {
     sent: { id: string; at: number } | null;
@@ -792,6 +800,10 @@ export class ApplicationService {
         : "Checking protected credential storage on this monitoring host.",
       sharing: {
         ...this.state.sharing,
+        clients: this.state.sharing.clients.map((client) => {
+          const lastReadAt = this.clientReads.get(client.id);
+          return lastReadAt ? { ...client, lastReadAt } : client;
+        }),
         certificateExpiresAt:
           this.peerServer && this.certificateExpiry !== null
             ? new Date(this.certificateExpiry).toISOString()
@@ -1239,6 +1251,7 @@ export class ApplicationService {
       if (!enabled) {
         this.state.sharing = { ...this.state.sharing, enabled: false, error: null, notice: null };
         this.save();
+        await this.forgetUnusedCertificate();
         return this.snapshot();
       }
       try {
@@ -1263,6 +1276,16 @@ export class ApplicationService {
       return this.snapshot();
     });
   }
+  /**
+   * With Network access off and no paired PC left, nothing holds this PC's certificate pin, so its
+   * key leaves the keychain. While a PC is paired it stays, or that PC would have to pair again.
+   */
+  private async forgetUnusedCertificate() {
+    if (this.state.sharing.enabled || this.state.sharing.clients.length) return;
+    const forgetting = this.forgetSecret("certificate");
+    this.save();
+    await forgetting;
+  }
   private async enableSharing(address: string, port: number, renew = false) {
     // Validate against all non-internal private host addresses so Hyper-V external switches or Linux
     // bridges remain usable even when omitted from UI suggestions.
@@ -1286,10 +1309,22 @@ export class ApplicationService {
       snapshot: () => this.coordinator.snapshot(),
       pair: (code, label, deviceId, back) => this.acceptPairing(code, label, deviceId, back),
       authenticate: (token) => this.authenticateClient(token),
-      scan: (projectId) => {
-        if (projectId === undefined) return this.coordinator.requestScan({ target: "all" });
+      scan: (id, projectId) => {
+        // Named on the attempts it starts, so the owner's history does not read "By you".
+        const by = this.state.sharing.clients.find((c) => c.id === id)?.label;
+        const asked = (target: "all" | "project") =>
+          this.audit({
+            level: "info",
+            event: "client.scan_requested",
+            fields: { client: id, target },
+          });
+        if (projectId === undefined) {
+          this.coordinator.requestScan({ target: "all" }, by);
+          return asked("all");
+        }
         try {
-          this.coordinator.requestScan({ target: "projects", projectId });
+          this.coordinator.requestScan({ target: "projects", projectId }, by);
+          asked("project");
         } catch (error) {
           // The reader's list is as old as the evidence it last read.
           if (error instanceof InputError)
@@ -1336,6 +1371,11 @@ export class ApplicationService {
           );
         try {
           this.coordinator.addFindingRule(request, client.label);
+          this.audit({
+            level: "info",
+            event: "client.rule_added",
+            fields: { client: id, mode: request.mode },
+          });
         } catch (error) {
           // The coordinator's own refusals (a finding that is gone, a missing reason) are for the owner.
           if (error instanceof InputError) throw new RemoteUpdateRefused(409, error.message);
@@ -1462,8 +1502,15 @@ export class ApplicationService {
       !/^[A-Za-z0-9_-]{43}$/.test(code) ||
       !equal(hash(code), hash(invite.code)) ||
       deviceId === this.coordinator.device.id
-    )
+    ) {
+      // Eight tries end an invitation, so its code cannot be guessed; each refusal is still said.
+      this.audit({
+        level: "warn",
+        event: "pairing.refused",
+        fields: invite ? { attempts: invite.attempts } : {},
+      });
       throw new InputError("The pairing invitation is invalid, expired, or already used.");
+    }
     const existingClients = this.state.sharing.clients.filter((c) => c.deviceId !== deviceId);
     const replacedIds = new Set(
       this.state.sharing.clients.filter((c) => c.deviceId === deviceId).map((c) => c.id),
@@ -1486,7 +1533,9 @@ export class ApplicationService {
   }
   private authenticateClient(token: string) {
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
-    return this.state.clientHashes.find((c) => equal(c.hash, hash(token)))?.id ?? null;
+    const id = this.state.clientHashes.find((c) => equal(c.hash, hash(token)))?.id ?? null;
+    if (id) this.clientReads.set(id, now());
+    return id;
   }
   revokeClient(id: string) {
     this.state.clientHashes = this.state.clientHashes.filter((c) => c.id !== id);
@@ -1495,6 +1544,8 @@ export class ApplicationService {
       clients: this.state.sharing.clients.filter((c) => c.id !== id),
     };
     this.save();
+    // In turn with the switch, so a listener that is starting keeps the certificate it read.
+    void this.serializeSharing(() => this.forgetUnusedCertificate());
   }
   changeClientUpdates(id: string, allowed: boolean) {
     return this.#clientPermission(id, { canUpdate: allowed });

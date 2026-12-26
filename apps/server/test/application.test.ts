@@ -900,7 +900,10 @@ test("two HTTPS coordinators pair once, retain remote evidence offline, and revo
   assert(!JSON.stringify(evidence()).includes(folder));
   assert.equal(host.snapshot().sharing.clients.length, 1);
   // Replaying an already-used one-time invitation still fails on the host.
-  await assert.rejects(client.pairComputer(invitation.invitation), /rejected access/);
+  await assert.rejects(
+    client.pairComputer(invitation.invitation),
+    /did not accept the pairing link/,
+  );
   // Re-pairing the same device with a fresh invitation updates credentials in place and retains evidence.
   const freshInvitation = host.createInvitation();
   const repaired = await client.pairComputer(freshInvitation.invitation);
@@ -912,7 +915,7 @@ test("two HTTPS coordinators pair once, retain remote evidence offline, and revo
     peerRequest(decoded.origin, decoded.fingerprint, "/pair", {
       body: { code: decoded.code, label: "Replay", deviceId: randomUUID() },
     }),
-    /rejected access/,
+    /did not accept the pairing link/,
   );
   await client.scanComputer(remote.id);
   await waitFor(
@@ -1534,10 +1537,12 @@ async function renewedByOwner(t, { pin, item, error, notice }) {
   const link = JSON.parse(Buffer.from(app.createInvitation().invitation, "base64url").toString());
   assert.equal(link.fingerprint, renewed.sharing.fingerprint, "Pairing links carry the new pin");
 
-  // Off clears the notice, and the next enable keeps this certificate and says nothing.
+  // Off clears the notice. Nobody is paired, so the certificate goes with it, and the next enable
+  // makes another and says nothing: no PC has to pair again.
   assert.equal((await app.changeSharing(false)).sharing.notice, null);
+  assert.equal(keyring.items.size, 0);
   const again = await app.changeSharing(true, "127.0.0.1", port);
-  assert.equal(again.sharing.fingerprint, renewed.sharing.fingerprint);
+  assert.notEqual(again.sharing.fingerprint, renewed.sharing.fingerprint);
   assert.equal(again.sharing.notice, null);
   assert.equal(keyring.items.size, 1);
 }
@@ -1696,6 +1701,11 @@ test("a connected PC is asked to scan one project, and a project it no longer ha
   const paired = await desk.app.pairComputer(den.app.createInvitation().invitation);
   const [{ id }] = paired.computers;
   const asked = t.mock.method(den.core, "requestScan");
+  const logged: { event: string; fields: Record<string, unknown> }[] = [];
+  den.app.audit = (event) => logged.push(event);
+  const [reader] = den.app.snapshot().sharing.clients;
+  // The den says when each paired PC last read it: pairing ends with a first read.
+  assert.ok(Date.now() - Date.parse(reader.lastReadAt ?? "") < 60_000, "Last read just now");
 
   await assert.rejects(desk.app.scanComputer(id, randomUUID()), {
     message: `That project is no longer monitored on ${den.core.device.label}. Refresh to see its current projects.`,
@@ -1703,10 +1713,33 @@ test("a connected PC is asked to scan one project, and a project it no longer ha
   await desk.app.scanComputer(id, monitored.id);
   assert.deepEqual(asked.mock.calls.at(-1).arguments, [
     { target: "projects", projectId: monitored.id },
+    reader.label,
+  ]);
+  // The den's own history and log say who asked: its owner did not start this scan.
+  const attempt = () => den.core.snapshot().history[0];
+  while (!attempt() || attempt().status === "scanning")
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual([attempt().trigger, attempt().requestedBy], ["manual", reader.label]);
+  assert.deepEqual(logged, [
+    {
+      level: "info",
+      event: "client.scan_requested",
+      fields: { client: reader.id, target: "project" },
+    },
   ]);
   // The accepted request is the one that counts against the ten seconds between scans.
   await assert.rejects(desk.app.scanComputer(id), { message: /asked to scan recently/ });
   assert.equal(asked.mock.callCount(), 2);
+
+  // A pairing code the den refuses is in its log too, with how many tries the link has had.
+  const { identity } = parsePairingInvitation(den.app.createInvitation().invitation);
+  const wrong = Buffer.from(JSON.stringify({ ...identity, code: "A".repeat(43) }));
+  await assert.rejects(desk.app.pairComputer(wrong.toString("base64url")));
+  assert.deepEqual(logged.at(-1), {
+    level: "warn",
+    event: "pairing.refused",
+    fields: { attempts: 1 },
+  });
 });
 
 test("removing a connected PC says whether that PC was told to end this PC's access", async (t) => {
@@ -1742,6 +1775,31 @@ test("removing a connected PC says whether that PC was told to end this PC's acc
     ),
     "The credential is forgotten either way",
   );
+});
+
+test("Network access turned off keeps its certificate only while a paired PC depends on it", async (t) => {
+  const { desk, den } = await twoSharingPcs(t);
+  const saved = () =>
+    (den.core.readApplication() as StoredApplication).secrets.some(
+      (secret) => secret.key === "certificate",
+    );
+  await desk.app.pairComputer(den.app.createInvitation().invitation);
+  const pin = den.app.snapshot().sharing.fingerprint;
+  await den.app.changeSharing(false);
+  assert.equal(saved(), true, "The desk holds this pin, so it must survive the switch");
+  await den.app.changeSharing(true);
+  assert.equal(den.app.snapshot().sharing.fingerprint, pin);
+
+  // Nobody is paired any more: the credential leaves the keychain with the last of them, or with the switch.
+  await den.app.changeSharing(false);
+  den.app.revokeClient(den.app.snapshot().sharing.clients[0].id);
+  for (let tries = 0; saved() && tries < 100; tries++)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(saved(), false, "Removed with the last paired PC");
+  await den.app.changeSharing(true);
+  assert.notEqual(den.app.snapshot().sharing.fingerprint, pin);
+  await den.app.changeSharing(false);
+  assert.equal(saved(), false, "Removed when Network access is turned off");
 });
 
 test("a PC running on a copy of another PC's data folder is not taken for that PC", async (t) => {
@@ -1882,10 +1940,9 @@ test("a renewal whose listener could not start keeps its notice until the new ce
     "Not replaced again",
   );
 
-  // The served certificate is the stored pin now, so turning sharing off and on clears the notice.
+  // Turning sharing off and on clears the notice; with nobody paired the next certificate is a new one.
   assert.equal((await app.changeSharing(false)).sharing.notice, null);
   const again = await app.changeSharing(true, "127.0.0.1", port);
-  assert.equal(again.sharing.fingerprint, live.sharing.fingerprint);
   assert.equal(again.sharing.notice, null);
 });
 

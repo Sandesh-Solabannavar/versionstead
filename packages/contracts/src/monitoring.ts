@@ -406,6 +406,8 @@ export const ScanRecord = Schema.Struct({
   cancelled: Schema.optional(Schema.Boolean),
   /** Who started it: the owner, or the schedule (also after a lockfile change). Absent on older records. */
   trigger: Schema.optional(Schema.Literals(["manual", "automatic"])),
+  /** The paired PC that asked for this attempt through Network access; absent when the owner did. */
+  requestedBy: Schema.optional(Schema.String),
   /**
    * The target's findings once this attempt saved its results, coverage gaps left out: how many
    * are open, how many of those are new, and how many it found resolved. Absent on older records

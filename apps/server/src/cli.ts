@@ -453,7 +453,7 @@ export async function findingsCommand(
   const { snapshot } = found;
   const ofKind = (finding: Finding) => options.only === undefined || finding.kind === options.only;
   const targets = found.ids.map((id) => {
-    const { project, visible, hidden } = select(snapshot, id)!;
+    const { project, visible, hidden, outsidePublicChecks, nothingChecked } = select(snapshot, id)!;
     const evidence = project?.evidence ?? snapshot.inventory.evidence;
     // This PC only: its update checks, separate from reading what is installed.
     const updateEvidence = project ? undefined : snapshot.inventory.updateEvidence;
@@ -467,6 +467,7 @@ export async function findingsCommand(
       evidence,
       ...(updateEvidence && { updateEvidence }),
       hiddenByOwner: hidden.filter(ofKind).length,
+      ...(outsidePublicChecks > 0 && { outsidePublicChecks, nothingChecked }),
       findings: visible
         .filter(ofKind)
         .sort(compare)
@@ -476,9 +477,11 @@ export async function findingsCommand(
         })),
     };
   });
+  // A project in which no package could be checked finished its scan and confirmed nothing.
   const finished = (target: (typeof targets)[number]) =>
     target.evidence.status === "complete" &&
-    (target.updateEvidence?.status ?? "complete") === "complete";
+    (target.updateEvidence?.status ?? "complete") === "complete" &&
+    target.nothingChecked !== true;
   // An incomplete check is itself recorded as a coverage finding: it is doubt, not a finding to fix.
   const exit = targets.some((target) => target.findings.some((f) => f.kind !== "coverage"))
     ? 1
@@ -515,7 +518,13 @@ export async function findingsCommand(
       context.out(
         finished(target)
           ? "  No open findings."
-          : "  No open findings recorded, which is not a clean result until the checks finish.",
+          : target.nothingChecked
+            ? "  No open findings recorded, which is not a clean result."
+            : "  No open findings recorded, which is not a clean result until the checks finish.",
+      );
+    if (target.outsidePublicChecks)
+      context.out(
+        `  ${target.outsidePublicChecks} ${target.outsidePublicChecks === 1 ? "package is" : "packages are"} outside public checks (Git or a private registry)${target.nothingChecked ? ", so nothing here was checked" : ""}`,
       );
     if (target.hiddenByOwner) context.out(`  ${target.hiddenByOwner} hidden by you`);
   }

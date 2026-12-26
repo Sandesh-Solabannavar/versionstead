@@ -77,6 +77,19 @@ test("connection changes are logged by id: the listener, paired clients, connect
       { level: "info", event: "client.paired", fields: { client: "client-2" } },
     ],
   );
+  // What a paired PC may do here is the owner's switch: each change is logged, by id.
+  assert.deepEqual(
+    events({
+      sharing: { ...base.sharing, clients: [{ id: "client-1", label: "Laptop", canTriage: true }] },
+    }),
+    [
+      {
+        level: "info",
+        event: "client.permission",
+        fields: { client: "client-1", canUpdate: false, canTriage: true },
+      },
+    ],
+  );
   const pcs = events({
     computers: [
       { id: "pc-1", label: "Den", error: "Den did not answer." },
@@ -176,9 +189,14 @@ test("a running Versionstead writes these events to its log as they happen", asy
   assert.equal(line.targetId, project.id);
   assert.doesNotMatch(JSON.stringify(await log()), /acme-secret|vs-events-/);
 
+  // What a paired PC does through the listener is handed to the same log.
+  service.audit({ level: "info", event: "client.scan_requested", fields: { client: "c-1" } });
+  assert.equal((await log()).at(-1).event, "client.scan_requested");
+
   // Nothing more is written once the recorder is stopped.
   const before = (await log()).length;
   stop();
   await service.changeSharing(false);
+  service.audit({ level: "info", event: "client.scan_requested", fields: { client: "c-1" } });
   assert.equal((await log()).length, before);
 });

@@ -348,7 +348,10 @@ test(
     // data directory to the desktop's coordinator, still gets the lingering that was asked for.
     for (const [state, failure] of [
       ["notReady", /did not become ready/],
-      ["occupied", /desktop's own coordinator serves this data directory/],
+      [
+        "occupied",
+        /Another coordinator \(the desktop app's, or one started by hand\) serves this data directory/,
+      ],
     ] as const) {
       const failing = await hostFixture(t, "linux");
       failing.context.linger = true;
@@ -599,7 +602,7 @@ test(
     fixture.occupied();
     assert.match(
       (await status())[4],
-      /^Coordinator: served by the desktop's own coordinator.*Run restart/,
+      /^Coordinator: served by another coordinator \(the desktop app's, or one started by hand\).*Run restart/,
     );
     // With nothing installed and no --data-dir there is no coordinator to ask about.
     await runBackgroundHost("uninstall", fixture.context);
@@ -657,7 +660,7 @@ test(
     fixture.occupied();
     assert.match(
       (await status())[2],
-      /^Coordinator: served by the desktop's own coordinator.*Run restart/,
+      /^Coordinator: served by another coordinator \(the desktop app's, or one started by hand\).*Run restart/,
     );
     // With nothing installed and no --data-dir there is no coordinator to ask about.
     await runBackgroundHost("uninstall", fixture.context);
@@ -853,7 +856,7 @@ test(
       for (const action of ["start", "restart", "install"] as const)
         await assert.rejects(
           runBackgroundHost(action, fixture.context),
-          /desktop's own coordinator serves this data directory.*Run restart/,
+          /Another coordinator \(the desktop app's, or one started by hand\) serves this data directory.*Run restart/,
           `${platform} ${action}`,
         );
       // Only the first, successful install saved owner sources; the failed one did not go on to.
@@ -1249,10 +1252,10 @@ test("schtasks: status and uninstall read the pinned data directory back from Ta
 test("schtasks: the desktop's own coordinator owning the data directory is reported", async (t) => {
   const fixture = await windowsFixture(t);
   fixture.occupied();
-  await assert.rejects(runBackgroundHost("install", fixture.context), /desktop's own coordinator/);
+  await assert.rejects(runBackgroundHost("install", fixture.context), /Another coordinator/);
   fixture.lines.length = 0;
   await runBackgroundHost("status", { ...fixture.context, dataDir: undefined });
-  assert.match(fixture.lines.at(-1) ?? "", /served by the desktop's own coordinator/);
+  assert.match(fixture.lines.at(-1) ?? "", /served by another coordinator/);
 });
 
 test("other platforms are refused", async () => {

@@ -868,7 +868,12 @@ export function ConnectionsSettings() {
                   description={
                     <>
                       Paired {timestamp(client.createdAt)} ·{" "}
-                      {client.canUpdate === true ? "Can start updates" : "Cannot start updates"}
+                      {client.lastReadAt ? (
+                        <>Last read {timestamp(client.lastReadAt)}</>
+                      ) : (
+                        "Not read since Versionstead started"
+                      )}{" "}
+                      · {client.canUpdate === true ? "Can start updates" : "Cannot start updates"}
                     </>
                   }
                 >
@@ -1081,7 +1086,9 @@ export function ConnectionsSettings() {
                     void change(
                       "sharing",
                       { enabled: false },
-                      "Network access disabled. Pairing records are retained.",
+                      app.sharing.clients.length > 0
+                        ? "Network access disabled. Paired PCs and this PC's certificate are kept, so they can read it again when it is back on."
+                        : "Network access disabled. No PC is paired, so this PC's certificate was removed from the keychain.",
                       "PATCH",
                       { key: actionKeys.sharing, onError: failNetwork },
                     ).then((result) => {
