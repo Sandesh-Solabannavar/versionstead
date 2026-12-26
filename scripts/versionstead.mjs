@@ -14,7 +14,9 @@ const workspace = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const dist = (file) => pathToFileURL(resolve(workspace, "apps/server/dist", file)).href;
 // The installed app runs this script with its own exe and ELECTRON_RUN_AS_NODE=1.
 const electron = process.versions.electron !== undefined;
-const fail = (message, code = 1) => {
+// For findings and scan, 1 means a finding is open; a command that could not run confirms nothing (3).
+const failed = ["findings", "scan"].includes(process.argv[2]) ? 3 : 1;
+const fail = (message, code = failed) => {
   console.error(message);
   process.exit(code);
 };
@@ -250,5 +252,5 @@ try {
       ? error.message
       : "The command failed. Run versionstead status for details.",
   );
-  process.exitCode = 1;
+  process.exitCode = failed;
 }

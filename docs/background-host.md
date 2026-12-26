@@ -37,12 +37,12 @@ The command starts the app's own program with the address, and a running app tak
 
 `TARGET` is `this-pc`, a selected project's folder, or the project id that `findings` prints in square brackets; without one the command covers this computer and every project. `findings` reads what the last scan recorded and starts nothing; `scan` only asks the running monitor for a scan it could also start itself, so neither installs or changes a package. Findings you snoozed or ignored are counted, not listed.
 
-| Exit code | Meaning                                                                                                                                               |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0         | Nothing is open and every check behind that finished.                                                                                                 |
-| 1         | At least one advisory, update or end-of-life finding is open (of the `--kind` asked for).                                                             |
-| 2         | The command line was not understood.                                                                                                                  |
-| 3         | Not confirmed either way: Versionstead is not running, the target is unknown, or a check is partial, failed, unsupported, still running or never ran. |
+| Exit code | Meaning                                                                                                                                                                                 |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0         | Nothing is open and every check behind that finished.                                                                                                                                   |
+| 1         | At least one advisory, update or end-of-life finding is open (of the `--kind` asked for).                                                                                               |
+| 2         | The command line was not understood.                                                                                                                                                    |
+| 3         | Not confirmed either way: Versionstead is not running, the command itself could not run, the target is unknown, or a check is partial, failed, unsupported, still running or never ran. |
 
 A check that did not finish is never reported as clean. The command does not judge how old a finished check is: the status line prints when it last ran, and `scan --wait` gets a fresh one. For example, a pre-push hook that stops on a known advisory in the current repository:
 

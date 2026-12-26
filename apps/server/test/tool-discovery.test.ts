@@ -633,7 +633,10 @@ test(
       // Node that runs npm, so the owner's own Node still runs it when the two differ.
       const other = join(base, "other");
       await installNpm(other, ["lib", "node_modules"]);
-      const otherReply = JSON.stringify({ version: "24.9.0", execPath: join(other, "bin", "node") });
+      const otherReply = JSON.stringify({
+        version: "24.9.0",
+        execPath: join(other, "bin", "node"),
+      });
       await executableFile(join(other, "bin", "node"), `#!/bin/sh\nprintf '%s' '${otherReply}'\n`);
       process.env.VERSIONSTEAD_NODE_EXECUTABLE = join(other, "bin", "node");
       assert.equal((await npmGlobalCommand([shims], null)).executable, realNode);

@@ -81,6 +81,11 @@ if (values.help) {
   process.on("unhandledRejection", (reason) => fatalCrash("unhandled_rejection", reason));
   process.on("uncaughtException", (error) => fatalCrash("uncaught_exception", error));
   try {
+    // The command script refuses any other Node too; the storage and the tests are only proven on 24.
+    if (process.versions.node.split(".")[0] !== "24")
+      throw new StartupFailure(
+        `This is Node.js ${process.versions.node}, and Versionstead runs on Node.js 24`,
+      );
     const port = Number(values.port);
     if (!/^\d+$/.test(values.port) || !Number.isInteger(port) || port < 0 || port > 65535) {
       throw new StartupFailure("Port must be an integer between 0 and 65535");
@@ -176,7 +181,9 @@ if (values.help) {
         error instanceof StartupFailure ||
           (error instanceof Error && error.message === windowsPolicyBlocked)
           ? `${startupFailurePrefix}${error.message}`
-          : "Versionstead could not start. Check the local data directory and Node 24 runtime.",
+          : (error as NodeJS.ErrnoException | null)?.code === "EADDRINUSE"
+            ? `${startupFailurePrefix}Port ${values.port} is already in use on this PC. Stop what holds it, or choose another with --port.`
+            : "Versionstead could not start. Check the local data directory and Node 24 runtime.",
       );
       await stop();
       process.exitCode = 1;

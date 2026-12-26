@@ -31,7 +31,9 @@ export function decodeBunConfiguration(text: string) {
     // Valid dotted/quoted TOML settings need a parser before their registry can be trusted. Only
     // install.registry and install.scopes choose a registry (bun.com/docs/runtime/bunfig), so a
     // plain dotted key for anything else, such as install.exact, changes nothing here.
-    if (/^\s*(?:["']install["']|install\s*=|install\s*\.\s*(?:["']|registry\b|scopes\b))/.test(line))
+    if (
+      /^\s*(?:["']install["']|install\s*=|install\s*\.\s*(?:["']|registry\b|scopes\b))/.test(line)
+    )
       unsupported = true;
     if (
       !line.trim().startsWith("#") &&

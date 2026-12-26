@@ -7,7 +7,9 @@ import { syncBuiltinESMExports } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { once } from "node:events";
 import { get } from "node:http";
+import { createServer, type AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { startServer } from "../dist/server.js";
 import { decodeStatus } from "@versionstead/contracts/status";
@@ -1749,4 +1751,32 @@ test("GET /api/events throttles bursts of progress signals instead of flooding c
   const progressCount = buffer.split("event: progress\n").length - 1;
   assert.equal(progressCount, 1, `expected coalesced progress frames, got ${progressCount}`);
   controller.abort();
+});
+
+test("a coordinator that finds its port taken, or runs under another Node, says which", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "versionstead-start-"));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const taken = createServer().listen(0, "127.0.0.1");
+  await once(taken, "listening");
+  t.after(() => taken.close());
+  const { port } = taken.address() as AddressInfo;
+  const bin = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
+  const start = (...before: string[]) =>
+    spawnSync(process.execPath, [...before, bin, "--data-dir", dataDir, "--port", String(port)], {
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+  const busy = start();
+  assert.equal(busy.status, 1);
+  assert.match(
+    busy.stderr,
+    new RegExp(`^Versionstead could not start: Port ${port} is already in use on this PC`, "m"),
+  );
+  // The command script refuses any Node but 24; the coordinator started directly says the same.
+  const other = start(
+    "--import",
+    'data:text/javascript,Object.defineProperty(process,"versions",{value:{...process.versions,node:"26.1.0"}})',
+  );
+  assert.equal(other.status, 1);
+  assert.match(other.stderr, /^Versionstead could not start: This is Node\.js 26\.1\.0/m);
 });
