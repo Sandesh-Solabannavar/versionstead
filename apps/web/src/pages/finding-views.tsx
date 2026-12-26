@@ -42,6 +42,7 @@ export function FindingDetails({ finding, close }: { finding: Finding; close: ()
   const url = safeExternalUrl(finding.advisoryUrl);
   const lifecycle = finding.kind === "lifecycle";
   const runtime = lifecycle && finding.packageName === null;
+  const rule = snapshot?.findingRules?.find((item) => item.id === finding.ruleId);
   return (
     <Dialog title="Finding evidence" onClose={close} drawer>
       <FindingBadge finding={finding} cooldownDays={cooldownDays} />
@@ -50,6 +51,14 @@ export function FindingDetails({ finding, close }: { finding: Finding; close: ()
       <dl className="details-list">
         <dt>Affected target</dt>
         <dd>{finding.subjectLabel}</dd>
+        {rule && (
+          <>
+            <dt>Snoozed or ignored</dt>
+            <dd>
+              {ruleLabel(rule)}, made {timestamp(rule.createdAt)}
+            </dd>
+          </>
+        )}
         {finding.manifestPath !== undefined && (
           <>
             <dt>Reported for</dt>

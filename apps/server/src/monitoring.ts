@@ -89,7 +89,7 @@ import { isCve, loadExploited } from "./adapters/exploited.ts";
 import type { ProviderAlert, ProviderAlerts } from "./adapters/repositories.ts";
 import { nodeConflict, pcRuntimes } from "./adapters/runtimes.ts";
 import { StartupFailure } from "./runtime.ts";
-import { severities } from "./targets.ts";
+import { nothingChecked, severities } from "./targets.ts";
 export { InputError } from "./adapters/projects.ts";
 
 type Mutable<T> = T extends readonly (infer U)[]
@@ -101,6 +101,8 @@ type Mutable<T> = T extends readonly (infer U)[]
 type StoredResolved = NonNullable<Mutable<MonitoringSnapshot>["resolvedFindings"]>;
 const timestamp = () => new Date().toISOString();
 export const features = monitoringFeatures;
+const noPackageChecked =
+  "None of this project's packages could be checked: all of them come from Git or a private registry, which no public source covers. No findings here does not mean they are safe.";
 const evidenceNotSaved = "Evidence could not be saved; the previous saved evidence is retained.";
 const notSaved = (error: unknown) => (isDamaged(error) ? damagedWhileRunning : evidenceNotSaved);
 const cancelledByOwner = "Cancelled by you";
@@ -1947,7 +1949,10 @@ export class MonitoringCoordinator {
                 (f.kind === "lifecycle" &&
                   !(f.packageName === null ? freshLifecycle : freshUpdates))),
         );
-        if (attempt.errors.length)
+        // No error, and still no clean result: nothing here was compared with a public source.
+        const unchecked = !!project && nothingChecked(project);
+        const gaps = unchecked ? [...attempt.errors, noPackageChecked] : attempt.errors;
+        if (gaps.length)
           findings.push(
             this.finding(
               subjectId,
@@ -1960,7 +1965,7 @@ export class MonitoringCoordinator {
               null,
               "unknown",
               project ? "Project collector" : "Global tool collector",
-              attempt.errors.join(" "),
+              gaps.join(" "),
               null,
             ),
           );
@@ -1998,6 +2003,7 @@ export class MonitoringCoordinator {
           unresolved,
           switched,
         );
+        if (unchecked) attempt.findings.nothingChecked = true;
         const checkable = project?.dependencies.filter((d) => d.origin === "registry") ?? [];
         const offline = project
           ? checkable.length > 0 && checkable.every((d) => d.advisoryStatus === "failed")

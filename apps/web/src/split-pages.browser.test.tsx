@@ -635,6 +635,26 @@ test("Background service offers twelve hours for projects as it does for This PC
   }
 });
 
+test("a hidden finding's evidence says which rule hides it, who made it and when", async () => {
+  open("/?filter=suppressed&finding=c", () => ({
+    ...snapshot(),
+    findings: [finding("c", "shop", "ws", { ruleId: "rule-ws" })],
+    findingRules: [
+      {
+        id: "rule-ws",
+        scope: { subjectId: "shop", kind: "advisory" as const, packageName: "ws" },
+        mode: "ignore" as const,
+        reason: "From Desk: later",
+        createdAt: scanned,
+      },
+    ],
+  }));
+  const sheet = page.getByRole("dialog", { name: "Finding evidence" });
+  await expect.element(sheet).toBeVisible();
+  await expect.element(sheet.getByText("Snoozed or ignored")).toBeVisible();
+  await expect.element(sheet.getByText(/^Ignored: From Desk: later, made /)).toBeVisible();
+});
+
 test("an address that names a finding opens its evidence", async () => {
   open("/?filter=advisories&finding=c");
   const sheet = page.getByRole("dialog", { name: "Finding evidence" });

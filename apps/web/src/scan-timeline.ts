@@ -160,7 +160,10 @@ export function scanFindings(
   scan: Pick<ScanRecord, "findings">,
 ): { open: string; change: string | null } | null {
   if (!scan.findings) return null;
-  const { open, opened, resolved } = scan.findings;
+  const { open, opened, resolved, nothingChecked } = scan.findings;
   const change = [opened && `${opened} new`, resolved && `${resolved} resolved`].filter(Boolean);
-  return { open: open ? `${open} open` : "None open", change: change.join(" · ") || null };
+  return {
+    open: open ? `${open} open` : nothingChecked ? "Nothing checked" : "None open",
+    change: change.join(" · ") || null,
+  };
 }

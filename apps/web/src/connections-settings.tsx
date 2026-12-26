@@ -546,7 +546,7 @@ function SavedEnvironment({
       {removing && (
         <Dialog
           title="Remove environment?"
-          description="Saved evidence and this connection will be removed, and the other PC is told to stop listing this one. You are told if it could not be reached."
+          description="Saved evidence and this connection will be removed, and the other PC is asked to stop listing this one if it still does. You are told if it could not be reached."
           dismissible={!pending.has(key)}
           onClose={() => setRemoving(false)}
         >
@@ -962,7 +962,7 @@ export function ConnectionsSettings() {
         <ConfirmDialog
           danger
           title={`Revoke access for ${revokingClient.label}?`}
-          description="That PC can no longer read this PC's evidence or request scans. Create a new pairing link to let it connect again."
+          description="That PC can no longer read this PC's evidence or request scans. Create a new pairing link to let it connect again. Snooze and ignore rules it made here stay until you remove them under Snoozed & ignored."
           confirmLabel="Revoke access"
           pending={pending.has(actionKeys.client(revokingClient.id))}
           error={revokeError}
@@ -972,7 +972,10 @@ export function ConnectionsSettings() {
             void change(
               "computers/revoke",
               { id: revokingClient.id },
-              "Client access revoked.",
+              // The last client gone while Network access is off: nothing holds the certificate's pin.
+              !app.sharing.enabled && app.sharing.clients.length === 1
+                ? "Client access revoked. No PC is paired and Network access is off, so this PC's certificate was removed from the keychain."
+                : "Client access revoked.",
               "POST",
               { key: actionKeys.client(revokingClient.id), onError: failRevoke },
             ).then((result) => {

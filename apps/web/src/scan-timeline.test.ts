@@ -158,4 +158,11 @@ test("an attempt's findings read as open, new and resolved, or as not recorded",
   assert.deepEqual(counts(3, 2, 0), { open: "3 open", change: "2 new" });
   assert.deepEqual(counts(0, 0, 1), { open: "None open", change: "1 resolved" });
   assert.deepEqual(counts(4, 1, 2), { open: "4 open", change: "1 new · 2 resolved" });
+  // A project in which no package could be checked has nothing open, which is not "None open".
+  assert.deepEqual(
+    scanFindings(
+      scan("app", -10, { findings: { open: 0, opened: 0, resolved: 0, nothingChecked: true } }),
+    ),
+    { open: "Nothing checked", change: null },
+  );
 });

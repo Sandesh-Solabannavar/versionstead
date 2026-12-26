@@ -414,7 +414,13 @@ export const ScanRecord = Schema.Struct({
    * and on an attempt that saved none.
    */
   findings: Schema.optional(
-    Schema.Struct({ open: Schema.Number, opened: Schema.Number, resolved: Schema.Number }),
+    Schema.Struct({
+      open: Schema.Number,
+      opened: Schema.Number,
+      resolved: Schema.Number,
+      /** The project has packages and none could be checked, so "none open" says nothing about them. */
+      nothingChecked: Schema.optional(Schema.Boolean),
+    }),
   ),
 });
 export type ScanRecord = typeof ScanRecord.Type;
