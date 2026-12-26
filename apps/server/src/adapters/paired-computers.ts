@@ -208,6 +208,14 @@ const olderScanSteps: ReadonlySet<ActiveScan["stage"]> = new Set([
  * ponytail: two cuts, at v10 and v11; when a later marker adds what v11 clients cannot decode (a new
  * scan step, say), cut there too.
  */
+type EvidenceCompat = "legacy" | "v10" | "v11";
+function evidenceCompat(clientFeatures?: string): EvidenceCompat {
+  const declared = /^settings-repositories-connections-v([1-9]\d{0,3})$/.exec(clientFeatures ?? "");
+  if (declared === null) return "legacy";
+  const version = Number(declared[1]);
+  return version >= 11 ? "v11" : version >= 10 ? "v10" : "legacy";
+}
+
 export function sharedEvidence(
   snapshot: MonitoringSnapshot,
   clientFeatures?: string,
@@ -231,9 +239,9 @@ export function sharedEvidence(
     ...settings
   } = snapshot.settings;
   // The declared value is request input: only an exact marker counts, anything else reads as none.
-  const declared = /^settings-repositories-connections-v([1-9]\d{0,3})$/.exec(clientFeatures ?? "");
-  const readsWave4 = declared !== null && Number(declared[1]) >= 10;
-  const readsYarn = declared !== null && Number(declared[1]) >= 11;
+  const compat = evidenceCompat(clientFeatures);
+  const readsWave4 = compat !== "legacy";
+  const readsYarn = compat === "v11";
   const progress = snapshot.scanProgress;
   return decodeMonitoringSnapshot({
     ...evidence,
@@ -338,6 +346,8 @@ export async function startPeerServer(options: {
   port: number;
   certificate: PeerCertificate;
   snapshot: () => MonitoringSnapshot;
+  /** Optional key that changes whenever durable evidence or live scan progress changes, enabling cached unchanged checks. */
+  evidenceKey?: () => string;
   /** `back` is the client's own invitation, offered so this PC can read it in return. */
   pair: (
     code: string,
@@ -369,6 +379,9 @@ export async function startPeerServer(options: {
   )
     throw new InputError("Choose a local or Tailscale IPv4 address and a valid port.");
   const lastScan = new Map<string, number>();
+  // Cached serialized evidence and digest per client compatibility class so unchanged 30 s polls
+  // avoid cloning, validating, serializing, and hashing the full snapshot on every request.
+  const evidenceCache = new Map<EvidenceCompat, { key: string; digest: string; json: string }>();
   const server = createServer(
     {
       ...("pfx" in options.certificate
@@ -423,27 +436,40 @@ export async function startPeerServer(options: {
           if (typeof nonce !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(nonce))
             throw new InputError("Invalid evidence nonce.");
           const declared = request.headers[featuresHeader];
-          const evidence = {
-            nonce,
-            snapshot: sharedEvidence(
-              options.snapshot(),
-              typeof declared === "string" ? declared : undefined,
-            ),
-          };
+          const clientFeatures = typeof declared === "string" ? declared : undefined;
+          let snapshotJson: string;
+          let digest: string;
+          if (options.evidenceKey) {
+            const compat = evidenceCompat(clientFeatures);
+            const key = options.evidenceKey();
+            const cached = evidenceCache.get(compat);
+            if (cached && cached.key === key) {
+              snapshotJson = cached.json;
+              digest = cached.digest;
+            } else {
+              snapshotJson = JSON.stringify(sharedEvidence(options.snapshot(), clientFeatures));
+              digest = createHash("sha256").update(snapshotJson).digest("hex");
+              evidenceCache.set(compat, { key, digest, json: snapshotJson });
+            }
+          } else {
+            snapshotJson = JSON.stringify(sharedEvidence(options.snapshot(), clientFeatures));
+            digest = createHash("sha256").update(snapshotJson).digest("hex");
+          }
           // A reader polls every 30 seconds, and mostly nothing has changed since its last read.
-          if (request.headers[haveHeader] === evidenceDigest(evidence.snapshot)) {
+          if (request.headers[haveHeader] === digest) {
             reply({ nonce, unchanged: true });
             return;
           }
+          const payload = `{"nonce":${JSON.stringify(nonce)},"snapshot":${snapshotJson}}`;
           // Evidence is the same fields for every package, so it packs to a fraction of its size.
           // Only a reader that asks gets it packed: one from before this reads plain JSON.
           if (/\bgzip\b/.test(String(request.headers["accept-encoding"] ?? ""))) {
-            const packed = await promisify(gzip)(JSON.stringify(evidence));
+            const packed = await promisify(gzip)(payload);
             // The length lets the reader refuse an answer it cannot take before downloading it.
             response
               .writeHead(200, { "Content-Encoding": "gzip", "Content-Length": packed.length })
               .end(packed);
-          } else reply(evidence);
+          } else response.writeHead(200).end(payload);
           return;
         }
         if (request.url === "/scan" && request.method === "POST") {

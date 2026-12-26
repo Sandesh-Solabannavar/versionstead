@@ -1001,3 +1001,40 @@ test("one coordinator shares registry and advisory data between its project and 
     "The PC reports when the registry data was fetched, not when its own scan ran",
   );
 });
+
+test("cancelling one waiter on a shared metadata request leaves other waiters completing", async () => {
+  const cache = createSourceCache();
+  let release: () => void = () => {};
+  let requests = 0;
+  let underlyingAborted = false;
+  const fetcher: typeof fetch = (_url, options) => {
+    requests++;
+    options?.signal?.addEventListener("abort", () => {
+      underlyingAborted = true;
+    });
+    return new Promise((resolve, reject) => {
+      release = () => resolve(Response.json(metadata("shared-cancel")));
+      options?.signal?.addEventListener("abort", () => reject(options.signal!.reason), {
+        once: true,
+      });
+    });
+  };
+  const first = new AbortController();
+  const second = new AbortController();
+  const p1 = get("shared-cancel", fetcher, cache, first.signal);
+  const p2 = get("shared-cancel", fetcher, cache, second.signal);
+  assert.equal(requests, 1);
+  first.abort();
+  await assert.rejects(p1, /scan stopped/);
+  assert.equal(underlyingAborted, false, "Remaining waiter keeps the shared request alive");
+  release();
+  const resolved = await p2;
+  assert.equal(resolved.latest, "2.0.0");
+
+  // When every waiter aborts, the underlying shared fetch itself is aborted.
+  const only = new AbortController();
+  const p3 = get("shared-cancel-all", fetcher, cache, only.signal);
+  only.abort();
+  await assert.rejects(p3);
+  assert.equal(underlyingAborted, true);
+});

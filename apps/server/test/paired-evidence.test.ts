@@ -632,3 +632,58 @@ test("the listener answers a reader that holds the current evidence with 'unchan
   const changed = decodeRemoteEvidence(await read(held));
   assert.equal(changed.snapshot.settings.pcIntervalMinutes, 17);
 });
+
+test("the listener caches unchanged paired-PC evidence by evidenceKey without re-reading the snapshot", async (t) => {
+  let snapshot = await wave4Snapshot();
+  let key = "rev-1:idle";
+  let snapshotReads = 0;
+  const certificate = await createPeerCertificate();
+  const peer = await startPeerServer({
+    address: "127.0.0.1",
+    port: 0,
+    certificate,
+    snapshot: () => {
+      snapshotReads++;
+      return snapshot;
+    },
+    evidenceKey: () => key,
+    pair: () => {
+      throw new Error("unused");
+    },
+    authenticate: (token) => (token === "fixture-token" ? "fixture-client" : null),
+    scan: () => {},
+    revoke: () => {},
+    rule: () => {},
+    updates: {
+      checkAllowed: () => {},
+      start: async () => {},
+      startApp: async () => {},
+      read: () => ({ allowed: false, appRunning: false, batch: null }),
+      stop: () => {},
+    },
+  });
+  t.after(() => peer.close());
+  const read = (nonce: string, have?: string) =>
+    peerRequest(`https://127.0.0.1:${peer.port}`, certificate.fingerprint, "/evidence", {
+      token: "fixture-token",
+      nonce,
+      features,
+      ...(have === undefined ? {} : { have }),
+    });
+  const firstNonce = "a".repeat(43);
+  const initial = decodeRemoteEvidence(await read(firstNonce));
+  assert.equal(snapshotReads, 1);
+  const held = evidenceDigest(initial.snapshot);
+
+  const secondNonce = "b".repeat(43);
+  assert.deepEqual(await read(secondNonce, held), { nonce: secondNonce, unchanged: true });
+  assert.equal(snapshotReads, 1, "Unchanged poll uses cached digest without calling snapshot()");
+
+  // Live progress or revision changes invalidate the cache key.
+  snapshot = { ...snapshot, settings: { ...snapshot.settings, pcIntervalMinutes: 42 } };
+  key = "rev-2:idle";
+  const thirdNonce = "c".repeat(43);
+  const updated = decodeRemoteEvidence(await read(thirdNonce, held));
+  assert.equal(snapshotReads, 2);
+  assert.equal(updated.snapshot.settings.pcIntervalMinutes, 42);
+});

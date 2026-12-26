@@ -56,6 +56,7 @@ import {
 } from "./notification-policy.ts";
 import { keepResolved, newlyResolved, problem, resolvedDays } from "./resolved-findings.ts";
 import {
+  createYamlParseCache,
   fixPaths,
   identity,
   InputError,
@@ -64,6 +65,7 @@ import {
   projectLabel,
   selectDirectory,
   type ProjectInputs,
+  type YamlParseCache,
 } from "./adapters/projects.ts";
 import { inspectInventory, validateGlobalToolSources } from "./adapters/inventory.ts";
 import { checkNativeVersions } from "./adapters/outdated.ts";
@@ -281,11 +283,13 @@ function folderCheck(
 }
 
 export class MonitoringCoordinator {
+  private readonly yamlCache: YamlParseCache = createYamlParseCache();
   private projectInspection = (
     project: Project,
     signal?: AbortSignal,
     ownerScopes?: readonly string[],
-  ) => inspectProject(project.path, signal, ownerScopes);
+    yamlCache?: YamlParseCache,
+  ) => inspectProject(project.path, signal, ownerScopes, yamlCache);
   private automaticProjectAllowed = (_project: Project) => true;
   private readonly dataDir: string;
   private readonly storage: MonitoringStorage;
@@ -364,11 +368,11 @@ export class MonitoringCoordinator {
               signal,
               onProgress,
               localProject && nativeVersionLookup
-                ? () =>
+                ? (targets) =>
                     nativeVersionLookup(
                       localProject.root,
                       localProject.packageManager,
-                      dependencies,
+                      targets,
                       signal,
                       (completed, total) =>
                         onProgress?.({ stage: "native-versions", completed, total }),
@@ -387,6 +391,7 @@ export class MonitoringCoordinator {
           previous,
           sources,
           options.inventoryReaders,
+          this.yamlCache,
         ));
     this.sourceFetch = options.sourceFetch ?? null;
     this.state = stored
@@ -521,6 +526,11 @@ export class MonitoringCoordinator {
   get revision() {
     return `${this.bootId}-${this.changes}`;
   }
+  /** Changes whenever durable monitoring state or live scan progress changes (what paired PCs receive). */
+  evidenceKey(): string {
+    this.updateNextDue();
+    return `${this.revision}:${JSON.stringify(this.scanProgress())}`;
+  }
   get mode() {
     return this.state.runtime.mode;
   }
@@ -593,6 +603,7 @@ export class MonitoringCoordinator {
       project: Project,
       signal?: AbortSignal,
       ownerScopes?: readonly string[],
+      yamlCache?: YamlParseCache,
     ) => Promise<ProjectInputs>,
     automatic: (project: Project) => boolean,
   ) {
@@ -730,9 +741,12 @@ export class MonitoringCoordinator {
     try {
       const root = await selectDirectory(path);
       // Scopes the last This PC scan found routed away from the public registry stay private here.
-      const inputs = await inspectProject(root, signal, [
-        ...new Set((this.state.inventory.managers ?? []).flatMap((m) => m.blockedScopes)),
-      ]);
+      const inputs = await inspectProject(
+        root,
+        signal,
+        [...new Set((this.state.inventory.managers ?? []).flatMap((m) => m.blockedScopes))],
+        this.yamlCache,
+      );
       const lookedUp: LookupResult = this.lookup
         ? await this.lookup(inputs.dependencies, signal)
         : {
@@ -1458,9 +1472,12 @@ export class MonitoringCoordinator {
       if (unsaved) throw new InputError(unsaved);
       if (project) {
         // Scopes the last This PC scan found routed away from the public registry stay private here.
-        const inputs = await this.projectInspection(project, signal, [
-          ...new Set((this.state.inventory.managers ?? []).flatMap((m) => m.blockedScopes)),
-        ]);
+        const inputs = await this.projectInspection(
+          project,
+          signal,
+          [...new Set((this.state.inventory.managers ?? []).flatMap((m) => m.blockedScopes))],
+          this.yamlCache,
+        );
         attempt.inputFingerprint = inputs.inputFingerprint;
         let lookedUp: LookupResult = {
           dependencies: inputs.dependencies,
@@ -1667,16 +1684,27 @@ export class MonitoringCoordinator {
             retainedFindingIds,
           ),
         );
-        findings = await this.withReleaseFacts(findings, publicUpdates, attempt, signal);
-        findings = await this.withExploited(findings, attempt, signal);
-        const lifecycle = await this.lifecycleFindings(
-          project.id,
-          project.name,
-          inputs.runtimes ?? [],
-          signal,
-        );
-        findings.push(...lifecycle.findings);
-        attempt.coverage.push(...lifecycle.notes);
+        const [released, exploited, lifecycle] = await Promise.all([
+          this.withReleaseFacts(findings, publicUpdates, signal),
+          this.withExploited(findings, signal),
+          this.lifecycleFindings(project.id, project.name, inputs.runtimes ?? [], signal),
+        ]);
+        findings = [
+          ...findings.map((finding, index) =>
+            finding.kind === "update"
+              ? released.findings[index]!
+              : finding.kind === "advisory"
+                ? exploited.findings[index]!
+                : finding,
+          ),
+          ...lifecycle.findings,
+        ];
+        attempt.coverage = [
+          ...attempt.coverage,
+          ...released.coverage,
+          ...exploited.coverage,
+          ...lifecycle.notes,
+        ];
         freshLifecycle = true;
         // A check that could not finish (no data, or a runtime file unread) is unknown, not clean.
         // ponytail: keeps all of the project's previous runtime findings until a complete check, even
@@ -1868,17 +1896,34 @@ export class MonitoringCoordinator {
         freshAdvisories = true;
         attempt.coverage = inventory.coverage;
         attempt.errors = inventory.errors;
-        findings = await this.withReleaseFacts(findings, publicUpdates, attempt, signal);
-        findings = await this.withExploited(findings, attempt, signal);
         const runtimes = pcRuntimes(this.state.inventory.managers ?? []);
-        const lifecycle = await this.lifecycleFindings(
-          this.state.device.id,
-          this.state.device.label,
-          runtimes.runtimes,
-          signal,
-        );
-        findings.push(...lifecycle.findings);
-        attempt.coverage = [...attempt.coverage, ...runtimes.notes, ...lifecycle.notes];
+        const [released, exploited, lifecycle] = await Promise.all([
+          this.withReleaseFacts(findings, publicUpdates, signal),
+          this.withExploited(findings, signal),
+          this.lifecycleFindings(
+            this.state.device.id,
+            this.state.device.label,
+            runtimes.runtimes,
+            signal,
+          ),
+        ]);
+        findings = [
+          ...findings.map((finding, index) =>
+            finding.kind === "update"
+              ? released.findings[index]!
+              : finding.kind === "advisory"
+                ? exploited.findings[index]!
+                : finding,
+          ),
+          ...lifecycle.findings,
+        ];
+        attempt.coverage = [
+          ...attempt.coverage,
+          ...released.coverage,
+          ...exploited.coverage,
+          ...runtimes.notes,
+          ...lifecycle.notes,
+        ];
         // The previous runtime findings stay unless Node.js was captured, an installed Bun's version
         // was read, and every product had data.
         freshLifecycle = lifecycle.complete && runtimes.complete;
@@ -2280,9 +2325,8 @@ export class MonitoringCoordinator {
    */
   private async withExploited(
     findings: Finding[],
-    attempt: Mutable<ScanRecord>,
     signal: AbortSignal,
-  ): Promise<Finding[]> {
+  ): Promise<{ findings: Finding[]; coverage: string[] }> {
     // The ID the advisory is filed under, then its other IDs.
     const cves = (finding: Finding) =>
       finding.kind === "advisory"
@@ -2292,7 +2336,7 @@ export class MonitoringCoordinator {
           ].filter(isCve)
         : [];
     const asked = new Set(findings.flatMap(cves));
-    if (!asked.size) return findings;
+    if (!asked.size) return { findings, coverage: [] };
     const { listed, released, note } = await loadExploited(
       this.storage,
       this.sourceFetch,
@@ -2300,8 +2344,7 @@ export class MonitoringCoordinator {
       Date.now(),
       signal,
     );
-    attempt.coverage = [
-      ...attempt.coverage,
+    const coverage = [
       ...(note ? [note] : []),
       ...(listed
         ? [
@@ -2309,14 +2352,17 @@ export class MonitoringCoordinator {
           ]
         : []),
     ];
-    if (!listed) return findings;
-    return findings.map((finding) => {
-      // The earliest day, where an advisory covers several listed CVE numbers.
-      const since = cves(finding)
-        .flatMap((cve) => listed.get(cve) ?? [])
-        .sort()[0];
-      return since ? { ...finding, knownExploitedSince: since } : finding;
-    });
+    if (!listed) return { findings, coverage };
+    return {
+      findings: findings.map((finding) => {
+        // The earliest day, where an advisory covers several listed CVE numbers.
+        const since = cves(finding)
+          .flatMap((cve) => listed.get(cve) ?? [])
+          .sort()[0];
+        return since ? { ...finding, knownExploitedSince: since } : finding;
+      }),
+      coverage,
+    };
   }
 
   /**
@@ -2327,9 +2373,8 @@ export class MonitoringCoordinator {
   private async withReleaseFacts(
     findings: Finding[],
     publicUpdates: ReadonlySet<string>,
-    attempt: Mutable<ScanRecord>,
     signal: AbortSignal,
-  ): Promise<Finding[]> {
+  ): Promise<{ findings: Finding[]; coverage: string[] }> {
     const key = (finding: Finding) =>
       publicUpdates.has(finding.id) &&
       finding.packageName !== null &&
@@ -2347,14 +2392,12 @@ export class MonitoringCoordinator {
           ].map((version) => ({ name: finding.packageName!, version }))
         : [],
     );
-    if (!candidates.length) return findings;
-    // The notes go on a new list: on This PC `attempt.coverage` is the inventory result's own array.
+    if (!candidates.length) return { findings, coverage: [] };
     if (this.state.settings.useDepsDev === false) {
-      attempt.coverage = [
-        ...attempt.coverage,
-        "deps.dev lookups are off; release age, license and provenance are unknown.",
-      ];
-      return findings;
+      return {
+        findings,
+        coverage: ["deps.dev lookups are off; release age, license and provenance are unknown."],
+      };
     }
     const { facts, checked, total } = await lookupReleaseFacts(
       candidates,
@@ -2366,38 +2409,39 @@ export class MonitoringCoordinator {
     // A stop is not thrown from here: the scan's dependencies or inventory are already replaced, and a
     // failed attempt would leave its findings, coverage and status out of step with them. The facts
     // that arrived are used, the rest read unknown, and the count below says how many were checked.
-    attempt.coverage = [
-      ...attempt.coverage,
-      `Release age, license and provenance (deps.dev): ${checked}/${total} releases, the installed versions included`,
-    ];
-    return findings.map((finding) => {
-      const name = key(finding);
-      const fact = name === null ? undefined : facts.get(name);
-      const latestAt =
-        name !== null && finding.latest
-          ? facts.get(`${finding.packageName}@${finding.latest.version}`)?.publishedAt
-          : undefined;
-      const installed =
-        name !== null && finding.installedVersion
-          ? facts.get(`${finding.packageName}@${finding.installedVersion}`)
-          : undefined;
-      const installedRelease = {
-        ...(installed?.publishedAt ? { publishedAt: installed.publishedAt } : {}),
-        ...(installed?.license ? { license: installed.license } : {}),
-        ...(installed?.provenance ? { provenance: true as const } : {}),
-      };
-      return {
-        ...finding,
-        ...(Object.keys(installedRelease).length ? { installedRelease } : {}),
-        ...(fact?.publishedAt ? { publishedAt: fact.publishedAt } : {}),
-        ...(fact?.license ? { license: fact.license } : {}),
-        ...(fact?.provenance ? { provenance: true as const } : {}),
-        ...(fact?.repository ? { sourceRepository: fact.repository } : {}),
-        ...(finding.latest && latestAt
-          ? { latest: { ...finding.latest, publishedAt: latestAt } }
-          : {}),
-      };
-    });
+    return {
+      coverage: [
+        `Release age, license and provenance (deps.dev): ${checked}/${total} releases, the installed versions included`,
+      ],
+      findings: findings.map((finding) => {
+        const name = key(finding);
+        const fact = name === null ? undefined : facts.get(name);
+        const latestAt =
+          name !== null && finding.latest
+            ? facts.get(`${finding.packageName}@${finding.latest.version}`)?.publishedAt
+            : undefined;
+        const installed =
+          name !== null && finding.installedVersion
+            ? facts.get(`${finding.packageName}@${finding.installedVersion}`)
+            : undefined;
+        const installedRelease = {
+          ...(installed?.publishedAt ? { publishedAt: installed.publishedAt } : {}),
+          ...(installed?.license ? { license: installed.license } : {}),
+          ...(installed?.provenance ? { provenance: true as const } : {}),
+        };
+        return {
+          ...finding,
+          ...(Object.keys(installedRelease).length ? { installedRelease } : {}),
+          ...(fact?.publishedAt ? { publishedAt: fact.publishedAt } : {}),
+          ...(fact?.license ? { license: fact.license } : {}),
+          ...(fact?.provenance ? { provenance: true as const } : {}),
+          ...(fact?.repository ? { sourceRepository: fact.repository } : {}),
+          ...(finding.latest && latestAt
+            ? { latest: { ...finding.latest, publishedAt: latestAt } }
+            : {}),
+        };
+      }),
+    };
   }
 
   private mergeFindings(

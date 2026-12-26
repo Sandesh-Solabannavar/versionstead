@@ -204,28 +204,94 @@ export async function inParallel<T>(
 // A bounded least-recently-used map. Concurrent loads of one key share a single request, and a
 // value that is no longer fresh goes to the loader so it can revalidate instead of refetching.
 // A failed load stores nothing: the stale value is kept only to revalidate, never to be served.
+// Each waiter keeps its own cancellation: aborting one rejects only that waiter, and the shared
+// load itself aborts only when every waiter has cancelled.
 function sharedLoads<V>(fresh: (value: V) => boolean) {
   const values = new Map<string, V>();
-  const loads = new Map<string, Promise<V>>();
-  return (key: string, load: (stale: V | undefined) => Promise<V>): Promise<V> => {
+  const loads = new Map<
+    string,
+    { controller: AbortController; waiters: number; promise: Promise<V> }
+  >();
+  return (
+    key: string,
+    load: (stale: V | undefined, signal: AbortSignal) => Promise<V>,
+    signal?: AbortSignal,
+  ): Promise<V> => {
+    if (signal?.aborted) return Promise.reject(stopped());
     const known = values.get(key);
     if (known !== undefined && fresh(known)) {
       values.delete(key);
       values.set(key, known);
       return Promise.resolve(known);
     }
-    const running = loads.get(key);
-    if (running) return running;
-    const started = load(known)
-      .then((value) => {
-        values.delete(key);
-        values.set(key, value);
-        if (values.size > cacheLimit) values.delete(values.keys().next().value!);
-        return value;
-      })
-      .finally(() => loads.delete(key));
-    loads.set(key, started);
-    return started;
+    let entry = loads.get(key);
+    let startLoad = false;
+    if (!entry) {
+      entry = {
+        controller: new AbortController(),
+        waiters: 0,
+        promise: undefined as unknown as Promise<V>,
+      };
+      loads.set(key, entry);
+      startLoad = true;
+    }
+    const current = entry;
+    current.waiters++;
+    let waiterReject: ((reason?: unknown) => void) | null = null;
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      current.waiters--;
+      if (current.waiters === 0) {
+        // Last waiter cancelled: abort the shared request and let its rejection settle this waiter
+        // so synchronous abort errors (e.g. AbortError) and retry suppression match single-caller behavior.
+        current.controller.abort();
+      } else {
+        settled = true;
+        waiterReject?.(stopped());
+      }
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (startLoad) {
+      current.promise = load(known, current.controller.signal)
+        .then((value) => {
+          values.delete(key);
+          values.set(key, value);
+          if (values.size > cacheLimit) values.delete(values.keys().next().value!);
+          return value;
+        })
+        .finally(() => loads.delete(key));
+      // Prevent an unhandled rejection if every waiter aborts before the shared load rejects.
+      current.promise.catch(() => {});
+    }
+    if (!signal) {
+      return current.promise.finally(() => {
+        current.waiters--;
+      });
+    }
+    return new Promise<V>((resolve, reject) => {
+      waiterReject = reject;
+      if (settled) {
+        reject(stopped());
+        return;
+      }
+      current.promise.then(
+        (value) => {
+          signal.removeEventListener("abort", onAbort);
+          if (settled) return;
+          settled = true;
+          if (!signal.aborted) current.waiters--;
+          resolve(value);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          if (settled) return;
+          settled = true;
+          if (!signal.aborted) current.waiters--;
+          reject(error);
+        },
+      );
+    });
   };
 }
 
@@ -400,41 +466,46 @@ export async function publicPackageVersions(
   cache: SourceCache = createSourceCache(),
 ) {
   if (!packageName(name)) throw new InputError("A public package identity is invalid.");
-  // ponytail: a shared request runs under its first requester's signal and deadline, which is
-  // enough while scans run one at a time; give each waiter its own cancellation if they overlap.
-  const entry = await cache.packages(name, async (stale) => {
-    const response = await exchange(
-      `https://registry.npmjs.org/${encodeURIComponent(name)}`,
-      {
-        headers: {
-          Accept: "application/vnd.npm.install-v1+json",
-          ...(stale?.etag ? { "If-None-Match": stale.etag } : {}),
+  const entry = await cache.packages(
+    name,
+    async (stale, sharedSignal) => {
+      const response = await exchange(
+        `https://registry.npmjs.org/${encodeURIComponent(name)}`,
+        {
+          headers: {
+            Accept: "application/vnd.npm.install-v1+json",
+            ...(stale?.etag ? { "If-None-Match": stale.etag } : {}),
+          },
         },
-      },
-      { fetcher, deadline, signal, sleep: cache.sleep },
-    );
-    if (response.status === 304 && stale?.etag) {
-      // The registry confirmed the stored metadata, which was validated when it was fetched.
-      await response.body?.cancel();
-      return { ...stale, checkedAt: Date.now() };
-    }
-    const metadata = object(await read(response, packageMetadataLimit));
-    if (metadata.name !== name)
-      throw new InputError("The package source returned another identity.");
-    const published = object(metadata.versions);
-    const latest = string(object(metadata["dist-tags"]).latest);
-    if (!latest || !semver.valid(latest) || Object.keys(published).length > 50000)
-      throw new InputError("The package source returned invalid versions.");
-    const etag = response.headers.get("etag");
-    return {
-      latest,
-      versions: Object.fromEntries(
-        Object.entries(published).map(([version, manifest]) => [version, versionDetails(manifest)]),
-      ),
-      etag: etag && entityTag.test(etag) ? etag : null,
-      checkedAt: Date.now(),
-    };
-  });
+        { fetcher, deadline, signal: sharedSignal, sleep: cache.sleep },
+      );
+      if (response.status === 304 && stale?.etag) {
+        // The registry confirmed the stored metadata, which was validated when it was fetched.
+        await response.body?.cancel();
+        return { ...stale, checkedAt: Date.now() };
+      }
+      const metadata = object(await read(response, packageMetadataLimit));
+      if (metadata.name !== name)
+        throw new InputError("The package source returned another identity.");
+      const published = object(metadata.versions);
+      const latest = string(object(metadata["dist-tags"]).latest);
+      if (!latest || !semver.valid(latest) || Object.keys(published).length > 50000)
+        throw new InputError("The package source returned invalid versions.");
+      const etag = response.headers.get("etag");
+      return {
+        latest,
+        versions: Object.fromEntries(
+          Object.entries(published).map(([version, manifest]) => [
+            version,
+            versionDetails(manifest),
+          ]),
+        ),
+        etag: etag && entityTag.test(etag) ? etag : null,
+        checkedAt: Date.now(),
+      };
+    },
+    signal,
+  );
   return {
     versions: Object.keys(entry.versions),
     latest: entry.latest,
@@ -529,34 +600,45 @@ export async function checkCandidateAdvisories(
   sleep: Sleep,
 ): Promise<string | null> {
   const key = (item: { name: string; version: string }) => `${item.name}@${item.version}`;
-  const unique = [...new Map(candidates.map((item) => [key(item), item])).values()];
-  if (!unique.length) return null;
-  const deadline = Date.now() + Math.max(90000, Math.ceil(unique.length / 100) * 12000 + 12000);
-  let checked = 0;
-  for (let offset = 0; offset < unique.length; offset += 100) {
-    if (signal?.aborted) break;
-    const batch = unique.slice(offset, offset + 100);
-    try {
-      const answers = await advisoryBatch(batch, { fetcher, deadline, signal, sleep });
-      const known = new Map(batch.map((item, i) => [key(item), answers[i]!.map(({ id }) => id)]));
-      for (const item of candidates) {
-        const ids = known.get(key(item));
-        if (ids)
-          signals.set(item.id, {
-            // No metadata was read for this item: its other answers stay unchecked.
-            ...(signals.get(item.id) ?? {
-              deprecated: undefined,
-              installScript: null,
-              candidateDeprecated: undefined,
-            }),
-            [item.latest ? "latestAdvisories" : "candidateAdvisories"]: ids.slice(0, 200),
-          });
-      }
-      checked += batch.length;
-    } catch {
-      // Unknown for this scan; the count below says how many were checked.
-    }
+  const byKey = new Map<string, { id: string; name: string; version: string; latest?: true }[]>();
+  for (const item of candidates) {
+    const k = key(item);
+    const group = byKey.get(k);
+    if (group) group.push(item);
+    else byKey.set(k, [item]);
   }
+  const unique = [...byKey.values()].map((group) => group[0]!);
+  if (!unique.length) return null;
+  const batches: (typeof unique)[] = [];
+  for (let offset = 0; offset < unique.length; offset += 100)
+    batches.push(unique.slice(offset, offset + 100));
+  const deadline = Date.now() + Math.max(90000, Math.ceil(batches.length / 4) * 12000 + 12000);
+  let checked = 0;
+  await inParallel(
+    batches,
+    async (batch) => {
+      try {
+        const answers = await advisoryBatch(batch, { fetcher, deadline, signal, sleep });
+        for (let i = 0; i < batch.length; i++) {
+          const ids = answers[i]!.map(({ id }) => id).slice(0, 200);
+          for (const item of byKey.get(key(batch[i]!)) ?? [])
+            signals.set(item.id, {
+              // No metadata was read for this item: its other answers stay unchecked.
+              ...(signals.get(item.id) ?? {
+                deprecated: undefined,
+                installScript: null,
+                candidateDeprecated: undefined,
+              }),
+              [item.latest ? "latestAdvisories" : "candidateAdvisories"]: ids,
+            });
+        }
+        checked += batch.length;
+      } catch {
+        // Unknown for this scan; the count below says how many were checked.
+      }
+    },
+    signal,
+  );
   return `Known advisories for update candidates (OSV): ${checked}/${unique.length} versions`;
 }
 
@@ -626,35 +708,42 @@ export async function lookupAdvisories(
   const errors: string[] = [];
   // Each advisory id with the `modified` time that querybatch reported for it.
   const advisoryIds = new Map<string, string | null>();
+  const advisoryBatches: (typeof unique)[] = [];
+  for (let offset = 0; offset < unique.length; offset += 100)
+    advisoryBatches.push(unique.slice(offset, offset + 100));
   const advisoryDeadline =
-    Date.now() + Math.max(90000, Math.ceil(unique.length / 100) * 12000 + 12000);
+    Date.now() + Math.max(90000, Math.ceil(advisoryBatches.length / 4) * 12000 + 12000);
+  let advisoryCompleted = 0;
   onProgress?.({ stage: "advisories", completed: 0, total: unique.length });
-  for (let offset = 0; offset < unique.length; offset += 100) {
-    if (signal?.aborted) break;
-    const batch = unique.slice(offset, offset + 100);
-    try {
-      const answers = await advisoryBatch(batch, stage(advisoryDeadline));
-      for (let i = 0; i < batch.length; i++)
-        ids.set(
-          key(batch[i]!),
-          answers[i]!.map(({ id, modified }) => {
-            if (!advisoryIds.has(id)) advisoryIds.set(id, modified);
-            return id;
-          }),
+  await inParallel(
+    advisoryBatches,
+    async (batch) => {
+      try {
+        const answers = await advisoryBatch(batch, stage(advisoryDeadline));
+        for (let i = 0; i < batch.length; i++)
+          ids.set(
+            key(batch[i]!),
+            answers[i]!.map(({ id, modified }) => {
+              if (!advisoryIds.has(id)) advisoryIds.set(id, modified);
+              return id;
+            }),
+          );
+      } catch {
+        errors.push(
+          "Known-advisory lookup failed or returned incomplete data; this is not a clean result.",
         );
-    } catch {
-      errors.push(
-        "Known-advisory lookup failed or returned incomplete data; this is not a clean result.",
-      );
-      for (const item of batch) failed.add(key(item));
-    } finally {
-      onProgress?.({
-        stage: "advisories",
-        completed: offset + batch.length,
-        total: unique.length,
-      });
-    }
-  }
+        for (const item of batch) failed.add(key(item));
+      } finally {
+        advisoryCompleted += batch.length;
+        onProgress?.({
+          stage: "advisories",
+          completed: advisoryCompleted,
+          total: unique.length,
+        });
+      }
+    },
+    signal,
+  );
   const details = new Map<string, Record<string, unknown>>();
   const detailIds = [...advisoryIds];
   const detailDeadline =
@@ -665,17 +754,26 @@ export async function lookupAdvisories(
     detailIds,
     async ([id, modified]) => {
       try {
-        const load = async () =>
+        const load = async (sharedSignal: AbortSignal | undefined) =>
           object(
             await json(
               `https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`,
               {},
-              stage(detailDeadline),
+              { fetcher, deadline: detailDeadline, signal: sharedSignal, sleep: cache.sleep },
             ),
           );
         // OSV changes `modified` whenever it changes a record, so an id and its modified time
         // name one immutable version. Without a modified time the record is fetched every time.
-        details.set(id, await (modified ? cache.advisories(`${id} ${modified}`, load) : load()));
+        details.set(
+          id,
+          await (modified
+            ? cache.advisories(
+                `${id} ${modified}`,
+                (_stale, sharedSignal) => load(sharedSignal),
+                signal,
+              )
+            : load(signal)),
+        );
       } catch {
         errors.push(
           "Some advisory details are unavailable; affected IDs are retained with unknown severity.",
@@ -707,7 +805,7 @@ export async function lookupDependencies(
   fetcher: typeof fetch = fetch,
   signal?: AbortSignal,
   onProgress?: (progress: LookupProgress) => void,
-  nativeCheck?: () => Promise<NativeVersions>,
+  nativeCheck?: (targets: readonly Dependency[]) => Promise<NativeVersions>,
   cache: SourceCache = createSourceCache(),
 ): Promise<LookupResult> {
   const result: Omit<LookupResult, "dependencies"> & { dependencies: CheckedDependency[] } = {
@@ -723,14 +821,42 @@ export async function lookupDependencies(
     signals: new Map(),
   };
   const candidates = result.dependencies.filter(eligible);
+  const direct = candidates.filter((dep) => dep.role !== "transitive");
   const versionKey = (dep: CheckedDependency) => `${dep.packageName}@${dep.resolved}`;
-  const looked = await lookupAdvisories(
-    candidates.map((dep) => ({ name: dep.packageName, version: dep.resolved! })),
-    fetcher,
-    signal,
-    cache,
-    onProgress,
-  );
+  // Every direct name is read from npm metadata for deprecation and install-script flags, and to
+  // compute versions and narrow any native package-manager check. Run it alongside OSV lookups.
+  const directNames = [...new Set(direct.map((dep) => dep.packageName))];
+  const versionDeadline =
+    Date.now() + Math.max(90000, Math.ceil(directNames.length / 4) * 12000 + 12000);
+  const metadataByName = new Map<string, Awaited<ReturnType<typeof publicPackageVersions>>>();
+  const failedRegistryNames = new Set<string>();
+  let versionCount = 0;
+  onProgress?.({ stage: "versions", completed: 0, total: directNames.length });
+  const [looked] = await Promise.all([
+    lookupAdvisories(
+      candidates.map((dep) => ({ name: dep.packageName, version: dep.resolved! })),
+      fetcher,
+      signal,
+      cache,
+      onProgress,
+    ),
+    inParallel(
+      directNames,
+      async (name) => {
+        try {
+          metadataByName.set(
+            name,
+            await publicPackageVersions(name, fetcher, versionDeadline, signal, cache),
+          );
+        } catch {
+          failedRegistryNames.add(name);
+        } finally {
+          onProgress?.({ stage: "versions", completed: ++versionCount, total: directNames.length });
+        }
+      },
+      signal,
+    ),
+  ]);
   result.errors.push(...looked.errors);
   for (const dep of candidates) {
     const advisories = looked.found.get(versionKey(dep));
@@ -749,10 +875,34 @@ export async function lookupDependencies(
     result.coverage.push(
       `OSV npm version queries: ${candidates.filter((d) => d.advisoryStatus === "checked").length}/${candidates.length} resolved dependency records`,
     );
-  if (nativeCheck) {
-    const native = await nativeCheck();
+  const registryVersions = new Map<
+    string,
+    { compatible: string | null; latest: string | null; validRange: boolean }
+  >();
+  for (const dep of direct) {
+    const metadata = metadataByName.get(dep.packageName);
+    if (!metadata) continue;
+    const range = requestedRange(dep);
+    const validRange = Boolean(range && semver.validRange(range));
+    const compatible = validRange ? semver.maxSatisfying(metadata.versions, range!) : null;
+    registryVersions.set(dep.id, {
+      compatible: compatible && semver.gt(compatible, dep.resolved!) ? compatible : null,
+      latest: semver.gt(metadata.latest, dep.resolved!) ? metadata.latest : null,
+      validRange,
+    });
+  }
+  // Narrow native package-manager outdated checks to records where the package manager can differ
+  // from plain SemVer registry evaluation: in-range candidates, un-evaluable ranges (e.g. tags or
+  // unresolved catalogs), or names whose registry read failed.
+  const nativeTargets = direct.filter((dep) => {
+    const preview = registryVersions.get(dep.id);
+    return !preview || !preview.validRange || preview.compatible !== null;
+  });
+  const nativeCheckedIds = new Set<string>();
+  if (nativeCheck && nativeTargets.length > 0 && !signal?.aborted) {
+    const native = await nativeCheck(nativeTargets);
     result.coverage.push(...native.coverage);
-    for (const dep of candidates.filter((candidate) => candidate.role !== "transitive")) {
+    for (const dep of direct) {
       const versions = native.checked.get(dep.id);
       if (!versions) continue;
       dep.availableVersion =
@@ -762,61 +912,42 @@ export async function lookupDependencies(
       dep.latestVersion = semver.gt(versions.latest, dep.resolved!) ? versions.latest : null;
       dep.versionSource = versions.source;
       dep.versionStatus = "checked";
+      nativeCheckedIds.add(dep.id);
       result.versionChecked!.add(dep.id);
     }
   }
-  const direct = candidates.filter((dep) => dep.role !== "transitive");
-  const versionCandidates = direct.filter((dep) => !result.versionChecked!.has(dep.id));
+  const versionCandidates = direct.filter((dep) => !nativeCheckedIds.has(dep.id));
   const versionNames = new Set(versionCandidates.map((dep) => dep.packageName));
-  // Every direct name is read, including those the package manager checked, for deprecation and
-  // install-script flags; versions come from the registry only where the package manager did not answer.
-  const directNames = [...new Set(direct.map((dep) => dep.packageName))];
-  const versionDeadline =
-    Date.now() + Math.max(90000, Math.ceil(directNames.length / 4) * 12000 + 12000);
-  let versionCount = 0;
-  let checkedVersions = 0;
-  let checkedSignals = 0;
-  onProgress?.({ stage: "versions", completed: 0, total: directNames.length });
-  await inParallel(
-    directNames,
-    async (name) => {
-      try {
-        const metadata = await publicPackageVersions(name, fetcher, versionDeadline, signal, cache);
-        const { versions, latest } = metadata;
-        for (const dep of versionCandidates.filter((d) => d.packageName === name)) {
-          const range = requestedRange(dep);
-          const compatible =
-            range && semver.validRange(range) ? semver.maxSatisfying(versions, range) : null;
-          dep.availableVersion =
-            compatible && semver.gt(compatible, dep.resolved!) ? compatible : null;
-          dep.latestVersion = semver.gt(latest, dep.resolved!) ? latest : null;
-          dep.versionStatus = "checked";
-          dep.versionSource = "npm registry";
-          result.versionChecked!.add(dep.id);
-        }
-        if (versionNames.has(name)) checkedVersions++;
-        for (const dep of direct.filter((d) => d.packageName === name))
-          result.signals!.set(
-            dep.id,
-            readSignals(metadata.details, dep.resolved!, dep.availableVersion ?? dep.latestVersion),
-          );
-        checkedSignals++;
-      } catch {
-        for (const dep of versionCandidates.filter((d) => d.packageName === name))
-          dep.versionStatus = "failed";
-        if (versionNames.has(name))
-          result.errors.push(
-            "Public-registry version lookup failed; unavailable update evidence remains unknown.",
-          );
-        result.errors.push(
-          "Deprecation and install-script checks failed for some packages; their previous results are kept and new ones are unknown.",
-        );
-      } finally {
-        onProgress?.({ stage: "versions", completed: ++versionCount, total: directNames.length });
-      }
-    },
-    signal,
-  );
+  for (const dep of versionCandidates) {
+    const preview = registryVersions.get(dep.id);
+    if (preview) {
+      dep.availableVersion = preview.compatible;
+      dep.latestVersion = preview.latest;
+      dep.versionStatus = "checked";
+      dep.versionSource = "npm registry";
+      result.versionChecked!.add(dep.id);
+    } else {
+      dep.versionStatus = "failed";
+    }
+  }
+  for (const dep of direct) {
+    const metadata = metadataByName.get(dep.packageName);
+    if (metadata)
+      result.signals!.set(
+        dep.id,
+        readSignals(metadata.details, dep.resolved!, dep.availableVersion ?? dep.latestVersion),
+      );
+  }
+  if ([...versionNames].some((name) => failedRegistryNames.has(name)))
+    result.errors.push(
+      "Public-registry version lookup failed; unavailable update evidence remains unknown.",
+    );
+  if (failedRegistryNames.size > 0)
+    result.errors.push(
+      "Deprecation and install-script checks failed for some packages; their previous results are kept and new ones are unknown.",
+    );
+  const checkedVersions = [...versionNames].filter((name) => metadataByName.has(name)).length;
+  const checkedSignals = metadataByName.size;
   const candidateNote = await checkCandidateAdvisories(
     direct.flatMap((dep) => {
       const version = dep.availableVersion ?? dep.latestVersion;

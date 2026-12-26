@@ -37,7 +37,7 @@ import {
 import { RemoteUpdateBroker, RemoteUpdateRefused } from "./remote-updates.ts";
 import type { LogEvent } from "./events.ts";
 import { features, type MonitoringCoordinator } from "./monitoring.ts";
-import { InputError, inspectProject, object } from "./adapters/projects.ts";
+import { InputError, inspectProject, object, type YamlParseCache } from "./adapters/projects.ts";
 import { discoverTools, inspectGit, runTool } from "./adapters/development-tools.ts";
 import {
   providerAccount,
@@ -411,7 +411,7 @@ export class ApplicationService {
         "Connection has not been checked since monitoring started. Last received evidence is retained.",
     }));
     coordinator.configureProjectInspection(
-      (p, signal, ownerScopes) => this.inspect(p, signal, ownerScopes),
+      (p, signal, ownerScopes, yamlCache) => this.inspect(p, signal, ownerScopes, yamlCache),
       (p) =>
         !p.repository ||
         (this.state.preferences.automaticRepositoryScans &&
@@ -1142,7 +1142,12 @@ export class ApplicationService {
       this.state.preferences.automaticRepositoryScans,
     );
   }
-  private async inspect(project: Project, signal?: AbortSignal, ownerScopes?: readonly string[]) {
+  private async inspect(
+    project: Project,
+    signal?: AbortSignal,
+    ownerScopes?: readonly string[],
+    yamlCache?: YamlParseCache,
+  ) {
     if (project.repository) {
       const provider = this.provider(project.repository.provider, project.repository.slot);
       if (!provider.enabled || !provider.account)
@@ -1151,11 +1156,11 @@ export class ApplicationService {
         );
       return this.withProviderToken(
         provider.kind,
-        (token) => inspectRepository(project, token, this.fetcher, signal, ownerScopes),
+        (token) => inspectRepository(project, token, this.fetcher, signal, ownerScopes, yamlCache),
         project.repository.slot,
       );
     }
-    const result = await inspectProject(project.path, signal, ownerScopes);
+    const result = await inspectProject(project.path, signal, ownerScopes, yamlCache);
     // A failed inspection keeps the last recorded context, and says so; only turning Git context off
     // clears it.
     if (this.state.preferences.gitEnabled) {
@@ -1308,6 +1313,7 @@ export class ApplicationService {
       port,
       certificate,
       snapshot: () => this.coordinator.snapshot(),
+      evidenceKey: () => this.coordinator.evidenceKey(),
       pair: (code, label, deviceId, back) => this.acceptPairing(code, label, deviceId, back),
       authenticate: (token) => this.authenticateClient(token),
       scan: (id, projectId) => {

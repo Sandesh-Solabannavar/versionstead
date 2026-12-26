@@ -3,7 +3,14 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import semver from "semver";
 import type { Installation } from "@versionstead/contracts/monitoring";
-import { identity, InputError, inspectProject, object, readSelectedFile } from "./projects.ts";
+import {
+  identity,
+  InputError,
+  inspectProject,
+  object,
+  readSelectedFile,
+  type YamlParseCache,
+} from "./projects.ts";
 
 type Writable<T> = { -readonly [K in keyof T]: T[K] };
 export type PnpmGlobals = {
@@ -55,6 +62,7 @@ export async function readPnpmGlobals(
   directory: string,
   registry: PnpmRegistry = { private: false, scopes: [] },
   signal?: AbortSignal,
+  yamlCache?: YamlParseCache,
 ): Promise<PnpmGlobals> {
   const result: PnpmGlobals = {
     installations: [],
@@ -101,7 +109,7 @@ export async function readPnpmGlobals(
       ).sort();
       // An install folder with nothing asked for has no lockfile to read.
       if (!asked.length) continue;
-      const inputs = await inspectProject(folder, signal, registry.scopes);
+      const inputs = await inspectProject(folder, signal, registry.scopes, yamlCache);
       const found = asked.map((name): Writable<Installation> => {
         const tool = inputs.dependencies.find(
           (dependency) =>

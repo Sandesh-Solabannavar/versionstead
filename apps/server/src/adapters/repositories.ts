@@ -10,6 +10,7 @@ import {
   plainMessage,
   string,
   type ProjectInputs,
+  type YamlParseCache,
 } from "./projects.ts";
 import { readSource, readSourceResponse, SourceHttpError } from "./source-http.ts";
 
@@ -452,8 +453,9 @@ export async function inspectRepository(
   fetcher: typeof fetch = fetch,
   signal?: AbortSignal,
   ownerScopes: readonly string[] = [],
+  yamlCache?: YamlParseCache,
 ) {
-  const inputs = await repositoryInputs(project, token, fetcher, signal, ownerScopes);
+  const inputs = await repositoryInputs(project, token, fetcher, signal, ownerScopes, yamlCache);
   // Alerts change without a commit, so every scan reads them, outside the commit cache.
   const alerts = await repositoryAlerts(project.repository!, token, fetcher, signal);
   const directory = project.repository!.directory;
@@ -475,6 +477,7 @@ async function repositoryInputs(
   fetcher: typeof fetch,
   signal: AbortSignal | undefined,
   ownerScopes: readonly string[],
+  yamlCache?: YamlParseCache,
 ) {
   const source = project.repository;
   if (
@@ -608,6 +611,7 @@ async function repositoryInputs(
     },
     signal,
     ownerScopes,
+    yamlCache,
   );
   inputs.repositoryCommit = commit;
   inputs.coverage.unshift(

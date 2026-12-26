@@ -17,6 +17,7 @@ import { MonitoringCoordinator, keepHistory } from "../dist/monitoring.js";
 import { MonitoringStorage } from "../dist/storage.js";
 import { StartupFailure } from "../dist/runtime.js";
 import {
+  createYamlParseCache,
   inspectProject,
   inspectProjectFiles,
   InputError,
@@ -755,6 +756,51 @@ test("aborting an inspection rejects at once and terminates its lockfile worker"
   assert.equal(workers[0].messages, 0);
 });
 
+test("yaml parse cache reuses validated pnpm parses by content digest and never caches invalid files", async (t) => {
+  const workers = watchWorkers(t, () => {});
+  const cache = createYamlParseCache();
+  let lockfile =
+    "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      a:\n        specifier: ^1.0.0\n        version: 1.0.0\npackages:\n  a@1.0.0:\n    resolution: {integrity: sha512-x}\nsnapshots:\n  a@1.0.0: {}\n";
+  const read = async (name: string) =>
+    name === "package.json"
+      ? '{"dependencies":{"a":"^1.0.0"}}'
+      : name === "pnpm-lock.yaml"
+        ? lockfile
+        : null;
+  const first = await inspectProjectFiles(read, undefined, [], cache);
+  assert.equal(workers.length, 1);
+  const second = await inspectProjectFiles(read, undefined, [], cache);
+  assert.equal(
+    workers.length,
+    1,
+    "Unchanged pnpm-lock.yaml reuses the cached parse without a worker",
+  );
+  assert.deepEqual(second.dependencies, first.dependencies);
+  assert.equal(second.inputFingerprint, first.inputFingerprint);
+
+  // Changed content parses in a new worker.
+  lockfile = lockfile.replaceAll("1.0.0", "1.0.1");
+  const third = await inspectProjectFiles(
+    async (name) =>
+      name === "package.json"
+        ? '{"dependencies":{"a":"^1.0.1"}}'
+        : name === "pnpm-lock.yaml"
+          ? lockfile
+          : null,
+    undefined,
+    [],
+    cache,
+  );
+  assert.equal(workers.length, 2);
+  assert.equal(third.dependencies[0].resolved, "1.0.1");
+
+  // Malformed YAML is never cached.
+  lockfile = "lockfileVersion: [unterminated";
+  await assert.rejects(inspectProjectFiles(read, undefined, [], cache), /malformed/);
+  await assert.rejects(inspectProjectFiles(read, undefined, [], cache), /malformed/);
+  assert.equal(workers.length, 4);
+});
+
 test("removing a project or stopping the coordinator terminates its lockfile parse", async (t) => {
   let coordinator;
   t.after(() => coordinator?.close());
@@ -1200,8 +1246,9 @@ test("a failed OSV batch remains unverified while later batches collect advisory
       if (href.endsWith("/querybatch")) {
         const queries = JSON.parse(String(options.body)).queries;
         batches.push(queries.length);
-        // The first batch and its one retry are unavailable.
-        if (batches.length <= 2) return new Response("OSV unavailable", { status: 503 });
+        // The 100-package batch and its one retry are unavailable; the remaining batch succeeds.
+        if (queries.some((query) => query.package.name === "osv-batch-0"))
+          return new Response("OSV unavailable", { status: 503 });
         return Response.json({
           results: queries.map((query) =>
             query.package.name === "osv-batch-120" ? { vulns: [{ id: "GHSA-late-batch" }] } : {},
@@ -1225,8 +1272,13 @@ test("a failed OSV batch remains unverified while later batches collect advisory
     undefined,
     createSourceCache(async () => {}),
   );
-  // The last is the question about the one direct dependency's update candidate.
-  assert.deepEqual(batches, [100, 100, 21, 1]);
+  // The two installed batches (100 retried once, 21 once) run in parallel, followed by the one
+  // direct dependency's update candidate.
+  assert.equal(batches.at(-1), 1);
+  assert.deepEqual(
+    batches.slice(0, -1).sort((a, b) => b - a),
+    [100, 100, 21],
+  );
   for (let index = 0; index < result.dependencies.length; index++)
     assert.equal(result.dependencies[index].advisoryStatus, index < 100 ? "failed" : "checked");
   assert.deepEqual(result.dependencies[120].advisoryIds, ["GHSA-late-batch"]);
@@ -1236,10 +1288,11 @@ test("a failed OSV batch remains unverified while later batches collect advisory
   assert.ok(
     result.coverage.includes("OSV npm version queries: 21/121 resolved dependency records"),
   );
-  assert.deepEqual(
-    progress.filter((value) => value.stage === "advisories"),
-    [0, 100, 121].map((completed) => ({ stage: "advisories", completed, total: 121 })),
-  );
+  const advisoryProgress = progress.filter((value) => value.stage === "advisories");
+  assert.equal(advisoryProgress.length, 3);
+  assert.deepEqual(advisoryProgress[0], { stage: "advisories", completed: 0, total: 121 });
+  assert.deepEqual(advisoryProgress[2], { stage: "advisories", completed: 121, total: 121 });
+  assert.ok(advisoryProgress[1].completed === 21 || advisoryProgress[1].completed === 100);
 });
 
 test("project lookups check every unique direct name beyond 100 with bounded concurrency and isolated failures", async (t) => {

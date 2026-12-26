@@ -127,6 +127,7 @@ export async function lookupReleaseFacts(
   onProgress?.(0, missing.length);
   if (fetcher && missing.length) {
     const deadline = Date.now() + Math.max(90_000, Math.ceil(missing.length / 4) * 12_000 + 12_000);
+    const pendingWrites: { key: string; value: unknown; fetchedAt: string }[] = [];
     // ponytail: while deps.dev hangs, every unknown release is asked again on each scan, up to
     // ceil(n/4) x 12 s per scan (four at a time, within this budget); stop after repeated failures
     // if scans noticeably stall.
@@ -175,15 +176,11 @@ export async function lookupReleaseFacts(
           facts.set(`${candidate.name}@${candidate.version}`, value);
           // Used for this scan either way; without its publish time the release is asked again.
           if (value.publishedAt !== null)
-            try {
-              cache.writeSource(
-                cacheKey(candidate),
-                { ...value, repository: repository ?? null },
-                new Date().toISOString(),
-              );
-            } catch {
-              // Used for this scan; an unsaved answer is asked again next time.
-            }
+            pendingWrites.push({
+              key: cacheKey(candidate),
+              value: { ...value, repository: repository ?? null },
+              fetchedAt: new Date().toISOString(),
+            });
         } catch {
           // Unknown for this scan: deps.dev may not know the release yet, or be unreachable.
         } finally {
@@ -192,6 +189,23 @@ export async function lookupReleaseFacts(
       },
       signal,
     );
+    if (pendingWrites.length) {
+      if (cache.writeSources) {
+        try {
+          cache.writeSources(pendingWrites);
+        } catch {
+          // Used for this scan; unsaved answers are asked again next time.
+        }
+      } else {
+        for (const entry of pendingWrites) {
+          try {
+            cache.writeSource(entry.key, entry.value, entry.fetchedAt);
+          } catch {
+            // Used for this scan; an unsaved answer is asked again next time.
+          }
+        }
+      }
+    }
     try {
       cache.pruneSources("deps.dev:", 10_000);
     } catch {

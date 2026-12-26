@@ -45,6 +45,8 @@ export type SourceStore = {
   readSource(key: string): { value: unknown; fetchedAt: string } | null;
   /** `fetchedAt` is an ISO 8601 UTC time (`toISOString()`), which pruning sorts as text. */
   writeSource(key: string, value: unknown, fetchedAt: string): void;
+  /** Writes multiple cache entries in one transaction when supported. */
+  writeSources?(entries: readonly { key: string; value: unknown; fetchedAt: string }[]): void;
   /** Keeps the newest `keep` entries whose key starts with `prefix`. */
   pruneSources(prefix: string, keep: number): void;
 };
@@ -360,6 +362,18 @@ export class MonitoringStorage implements SourceStore {
     this.stmt(
       "INSERT INTO source_cache(key,value,fetched_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,fetched_at=excluded.fetched_at",
     ).run(key, JSON.stringify(value), fetchedAt);
+  }
+
+  writeSources(entries: readonly { key: string; value: unknown; fetchedAt: string }[]) {
+    if (!entries.length) return;
+    this.sources();
+    const upsert = this.stmt(
+      "INSERT INTO source_cache(key,value,fetched_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,fetched_at=excluded.fetched_at",
+    );
+    this.transaction(() => {
+      for (const entry of entries)
+        upsert.run(entry.key, JSON.stringify(entry.value), entry.fetchedAt);
+    });
   }
 
   pruneSources(prefix: string, keep: number) {
