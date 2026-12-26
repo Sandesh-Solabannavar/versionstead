@@ -491,11 +491,14 @@ export async function runSmoke() {
   await showWindow();
   await clickButton("Add project");
   // Waited for: on a slow PC the dialog is not open, or still moving into place, after 100 ms.
+  // Measured against the page without its scrollbar, which is where a dialog is centered: Windows
+  // scrollbars take 15 px, and the window's own width put the dialog 7.5 px off.
   const centered: unknown = await window.webContents.executeJavaScript(`new Promise(resolve => {
     const deadline = Date.now() + 5000;
     const check = () => {
       const rect = document.querySelector('.form-dialog[open]')?.getBoundingClientRect();
-      const off = rect && [rect.x + rect.width / 2 - innerWidth / 2, rect.y + rect.height / 2 - innerHeight / 2];
+      const { clientWidth, clientHeight } = document.documentElement;
+      const off = rect && [rect.x + rect.width / 2 - clientWidth / 2, rect.y + rect.height / 2 - clientHeight / 2];
       if (off && Math.abs(off[0]) <= 1 && Math.abs(off[1]) <= 1) resolve(true);
       else if (Date.now() > deadline) resolve(off ? 'off by ' + off.join(', ') + ' px' : 'it did not open');
       else setTimeout(check, 100);
