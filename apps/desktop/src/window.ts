@@ -10,6 +10,7 @@ import {
   type WindowBounds,
   type WindowPreferences,
 } from "@versionstead/contracts/desktop";
+import type { AttentionCounts } from "@versionstead/contracts/monitoring";
 import { writeFileAtomically } from "@versionstead/server/atomic-write";
 import { externalApplicationUrl } from "./navigation.js";
 
@@ -265,9 +266,33 @@ export function buildContextMenuTemplate(
 export function traySignature(
   runtime: { host: string; mode: string } | null,
   paused: boolean,
+  attention: AttentionCounts | null = null,
 ): string {
   if (!runtime) return "disconnected";
-  return `connected:${paused ? "paused" : "active"}:${runtime.host}:${runtime.mode}`;
+  const counts = trayAttention(attention);
+  return `connected:${paused ? "paused" : "active"}:${runtime.host}:${runtime.mode}${counts ? `:${counts}` : ""}`;
+}
+
+/** "3 to fix · 1 not checked", or null when there is neither: that is not a claim that all is well. */
+export function trayAttention(attention: AttentionCounts | null): string | null {
+  return (
+    [
+      attention?.fixable && `${attention.fixable} to fix`,
+      attention?.incomplete && `${attention.incomplete} not checked`,
+    ]
+      .filter(Boolean)
+      .join(" · ") || null
+  );
+}
+
+export function trayTooltip(
+  connected: boolean,
+  paused: boolean,
+  attention: AttentionCounts | null,
+): string {
+  if (!connected) return "Versionstead — coordinator disconnected";
+  const state = [paused && "scans paused", trayAttention(attention)].filter(Boolean).join(" · ");
+  return `Versionstead — ${state || "monitoring"}`;
 }
 
 /** Reveals a `show: false` window on `ready-to-show` (with `did-finish-load` fallback so Linux/headless

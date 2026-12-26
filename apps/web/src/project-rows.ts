@@ -1,5 +1,16 @@
-import type { Dependency, Finding, Project } from "@versionstead/contracts/monitoring";
-import { compareFindings, dependencyFindings } from "./monitoring-view.ts";
+import type {
+  Dependency,
+  Finding,
+  Project,
+  ScanEvidence,
+} from "@versionstead/contracts/monitoring";
+import {
+  compareFindings,
+  dependencyFindings,
+  findingCounts,
+  findingsRetained,
+  plural,
+} from "./monitoring-view.ts";
 import { updateKind } from "./versions.ts";
 
 export type DependencyView =
@@ -17,6 +28,25 @@ export type DependencyRow = {
   findings: Finding[];
   views: ReadonlySet<DependencyView>;
 };
+
+/** "41 advisories · 106 updates", from the findings no rule hides; without any, what that rests on. */
+export function projectSummary(
+  evidence: Pick<ScanEvidence, "status" | "lastSuccess">,
+  findings: readonly Finding[],
+  deviceId: string,
+): string {
+  const counts = findingCounts(findings, deviceId);
+  const found = [
+    counts.advisories && plural(counts.advisories, "advisory", "advisories"),
+    counts.updates && plural(counts.updates, "update"),
+    counts.lifecycle && plural(counts.lifecycle, "lifecycle notice"),
+  ].filter(Boolean);
+  if (found.length) return found.join(" · ");
+  if (evidence.lastSuccess === null) return "No successful scan yet";
+  return findingsRetained(evidence.status)
+    ? "No findings in earlier evidence"
+    : "No recorded findings";
+}
 
 /** A lookup that failed or never ran for a dependency it applies to: its result is unknown, not clean. */
 const unchecked = (dependency: Dependency) =>

@@ -1,13 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
+import { attentionCounts } from "@versionstead/contracts/attention";
 import { validateProjectChanges } from "@versionstead/contracts/project-settings";
 import {
   decodeMonitoringProgress,
   decodeMonitoringSnapshot,
   isHourMinute,
+  maxProjects,
   notificationScopes,
   type ActiveScan,
   type CreateFindingRule,
+  type Diagnostics,
   type Finding,
   type FindingRule,
   type GlobalToolSource,
@@ -28,6 +31,7 @@ import {
   MonitoringStorage,
   type StoredMonitoring,
 } from "./storage.ts";
+import { readDiagnostics } from "./diagnostics.ts";
 import { createRule, expiredRuleIds, matchingRule, ruleIndex, scopeKey } from "./finding-rules.ts";
 import { inQuietHours, latestDailyTime, notificationEligible } from "./notification-policy.ts";
 import { keepResolved, newlyResolved, resolvedDays } from "./resolved-findings.ts";
@@ -127,6 +131,7 @@ export class MonitoringCoordinator {
   private projectInspection = (project: Project, signal?: AbortSignal) =>
     inspectProject(project.path, signal);
   private automaticProjectAllowed = (_project: Project) => true;
+  private readonly dataDir: string;
   private readonly storage: MonitoringStorage;
   private readonly now: () => number;
   private state: Mutable<MonitoringSnapshot>;
@@ -163,6 +168,7 @@ export class MonitoringCoordinator {
   constructor(options: MonitoringOptions) {
     this.now = options.now ?? Date.now;
     this.settledAt = this.now();
+    this.dataDir = options.dataDir;
     this.storage = new MonitoringStorage(options.dataDir);
     let stored: StoredMonitoring | null;
     try {
@@ -373,10 +379,15 @@ export class MonitoringCoordinator {
 
   /** Validated live fields; computed per request because summaries freeze when presented. */
   progressSnapshot(): MonitoringProgress {
+    const scanProgress = this.scanProgress();
     return decodeMonitoringProgress({
       revision: this.revision,
       settings: this.state.settings,
-      scanProgress: this.scanProgress(),
+      attention: attentionCounts(
+        { ...this.state, findings: this.annotatedFindings(), scanProgress },
+        this.now(),
+      ),
+      scanProgress,
       notificationSummary: this.prepareNotificationSummary(),
       notificationNextAt: this.state.notificationNextAt ?? null,
     });
@@ -442,8 +453,8 @@ export class MonitoringCoordinator {
         p.repository.ref === repository.ref,
     );
     if (existing) return structuredClone(existing);
-    if (this.state.projects.length >= 50)
-      throw new InputError("A maximum of 50 selected projects is supported.");
+    if (this.state.projects.length >= maxProjects)
+      throw new InputError(`A maximum of ${maxProjects} selected projects is supported.`);
     const project: Mutable<Project> = {
       id: randomUUID(),
       name: repository.name,
@@ -476,8 +487,8 @@ export class MonitoringCoordinator {
       process.platform === "win32" ? p.path.toLowerCase() === path.toLowerCase() : p.path === path,
     );
     if (existing) return structuredClone(existing);
-    if (this.state.projects.length >= 50)
-      throw new InputError("A maximum of 50 selected projects is supported.");
+    if (this.state.projects.length >= maxProjects)
+      throw new InputError(`A maximum of ${maxProjects} selected projects is supported.`);
     const project: Mutable<Project> = {
       id: randomUUID(),
       name: projectLabel(path),
@@ -618,7 +629,14 @@ export class MonitoringCoordinator {
       throw new InputError("Quiet hours need different start and end times (HH:MM).");
     if (input.digestAt !== undefined && input.digestAt !== null && !isHourMinute(input.digestAt))
       throw new InputError("The digest time must be HH:MM.");
+    if (input.reviewedAt !== undefined && Number.isNaN(Date.parse(input.reviewedAt)))
+      throw new InputError("The reviewed time is not a valid time.");
     this.state.settings = { ...this.state.settings, ...input };
+    // Never ahead of the clock: a later time would hide findings nobody has seen yet.
+    if (input.reviewedAt !== undefined)
+      this.state.settings.reviewedAt = new Date(
+        Math.min(Date.parse(input.reviewedAt), this.now()),
+      ).toISOString();
     // Keep a copy of the window, not the caller's object, and only its two times.
     if (input.quietHours)
       this.state.settings.quietHours = { start: input.quietHours.start, end: input.quietHours.end };
@@ -687,6 +705,11 @@ export class MonitoringCoordinator {
     this.pruneNotifications();
     this.persist();
     if (frozen) frozen.acknowledged = true;
+  }
+
+  diagnostics(): Diagnostics {
+    this.assertOpen();
+    return readDiagnostics(this.dataDir, this.now());
   }
 
   /** Snoozes or ignores a finding's scope; a rule for the same scope is replaced. */

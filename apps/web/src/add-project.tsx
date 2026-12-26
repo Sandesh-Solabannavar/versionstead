@@ -1,13 +1,12 @@
 import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { ArrowLeft, ChevronRight, FolderPlus, Link2, Search } from "lucide-react";
+import { ArrowLeft, ChevronRight, FolderPlus, FolderTree, Link2, Search } from "lucide-react";
 import type { ProviderKind } from "@versionstead/contracts/application";
 import { decodeProject, type Project } from "@versionstead/contracts/monitoring";
 import { useApplication } from "./application";
 import { useMonitoring } from "./monitoring";
 import { actionKeys } from "./monitoring-actions";
 import { Button, Badge, Dialog, Input, useFailure } from "./ui";
-import { Choice } from "./components/settings-controls";
 import {
   GitHubIcon,
   GitLabIcon,
@@ -16,14 +15,10 @@ import {
   ForgejoIcon,
 } from "./components/source-control-icons";
 import { RepositorySelection } from "./repository-picker";
-import { platformName } from "./keybindings";
-import { folderPlaceholder, repositoryLocation } from "./project-sources";
+import { FolderField, MaintenanceIntent, ParentFolderForm } from "./parent-folder";
+import { repositoryLocation } from "./project-sources";
 
-const maintenanceItems = [
-  { value: "maintained", label: "Maintained by me" },
-  { value: "watch", label: "Watch only" },
-];
-type Source = "sources" | "local" | "url" | ProviderKind;
+type Source = "sources" | "local" | "parent" | "url" | ProviderKind;
 export function AddProjectDialog({
   close,
   added,
@@ -68,11 +63,13 @@ export function AddProjectDialog({
   const title =
     source === "local"
       ? "Select a project folder"
-      : source === "github" || source === "gitlab"
-        ? `Select ${source === "github" ? "GitHub" : "GitLab"} repositories`
-        : source === "url"
-          ? "Add from Git URL"
-          : "Add project";
+      : source === "parent"
+        ? "Add several projects"
+        : source === "github" || source === "gitlab"
+          ? `Select ${source === "github" ? "GitHub" : "GitLab"} repositories`
+          : source === "url"
+            ? "Add from Git URL"
+            : "Add project";
   return (
     // Closing mid-request would lose its error, so the dialog stays until the request settles.
     <Dialog title={title} onClose={close} dismissible={!adding}>
@@ -125,6 +122,20 @@ export function AddProjectDialog({
                   <span>
                     <strong>Local folder</strong>
                     <span className="table-subtext">Browse a folder on this PC</span>
+                  </span>
+                  <ChevronRight size={14} aria-hidden />
+                </Button>
+              </div>
+            )}
+            {"several projects parent folder".includes(query.toLowerCase()) && (
+              <div className="project-source-option">
+                <Button variant="ghost" disabled={disabled} onClick={() => setSource("parent")}>
+                  <FolderTree aria-hidden />
+                  <span>
+                    <strong>Several projects</strong>
+                    <span className="table-subtext">
+                      Choose from the projects inside one folder on this PC
+                    </span>
                   </span>
                   <ChevronRight size={14} aria-hidden />
                 </Button>
@@ -203,6 +214,8 @@ export function AddProjectDialog({
         </div>
       ) : source === "local" ? (
         <LocalProjectForm close={close} added={added} back={back} />
+      ) : source === "parent" ? (
+        <ParentFolderForm close={close} added={added} back={back} />
       ) : source === "url" ? (
         <form
           className="project-url-form"
@@ -290,7 +303,6 @@ function LocalProjectForm({
   const { connection, pending, mutate } = useMonitoring();
   const [path, setPath] = useState("");
   const [mode, setMode] = useState<Project["mode"]>("maintained");
-  const [pickerError, setPickerError] = useState<string | null>(null);
   // Why the last attempt failed. It belongs to this form, so it never outlives it or leaks elsewhere.
   const [error, fail, clearError] = useFailure();
   const adding = pending.has(actionKeys.addProject);
@@ -329,56 +341,12 @@ function LocalProjectForm({
           });
         }}
       >
-        <label className="field">
-          <span>Local folder path</span>
-          <Input
-            autoFocus
-            aria-label="Local folder path"
-            required
-            value={path}
-            placeholder={folderPlaceholder(platformName())}
-            onChange={(event) => setPath(event.target.value)}
-            autoComplete="off"
-          />
-        </label>
-        {window.versionstead && (
-          <Button
-            disabled={adding}
-            onClick={() => {
-              setPickerError(null);
-              void window.versionstead
-                ?.selectProjectDirectory()
-                .then((selected) => {
-                  if (selected) setPath(selected);
-                })
-                .catch(() =>
-                  setPickerError(
-                    "The folder picker could not be opened. Enter a local path instead.",
-                  ),
-                );
-            }}
-          >
-            Browse folders…
-          </Button>
-        )}
-        <label className="field">
-          <span>Maintenance intent</span>
-          <Choice
-            label="Maintenance intent"
-            value={mode}
-            items={maintenanceItems}
-            onChange={(value) => setMode(value as Project["mode"])}
-          />
-        </label>
+        <FolderField label="Local folder path" path={path} setPath={setPath} disabled={adding} />
+        <MaintenanceIntent mode={mode} setMode={setMode} />
         <p className="muted small">
           Only explicitly selected folders are inspected. Scans read manifests and supported
           lockfiles; they do not restore dependencies or execute project scripts.
         </p>
-        {pickerError && (
-          <p className="error-text" role="alert">
-            {pickerError}
-          </p>
-        )}
         {error && (
           <p className="error-text" role="alert">
             {error}

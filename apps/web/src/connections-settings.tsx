@@ -23,6 +23,7 @@ import { useApplication } from "./application";
 import { request, useMonitoring } from "./monitoring";
 import { actionKeys } from "./monitoring-actions";
 import { computerStatus } from "./computer-evidence";
+import { ConnectionFailure } from "./connection-failure";
 import { backgroundSummary, bootHostBadge, firewallName } from "./monitoring-view";
 import { SettingGroup, SettingRow, Choice } from "./components/settings-controls";
 import { credentialStorageMessage } from "./source-control-status";
@@ -437,7 +438,7 @@ function SavedEnvironment({
           </MenuPopup>
         </Menu>
       </div>
-      {enabled && computer.error && <p className="saved-environment-error">{computer.error}</p>}
+      {enabled && computer.error && <ConnectionFailure computer={computer} />}
       {computer.checkedAt && (
         <p className="saved-environment-received">Last received {timestamp(computer.checkedAt)}</p>
       )}

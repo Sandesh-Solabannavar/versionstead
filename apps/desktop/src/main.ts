@@ -47,10 +47,12 @@ import { externalApplicationUrl } from "./navigation.js";
 import { decodeAcceptedResponse } from "@versionstead/contracts/monitoring";
 import {
   decodeActionRequest,
+  decodeOpenProjectRequest,
   decodeRunActionRequest,
   decodeActionRun,
   decodeActionShell,
 } from "@versionstead/contracts/project-settings";
+import { openProject } from "./open-project.js";
 import { ProjectActionRunner, projectActionShell } from "./project-actions.js";
 import {
   decodeGlobalToolUpdateBatch,
@@ -102,7 +104,9 @@ import {
   secondInstanceAction,
   titleBarHeight,
   titleBarOptions,
+  trayAttention,
   traySignature,
+  trayTooltip,
   windowBoundsFit,
   wireWindowReveal,
 } from "./window.js";
@@ -475,14 +479,18 @@ async function updateTray() {
       .catch(() => console.error("Monitoring stopped unexpectedly and could not restart."));
   runtime = connected?.runtime ?? null;
   const paused = connected?.settings.paused ?? false;
-  const signature = traySignature(runtime, paused);
+  const attention = connected?.attention ?? null;
+  const counts = trayAttention(attention);
+  const signature = traySignature(runtime, paused, attention);
   if (tray && signature !== lastTraySignature) {
     lastTraySignature = signature;
-    tray.setToolTip(
-      `Versionstead — ${connected ? (paused ? "scans paused" : "monitoring") : "coordinator disconnected"}`,
-    );
+    tray.setToolTip(trayTooltip(Boolean(connected), paused, attention));
     tray.setContextMenu(
       Menu.buildFromTemplate([
+        // Some Linux trays show no tooltip, so the menu says it too.
+        ...(counts
+          ? [{ label: counts, click: () => void showWindow("/?filter=all").catch(reopenFailed) }]
+          : []),
         {
           label: "Open Versionstead",
           click: () => {
@@ -759,7 +767,7 @@ if (!app.requestSingleInstanceLock()) {
         )
           throw new Error("Unauthorized directory request");
         const selected = await dialog.showOpenDialog(window, {
-          title: "Select a project to monitor",
+          title: "Select a folder",
           properties: ["openDirectory"],
         });
         const path = selected.filePaths[0];
@@ -797,6 +805,12 @@ if (!app.requestSingleInstanceLock()) {
       ipcMain.handle(desktopChannels.commandItem, async (event) => {
         assertActionSender(event);
         return commandState();
+      });
+      ipcMain.handle(desktopChannels.openLogsFolder, async (event) => {
+        assertActionSender(event);
+        // openPath answers with the reason it failed, which can name the path.
+        if (await shell.openPath(join(dataDir, "logs")))
+          throw new Error("The logs folder could not be opened.");
       });
       ipcMain.handle(desktopChannels.commandItemSet, async (event, input: unknown) => {
         assertActionSender(event);
@@ -902,6 +916,14 @@ if (!app.requestSingleInstanceLock()) {
         if (project.actions?.find((a) => a.id === actionId)?.command !== expectedCommand)
           throw new Error("This command changed. Refresh and review it before running.");
         return decodeActionRun(await projectActionRunner.start(project, actionId));
+      });
+      ipcMain.handle(desktopChannels.openProject, async (event, input: unknown) => {
+        assertActionSender(event);
+        const { projectId, target } = decodeOpenProjectRequest(input);
+        const connected = await readyCoordinator();
+        const project = connected?.snapshot.projects.find((p) => p.id === projectId);
+        if (!project) throw new Error("This selected project is unavailable. Refresh and retry.");
+        await openProject(project, target, shell);
       });
       ipcMain.handle(desktopChannels.projectActionShell, async (event) => {
         assertActionSender(event);

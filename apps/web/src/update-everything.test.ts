@@ -168,7 +168,7 @@ test("a PC with nothing to do is skipped, and only a checked one is called up to
   );
   const item = tool("eslint");
   const held = snapshot([item], [update(item, { ruleId: "rule" })]);
-  assert.equal(plan({ status: latest, snapshot: held }).skipped, "Its updates need a look first");
+  assert.equal(plan({ status: latest, snapshot: held }).skipped, "Needs your review");
 });
 
 const downloading = (percent: number): AppUpdateState => ({

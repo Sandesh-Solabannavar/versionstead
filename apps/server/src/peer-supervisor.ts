@@ -6,33 +6,79 @@ export interface PeerHealth {
   phase: PeerPhase;
   failures: number;
   nextAttemptAt: number;
-  blockedReason: string | null;
+  /** What the last attempt failed with; null for a failure that is explained elsewhere. */
+  kind: PeerErrorKind | null;
 }
 
 const BASE_BACKOFF_MS = 30_000;
 const MAX_BACKOFF_MS = 300_000;
 
-/** Actionable owner-facing error message for a classified paired-PC failure. */
-export function peerFailureMessage(kind: PeerErrorKind): string {
+/** What broke and what to try, as the owner of the PC that could not read `computer` sees it. */
+export function peerFailure(
+  kind: PeerErrorKind,
+  computer: { label: string; origin: string; ssh?: unknown },
+): { message: string; steps: string[] } {
+  const { label } = computer;
+  const { host, port } = new URL(computer.origin);
+  const sharing = `On ${label}, open Settings → Connections and check that Network access is on at ${host}.`;
+  const pairAgain = `On ${label}, create a pairing link in Settings → Connections. Then add it here with Add environment.`;
   switch (kind) {
     case "unauthorized":
-      return "Pairing was revoked on this PC. Re-pair with a fresh link to reconnect. Last received evidence is retained.";
+      return { message: `${label} revoked or removed this PC's access.`, steps: [pairAgain] };
     case "cert-mismatch":
-      return "This PC's HTTPS certificate changed. Re-pair with a fresh link to reconnect. Last received evidence is retained.";
+      return {
+        message: `${label}'s address answered with a different HTTPS certificate, so nothing was sent to it.`,
+        steps: [
+          `${sharing} Another device may have that address now.`,
+          `If ${label} has a new certificate, pair again: create a pairing link there and add it here.`,
+        ],
+      };
     case "cert-expired":
-      return "This PC's HTTPS certificate expired. Renew sharing there and re-pair to reconnect. Last received evidence is retained.";
+      return {
+        message: `${label}'s HTTPS certificate has expired or is not valid yet.`,
+        steps: [
+          "Check that the date and time are right on both PCs.",
+          `If they are, turn Network access off and on in Settings → Connections on ${label}. That creates a new certificate, so pair again afterwards.`,
+        ],
+      };
     case "rate-limited":
-      return "This PC was asked to refresh recently. Waiting before retrying. Last received evidence is retained.";
+      return { message: `${label} was asked too often and wants this PC to wait.`, steps: [] };
     case "malformed":
-      return "This PC returned evidence Versionstead could not read. Last received evidence is retained.";
-    default:
-      return "This PC is unreachable right now. Check its network route, firewall, and sharing status. Last received evidence is retained.";
+      return {
+        message: `${label} sent evidence this PC could not read.`,
+        steps: ["Update Versionstead on both PCs."],
+      };
+    case "not-found":
+    case "rejected":
+      return {
+        message: `${label} answered but did not accept the request.`,
+        steps: ["Update Versionstead on both PCs.", `Restart Versionstead on ${label}.`],
+      };
+    case "refused":
+      return {
+        message: `${label}'s address answered, but Versionstead is not accepting connections there.`,
+        steps: [`Start Versionstead on ${label}.`, sharing],
+      };
+    case "transient":
+      return computer.ssh
+        ? {
+            message: `${label} did not answer through SSH.`,
+            steps: [`Start Versionstead on ${label}.`, sharing],
+          }
+        : {
+            message: `${label} did not answer.`,
+            steps: [
+              `Check that ${label} is on, awake, and on the same network or tailnet as this PC.`,
+              `${sharing} Its address can change.`,
+              `Check that its firewall allows incoming TCP port ${port || 443}.`,
+            ],
+          };
   }
 }
 
 /** Only an explicit 401 revocation permanently halts polling; certificate failures retry slowly at the 300 s cap
  * so slow-booting clocks or temporary DHCP swaps recover automatically. */
-export function isBlockedPeerFailure(kind: PeerErrorKind): boolean {
+export function isBlockedPeerFailure(kind: PeerErrorKind | null): boolean {
   return kind === "unauthorized";
 }
 
@@ -55,7 +101,7 @@ export class PeerSupervisor {
         phase: "idle",
         failures: 0,
         nextAttemptAt: 0,
-        blockedReason: null,
+        kind: null,
       }
     );
   }
@@ -72,17 +118,17 @@ export class PeerSupervisor {
       phase: "connected",
       failures: 0,
       nextAttemptAt: 0,
-      blockedReason: null,
+      kind: null,
     });
   }
 
-  recordFailure(id: string, kind: PeerErrorKind, now: number = Date.now()): PeerHealth {
+  recordFailure(id: string, kind: PeerErrorKind | null, now: number = Date.now()): PeerHealth {
     if (isBlockedPeerFailure(kind)) {
       const next: PeerHealth = {
         phase: "blocked",
         failures: (this.#states.get(id)?.failures ?? 0) + 1,
         nextAttemptAt: Number.POSITIVE_INFINITY,
-        blockedReason: peerFailureMessage(kind),
+        kind,
       };
       this.#states.set(id, next);
       return next;
@@ -94,7 +140,7 @@ export class PeerSupervisor {
         phase: "backoff",
         failures,
         nextAttemptAt: now + MAX_BACKOFF_MS,
-        blockedReason: null,
+        kind,
       };
       this.#states.set(id, next);
       return next;
@@ -106,7 +152,7 @@ export class PeerSupervisor {
       phase: "backoff",
       failures,
       nextAttemptAt: now + waitMs,
-      blockedReason: null,
+      kind,
     };
     this.#states.set(id, next);
     return next;

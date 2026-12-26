@@ -20,6 +20,7 @@ import {
   secondInstanceAction,
   titleBarOptions,
   traySignature,
+  trayTooltip,
   windowBoundsFit,
   wireWindowReveal,
 } from "../dist/window.js";
@@ -299,6 +300,30 @@ test("traySignature changes only when tray-visible coordinator state changes", (
   assert.equal(
     traySignature({ host: "session", mode: "interactive" }, true),
     "connected:paused:session:interactive",
+  );
+  const session = { host: "session", mode: "interactive" };
+  const counts = [
+    { fixable: 0, incomplete: 0 },
+    { fixable: 1, incomplete: 0 },
+    { fixable: 0, incomplete: 1 },
+    { fixable: 1, incomplete: 1 },
+  ];
+  assert.equal(new Set(counts.map((item) => traySignature(session, false, item))).size, 4);
+});
+
+test("the tray says what needs attention, and never that nothing does", () => {
+  const tooltip = (paused: boolean, fixable: number, incomplete: number) =>
+    trayTooltip(true, paused, { fixable, incomplete });
+  assert.equal(tooltip(false, 3, 1), "Versionstead — 3 to fix · 1 not checked");
+  assert.equal(tooltip(false, 0, 2), "Versionstead — 2 not checked");
+  assert.equal(tooltip(true, 3, 0), "Versionstead — scans paused · 3 to fix");
+  assert.equal(tooltip(false, 0, 0), "Versionstead — monitoring");
+  assert.equal(tooltip(true, 0, 0), "Versionstead — scans paused");
+  // A coordinator from before the counts sends none.
+  assert.equal(trayTooltip(true, false, null), "Versionstead — monitoring");
+  assert.equal(
+    trayTooltip(false, false, { fixable: 3, incomplete: 1 }),
+    "Versionstead — coordinator disconnected",
   );
 });
 

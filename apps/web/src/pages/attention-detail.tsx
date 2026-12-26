@@ -1,10 +1,15 @@
 import { ExternalLink, Laptop, ShieldAlert, ShieldCheck } from "lucide-react";
-import type { Finding } from "@versionstead/contracts/monitoring";
-import { installedCopies, type FindingSection, type PackageItem } from "../attention-queue";
+import type { Finding, ScanEvidence } from "@versionstead/contracts/monitoring";
+import {
+  installedCopies,
+  onlyStale,
+  type FindingSection,
+  type PackageItem,
+} from "../attention-queue";
 import { ToolIcon } from "../components/tool-icons";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
 import { useMonitoring } from "../monitoring";
-import { plural, ruleLabel, type AttentionGroup } from "../monitoring-view";
+import { advisoryName, plural, ruleLabel, type AttentionGroup } from "../monitoring-view";
 import { ProjectBadge } from "../project-icons";
 import { dependencyWhyCommand } from "../upgrade-commands";
 import {
@@ -80,7 +85,40 @@ const advisoryTitle = (finding: Finding) => {
     ? title.slice(prefix.length).trim()
     : title;
 };
-const advisoryName = (url: string) => url.split("/").filter(Boolean).at(-1) ?? "Advisory";
+
+type PackageActions = {
+  item: PackageItem;
+  busy: boolean;
+  snooze: (findings: readonly Finding[], days: 7 | 30 | 90) => void;
+  snoozeUntil: (findings: readonly Finding[]) => void;
+  ignore: (findings: readonly Finding[]) => void;
+};
+
+/** A package row's own menu: everything its detail offers, without opening it. */
+export function PackageRowMenu({ item, busy, snooze, snoozeUntil, ignore }: PackageActions) {
+  const { connection } = useMonitoring();
+  const held = busy || connection !== "connected";
+  return (
+    <>
+      <PackageMenuItems
+        packageName={item.packageName}
+        upgrades={item.fix?.commands ?? []}
+        project={item.project}
+      />
+      {([7, 30, 90] as const).map((days) => (
+        <MenuItem key={days} disabled={held} onClick={() => snooze(item.ruleTargets, days)}>
+          Snooze {days} days
+        </MenuItem>
+      ))}
+      <MenuItem disabled={held} onClick={() => snoozeUntil(item.ruleTargets)}>
+        Snooze until a date…
+      </MenuItem>
+      <MenuItem disabled={held} onClick={() => ignore(item.ruleTargets)}>
+        Ignore…
+      </MenuItem>
+    </>
+  );
+}
 
 export function PackageDetail({
   item,
@@ -90,16 +128,13 @@ export function PackageDetail({
   openPackage,
   openFinding,
   snooze,
+  snoozeUntil,
   ignore,
-}: {
-  item: PackageItem;
+}: PackageActions & {
   checkedAt: string | null;
   alsoIn: readonly PackageItem[];
-  busy: boolean;
   openPackage: (key: string) => void;
   openFinding: (findingId: string) => void;
-  snooze: (findings: readonly Finding[], days: 7 | 30 | 90) => void;
-  ignore: (findings: readonly Finding[]) => void;
 }) {
   const { connection } = useMonitoring();
   const { fix, advisories } = item;
@@ -138,6 +173,7 @@ export function PackageDetail({
                   {days} days
                 </MenuItem>
               ))}
+              <MenuItem onClick={() => snoozeUntil(item.ruleTargets)}>Until a date…</MenuItem>
             </MenuPopup>
           </Menu>
           <Button
@@ -303,6 +339,7 @@ type TableProps = Pick<
   | "onToggleSelect"
   | "onToggleGroup"
   | "select"
+  | "snoozeUntil"
   | "ignore"
 >;
 
@@ -350,11 +387,13 @@ export function FindingSections({
 /** A target whose checks have gaps: what is missing, and a rescan. */
 export function GapDetail({
   group,
+  snoozeUntil,
   ignore,
   openFinding,
   onRuleApplied,
 }: {
   group: AttentionGroup;
+  snoozeUntil: (findings: readonly Finding[]) => void;
   ignore: (finding: Finding) => void;
   openFinding: (findingId: string) => void;
   onRuleApplied: () => void;
@@ -363,13 +402,24 @@ export function GapDetail({
   const label = group.kind === "pc" ? "This PC" : group.label;
   const gaps = group.findings.filter((finding) => finding.kind === "coverage");
   const updateEvidence = group.kind === "pc" ? snapshot?.inventory.updateEvidence : undefined;
+  // A gap's description already holds the scan's errors, so the evidence below repeats none of them.
+  const unsaid = (evidence: ScanEvidence) => ({
+    ...evidence,
+    errors: evidence.errors.filter(
+      (error) => !gaps.some((finding) => finding.description.includes(error)),
+    ),
+  });
   return (
     <>
       <div className="split-detail-head">
         <TargetIcon group={group} />
         <div>
           <h2>{label}</h2>
-          <p className="muted">Checks that did not finish could hide a problem.</p>
+          <p className="muted">
+            {onlyStale(group)
+              ? "The evidence is older than twice its scan interval, so newer problems may be missing."
+              : "Checks that did not finish could hide a problem."}
+          </p>
         </div>
         <div className="split-detail-actions">
           <TargetBadges group={group} />
@@ -394,18 +444,25 @@ export function GapDetail({
               View scan details
             </Button>
             <RowActions label={`Snooze options for ${label} incomplete checks`}>
-              <RuleMenuItems finding={finding} ignore={ignore} onRuleApplied={onRuleApplied} />
+              <RuleMenuItems
+                finding={finding}
+                snoozeUntil={snoozeUntil}
+                ignore={ignore}
+                onRuleApplied={onRuleApplied}
+              />
             </RowActions>
           </div>
         );
       })}
       <Evidence
         level={3}
-        evidence={group.kind === "pc" && snapshot ? snapshot.inventory.evidence : group.evidence}
+        evidence={unsaid(
+          group.kind === "pc" && snapshot ? snapshot.inventory.evidence : group.evidence,
+        )}
         {...(group.project ? { inputFingerprint: group.project.inputFingerprint ?? null } : {})}
       />
       {updateEvidence && (
-        <Evidence level={3} evidence={updateEvidence} title="Global tool upgrade checks" />
+        <Evidence level={3} evidence={unsaid(updateEvidence)} title="Global tool upgrade checks" />
       )}
     </>
   );

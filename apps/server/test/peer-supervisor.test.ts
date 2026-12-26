@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -11,7 +13,7 @@ import {
   startPeerServer,
 } from "../dist/adapters/paired-computers.js";
 import { MonitoringCoordinator } from "../dist/monitoring.js";
-import { peerFailureMessage, PeerSupervisor } from "../dist/peer-supervisor.js";
+import { peerFailure, PeerSupervisor } from "../dist/peer-supervisor.js";
 import { matchesIfNoneMatch, startServer } from "../dist/server.js";
 
 test("PeerSupervisor backs off transient and cert errors, and permanently blocks only on 401 unauthorized", () => {
@@ -58,11 +60,92 @@ test("PeerSupervisor backs off transient and cert errors, and permanently blocks
   supervisor.reset(id);
   const blocked = supervisor.recordFailure(id, "unauthorized", 10_000);
   assert.equal(blocked.phase, "blocked");
-  assert.equal(blocked.blockedReason, peerFailureMessage("unauthorized"));
+  assert.equal(blocked.kind, "unauthorized");
   assert.equal(supervisor.isDue(id, 10_000 + 86_400_000), false);
 
   supervisor.reset(id);
   assert.equal(supervisor.isDue(id, 10_000), true);
+});
+
+test("each paired-PC failure names the PC that failed, and what to try there", () => {
+  const office = { label: "Office", origin: "https://192.168.1.20:4389" };
+  const kinds = [
+    "unauthorized",
+    "cert-mismatch",
+    "cert-expired",
+    "rate-limited",
+    "malformed",
+    "rejected",
+    "refused",
+    "transient",
+  ] as const;
+  const messages = kinds.map((kind) => peerFailure(kind, office).message);
+  assert.equal(new Set(messages).size, kinds.length, "No two causes read the same");
+  for (const message of messages) assert.match(message, /Office/);
+  // An address that changed or a closed port is the usual cause, so both are spelled out.
+  assert.match(peerFailure("transient", office).steps.join(" "), /192\.168\.1\.20:4389/);
+  assert.match(peerFailure("transient", office).steps.join(" "), /TCP port 4389/);
+  // Through a tunnel the network got there, so the steps are about Versionstead on that PC.
+  const tunnelled = peerFailure("transient", { ...office, ssh: { host: "office" } });
+  assert.match(tunnelled.message, /SSH/);
+  assert.doesNotMatch(tunnelled.steps.join(" "), /firewall/);
+});
+
+test("peerRequest tells a closed port and a refused request from no answer", async (t) => {
+  const answers = createServer((socket) => socket.destroy()).listen(0, "127.0.0.1");
+  await once(answers, "listening");
+  const { port } = answers.address() as AddressInfo;
+  const options = {
+    token: randomBytes(32).toString("base64url"),
+    nonce: randomBytes(32).toString("base64url"),
+  };
+  const failsAs = (kind: string, more = {}) =>
+    assert.rejects(
+      peerRequest(`https://127.0.0.1:${port}`, "0".repeat(64), "/evidence", {
+        ...options,
+        ...more,
+      }),
+      (error) => error instanceof PeerRequestError && error.kind === kind,
+    );
+  await failsAs("transient");
+  answers.close();
+  await once(answers, "close");
+  await failsAs("refused");
+  // A refused tunnel port is this PC's own end of the SSH connection, not the other PC.
+  await failsAs("transient", { tunnelPort: port });
+
+  const dataDir = await mkdtemp(join(tmpdir(), "vs-peer-rejected-"));
+  const monitoring = new MonitoringCoordinator({ dataDir, lookup: false });
+  const cert = createPeerCertificate("127.0.0.1");
+  const listener = await startPeerServer({
+    address: "127.0.0.1",
+    port: 0,
+    certificate: cert,
+    snapshot: () => monitoring.snapshot(),
+    pair: () => ({ token: "", deviceId: monitoring.device.id }),
+    authenticate: () => "client",
+    scan: () => {},
+    revoke: () => {},
+    updates: {
+      checkAllowed: () => {},
+      start: async () => {},
+      startApp: async () => {},
+      read: () => ({ allowed: false, appRunning: false, batch: null }),
+      stop: () => {},
+    },
+  });
+  t.after(async () => {
+    await listener.close();
+    await monitoring.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  await assert.rejects(
+    peerRequest(`https://127.0.0.1:${listener.port}`, cert.fingerprint, "/evidence", {
+      ...options,
+      nonce: "bad",
+    }),
+    (error) => error instanceof PeerRequestError && error.kind === "rejected",
+  );
 });
 
 test("peerRequest classifies wrong certificate pin and 401 unauthorized over real TLS", async (t) => {

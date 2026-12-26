@@ -19,7 +19,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
   discoverTools,
-  gitHubSignedIn,
+  gitHubSignIn,
   runTool,
   toolCandidates,
   toolExecutable as developmentTool,
@@ -720,9 +720,10 @@ test("gh is asked whether it is signed in, without letting it rotate the stored 
   const status = (...accounts) => JSON.stringify({ hosts: { "github.com": accounts } });
   const account = { state: "success", active: true, host: "github.com", login: "owner" };
   const expired = { ...account, state: "error", refreshable: true };
+  const other = { ...account, active: false, state: "error", login: "other" };
   const answers: [string, boolean | null][] = [
     [status(account), true],
-    [status({ ...account, active: false, state: "error" }, account), true],
+    [status(other, account), true],
     ['{"hosts":{}}', false],
     [status({ ...account, state: "error" }), null], // offline, or a keyring gh cannot read
     [status({ ...expired, refreshTokenExpiresAt: "2027-06-22T05:09:28Z" }), true],
@@ -731,7 +732,11 @@ test("gh is asked whether it is signed in, without letting it rotate the stored 
     ["not json", null],
   ];
   for (const [output, expected] of answers)
-    assert.equal(gitHubSignedIn(output, at), expected, output);
+    assert.deepEqual(
+      gitHubSignIn(output, at),
+      expected ? { signedIn: true, account: "owner" } : { signedIn: expected },
+      output,
+    );
 
   let asked;
   const discover = (answer) =>
@@ -744,6 +749,7 @@ test("gh is asked whether it is signed in, without letting it rotate the stored 
     available: true,
     version: "gh 1.2.3",
     signedIn: true,
+    account: "owner",
   });
   assert(asked.includes("--no-refresh"));
   assert(!asked.includes("--show-token"));

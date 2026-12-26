@@ -73,9 +73,17 @@ export async function request<T>(
   decoder: Decoder<T>,
   init: RequestInit = {},
 ): Promise<T> {
-  const response = await send(path, init);
+  let text: string | undefined;
+  try {
+    text = await (await send(path, init))?.text();
+  } catch (failure) {
+    // The browser's own words for a passed AbortSignal.timeout are "signal timed out".
+    if (failure instanceof DOMException && failure.name === "TimeoutError")
+      throw new Error("The coordinator took too long to respond.", { cause: failure });
+    throw failure;
+  }
   // Only conditional requests receive 304; an empty body fails decoding.
-  return decodeBody((await response?.text()) ?? "", decoder);
+  return decodeBody(text ?? "", decoder);
 }
 
 function subscribeVisibility(change: () => void) {

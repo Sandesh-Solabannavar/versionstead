@@ -102,18 +102,34 @@ export function createRule(
   if (request.mode === "ignore") {
     if (finding.kind === "coverage")
       throw new InputError("Incomplete checks can be snoozed but not ignored.");
-    if (request.days !== undefined || request.untilNewerVersion !== undefined)
+    if (
+      request.days !== undefined ||
+      request.until !== undefined ||
+      request.untilNewerVersion !== undefined
+    )
       throw new InputError("An ignore rule has no end date or version.");
     if (reason.length < 3)
       throw new InputError("Say why this finding is ignored, in at least 3 characters.");
     return { id, scope: ruleScope(finding), mode: "ignore", reason, createdAt };
   }
   const byVersion = request.untilNewerVersion === true;
-  if ((request.days !== undefined) === byVersion)
-    throw new InputError("Snooze for 7, 30, or 90 days, or until a newer version.");
+  const ends = [request.days !== undefined, request.until !== undefined, byVersion];
+  if (ends.filter(Boolean).length !== 1)
+    throw new InputError("Snooze for 7, 30, or 90 days, until a date, or until a newer version.");
   // A direct caller bypasses the request schema, which allows only these lengths.
   if (request.days !== undefined && ![7, 30, 90].includes(request.days))
-    throw new InputError("Snooze for 7, 30, or 90 days, or until a newer version.");
+    throw new InputError("Snooze for 7, 30, or 90 days, until a date, or until a newer version.");
+  const until =
+    request.days !== undefined ? now + request.days * day : Date.parse(request.until ?? "");
+  // A snooze for ever would be an ignore without its reason. The same date next year is up to 366 days
+  // away, and a little more when clocks go back in between.
+  if (
+    !byVersion &&
+    (!(until > now && until <= now + 367 * day) ||
+      // Date.parse reads February 31 as March 3, which would hide the finding longer than asked.
+      (request.until !== undefined && new Date(until).toISOString() !== request.until))
+  )
+    throw new InputError("Snooze until a date after now and within a year.");
   const candidate = finding.availableVersion;
   if (
     byVersion &&
@@ -124,9 +140,7 @@ export function createRule(
     id,
     scope: ruleScope(finding),
     mode: "snooze",
-    ...(request.days !== undefined
-      ? { until: new Date(now + request.days * day).toISOString() }
-      : { untilVersion: candidate! }),
+    ...(byVersion ? { untilVersion: candidate! } : { until: new Date(until).toISOString() }),
     ...(reason ? { reason } : {}),
     createdAt,
   };

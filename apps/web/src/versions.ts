@@ -1,47 +1,7 @@
+import { parseSemver, versionAtLeast } from "@versionstead/contracts/attention";
 import type { Dependency } from "@versionstead/contracts/monitoring";
 
-// Strict SemVer 2.0.0. Anything else is not classified or compared.
-const semverPattern =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
-
-type Semver = { core: number[]; pre: string[] };
-
-export function parseSemver(value: string | null | undefined): Semver | null {
-  const match = value ? semverPattern.exec(value) : null;
-  if (!match) return null;
-  const core = [Number(match[1]), Number(match[2]), Number(match[3])];
-  return core.every(Number.isSafeInteger) ? { core, pre: match[4]?.split(".") ?? [] } : null;
-}
-
-// SemVer precedence: build metadata is ignored and a release outranks its own prereleases.
-function compareSemver(a: Semver, b: Semver): number {
-  for (let i = 0; i < 3; i++) {
-    const difference = a.core[i]! - b.core[i]!;
-    if (difference) return Math.sign(difference);
-  }
-  if (!a.pre.length || !b.pre.length) return Math.sign(b.pre.length - a.pre.length);
-  for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
-    const x = a.pre[i];
-    const y = b.pre[i];
-    if (x === y) continue;
-    if (x === undefined || y === undefined) return x === undefined ? -1 : 1;
-    const numeric = [/^\d+$/.test(x), /^\d+$/.test(y)];
-    if (numeric[0] && numeric[1]) return Math.sign(Number(x) - Number(y));
-    if (numeric[0] !== numeric[1]) return numeric[0] ? -1 : 1;
-    return x < y ? -1 : 1;
-  }
-  return 0;
-}
-
-/** Whether `version` is at least `minimum`; false when either is not SemVer. */
-export function versionAtLeast(
-  version: string | null | undefined,
-  minimum: string | null | undefined,
-): boolean {
-  const a = parseSemver(version);
-  const b = parseSemver(minimum);
-  return !!a && !!b && compareSemver(a, b) >= 0;
-}
+export { parseSemver, versionAtLeast };
 
 export type UpdateKind = "major" | "minor" | "patch" | "prerelease";
 
@@ -59,7 +19,7 @@ export function updateKind(
 ): UpdateKind | null {
   const from = parseSemver(installed);
   const to = parseSemver(candidate);
-  if (!from || !to || compareSemver(to, from) <= 0) return null;
+  if (!from || !to || versionAtLeast(installed, candidate)) return null;
   if (to.core.every((part, index) => part === from.core[index]))
     return to.pre.length ? "prerelease" : "patch";
   if (to.core[0] !== from.core[0]) return "major";

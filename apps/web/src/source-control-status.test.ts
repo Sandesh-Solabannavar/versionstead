@@ -23,10 +23,19 @@ test("provider rows distinguish tool discovery, connected accounts, paused scans
     providerPresentation(provider, { ...tool, signedIn: null }).description,
     /your signed-in gh CLI/,
   );
+  // A gh sign-in reads as signed in, with its account, before Versionstead holds a token for it.
+  const signedIn = { ...tool, signedIn: true, account: "example" };
+  assert.deepEqual(providerPresentation(provider, signedIn), {
+    status: "available",
+    badge: null,
+    account: "example",
+    description: " with the gh CLI · Turn on to scan repositories",
+  });
   assert.match(
     providerPresentation(provider, { ...tool, signedIn: true }).description,
-    /gh CLI is signed in on this PC/,
+    /^Signed in with the gh CLI/,
   );
+  assert.equal(providerPresentation({ ...provider, error: "Failed" }, signedIn).account, null);
   assert.match(
     providerPresentation(provider, { ...tool, signedIn: false }).description,
     /not signed in .* gh auth login/,
@@ -41,6 +50,7 @@ test("provider rows distinguish tool discovery, connected accounts, paused scans
     providerPresentation(connected, { available: false, version: null }).status,
     "available",
   );
+  assert.equal(providerPresentation(connected, signedIn).description, "");
   assert.equal(providerPresentation({ ...connected, enabled: false }, tool).badge, "Paused");
   const failed = providerPresentation({ ...connected, error: "Token expired" }, tool);
   assert.equal(failed.status, "attention");

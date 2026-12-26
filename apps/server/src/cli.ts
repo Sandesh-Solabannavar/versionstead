@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { decodeApplicationSnapshot, decodeInvitation } from "@versionstead/contracts/application";
 import {
   HostError,
@@ -6,7 +6,7 @@ import {
   hostActions,
   type HostAction,
 } from "./adapters/background-host.ts";
-import { coordinatorLogPath } from "./logger.ts";
+import { coordinatorLogPath, coordinatorLogSize } from "./logger.ts";
 import { acquireCoordinatorLock, readRuntime, StartupFailure } from "./runtime.ts";
 import { compactDatabase, inspectDatabase, type DatabaseHealth } from "./storage.ts";
 
@@ -328,8 +328,7 @@ export async function doctorCommand(
   }
 
   const logPath = coordinatorLogPath(context.dataDir);
-  const logExists = dataDirExists && existsSync(logPath);
-  const logSizeBytes = logExists ? statSync(logPath).size : 0;
+  const logSizeBytes = coordinatorLogSize(context.dataDir);
   const report: DoctorReport = {
     dataDirExists,
     running: lockStatus === "held" && runtime !== null,
@@ -340,7 +339,7 @@ export async function doctorCommand(
     database,
     compacted,
     error,
-    logFile: { exists: logExists, sizeBytes: logSizeBytes },
+    logFile: { exists: logSizeBytes !== null, sizeBytes: logSizeBytes ?? 0 },
   };
   const ok =
     lockStatus !== "unusable" && database.readable && database.integrityOk && error === null;
@@ -375,7 +374,7 @@ export async function doctorCommand(
         );
       }
       context.out(
-        logExists
+        logSizeBytes !== null
           ? `Coordinator log: ${Math.round(logSizeBytes / 1024)} KiB (${logPath})`
           : "Coordinator log: none yet",
       );

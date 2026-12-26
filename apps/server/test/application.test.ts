@@ -11,7 +11,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import * as Schema from "effect/Schema";
 import { MonitoringSnapshot, type Project } from "@versionstead/contracts/monitoring";
-import { MonitoringCoordinator } from "../dist/monitoring.js";
+import { InputError, MonitoringCoordinator } from "../dist/monitoring.js";
 import { ApplicationService } from "../dist/application.js";
 import { startServer } from "../dist/server.js";
 import {
@@ -22,6 +22,7 @@ import {
 import {
   createPeerCertificate,
   peerRequest,
+  PeerRequestError,
   peerOrigin,
   sharedEvidence,
 } from "../dist/adapters/paired-computers.js";
@@ -941,7 +942,7 @@ test("concurrent polling does not let a stalled or failing PC block other PCs, a
   );
   assert.match(
     computers.find((c) => c.id === last.id)!.error ?? "",
-    /unreachable/,
+    /Reconnect this source/,
     "refreshComputer still records per-PC failures for the UI",
   );
 });
@@ -1012,7 +1013,7 @@ test("a keyring locked when monitoring starts is rechecked a minute later: paire
   assert.equal(app.snapshot().credentialStorageAvailable, true);
   assert.match(
     app.snapshot().computers[0].error,
-    /unreachable/,
+    /studio.*not accepting connections/,
     "The saved credential was read; only the network failed",
   );
 });
@@ -1624,7 +1625,7 @@ test("a failure that repeats is saved once, and so is the recovery that follows 
   assert.equal(writes.mock.callCount(), 1, "Only the first failure changes what is saved");
   assert.match(
     (core.readApplication() as StoredApplication).computers[0].error,
-    /unreachable.*retained/,
+    /remote did not answer.*retained/,
   );
   const failed = app.computerSnapshot(computer.id);
   assert.deepEqual(failed.snapshot, received.snapshot, "Evidence is retained through the outage");
@@ -1710,7 +1711,7 @@ test("the polled application read carries no remote snapshot; the snapshot route
   peer.offline = true;
   await app.refreshComputer(computer.id);
   const retained = decodeComputerSnapshot(await (await call(route)).json());
-  assert.match(retained.error, /unreachable/);
+  assert.match(retained.error, /remote did not answer/);
   assert.equal(retained.snapshotDigest, evidence.snapshotDigest);
   assert.equal(retained.checkedAt, evidence.checkedAt, "Retained evidence keeps its age");
   assert.deepEqual(retained.snapshot, evidence.snapshot);
@@ -2428,6 +2429,71 @@ test("refreshComputer classifies malformed evidence distinctly and preserves cla
   mode = "ssh";
   await app.refreshComputer(computer.id);
   assert.match(app.snapshot().computers[0]?.error ?? "", /SSH host key is not trusted yet/);
+  // The SSH message holds its own advice; the page still says when it is tried again.
+  const failure = app.snapshot().computers[0]?.failure;
+  assert.deepEqual(failure?.steps, []);
+  assert(Date.parse(failure?.retryAt ?? "") > Date.now());
+});
+
+test("a paired PC's failure says what to try and when it retries, and is never saved", async (t) => {
+  const { credentials } = await testCredentials(t);
+  const core = new MonitoringCoordinator({ dataDir: await temporary(t), lookup: false });
+  core.changeSettings({ paused: true });
+  const computer = pairedComputer("office");
+  seedApplication(core, { computers: [computer] });
+  let kind = "transient";
+  const app = await ApplicationService.create(
+    core,
+    undefined,
+    async () => {
+      throw new PeerRequestError(kind as "transient", "raw detail");
+    },
+    undefined,
+    credentials,
+  );
+  const token = "a".repeat(43);
+  const server = await startServer({
+    port: 0,
+    monitoring: core,
+    application: app,
+    authToken: token,
+    webRoot: await temporary(t),
+  });
+  t.after(async () => {
+    await server.close();
+    await app.close();
+    await core.close();
+    await cleanupTemporary(t);
+  });
+  (app as any).plainSecrets.set(`computer:${computer.id}`, "fixture-token");
+  const shown = () => app.snapshot().computers[0]!;
+
+  // A refresh that failed is an error to whoever asked for it, never "refreshed".
+  const refreshed = await fetch(`${server.origin}/api/application/computers/refresh`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ id: computer.id }),
+  });
+  assert.equal(refreshed.status, 400);
+  assert.match(((await refreshed.json()) as { error: string }).error, /office did not answer/);
+  assert(shown().failure!.steps.length > 0);
+  const wait = Date.parse(shown().failure!.retryAt!) - Date.now();
+  assert(wait > 20_000 && wait <= 30_000, `Retries in ${wait} ms`);
+  assert(!("failure" in (core.readApplication() as StoredApplication).computers[0]!));
+
+  // A revoked pairing is not retried by itself, so no time is promised.
+  kind = "unauthorized";
+  await app.refreshComputer(computer.id);
+  assert.match(shown().error!, /office.*revoked/);
+  assert.equal(shown().failure!.retryAt, null);
+
+  // A credential this PC cannot unlock says so, and drops the advice of the failure before it.
+  (app as any).secret = async () => {
+    throw new InputError("The saved credential could not be unlocked on this monitoring host.");
+  };
+  await app.refreshComputer(computer.id);
+  assert.match(shown().error!, /credential for office could not be unlocked/);
+  assert.equal(shown().failure, undefined);
 });
 
 test("failed repository rescan retains previous evidence and commit even with immutable commit caching", async (t) => {

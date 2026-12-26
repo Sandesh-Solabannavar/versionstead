@@ -16,6 +16,8 @@ export const ToolStatus = Schema.Struct({
   // Whether the CLI itself holds a sign-in for its hosted service. Null when that could not be told;
   // absent for tools that are not asked and from older coordinators.
   signedIn: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  // The account of that sign-in. It is not a connected provider: Versionstead holds no token for it.
+  account: Schema.optional(Schema.String),
 });
 export const TailscaleStatus = Schema.Struct({
   running: Schema.Boolean,
@@ -65,6 +67,11 @@ export const ConnectedComputer = Schema.Struct({
   snapshotDigest: NullableString,
   enabled: Schema.optional(Schema.Boolean),
   ssh: Schema.optional(SshTarget),
+  // What to try about `error`, and when it is tried again (null: not by itself). Absent when `error`
+  // already says it all, and from older coordinators.
+  failure: Schema.optional(
+    Schema.Struct({ steps: Schema.Array(Schema.String), retryAt: NullableString }),
+  ),
 });
 export type ConnectedComputer = typeof ConnectedComputer.Type;
 /** One paired PC's received evidence with its digest, check time and connection error. */

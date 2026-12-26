@@ -100,6 +100,13 @@ export const ActionRun = Schema.Struct({
 });
 export type ActionRun = typeof ActionRun.Type;
 export const decodeActionRun = Schema.decodeUnknownSync(ActionRun);
+/** What the desktop app opens in a project's folder; it looks the folder up by the project's ID. */
+export const OpenProjectRequest = Schema.Struct({
+  projectId: text(100),
+  target: Schema.Literals(["folder", "terminal"]),
+});
+export type OpenProjectTarget = (typeof OpenProjectRequest.Type)["target"];
+export const decodeOpenProjectRequest = Schema.decodeUnknownSync(OpenProjectRequest);
 /** What runs owner commands, shown in the command dialog: "Windows PowerShell" or a shell path. */
 export const ActionShell = text(4096);
 export const decodeActionShell = Schema.decodeUnknownSync(ActionShell);

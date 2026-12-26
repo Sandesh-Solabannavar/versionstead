@@ -4,7 +4,7 @@ import type { Project } from "@versionstead/contracts/monitoring";
 import { ToolIcon } from "../components/tool-icons";
 import { useLiveMonitoringSnapshot, useMonitoring } from "../monitoring";
 import { pcUpdateHold, plural, uniqueRowLabels } from "../monitoring-view";
-import { behindFirst, usageAction, type DriftRow } from "../version-drift";
+import { behindFirst, usageAction, type driftCoverage, type DriftRow } from "../version-drift";
 import { parseSemver } from "../versions";
 import { CommandBlock, Dialog, EmptyState, UpdateKindBadge } from "../ui";
 import { PagedTable } from "./shared";
@@ -45,12 +45,14 @@ function DriftCell({ row, subjectId }: { row: DriftRow; subjectId: string }) {
 /** Packages in use at several versions, with a column for each project; a row opens its copies. */
 export function VersionDriftTable({
   rows,
+  coverage,
   projects,
   deviceId,
   search,
   select,
 }: {
   rows: readonly DriftRow[];
+  coverage: ReturnType<typeof driftCoverage>;
   projects: readonly Project[];
   deviceId: string;
   search: string;
@@ -74,13 +76,30 @@ export function VersionDriftTable({
         </p>
       </EmptyState>
     ) : (
-      <EmptyState level={3} title="No version drift in collected evidence">
+      <EmptyState
+        level={3}
+        title={
+          coverage.compared > 0
+            ? "No version drift in compared packages"
+            : "No versions to compare yet"
+        }
+      >
         <p>
-          Every direct registry dependency resolves to one version across selected projects, and npm
-          and Bun copies of each global tool match. Only SemVer versions from collected evidence are
-          compared; failed or unscanned projects, and a PC scan that failed or never ran, contribute
-          their last collected versions or none.
+          {coverage.compared > 0
+            ? `${plural(coverage.compared, "package")} with more than one copy ${coverage.compared === 1 ? "resolves" : "each resolve"} to one version. `
+            : "No package has more than one copy in collected evidence. "}
+          Only direct registry dependencies, and npm and Bun global tools, with SemVer versions are
+          compared.
         </p>
+        {coverage.unchecked.length > 0 && (
+          <p>Not compared, no successful scan yet: {coverage.unchecked.join(", ")}.</p>
+        )}
+        {coverage.earlier.length > 0 && (
+          <p>
+            Compared from earlier evidence, the latest scan did not succeed:{" "}
+            {coverage.earlier.join(", ")}.
+          </p>
+        )}
       </EmptyState>
     );
   const labels = uniqueRowLabels(

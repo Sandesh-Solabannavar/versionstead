@@ -7,14 +7,19 @@ import {
   type CommandItemState,
 } from "@versionstead/contracts/desktop";
 import {
+  decodeDiagnostics,
   decodeMonitoringSettings,
   isHourMinute,
+  type Diagnostics,
   type MonitoringSettings,
+  type MonitoringSnapshot,
 } from "@versionstead/contracts/monitoring";
 import { useApplication } from "./application";
-import { useMonitoring } from "./monitoring";
+import { databaseText, diagnosticsReport, fileSize } from "./diagnostics";
+import { request, useMonitoring } from "./monitoring";
 import { actionKeys } from "./monitoring-actions";
 import { useAppearance } from "./theme";
+import notices from "../../../THIRD_PARTY_NOTICES.md?raw";
 import { ConnectionsSettings } from "./connections-settings";
 import { ProjectSettings } from "./project-settings";
 import { AppearanceSettings } from "./appearance-settings";
@@ -49,7 +54,9 @@ import {
   useFailure,
   EmptyState,
   EvidenceBadge,
+  copyText,
   reportError,
+  timestamp,
 } from "./ui";
 import { hostLabel } from "./monitoring-view";
 import { settingsSections } from "./settings-navigation";
@@ -460,8 +467,100 @@ function NotificationSettings() {
   );
 }
 
+/** The checks `versionstead doctor` makes on a running coordinator, on request. */
+function DiagnosticsSettings({
+  runtime,
+  version,
+}: {
+  runtime: MonitoringSnapshot["runtime"];
+  version: string;
+}) {
+  const { connection } = useMonitoring();
+  const [result, setResult] = useState<Diagnostics | null>(null);
+  const [checking, setChecking] = useState(false);
+  const openLogsFolder = window.versionstead?.openLogsFolder;
+  const check = async () => {
+    setChecking(true);
+    try {
+      setResult(
+        await request("/api/diagnostics", decodeDiagnostics, {
+          signal: AbortSignal.timeout(30_000),
+        }),
+      );
+    } catch (failure) {
+      reportError(failure instanceof Error ? failure.message : "The checks could not run.");
+    } finally {
+      setChecking(false);
+    }
+  };
+  return (
+    <SettingGroup title="Diagnostics">
+      <SettingRow
+        label="Database and log"
+        description={
+          <>
+            Checks the files Versionstead keeps its data in. It changes and sends nothing.
+            <span role="status" className="block">
+              {/* Keyed, so a check that finds the same is announced again. */}
+              {result && (
+                <span key={result.checkedAt}>
+                  {databaseText(result.database)}{" "}
+                  {result.logBytes === null
+                    ? "No log could be read."
+                    : `The log holds ${fileSize(result.logBytes)}.`}
+                </span>
+              )}
+            </span>
+            {/* Outside the status: this counts up, and would be read out each minute. */}
+            {result && <span className="block">Checked {timestamp(result.checkedAt)}.</span>}
+          </>
+        }
+      >
+        <div className="row-actions">
+          {result && (
+            <Button
+              variant="ghost"
+              onClick={() =>
+                void copyText(
+                  diagnosticsReport(result, runtime, version, Boolean(window.versionstead)),
+                  "Report copied. It holds no paths or names.",
+                )
+              }
+            >
+              Copy report
+            </Button>
+          )}
+          <Button
+            disabled={checking || connection !== "connected"}
+            onClick={() => {
+              void check();
+            }}
+          >
+            {checking ? "Checking…" : "Run checks"}
+          </Button>
+        </div>
+      </SettingRow>
+      {openLogsFolder && (
+        <SettingRow
+          label="Logs folder"
+          description="Logs record starts, stops and errors, without access codes or full paths."
+        >
+          <Button
+            onClick={() =>
+              void openLogsFolder().catch(() => reportError("The logs folder could not be opened."))
+            }
+          >
+            Open logs folder
+          </Button>
+        </SettingRow>
+      )}
+    </SettingGroup>
+  );
+}
+
 function GeneralSettings() {
   const { snapshot, app, change, unavailable, preference } = useSettingsSaves();
+  const [showNotices, setShowNotices] = useState(false);
   if (!snapshot || !app) return null;
   const updateLabel =
     app.update.status === "current"
@@ -507,8 +606,22 @@ function GeneralSettings() {
             }
           />
         </SettingRow>
+        <SettingRow
+          label="Open source notices"
+          description="Licenses for the code and icons Versionstead adapted from other projects."
+        >
+          <Button variant="ghost" onClick={() => setShowNotices(true)}>
+            View notices
+          </Button>
+        </SettingRow>
       </SettingGroup>
+      {showNotices && (
+        <Dialog title="Open source notices" onClose={() => setShowNotices(false)} drawer>
+          <div className="text-sm break-words whitespace-pre-wrap">{notices}</div>
+        </Dialog>
+      )}
       <DesktopAppSettings />
+      <DiagnosticsSettings runtime={snapshot.runtime} version={app.update.currentVersion} />
       <p className="muted">
         Host: {hostLabel(snapshot.runtime.host, snapshot.runtime.platform)}.{" "}
         <Link to="/service" className="text-link">
@@ -603,12 +716,12 @@ function KeybindingsSettings() {
                 return;
               }
               if (
-                !/^(?:(?:mod|ctrl|meta|alt|shift)\+)*(?:[a-z0-9,/.-]|f(?:[1-9]|1[0-2]))$/.test(
+                !/^(?:(?:(?:mod|ctrl|meta|alt|shift)\+)*(?:[a-z0-9,/.-]|f(?:[1-9]|1[0-2]))|(?:(?:mod|ctrl|meta|alt)\+)+(?:shift\+)?arrow(?:up|down|left|right))$/.test(
                   chord,
                 )
               ) {
                 setError(
-                  "This key is not supported. Use a letter, number, punctuation key, or function key.",
+                  "This key is not supported. Use a letter, number, punctuation key, or function key, or hold a modifier with an arrow key.",
                 );
                 return;
               }
@@ -744,7 +857,8 @@ function SourceControlSettings() {
         {app.providers.map((provider) => {
           const name = provider.kind === "github" ? "GitHub" : "GitLab";
           const Icon = provider.kind === "github" ? GitHubIcon : GitLabIcon;
-          const presentation = providerPresentation(provider, app.tools[provider.kind]);
+          const tool = app.tools[provider.kind];
+          const presentation = providerPresentation(provider, tool);
           const selected = snapshot.projects.filter(
             (p) => p.repository?.provider === provider.kind,
           );
@@ -753,20 +867,21 @@ function SourceControlSettings() {
               key={provider.kind}
               name={name}
               icon={<Icon />}
-              version={app.tools[provider.kind].version}
-              {...presentation}
+              version={tool.version}
+              status={presentation.status}
+              badge={presentation.badge}
               description={
-                provider.account && !provider.error ? (
+                presentation.account ? (
                   <>
                     Authenticated as{" "}
                     <RedactedSensitiveText
-                      key={`${provider.kind}:${provider.account}`}
-                      value={provider.account}
+                      key={`${provider.kind}:${presentation.account}`}
+                      value={presentation.account}
                       ariaLabel={`Toggle ${name} account visibility`}
                       revealTooltip="Click to reveal account"
                       hideTooltip="Click to hide account"
                     />
-                    {!provider.enabled && " · Repository scans paused"}
+                    {presentation.description}
                   </>
                 ) : (
                   <span role={provider.error ? "alert" : undefined}>
@@ -784,7 +899,16 @@ function SourceControlSettings() {
                   }
                   onCheckedChange={(enabled) => {
                     if (!provider.account) {
-                      setConnect(provider.kind);
+                      // The CLI's sign-in is all that is needed; Connect in the details takes a token instead.
+                      if (tool.available && tool.signedIn === true)
+                        void change(
+                          "providers/connect",
+                          { kind: provider.kind, useCli: true },
+                          `${name} connected from your signed-in CLI.`,
+                          "POST",
+                          { key: actionKeys.provider(provider.kind) },
+                        );
+                      else setConnect(provider.kind);
                       return;
                     }
                     void change(

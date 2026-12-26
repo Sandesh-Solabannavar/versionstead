@@ -1,10 +1,13 @@
 // Adapted from shadcn/ui's Base UI Toast. See THIRD_PARTY_NOTICES.md.
 import * as React from "react";
 import { Toast as ToastPrimitive } from "@base-ui/react/toast";
+import { announce } from "../../lib/announce";
 import { cn } from "../../lib/utils";
 
 import { Button } from "@/components/ui/button";
 import {
+  CheckIcon,
+  CopyIcon,
   XIcon,
   CircleCheckIcon,
   InfoIcon,
@@ -170,6 +173,36 @@ function ToastIcon({ type }: { type: string | undefined }) {
   );
 }
 
+/** Copies an error to paste elsewhere. The result shows here: another toast would replace the error. */
+function ToastCopy({ text }: { text: string }) {
+  const [label, setLabel] = React.useState("Copy error");
+  const say = (result: string) => {
+    setLabel(result);
+    announce(result);
+  };
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      className="relative size-6 shrink-0 text-muted-foreground after:absolute after:-inset-2 after:content-[''] hover:text-foreground"
+      aria-label={label}
+      title={label}
+      onClick={() => {
+        void navigator.clipboard.writeText(text).then(
+          () => say("Error copied"),
+          () => say("Could not copy the error"),
+        );
+      }}
+    >
+      {label === "Error copied" ? (
+        <CheckIcon aria-hidden="true" />
+      ) : (
+        <CopyIcon aria-hidden="true" />
+      )}
+    </Button>
+  );
+}
+
 function ToastList() {
   const { toasts } = ToastPrimitive.useToastManager();
 
@@ -182,6 +215,14 @@ function ToastList() {
           <ToastDescription />
         </div>
         <ToastAction />
+        {toastItem.type === "error" && (
+          <ToastCopy
+            key={String(toastItem.description)}
+            text={[toastItem.title, toastItem.description]
+              .filter((part) => typeof part === "string")
+              .join("\n")}
+          />
+        )}
         <ToastClose />
       </ToastContent>
     </Toast>

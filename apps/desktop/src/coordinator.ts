@@ -18,6 +18,7 @@ import {
   decodeAcceptedResponse,
   decodeMonitoringProgress,
   decodeMonitoringSnapshot,
+  type AttentionCounts,
   type MonitoringProgress,
   type MonitoringSettings,
   type NotificationSummary,
@@ -179,6 +180,8 @@ export type TrayCache = {
 export type CoordinatorPoll = TrayCache & {
   runtime: CoordinatorRuntime;
   notificationSummary: NotificationSummary | null;
+  /** Null from a coordinator that does not count what needs attention. */
+  attention: AttentionCounts | null;
 };
 
 /**
@@ -247,6 +250,7 @@ export async function pollCoordinator(
       projects: cache?.projects ?? null,
       runtime,
       notificationSummary,
+      attention: progress?.attention ?? null,
     };
   } catch {
     return null;

@@ -317,6 +317,8 @@ export const MonitoringSettings = Schema.Struct({
   quietHours: Schema.optional(Schema.NullOr(QuietHours)),
   /** Local HH:MM of the daily digest; null delivers after each scan cycle. */
   digestAt: Schema.optional(Schema.NullOr(HourMinute)),
+  /** Findings detected up to this time are ones the owner marked as seen; absent until first used. */
+  reviewedAt: Schema.optional(Schema.String),
 });
 export type MonitoringSettings = typeof MonitoringSettings.Type;
 
@@ -358,11 +360,19 @@ export const MonitoringSnapshot = Schema.Struct({
 });
 export type MonitoringSnapshot = typeof MonitoringSnapshot.Type;
 export const decodeMonitoringSnapshot = Schema.decodeUnknownSync(MonitoringSnapshot);
+/** What the tray says needs attention: packages to fix now, and targets not fully checked. */
+export const AttentionCounts = Schema.Struct({
+  fixable: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  incomplete: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export type AttentionCounts = typeof AttentionCounts.Type;
 // Live fields read without the snapshot; `revision` is the snapshot's ETag value. The settings are
-// durable, but carried here so the tray needs no snapshot for them; builds before v8 omit them.
+// durable, but carried here so the tray needs no snapshot for them; builds before v8 omit them, and
+// builds before the tray showed counts omit `attention`.
 export const MonitoringProgress = Schema.Struct({
   revision: Schema.String,
   settings: Schema.optional(MonitoringSettings),
+  attention: Schema.optional(AttentionCounts),
   scanProgress: ScanProgress,
   notificationSummary: Schema.NullOr(NotificationSummary),
   notificationNextAt: NullableString,
@@ -378,6 +388,27 @@ export const AddProject = Schema.Struct({
   path: Schema.String,
   mode: Schema.Literals(["maintained", "watch"]),
 });
+/** How many projects one coordinator monitors. */
+export const maxProjects = 50;
+export const FindProjects = Schema.Struct({ path: Schema.String });
+/** The projects directly inside a folder; finding them selects none. */
+export const FoundProjects = Schema.Struct({
+  path: Schema.String,
+  projects: Schema.Array(
+    Schema.Struct({
+      path: Schema.String,
+      name: Schema.String,
+      packageManager: Schema.Literals(["npm", "pnpm", "bun"]),
+    }),
+  ),
+  /** Folders with a package.json but not exactly one supported lockfile, or with links for either. */
+  unsupported: Schema.Array(Schema.String),
+  unreadable: Schema.Array(Schema.String),
+  /** The folder holds more folders than were looked at. */
+  truncated: Schema.Boolean,
+});
+export type FoundProjects = typeof FoundProjects.Type;
+export const decodeFoundProjects = Schema.decodeUnknownSync(FoundProjects);
 export const ChangeProject = ProjectChanges;
 export const RequestScan = Schema.Struct({
   target: Schema.Literals(["pc", "projects", "all", "failed"]),
@@ -395,16 +426,34 @@ export const ChangeSettings = Schema.Struct({
   notifyWatchOnly: Schema.optional(Schema.Boolean),
   quietHours: Schema.optional(Schema.NullOr(QuietHours)),
   digestAt: Schema.optional(Schema.NullOr(HourMinute)),
+  reviewedAt: Schema.optional(Schema.String.check(Schema.isMaxLength(40))),
 });
-/** A snooze (7, 30, or 90 days, or until a newer version) or an ignore with a reason, for one finding. */
+/** A snooze (7, 30, or 90 days, until a moment, or until a newer version) or an ignore with a reason, for one finding. */
 export const CreateFindingRule = Schema.Struct({
   findingId: Schema.String.check(Schema.isMaxLength(100)),
   mode: Schema.Literals(["snooze", "ignore"]),
   days: Schema.optional(Schema.Literals([7, 30, 90])),
+  /** A UTC instant: the client turns the day its owner picked into one, as only it knows their time zone. */
+  until: Schema.optional(Schema.String.check(Schema.isMaxLength(40))),
   untilNewerVersion: Schema.optional(Schema.Boolean),
   reason: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
 });
 export type CreateFindingRule = typeof CreateFindingRule.Type;
+/** What Settings › Diagnostics reads on request. It holds no path, name or evidence, so it can be shared. */
+export const Diagnostics = Schema.Struct({
+  checkedAt: Schema.String,
+  database: Schema.Struct({
+    /** Unreadable is a file that could not be opened, so nothing is known about its content. */
+    status: Schema.Literals(["ok", "damaged", "unreadable", "missing"]),
+    schemaVersion: Schema.Number,
+    sizeBytes: Schema.Number,
+    reclaimableBytes: Schema.Number,
+  }),
+  /** The current log file, without its rotated copies; null when there is none. */
+  logBytes: Schema.NullOr(Schema.Number),
+});
+export type Diagnostics = typeof Diagnostics.Type;
+export const decodeDiagnostics = Schema.decodeUnknownSync(Diagnostics);
 export const ChangeGlobalToolSources = Schema.Struct({ sources: Schema.Array(GlobalToolSource) });
 export const AcknowledgeNotificationSummary = Schema.Struct({
   summaryId: Schema.String,

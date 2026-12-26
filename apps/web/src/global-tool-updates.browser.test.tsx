@@ -39,6 +39,9 @@ const root = createRoot(host);
 afterEach(() => root.render(null));
 
 test("an available vendor update has Update now, and says what it runs, on this PC", async () => {
+  // An earlier file can leave the pointer where the button appears. The browser may then report it as
+  // entered before the tooltip listens, and hovering would only move within it and open nothing.
+  await userEvent.unhover(document.body);
   root.render(<GlobalToolUpdateButton item={claude} updater={updater(false)} />);
   const button = page.getByRole("button", { name: "Update now Claude Code" });
   await expect.element(button).toBeVisible();

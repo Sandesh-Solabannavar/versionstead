@@ -253,8 +253,11 @@ test("rule requests need a reason to ignore, exactly one end to snooze, and neve
     [{ findingId: "f", mode: "ignore", reason: "  ok " }, /at least 3 characters/],
     [{ findingId: "f", mode: "ignore", reason: "x".repeat(201) }, /200 characters/],
     [{ findingId: "f", mode: "ignore", reason: "Pinned", days: 7 }, /no end date/],
-    [{ findingId: "f", mode: "snooze" }, /7, 30, or 90 days/],
-    [{ findingId: "f", mode: "snooze", days: 7, untilNewerVersion: true }, /7, 30, or 90 days/],
+    [{ findingId: "f", mode: "snooze" }, /7, 30, or 90 days, until a date/],
+    [
+      { findingId: "f", mode: "snooze", days: 7, untilNewerVersion: true },
+      /7, 30, or 90 days, until a date/,
+    ],
   ];
   for (const [request, message] of requests)
     assert.throws(() => createRule(request, finding(), now, "x"), message);
@@ -378,6 +381,8 @@ test("rule contracts reject malformed requests and stored rules, and keep at mos
     mode: "snooze",
     days: 30,
   });
+  const until = "2026-11-07T00:00:00.000Z";
+  assert.equal(request({ findingId: "f", mode: "snooze", until }).until, until);
   assert.deepEqual(request({ findingId: "f", mode: "ignore", reason: "Pinned" }), {
     findingId: "f",
     mode: "ignore",
@@ -389,6 +394,8 @@ test("rule contracts reject malformed requests and stored rules, and keep at mos
     { findingId: "f", mode: "pause" },
     { findingId: "f", mode: "snooze", days: 8 },
     { findingId: "f", mode: "snooze", days: "7" },
+    { findingId: "f", mode: "snooze", until: 1 },
+    { findingId: "f", mode: "snooze", until: "2".repeat(41) },
     { findingId: "f", mode: "snooze", untilNewerVersion: "yes" },
     { findingId: "f".repeat(101), mode: "snooze", days: 7 },
     { findingId: "f", mode: "ignore", reason: "x".repeat(201) },
@@ -627,6 +634,67 @@ test("an advisory hidden at one rating shows again when it is rated higher, also
   await waitFor(() => coordinator.snapshot().findingRules.length === 0);
 });
 
+test("the counts for the tray follow scans, and leave out what a rule hides", async (t) => {
+  const root = await temporary();
+  const projectRoot = join(root, "project");
+  await mkdir(projectRoot);
+  const manifest = { name: "fixture", dependencies: { "public-example": "^1.0.0" } };
+  await writeFile(join(projectRoot, "package.json"), JSON.stringify(manifest));
+  await writeFile(
+    join(projectRoot, "package-lock.json"),
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        "": manifest,
+        "node_modules/public-example": {
+          version: "1.0.0",
+          resolved: "https://registry.npmjs.org/public-example/-/public-example-1.0.0.tgz",
+        },
+      },
+    }),
+  );
+  // Evidence is stamped with the real time.
+  let clock = Date.now();
+  const coordinator = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    now: () => clock,
+    dependencyLookup: async (dependencies: readonly Dependency[]) => ({
+      ...(await withUpdate(null)(dependencies)),
+      advisories: new Map<string, Advisory[]>(
+        dependencies.map((d) => [
+          d.id,
+          [
+            {
+              id: "GHSA-test",
+              summary: "Prototype pollution",
+              severity: "high",
+              url: "https://osv.dev/vulnerability/GHSA-test",
+              fixed: "1.0.1",
+              detailsUnavailable: false,
+            },
+          ],
+        ]),
+      ),
+    }),
+  });
+  t.after(() => coordinator.close());
+  coordinator.changeSettings({ paused: true });
+  const attention = () => coordinator.progressSnapshot().attention;
+  assert.deepEqual(attention(), { fixable: 0, incomplete: 1 }, "this PC is not scanned yet");
+  const project = await coordinator.addProject({ path: projectRoot, mode: "maintained" });
+  await finishScan(coordinator, project.id);
+  assert.deepEqual(attention(), { fixable: 1, incomplete: 1 });
+  assert.equal("attention" in JSON.parse(coordinator.snapshotJson()), false);
+  // Nothing durable changes while evidence ages, so the counts cannot be kept per revision.
+  const { revision } = coordinator;
+  clock += 30 * 24 * 60 * 60_000;
+  assert.deepEqual(attention(), { fixable: 1, incomplete: 2 }, "the project is out of date");
+  assert.equal(coordinator.revision, revision);
+  const advisory = coordinator.snapshot().findings.find((f) => f.kind === "advisory");
+  coordinator.addFindingRule({ findingId: advisory.id, mode: "ignore", reason: "Not reachable" });
+  assert.equal(attention().fixable, 0);
+});
+
 test("rule routes validate requests, change nothing on rejection, and require the capability", async (t) => {
   const root = await temporary();
   const projectRoot = join(root, "project");
@@ -658,6 +726,7 @@ test("rule routes validate requests, change nothing on rejection, and require th
     { findingId: update.id, mode: "snooze" },
     { findingId: update.id, mode: "snooze", days: 8 },
     { findingId: update.id, mode: "snooze", days: 7, untilNewerVersion: true },
+    { findingId: update.id, mode: "snooze", until: "2020-01-01T00:00:00.000Z" },
     { findingId: update.id, mode: "ignore" },
     { findingId: update.id, mode: "ignore", reason: "  " },
     { findingId: update.id, mode: "ignore", reason: "\u200b\u200b\u200b" },
@@ -681,6 +750,14 @@ test("rule routes validate requests, change nothing on rejection, and require th
     { method: "DELETE" },
   );
   assert.equal(anonymousDelete.status, 401, "Removing a rule needs the capability too");
+  const until = new Date(Date.now() + 12 * day).toISOString();
+  const dated = await call("/api/findings/rules", "POST", {
+    findingId: update.id,
+    mode: "snooze",
+    until,
+  });
+  assert.equal(dated.status, 201);
+  assert.equal(((await dated.json()) as FindingRule).until, until);
   const created = await call("/api/findings/rules", "POST", {
     findingId: update.id,
     mode: "ignore",
@@ -790,12 +867,50 @@ test("a snooze with neither a date nor a version hides nothing and is expired, w
   );
 });
 
+test("a snooze until a date hides the finding up to that moment, at most a year ahead", () => {
+  const snooze = (until: string, more = {}) =>
+    createRule({ findingId: "f", mode: "snooze", until, ...more }, finding(), now, "d");
+  const at = (milliseconds: number) => new Date(now + milliseconds).toISOString();
+  const rule = snooze(at(12 * day));
+  assert.equal(rule.until, at(12 * day));
+  assert.equal(hidden([rule], finding(), now + 12 * day - 1), "d");
+  assert.equal(hidden([rule], finding(), now + 12 * day), null);
+  // The same date next year is up to 366 days away, and clocks can go back in between.
+  const furthest = 366 * day + 3_600_000;
+  assert.equal(snooze(at(furthest)).until, at(furthest));
+  // A snooze always ends: one without a real end would be an ignore without a reason. A day that does
+  // not exist is refused, as reading February 31 as March 3 would hide the finding longer than asked.
+  for (const until of [
+    at(0),
+    at(-day),
+    at(367 * day + 1),
+    "2027-02-31T00:00:00.000Z",
+    "2027-99-99T00:00:00.000Z",
+    "2027-02-01",
+    "2027",
+    "soon",
+  ])
+    assert.throws(() => snooze(until), /after now and within a year/, until);
+  for (const more of [{ days: 7 }, { untilNewerVersion: true }])
+    assert.throws(() => snooze(at(day), more), /or until a newer version/);
+  assert.throws(
+    () =>
+      createRule(
+        { findingId: "f", mode: "ignore", reason: "Pinned", until: at(day) },
+        finding(),
+        now,
+        "d",
+      ),
+    /no end date/,
+  );
+});
+
 test("createRule re-checks the snooze length for a caller that bypasses the request schema", () => {
   // Deliberately invalid lengths, including a string, that the request type would reject.
   for (const days of [0, 1, 8, -7, 1e9, Number.NaN, "7"] as any[])
     assert.throws(
       () => createRule({ findingId: "f", mode: "snooze", days }, finding(), now, "x"),
-      /7, 30, or 90 days/,
+      /7, 30, or 90 days, until a date/,
       String(days),
     );
   assert.equal(
@@ -804,7 +919,7 @@ test("createRule re-checks the snooze length for a caller that bypasses the requ
   );
 });
 
-test("paired PCs never receive the owner's quiet hours or digest time", async (t) => {
+test("paired PCs never receive the owner's quiet hours, digest time, or what they have seen", async (t) => {
   const root = await temporary();
   const coordinator = new MonitoringCoordinator({ dataDir: join(root, "state"), lookup: false });
   t.after(() => coordinator.close());
@@ -812,6 +927,7 @@ test("paired PCs never receive the owner's quiet hours or digest time", async (t
     paused: true,
     quietHours: { start: "22:13", end: "06:47" },
     digestAt: "17:41",
+    reviewedAt: "2026-10-08T11:22:33.000Z",
     notificationScope: "advisories",
   });
   const live = coordinator.snapshot();
@@ -828,6 +944,7 @@ test("paired PCs never receive the owner's quiet hours or digest time", async (t
     const shared = sharedEvidence(live, features);
     assert.equal("quietHours" in shared.settings, false, String(features));
     assert.equal("digestAt" in shared.settings, false, String(features));
+    assert.equal("reviewedAt" in shared.settings, false, String(features));
     assert.equal(shared.settings.paused, true, "everything else a receiving PC reads stays");
     assert.equal(shared.settings.notificationScope, "advisories");
     assert.equal(/22:13|06:47|17:41/.test(JSON.stringify(shared)), false, "no copy of the times");

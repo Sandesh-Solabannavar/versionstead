@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   DEFAULT_MOCK_UPDATE_PORT,
@@ -152,4 +154,16 @@ test("resolvePublishConfig chooses GitHub for releases and loopback generic feed
     () => resolvePublishConfig({ mockUpdates: true, mockUpdatePort: "0" }),
     /port must be an integer/,
   );
+});
+
+test("a failure exits with 1 even when a dependency ends the process with 0", () => {
+  // What electron-builder's async-exit-hook does once it is loaded.
+  const hook = "data:text/javascript,process.on('beforeExit', () => process.exit(0))";
+  const script = fileURLToPath(new URL("./dist.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, ["--import", hook, script, "no-such-target"], {
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  assert.match(result.stderr, /name one target/);
+  assert.equal(result.status, 1);
 });

@@ -272,3 +272,14 @@ test("the palette's default chord yields to a chord already saved for another co
   assert.equal(readBindings({}).palette, "mod+k");
   assert.equal(readBindings({ scan: "mod+shift+s" }).palette, "mod+k");
 });
+
+test("undo, back, and forward have default chords, and yield to a chord already saved", () => {
+  assert.deepEqual(
+    [defaultBindings.undo, defaultBindings.back, defaultBindings.forward],
+    ["mod+z", "alt+arrowleft", "alt+arrowright"],
+  );
+  const saved = readBindings({ scan: "mod+z", palette: "alt+arrowleft" });
+  assert.deepEqual([saved.scan, saved.undo], ["mod+z", ""]);
+  assert.deepEqual([saved.palette, saved.back], ["alt+arrowleft", ""]);
+  assert.equal(readBindings({ back: "alt+arrowup" }).back, "alt+arrowup");
+});

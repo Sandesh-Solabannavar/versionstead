@@ -5,26 +5,41 @@ export function providerPresentation(
   provider: ProviderConnection,
   tool: ApplicationSnapshot["tools"]["github"],
 ) {
+  // `account` is shown concealed, followed by `description`.
   if (provider.error)
-    return { status: "attention" as const, badge: "Needs attention", description: provider.error };
+    return {
+      status: "attention" as const,
+      badge: "Needs attention",
+      account: null,
+      description: provider.error,
+    };
   if (provider.account)
     return {
       status: provider.enabled ? ("available" as const) : ("inactive" as const),
       badge: provider.enabled ? null : "Paused",
-      description: `Authenticated as ${provider.account}${provider.enabled ? "" : " · Repository scans paused"}`,
+      account: provider.account,
+      description: provider.enabled ? "" : " · Repository scans paused",
     };
   const executable = provider.kind === "github" ? "gh" : "glab";
+  // Signed in through the CLI: nothing is wrong, the owner just has not turned scans on yet.
+  if (tool.available && tool.signedIn === true)
+    return {
+      status: "available" as const,
+      badge: null,
+      account: tool.account ?? null,
+      description: tool.account
+        ? ` with the ${executable} CLI · Turn on to scan repositories`
+        : `Signed in with the ${executable} CLI · Turn on to scan repositories`,
+    };
   return {
     status: "attention" as const,
-    // Not "Not authenticated": the CLI may well be signed in while Versionstead has no account.
     badge: "Not connected",
+    account: null,
     description: !tool.available
       ? `${executable} CLI is not installed on this PC. Connect with a read-only token to scan selected repositories.`
-      : tool.signedIn === true
-        ? `${executable} CLI is signed in on this PC. Connect to let Versionstead use that sign-in.`
-        : tool.signedIn === false
-          ? `${executable} CLI is not signed in on this PC. Run ${executable} auth login, or connect with a read-only token.`
-          : `Available. Connect with a read-only token or your signed-in ${executable} CLI.`,
+      : tool.signedIn === false
+        ? `${executable} CLI is not signed in on this PC. Run ${executable} auth login, or connect with a read-only token.`
+        : `Available. Connect with a read-only token or your signed-in ${executable} CLI.`,
   };
 }
 

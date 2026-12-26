@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { runPowerShell } from "../dist/runtime.js";
 import { HostError } from "../dist/adapters/background-host.js";
 import {
@@ -391,6 +391,16 @@ test("launcherStatus recognizes a Windows launcher whose path contains a percent
 test("the installed app's relative launcher is this install's; a checkout's is another copy's", async () => {
   const home = await mkdtemp(join(tmpdir(), "vs-launcher-"));
   // win32 paths on Linux are relative file names; run inside the temp home so nothing lands elsewhere.
+  // On Windows they are real, so they name a folder in the temp home.
+  const local = win32.join(
+    process.platform === "win32" ? home : "C:\\Users",
+    "José Smith\\AppData\\Local",
+  );
+  const folder = win32.join(local, "Programs\\Versionstead");
+  const paths = {
+    node: `${folder}\\Versionstead.exe`,
+    entry: `${folder}\\resources\\app\\scripts\\versionstead.mjs`,
+  };
   const cwd = process.cwd();
   process.chdir(home);
   try {
@@ -398,7 +408,7 @@ test("the installed app's relative launcher is this install's; a checkout's is a
     const base = {
       platform: "win32" as NodeJS.Platform,
       home,
-      env: { LOCALAPPDATA: "C:\\Users\\José Smith\\AppData\\Local" },
+      env: { LOCALAPPDATA: local },
       out: () => {},
       userPath: {
         read: async () => stored,
@@ -407,17 +417,17 @@ test("the installed app's relative launcher is this install's; a checkout's is a
         },
       },
     };
-    const app = { ...base, ...installed, electron: true };
+    const app = { ...base, ...paths, electron: true };
     const checkout = {
       ...base,
       node: "C:\\node\\node.exe",
       entry: "C:\\src\\versionstead\\scripts\\versionstead.mjs",
     };
-    const file = `${install}\\bin\\versionstead.cmd`;
+    const file = `${folder}\\bin\\versionstead.cmd`;
     await installCommand(app);
     assert.equal(
       await readFile(file, "utf8"),
-      windowsLauncher(installed.node, installed.entry, true, `${install}\\bin`),
+      windowsLauncher(paths.node, paths.entry, true, `${folder}\\bin`),
     );
     assert.equal(await launcherStatus(app), "this");
     assert.equal(await launcherStatus(checkout), "other");

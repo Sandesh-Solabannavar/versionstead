@@ -97,6 +97,8 @@ test("preload.cjs executes inside a sandboxed VM using only electron and exposes
     "onAppUpdate",
     "loginItem",
     "setLoginItem",
+    "openLogsFolder",
+    "openProject",
   ]) {
     assert.equal(
       typeof bridge[method],

@@ -1,9 +1,13 @@
 {
   "name": "@versionstead/contracts",
-  "version": "0.4.17",
+  "version": "0.4.21",
   "private": true,
   "type": "module",
   "exports": {
+    "./attention": {
+      "types": "./dist/attention.d.ts",
+      "default": "./dist/attention.js"
+    },
     "./desktop": {
       "types": "./dist/desktop.d.ts",
       "default": "./dist/desktop.js"

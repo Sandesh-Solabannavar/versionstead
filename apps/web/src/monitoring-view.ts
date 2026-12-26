@@ -1,4 +1,9 @@
 import type { AppUpdate } from "@versionstead/contracts/application";
+import {
+  attentionTargets,
+  dependencyFindings,
+  evidenceStale,
+} from "@versionstead/contracts/attention";
 import type { AppUpdateState } from "@versionstead/contracts/desktop";
 import {
   vendorTools,
@@ -15,6 +20,8 @@ import {
 } from "@versionstead/contracts/monitoring";
 import { dependencyUpgradeCommand, globalUpgradeCommand } from "./upgrade-commands.ts";
 import { parseSemver, versionAtLeast } from "./versions.ts";
+
+export { dependencyFindings, evidenceStale };
 
 export type InventoryFilter = "updates" | "all" | "current" | "unverified";
 export type AttentionFilter =
@@ -47,18 +54,6 @@ export function relativeTime(value: string, now: number): string {
   if (age < 45_000) return elapsed < 0 ? "in under a minute" : "just now";
   const [unit, size] = relativeUnits.find(([, span]) => age >= span) ?? relativeUnits[3];
   return relativeFormat.format(-Math.sign(elapsed) * Math.max(1, Math.floor(age / size)), unit);
-}
-
-/**
- * Whether evidence is older than twice its scan interval. A pause does not make it fresher, and
- * a target that never succeeded has no age to call stale.
- */
-export function evidenceStale(
-  lastSuccess: string | null,
-  intervalMinutes: number,
-  now: number,
-): boolean {
-  return now - (lastSuccess ? Date.parse(lastSuccess) : Number.NaN) > 2 * intervalMinutes * minute;
 }
 
 const severities = {
@@ -539,34 +534,38 @@ export function findingTotal(findings: readonly Finding[], deviceId: string): nu
 }
 
 /**
- * Whether a finding appeared after its target's previous successful scan. Null means the latest
- * success was the first, so everything is new; undefined (evidence saved before this version) is
- * unknown, so nothing is claimed as new until the next success.
+ * Whether the owner has not seen a finding yet: detected after the time they last marked everything
+ * as seen. Until they first do, new means found after the target's previous successful scan. Null
+ * means the latest success was the first, so everything is new; undefined (evidence saved before
+ * this version) is unknown, so nothing is claimed as new until the next success.
  */
 export function isNewFinding(
   finding: Pick<Finding, "detectedAt">,
   previousSuccess: string | null | undefined,
+  reviewedAt?: string,
 ): boolean {
+  if (reviewedAt !== undefined) return Date.parse(finding.detectedAt) > Date.parse(reviewedAt);
   if (previousSuccess === undefined) return false;
   return previousSuccess === null || Date.parse(finding.detectedAt) > Date.parse(previousSuccess);
 }
 
-export function dependencyFindings(
-  dependency: Dependency,
-  findings: readonly Finding[],
-): Finding[] {
-  return findings.filter(
-    (finding) =>
-      dependency.origin === "registry" &&
-      finding.kind !== "coverage" &&
-      finding.packageName === dependency.packageName &&
-      finding.name === dependency.name &&
-      finding.installedVersion === dependency.resolved &&
-      (finding.kind === "advisory" ||
-        finding.kind === "lifecycle" ||
-        finding.availableVersion === (dependency.availableVersion ?? dependency.latestVersion)),
+/**
+ * The latest detection among findings on screen: what "Mark all as seen" records, so one that
+ * arrives while the owner is reading stays new. Null when no time can be read.
+ */
+export function newestDetection(findings: readonly Pick<Finding, "detectedAt">[]): string | null {
+  return findings.reduce<string | null>(
+    (newest, { detectedAt }) =>
+      !Number.isNaN(Date.parse(detectedAt)) &&
+      (newest === null || Date.parse(detectedAt) > Date.parse(newest))
+        ? detectedAt
+        : newest,
+    null,
   );
 }
+
+/** An advisory's ID, which its link ends with. */
+export const advisoryName = (url: string) => url.split("/").filter(Boolean).at(-1) ?? "Advisory";
 
 /** Dependencies whose update a snooze or ignore rule hides, so bulk commands leave them out. */
 export function heldDependencies(
@@ -760,10 +759,6 @@ export function findingUpgradeCommands(
   return [...options.values()];
 }
 
-function incompleteEvidence(evidence: ScanEvidence): boolean {
-  return evidence.status !== "complete" && evidence.status !== "scanning";
-}
-
 /**
  * Whether a target's findings were kept from earlier scans rather than confirmed by its last one:
  * a failed or unsupported scan keeps them, so they read "previous, unverified".
@@ -791,6 +786,30 @@ export function failedTargetCount(snapshot: {
   return (pc ? 1 : 0) + snapshot.projects.filter((project) => retryable(project.evidence)).length;
 }
 
+/**
+ * Targets other than `except` whose checks failed or left gaps. The idle scan line names only the
+ * last scan, so without this a success would cover up a failure just before it.
+ */
+export function unfinishedTargetCount(
+  snapshot: Pick<MonitoringSnapshot, "device" | "inventory" | "projects">,
+  matches: (target: { kind: "pc" | "project"; targetId: string }) => boolean,
+  except: string,
+): number {
+  const { evidence, updateEvidence } = snapshot.inventory;
+  return [
+    {
+      kind: "pc" as const,
+      targetId: snapshot.device.id,
+      failed: retryable(evidence) || retryable(updateEvidence),
+    },
+    ...snapshot.projects.map((project) => ({
+      kind: "project" as const,
+      targetId: project.id,
+      failed: retryable(project.evidence),
+    })),
+  ].filter((target) => target.failed && target.targetId !== except && matches(target)).length;
+}
+
 export type AttentionGroup = {
   id: string;
   label: string;
@@ -801,12 +820,16 @@ export type AttentionGroup = {
   counts: ReturnType<typeof findingCounts>;
   active: boolean;
   queued: boolean;
+  /** Its evidence is out of date and no scan of it is running or waiting. */
+  stale: boolean;
 };
 
+/** Pass `now` to also list, under all, targets with nothing to show but evidence that is out of date. */
 export function attentionGroups(
   snapshot: MonitoringSnapshot,
   filter: AttentionFilter = "all",
   query = "",
+  now?: number,
 ): AttentionGroup[] {
   const search = query.trim().toLowerCase();
   const kind = filter === "updates" ? "update" : filter === "advisories" ? "advisory" : filter;
@@ -815,51 +838,10 @@ export function attentionGroups(
     kind === "all" || kind === "suppressed" || kind === "new" || kind === "resolved";
   const source: readonly Finding[] =
     filter === "resolved" ? (snapshot.resolvedFindings ?? []) : snapshot.findings;
-  // Snoozed and ignored findings appear only in their own view. A snoozed incomplete check takes its
-  // target out of the incomplete count, while the target's evidence keeps its Partial or Failed status.
+  // Snoozed and ignored findings appear only in their own view.
   const hiddenView = filter === "suppressed";
-  const snoozedGaps = new Set(
-    snapshot.findings
-      .filter((finding) => finding.kind === "coverage" && finding.ruleId !== undefined)
-      .map((finding) => finding.subjectId),
-  );
-  const pcEvidence = snapshot.inventory.evidence;
-  const updateEvidence = snapshot.inventory.updateEvidence;
-  const targets = [
-    {
-      id: snapshot.device.id,
-      label: snapshot.device.label,
-      kind: "pc" as const,
-      project: null,
-      evidence:
-        updateEvidence &&
-        (filter === "updates" ||
-          (!incompleteEvidence(pcEvidence) && incompleteEvidence(updateEvidence)))
-          ? updateEvidence
-          : pcEvidence,
-      incomplete:
-        !snoozedGaps.has(snapshot.device.id) &&
-        (incompleteEvidence(pcEvidence) ||
-          (!!updateEvidence && incompleteEvidence(updateEvidence))),
-      newSince: pcEvidence.previousSuccess,
-    },
-    ...snapshot.projects.map((project) => ({
-      id: project.id,
-      label: project.name,
-      kind: "project" as const,
-      project,
-      evidence: project.evidence,
-      incomplete:
-        !snoozedGaps.has(project.id) &&
-        (incompleteEvidence(project.evidence) ||
-          project.dependencies.some(
-            (dependency) =>
-              dependency.versionStatus === "failed" || dependency.advisoryStatus === "failed",
-          )),
-      newSince: project.evidence.previousSuccess,
-    })),
-  ];
-  return targets.flatMap((target) => {
+  return attentionTargets(snapshot, now, filter === "updates").flatMap((target) => {
+    const { active, queued, stale } = target;
     const matchesTarget = `${target.label} ${target.project?.path ?? ""}`
       .toLowerCase()
       .includes(search);
@@ -869,18 +851,14 @@ export function attentionGroups(
           finding.subjectId === target.id &&
           (finding.ruleId !== undefined) === hiddenView &&
           (everyKind || finding.kind === kind) &&
-          (filter !== "new" || isNewFinding(finding, target.newSince)) &&
+          (filter !== "new" ||
+            isNewFinding(finding, target.newSince, snapshot.settings.reviewedAt)) &&
           (matchesTarget ||
             `${finding.name} ${finding.packageName ?? ""} ${finding.source} ${finding.description}`
               .toLowerCase()
               .includes(search)),
       )
       .sort(compareFindings);
-    const active =
-      snapshot.scanProgress?.active?.targetId === target.id ||
-      target.evidence.status === "scanning";
-    const queued =
-      snapshot.scanProgress?.queued.some((item) => item.targetId === target.id) ?? false;
     const diagnosticMatch =
       matchesTarget ||
       [...target.evidence.errors, ...target.evidence.coverage].some((text) =>
@@ -890,7 +868,7 @@ export function attentionGroups(
       findings.length === 0 &&
       !(
         diagnosticMatch &&
-        ((filter === "all" && (target.incomplete || active || queued)) ||
+        ((filter === "all" && (target.incomplete || active || queued || stale)) ||
           (filter === "coverage" && target.incomplete))
       )
     )
@@ -910,6 +888,7 @@ export function attentionGroups(
         },
         active,
         queued,
+        stale,
       },
     ];
   });
@@ -935,17 +914,21 @@ export function attentionSearch(search: Record<string, unknown>): { filter?: Att
 }
 
 const ruleDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" });
+const ruleDateAndYear = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
 
 /** What a rule says about its finding: until when it is snoozed, or why it is ignored. */
 export function ruleLabel(
   rule: Pick<FindingRule, "mode" | "until" | "untilVersion" | "reason">,
+  now = Date.now(),
 ): string {
   if (rule.mode === "ignore") return rule.reason ? `Ignored: ${rule.reason}` : "Ignored";
   if (rule.untilVersion !== undefined)
     return `Snoozed until a version newer than ${rule.untilVersion}`;
   // A date that cannot be read says only that the finding is snoozed; it never fails the page.
   const until = Date.parse(rule.until ?? "");
-  return Number.isNaN(until) ? "Snoozed" : `Snoozed until ${ruleDate.format(until)}`;
+  if (Number.isNaN(until)) return "Snoozed";
+  const sameYear = new Date(until).getFullYear() === new Date(now).getFullYear();
+  return `Snoozed until ${(sameYear ? ruleDate : ruleDateAndYear).format(until)}`;
 }
 
 /** How many findings a snooze or ignore rule hides now. */

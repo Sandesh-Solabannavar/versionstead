@@ -1,9 +1,9 @@
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { ArrowLeft, CircleAlert, Info, OctagonAlert, TriangleAlert } from "lucide-react";
 import type { Finding } from "@versionstead/contracts/monitoring";
 import { plural, severityName, severityPresentation, severitySegments } from "../monitoring-view";
-import { Button } from "../ui";
+import { Button, RowContextMenu } from "../ui";
 
 /**
  * The state of a list with a detail beside it. A narrow window shows one at a time, so choosing a
@@ -32,6 +32,14 @@ export function useSplitView(initiallyOpen = false) {
   };
 }
 
+/** The row an unmodified arrow, Home, or End key moves to; undefined for any other key. */
+const rowKeys: Record<string, (index: number, count: number) => number> = {
+  ArrowDown: (index) => index + 1,
+  ArrowUp: (index) => index - 1,
+  Home: () => 0,
+  End: (_, count) => count - 1,
+};
+
 export function SplitView({
   view: { open, list: listRef, detail: detailRef, back: goBack },
   listLabel,
@@ -53,9 +61,27 @@ export function SplitView({
   list: ReactNode;
   children: ReactNode;
 }) {
+  const moveRow = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const rows = [...event.currentTarget.querySelectorAll<HTMLElement>(".split-row-button")];
+    const index = rows.indexOf(event.target as HTMLElement);
+    const move = rowKeys[event.key];
+    if (index < 0 || !move) return;
+    event.preventDefault();
+    const row = rows[move(index, rows.length)];
+    row?.focus();
+    // Beside the list the detail follows; in a narrow window it would replace the list instead.
+    if (detailRef.current?.getClientRects().length) row?.click();
+  };
   return (
     <div className="split" data-detail-open={open || undefined}>
-      <div className="split-list" ref={listRef} role="region" aria-label={listLabel}>
+      <div
+        className="split-list"
+        ref={listRef}
+        role="region"
+        aria-label={listLabel}
+        onKeyDown={moveRow}
+      >
         {list}
       </div>
       <section className="split-detail" ref={detailRef} aria-label={detailLabel} tabIndex={-1}>
@@ -101,6 +127,7 @@ export function SplitRow({
   detail,
   trailing,
   select,
+  menu,
   rowProps,
 }: {
   current: boolean;
@@ -111,9 +138,12 @@ export function SplitRow({
   trailing?: ReactNode;
   /** A checkbox shown over the icon on hover, on focus, and while anything is selected. */
   select?: { label: string; checked: boolean; onChange: (checked: boolean) => void };
+  /** What a right-click on the row offers. */
+  menu?: ReactNode;
   rowProps?: Record<`data-${string}`, string>;
 }) {
-  return (
+  const id = useId();
+  const row = (
     <div className="split-row" data-current={current || undefined} tabIndex={-1} {...rowProps}>
       <span className="split-row-icon">
         {icon}
@@ -129,6 +159,7 @@ export function SplitRow({
       <div className="split-row-text">
         <button
           type="button"
+          id={id}
           className="split-row-button"
           aria-current={current ? "true" : undefined}
           onClick={onSelect}
@@ -140,6 +171,7 @@ export function SplitRow({
       {trailing && <div className="split-row-trailing">{trailing}</div>}
     </div>
   );
+  return menu ? <RowContextMenu row={row} items={menu} /> : row;
 }
 
 const severityIcons = {

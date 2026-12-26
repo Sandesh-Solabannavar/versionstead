@@ -4,6 +4,7 @@ import { RefreshCw, Search } from "lucide-react";
 import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { useApplication } from "../application";
 import { computerStatus, latestEvidence } from "../computer-evidence";
+import { ConnectionFailure } from "../connection-failure";
 import {
   UpdateAllButton,
   UpdateAllProgress,
@@ -15,7 +16,7 @@ import { actionKeys } from "../monitoring-actions";
 import { findingCounts, findingSummary, plural, unlistedPcFindings } from "../monitoring-view";
 import { compareProjects } from "../project-rows";
 import { Button, EmptyState, Input, PageHeading, ScanProgress, timestamp } from "../ui";
-import { DependencyDetails, ProjectDetail } from "./project-detail";
+import { DependencyDetails, ProjectDetail, ProjectMenuItems } from "./project-detail";
 import { ProjectRow } from "./project-row";
 import { matchesDependency, matchesProject } from "./shared";
 import { SplitGroup, SplitView, useSplitView } from "./split-view";
@@ -82,6 +83,7 @@ function ConnectedProjects({ snapshot }: { snapshot: MonitoringSnapshot }) {
                   setSelection(project.id);
                   split.show();
                 }}
+                menu={<ProjectMenuItems project={project} />}
               />
             ))}
           </SplitGroup>
@@ -330,12 +332,10 @@ export function ComputerPage() {
         </p>
       )}
       {computer.error && (
-        <div className="notice warning connected-notice" role="status">
-          <p>
-            {computer.error}
-            {snapshot && " Showing what this PC last sent."}
-          </p>
-        </div>
+        <ConnectionFailure
+          computer={computer}
+          note={snapshot ? " Showing what it last sent." : ""}
+        />
       )}
       {!snapshot ? (
         latest === "none" ? (

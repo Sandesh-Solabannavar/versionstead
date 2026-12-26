@@ -6,7 +6,7 @@ import type {
   MonitoringSnapshot,
   Project,
 } from "@versionstead/contracts/monitoring";
-import { behindFirst, usageAction, versionDrift } from "./version-drift.ts";
+import { behindFirst, driftCoverage, usageAction, versionDrift } from "./version-drift.ts";
 
 const evidence = {
   status: "complete" as const,
@@ -489,4 +489,27 @@ test("This PC's commands wait while its results are unverified, and a project's 
   assert.equal(usageAction(global, { behind: true, command: null }, held), "none");
   assert.equal(usageAction(global, { behind: false, command: null }, held), "unchanged");
   assert.equal(usageAction(projects, { behind: false, command: null }, null), "unchanged");
+});
+
+test("drift coverage counts only packages with copies to compare, and names targets without current evidence", () => {
+  const failed = { ...evidence, status: "failed" as const, lastSuccess: null };
+  const never = { ...project("never", "pnpm", []), evidence: failed };
+  // Nothing was collected, so nothing may read as matching.
+  assert.deepEqual(
+    driftCoverage({ ...snapshotOf([never]), inventory: { evidence: failed, installations: [] } }),
+    { compared: 0, unchecked: ["never", "This PC"], earlier: [] },
+  );
+  const earlier = {
+    ...project("earlier", "npm", [dep("zod", "3.0.0"), dep("only-here", "1.0.0")]),
+    evidence: { ...evidence, status: "failed" as const },
+  };
+  assert.deepEqual(
+    driftCoverage(
+      snapshotOf(
+        [project("app", "npm", [dep("zod", "3.0.0")]), earlier, never],
+        [tool("npm", "4.0.0"), tool("bun", "4.0.0")],
+      ),
+    ),
+    { compared: 2, unchecked: ["never"], earlier: ["earlier"] },
+  );
 });

@@ -1,3 +1,4 @@
+import type { ConnectedComputer } from "@versionstead/contracts/application";
 import {
   decodeAppUpdateInstallResult,
   decodeAppUpdateState,
@@ -53,6 +54,7 @@ const running = (row: Row) =>
 const RESTART_SECONDS = 5;
 const STATUS_POLL_MS = 10_000;
 
+const isReachable = (computer: ConnectedComputer) => computer.enabled !== false && !computer.error;
 const updatesPath = (id: string) => `/api/application/computers/${encodeURIComponent(id)}/updates`;
 const readStatus = (id: string) =>
   request(updatesPath(id), decodeRemoteUpdateStatus, { signal: AbortSignal.timeout(15_000) });
@@ -138,7 +140,7 @@ export function useUpdateEverything({
   const active = run?.some(running) ?? false;
   const computers = application?.computers ?? [];
   const reachable = computers
-    .filter((computer) => computer.enabled !== false && !computer.error)
+    .filter(isReachable)
     .map((computer) => computer.id)
     .join(" ");
 
@@ -205,11 +207,14 @@ export function useUpdateEverything({
       }),
       ...computers.map((computer) => {
         const { status = null, error = null } = statuses.get(computer.id) ?? {};
+        const hold = error ?? remoteUpdateHold(computer, status, null, ownLabel);
+        // A PC that dropped off keeps its last status, and then the hold is about reaching it.
+        const refused = isReachable(computer) && status?.allowed === false;
         return planPc({
           id: computer.id,
           label: computer.label,
           local: false,
-          hold: error ?? remoteUpdateHold(computer, status, null, ownLabel),
+          hold: refused ? `Needs permission: ${hold}` : hold,
           snapshot: computerEvidence.get(computer.id)?.snapshot ?? null,
           status,
           latestVersion,
@@ -316,6 +321,10 @@ function PcRow({ row: { plan, stage, failure } }: { row: Row }) {
       <Collapsible>
         <div className="update-pc-head">
           <strong>{name}</strong>
+          {/* A planned update names it below, as "from → to". */}
+          {plan.app.from && plan.app.to === null && (
+            <span className="muted">Version {plan.app.from}</span>
+          )}
           {stage !== null && (
             <Badge
               variant={stage === "failed" ? "error" : stage === "done" ? "success" : "secondary"}
@@ -332,10 +341,7 @@ function PcRow({ row: { plan, stage, failure } }: { row: Row }) {
             </CollapsibleTrigger>
           )}
         </div>
-        <p className="muted">
-          {plan.skipped !== null && plan.skipped !== UP_TO_DATE && stage === null && "Skipped: "}
-          {summary}
-        </p>
+        <p className="muted">{summary}</p>
         {plan.leftOut > 0 && (
           <p className="muted">
             {plural(plan.leftOut, "tool")} left out: review {plan.leftOut === 1 ? "it" : "them"} on{" "}

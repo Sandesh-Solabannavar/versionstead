@@ -21,6 +21,8 @@ First time, from the repository root after `pnpm build`:
 | `versionstead mcp`                                                                                       | Serve findings and rescans to a [coding agent](coding-agents.md) over MCP (standard input and output).             |
 | `versionstead access`                                                                                    | Print the browser access code, the same as `pnpm run access`.                                                      |
 
+While Versionstead runs, Settings › General › Diagnostics makes `doctor`'s database and log checks without a terminal. Compacting stays in the terminal, because it needs Versionstead stopped.
+
 To update the installed Windows app, use the app's update drawer (Download update, then Restart to install), or run a newer Windows installer. The Linux AppImage updates from the same drawer, and the updated app restarts the service on its first start. After replacing the AppImage by hand or installing a new `.deb`, run `versionstead service restart`. From a source checkout, rebuild and run `service restart`.
 
 `versionstead uninstall` keeps the data directory. Without the launcher, use `node scripts/versionstead.mjs` in place of `versionstead` everywhere below.

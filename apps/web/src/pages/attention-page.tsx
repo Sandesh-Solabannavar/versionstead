@@ -4,12 +4,14 @@ import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import {
   decodeAcceptedResponse,
   decodeFindingRule,
+  decodeMonitoringSettings,
   type Finding,
 } from "@versionstead/contracts/monitoring";
 import {
   attentionQueue,
   gapSummary,
   majorUpdates,
+  onlyStale,
   type FindingSection,
   type PackageItem,
 } from "../attention-queue";
@@ -24,6 +26,7 @@ import {
   findingsRetained,
   findingTotal,
   localOnlyFilter,
+  newestDetection,
   plural,
   suppressedCount,
   uniqueRowLabels,
@@ -31,9 +34,31 @@ import {
   type AttentionGroup,
 } from "../monitoring-view";
 import { toast } from "../components/ui/toast";
-import { Badge, Button, EmptyState, Input, PageHeading, ScanProgress, timestamp } from "../ui";
-import { FindingSections, GapDetail, PackageDetail, TargetIcon } from "./attention-detail";
-import { BulkIgnoreDialog, EMPTY_SELECTION, FindingDetails, ResolvedTable } from "./finding-views";
+import { undoToast } from "../undo";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Input,
+  PageHeading,
+  ScanProgress,
+  timestamp,
+  useNow,
+} from "../ui";
+import {
+  FindingSections,
+  GapDetail,
+  PackageDetail,
+  PackageRowMenu,
+  TargetIcon,
+} from "./attention-detail";
+import {
+  BulkIgnoreDialog,
+  EMPTY_SELECTION,
+  FindingDetails,
+  ResolvedTable,
+  SnoozeUntilDialog,
+} from "./finding-views";
 import {
   CancelScanButton,
   ExportButton,
@@ -70,7 +95,8 @@ function findingNames(sections: readonly FindingSection[]): string {
 }
 
 export function Attention() {
-  const { connection, pending, refresh } = useMonitoring();
+  const { connection, pending, refresh, mutate } = useMonitoring();
+  const now = useNow();
   const snapshot = useScanTargetsSnapshot();
   const { snapshot: application, computerEvidence, unreadableEvidence } = useApplication();
   const { filter = "all" } = useSearch({ from: "/" });
@@ -95,9 +121,9 @@ export function Attention() {
   const [ignoring, setIgnoring] = useState<Finding | null>(null);
   const [adding, setAdding] = useState(false);
   const [triageIds, setTriageIds] = useState<ReadonlySet<string>>(EMPTY_SELECTION);
-  // Frozen snapshot of findings when opening BulkIgnoreDialog so background pushes cannot mutate it mid-save.
+  // Frozen snapshots of the findings a dialog opened for, so background pushes cannot mutate them mid-save.
   const [bulkIgnoring, setBulkIgnoring] = useState<readonly Finding[] | null>(null);
-  const [bulkIgnoreError, setBulkIgnoreError] = useState<string | null>(null);
+  const [snoozing, setSnoozing] = useState<readonly Finding[] | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   const findings = snapshot?.findings ?? [];
   const cooldownDays = snapshot?.settings.releaseCooldownDays ?? 3;
@@ -125,11 +151,11 @@ export function Attention() {
   const groups = useMemo(
     () =>
       snapshot
-        ? attentionGroups(snapshot, view, search).filter(
+        ? attentionGroups(snapshot, view, search, now).filter(
             (group) => target === "all" || group.id === target,
           )
         : [],
-    [snapshot, view, search, target],
+    [snapshot, view, search, target, now],
   );
   const bulkSelectable = !localOnlyFilter(view);
   const queue = useMemo(
@@ -183,6 +209,8 @@ export function Attention() {
     const index = rows.findIndex(removed);
     if (index === -1 && only !== undefined) return;
     window.requestAnimationFrame(() => {
+      // Every row is still here, so only focus that was lost needs a place.
+      if (index === -1 && document.activeElement !== document.body) return;
       focusNeighborRow(
         page.current,
         rows.filter((row) => !removed(row)),
@@ -196,18 +224,28 @@ export function Attention() {
   };
   const applyBulkRule = async (
     targets: readonly Finding[],
-    payload: { mode: "snooze"; days: 7 | 30 | 90 } | { mode: "ignore"; reason: string },
+    payload:
+      | { mode: "snooze"; days: 7 | 30 | 90 }
+      | { mode: "snooze"; until: string }
+      | { mode: "ignore"; reason: string },
+    /** Shows a complete failure in the dialog that asked, while it is open. */
+    fail?: (message: string) => void,
   ) => {
     if (targets.length === 0 || bulkBusy) return;
     setBulkBusy(true);
-    setBulkIgnoreError(null);
     const rows = visibleRows();
-    const packages = new Map(
-      [...queue.fixable, ...queue.unresolved, ...queue.indirect].map((item) => [
-        item.key,
-        item.ruleTargets.map((finding) => finding.id),
-      ]),
-    );
+    const rowFindings = new Map([
+      ...[...queue.fixable, ...queue.unresolved, ...queue.indirect].map(
+        (item) => [item.key, item.ruleTargets.map((finding) => finding.id)] as const,
+      ),
+      ...queue.incomplete.map(
+        (group) =>
+          [
+            gapKey(group),
+            group.findings.flatMap((item) => (item.kind === "coverage" ? item.id : [])),
+          ] as const,
+      ),
+    ]);
 
     // Deduplicate surviving rule IDs by canonical rule scope: multiple selected findings (e.g.
     // the same package in two workspaces) share one rule scope, so addFindingRule replaces the
@@ -257,64 +295,59 @@ export function Attention() {
       if (succeededIds.size === 0) {
         if (unauthorized) {
           setBulkIgnoring(null);
+          setSnoozing(null);
           return;
         }
-        if (payload.mode === "ignore") {
-          setBulkIgnoreError(firstError ?? "Selected findings could not be ignored.");
-          return;
-        }
-        toast.add({
-          id: "action-feedback",
-          title: firstError ?? "Selected findings could not be updated.",
-          type: "error",
-        });
+        const message = firstError ?? "Selected findings could not be updated.";
+        if (fail) fail(message);
+        else toast.add({ id: "action-feedback", title: message, type: "error" });
         return;
       }
       setBulkIgnoring(null);
-      recoverFocus(rows, (row) => (packages.get(row) ?? [row]).every((id) => succeededIds.has(id)));
+      setSnoozing(null);
+      recoverFocus(rows, (row) => {
+        const ids = rowFindings.get(row) ?? [row];
+        // A target listed only as stale has no findings to hide, so its row stays.
+        return ids.length > 0 && ids.every((id) => succeededIds.has(id));
+      });
       const verb = payload.mode === "snooze" ? "snoozed" : "ignored";
-      const toastId = `bulk-finding-rule-${Date.now()}-${undoRuleIds[0]}`;
-      toast.add({
-        id: toastId,
+      undoToast({
+        id: `bulk-finding-rule-${Date.now()}-${undoRuleIds[0]}`,
         title:
           failedIds.length > 0
             ? `${plural(succeededIds.size, "finding")} ${verb}; ${plural(failedIds.length, "finding")} failed.${firstError ? ` ${firstError}` : ""}`
             : `${plural(succeededIds.size, "finding")} ${verb}. Listed under Snoozed & ignored.`,
         type: failedIds.length > 0 ? "warning" : "success",
         timeout: 6000,
-        actionProps: {
-          children: "Undo",
-          onClick: () => {
-            toast.close(toastId);
-            void (async () => {
-              let undoFailed = 0;
-              for (const ruleId of undoRuleIds) {
-                try {
-                  await request(
-                    `/api/findings/rules/${encodeURIComponent(ruleId)}`,
-                    decodeAcceptedResponse,
-                    {
-                      method: "DELETE",
-                      headers: { "Content-Type": "application/json" },
-                      body: "{}",
-                      signal: AbortSignal.timeout(15_000),
-                    },
-                  );
-                } catch {
-                  undoFailed++;
-                }
+        undo: () => {
+          void (async () => {
+            let undoFailed = 0;
+            for (const ruleId of undoRuleIds) {
+              try {
+                await request(
+                  `/api/findings/rules/${encodeURIComponent(ruleId)}`,
+                  decodeAcceptedResponse,
+                  {
+                    method: "DELETE",
+                    headers: { "Content-Type": "application/json" },
+                    body: "{}",
+                    signal: AbortSignal.timeout(15_000),
+                  },
+                );
+              } catch {
+                undoFailed++;
               }
-              await refresh();
-              toast.add({
-                id: "action-feedback",
-                title:
-                  undoFailed > 0
-                    ? `Undid ${plural(undoRuleIds.length - undoFailed, "rule")}; ${plural(undoFailed, "rule")} could not be removed.`
-                    : `${payload.mode === "snooze" ? "Snooze" : "Ignore"} undone for ${plural(succeededIds.size, "finding")}.`,
-                type: undoFailed > 0 ? "warning" : "success",
-              });
-            })();
-          },
+            }
+            await refresh();
+            toast.add({
+              id: "action-feedback",
+              title:
+                undoFailed > 0
+                  ? `Undid ${plural(undoRuleIds.length - undoFailed, "rule")}; ${plural(undoFailed, "rule")} could not be removed.`
+                  : `${payload.mode === "snooze" ? "Snooze" : "Ignore"} undone for ${plural(succeededIds.size, "finding")}.`,
+              type: undoFailed > 0 ? "warning" : "success",
+            });
+          })();
         },
       });
     } finally {
@@ -351,6 +384,20 @@ export function Attention() {
     (project) => project.id,
   );
   const hidden = snapshot ? suppressedCount(snapshot) : 0;
+  const reviewedAt = snapshot?.settings.reviewedAt;
+  const newest = newestDetection(findings);
+  const markAllSeen = async () => {
+    const saved = await mutate(
+      "/api/settings",
+      { reviewedAt: newest },
+      decodeMonitoringSettings,
+      "Marked all findings as seen.",
+      "PATCH",
+      { key: actionKeys.setting("reviewedAt") },
+    );
+    // The button leaves with the last new finding, so focus moves to the tab it belongs to.
+    if (saved) page.current?.querySelector<HTMLElement>('.tabs [aria-pressed="true"]')?.focus();
+  };
   const selected = findings.find((finding) => finding.id === selectedId);
   const queueRows = [
     ...queue.fixable.map((item) => item.key),
@@ -389,6 +436,7 @@ export function Attention() {
     onToggleSelect: toggleSelectFinding,
     onToggleGroup: toggleSelectGroup,
     select: setSelectedId,
+    snoozeUntil: setSnoozing,
     ignore: setIgnoring,
   };
   const updateCount = queue.updates.reduce((total, { group }) => total + group.counts.updates, 0);
@@ -426,6 +474,15 @@ export function Attention() {
           checked: ids.every((id) => activeSelectionSet.has(id)),
           onChange: (checked) => toggleSelectGroup(ids, checked),
         }}
+        menu={
+          <PackageRowMenu
+            item={item}
+            busy={bulkBusy}
+            snooze={(targets, days) => void applyBulkRule(targets, { mode: "snooze", days })}
+            snoozeUntil={setSnoozing}
+            ignore={setBulkIgnoring}
+          />
+        }
         rowProps={{ "data-finding-row": item.key }}
       />
     );
@@ -566,6 +623,19 @@ export function Attention() {
               ))}
             </div>
             <div className="toolbar-filters">
+              {/* It covers every finding, so it is offered only while every new one is listed. */}
+              {view === "new" && changes.new > 0 && target === "all" && !searching && newest && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={
+                    connection !== "connected" || pending.has(actionKeys.setting("reviewedAt"))
+                  }
+                  onClick={() => void markAllSeen()}
+                >
+                  Mark all as seen
+                </Button>
+              )}
               <SelectControl
                 label="Show findings for"
                 value={target}
@@ -630,10 +700,15 @@ export function Attention() {
                   size="sm"
                   variant="outline"
                   disabled={bulkBusy || connection !== "connected"}
-                  onClick={() => {
-                    setBulkIgnoreError(null);
-                    setBulkIgnoring([...activeSelection]);
-                  }}
+                  onClick={() => setSnoozing(activeSelection)}
+                >
+                  Snooze until…
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={bulkBusy || connection !== "connected"}
+                  onClick={() => setBulkIgnoring(activeSelection)}
                 >
                   Ignore…
                 </Button>
@@ -656,7 +731,9 @@ export function Attention() {
                   : groups.length > 0
                     ? "Collection is in progress"
                     : view === "new"
-                      ? "Nothing new since each target's previous scan"
+                      ? reviewedAt
+                        ? "Nothing new since you last marked findings as seen"
+                        : "Nothing new since each target's previous scan"
                       : view === "resolved"
                         ? "No resolved findings recorded"
                         : "No recorded findings"
@@ -666,12 +743,18 @@ export function Attention() {
                 Change your filters to inspect other evidence. Missing or unsupported checks cannot
                 establish safety.
               </p>
-              {view === "new" && (
-                <p>
-                  New means first detected after the target's previous successful scan. Targets last
-                  scanned by an older version start comparing at their next successful scan.
-                </p>
-              )}
+              {view === "new" &&
+                (reviewedAt ? (
+                  <p>
+                    You marked everything detected up to {timestamp(reviewedAt)} as seen. Anything
+                    found after that is listed here until you mark it too.
+                  </p>
+                ) : (
+                  <p>
+                    New means first detected after the target's previous successful scan. Targets
+                    last scanned by an older version start comparing at their next successful scan.
+                  </p>
+                ))}
               {view === "resolved" && (
                 <p>
                   A finding is listed for 30 days after a successful check stops reporting it.
@@ -785,7 +868,13 @@ export function Attention() {
                           onSelect={() => choose(gapKey(group))}
                           icon={<CircleDashed className="split-glyph" aria-hidden="true" />}
                           title={group.kind === "pc" ? "This PC" : group.label}
-                          detail={gapSummary(group)}
+                          detail={
+                            onlyStale(group) ? (
+                              <>Last checked {timestamp(group.evidence.lastSuccess)}</>
+                            ) : (
+                              gapSummary(group)
+                            )
+                          }
                           trailing={chevron}
                           rowProps={{ "data-finding-row": gapKey(group) }}
                         />
@@ -810,15 +899,14 @@ export function Attention() {
                   openPackage={choose}
                   openFinding={setSelectedId}
                   snooze={(targets, days) => void applyBulkRule(targets, { mode: "snooze", days })}
-                  ignore={(targets) => {
-                    setBulkIgnoreError(null);
-                    setBulkIgnoring(targets);
-                  }}
+                  snoozeUntil={setSnoozing}
+                  ignore={setBulkIgnoring}
                 />
               ) : currentGap ? (
                 <GapDetail
                   key={currentGap.id}
                   group={currentGap}
+                  snoozeUntil={setSnoozing}
                   ignore={setIgnoring}
                   openFinding={setSelectedId}
                   onRuleApplied={() =>
@@ -915,12 +1003,22 @@ export function Attention() {
         <BulkIgnoreDialog
           findings={bulkIgnoring}
           saving={bulkBusy}
-          error={bulkIgnoreError}
           close={() => {
             setBulkIgnoring(null);
-            setBulkIgnoreError(null);
           }}
-          onSubmit={(reason) => void applyBulkRule(bulkIgnoring, { mode: "ignore", reason })}
+          onSubmit={(reason, fail) =>
+            void applyBulkRule(bulkIgnoring, { mode: "ignore", reason }, fail)
+          }
+        />
+      )}
+      {snoozing && (
+        <SnoozeUntilDialog
+          findings={snoozing}
+          saving={bulkBusy}
+          close={() => {
+            setSnoozing(null);
+          }}
+          onSubmit={(until, fail) => void applyBulkRule(snoozing, { mode: "snooze", until }, fail)}
         />
       )}
       {adding && <AddProjectDialog close={() => setAdding(false)} added={() => {}} />}

@@ -9,6 +9,7 @@ import {
   type Project,
 } from "@versionstead/contracts/monitoring";
 import type { DesktopBridge } from "@versionstead/contracts/desktop";
+import type { OpenProjectTarget } from "@versionstead/contracts/project-settings";
 import { useLiveMonitoringSnapshot, useMonitoring, useMonitoringProgress } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import {
@@ -22,7 +23,7 @@ import {
   type ExportScope,
 } from "../exports";
 import { MenuItem } from "../components/ui/menu";
-import { toast } from "../components/ui/toast";
+import { undoToast } from "../undo";
 import { npmPackageUrl } from "../upgrade-commands";
 import {
   advisoryTone,
@@ -42,6 +43,7 @@ import {
   Dialog,
   LinkMenuItem,
   ReleaseAgeBadge,
+  reportError,
   useFocusPageOnUnmount,
   safeExternalUrl,
   Input,
@@ -164,6 +166,29 @@ export const matchesDependency = (item: Dependency, search: string) =>
   `${item.name} ${item.packageName} ${item.importer} ${item.origin}`.toLowerCase().includes(search);
 export const noFindings: readonly Finding[] = [];
 
+/** Opens a project's folder, or a terminal in it; null where that is not possible. */
+export function useOpenProject(project: Project | null) {
+  const { snapshot } = useMonitoring();
+  const openProject = window.versionstead?.openProject;
+  // A paired PC's project has its folder on that PC, and a provider's repository has none. The path
+  // is compared too, so the folder that opens is always the one shown.
+  if (
+    !openProject ||
+    !project ||
+    project.repository ||
+    !snapshot?.projects.some(({ id, path }) => id === project.id && path === project.path)
+  )
+    return null;
+  return (target: OpenProjectTarget, onError: (message: string) => void = reportError) =>
+    void openProject(project.id, target).catch(() =>
+      onError(
+        target === "folder"
+          ? "The folder could not be opened. Check that it still exists."
+          : "A terminal could not be opened. Check that the folder still exists and that this PC has a terminal app.",
+      ),
+    );
+}
+
 /** Where a package can be copied or opened from; items mount only while the menu is open. */
 export function PackageMenuItems({
   packageName,
@@ -179,6 +204,7 @@ export function PackageMenuItems({
   const npm = packageName ? npmPackageUrl(packageName) : null;
   const advisory = safeExternalUrl(advisoryUrl);
   const repository = safeExternalUrl(project?.repository?.url ?? null);
+  const openProject = useOpenProject(project);
   return (
     <>
       {upgrades.map(({ where, command }) => (
@@ -198,6 +224,12 @@ export function PackageMenuItems({
       {repository && <LinkMenuItem label="Open repository" href={repository} />}
       {project && !project.repository && (
         <CopyMenuItem label="Copy path" text={project.path} done="Path copied." />
+      )}
+      {openProject && (
+        <>
+          <MenuItem onClick={() => openProject("folder")}>Open folder</MenuItem>
+          <MenuItem onClick={() => openProject("terminal")}>Open terminal here</MenuItem>
+        </>
       )}
     </>
   );
@@ -224,11 +256,13 @@ export function WorkspaceSkeleton({ rows = 3 }: { rows?: number }) {
 export function FindingMenuItems({
   finding,
   project,
+  snoozeUntil,
   ignore,
   onRuleApplied,
 }: {
   finding: Finding;
   project: Project | null;
+  snoozeUntil: (findings: readonly Finding[]) => void;
   ignore: (finding: Finding) => void;
   onRuleApplied?: (findingId: string) => void;
 }) {
@@ -243,6 +277,7 @@ export function FindingMenuItems({
       />
       <RuleMenuItems
         finding={finding}
+        snoozeUntil={snoozeUntil}
         ignore={ignore}
         {...(onRuleApplied ? { onRuleApplied } : {})}
       />
@@ -253,10 +288,12 @@ export function FindingMenuItems({
 /** Snooze, ignore, or bring back a finding; the coordinator derives the rule's scope from the finding. */
 export function RuleMenuItems({
   finding,
+  snoozeUntil,
   ignore,
   onRuleApplied,
 }: {
   finding: Finding;
+  snoozeUntil: (findings: readonly Finding[]) => void;
   ignore: (finding: Finding) => void;
   onRuleApplied?: (findingId: string) => void;
 }) {
@@ -303,25 +340,20 @@ export function RuleMenuItems({
             ).then((result) => {
               if (!result) return;
               onRuleApplied?.(finding.id);
-              const toastId = `finding-rule-${result.id}`;
-              toast.add({
-                id: toastId,
+              undoToast({
+                id: `finding-rule-${result.id}`,
                 title: "Finding snoozed. It is listed under Snoozed & ignored.",
                 type: "success",
                 timeout: 5000,
-                actionProps: {
-                  children: "Undo",
-                  onClick: () => {
-                    toast.close(toastId);
-                    void mutate(
-                      `/api/findings/rules/${encodeURIComponent(result.id)}`,
-                      {},
-                      decodeAcceptedResponse,
-                      "Snooze undone. The finding is back in Needs attention.",
-                      "DELETE",
-                      { key },
-                    );
-                  },
+                undo: () => {
+                  void mutate(
+                    `/api/findings/rules/${encodeURIComponent(result.id)}`,
+                    {},
+                    decodeAcceptedResponse,
+                    "Snooze undone. The finding is back in Needs attention.",
+                    "DELETE",
+                    { key },
+                  );
                 },
               });
             });
@@ -330,6 +362,9 @@ export function RuleMenuItems({
           {choice.label}
         </MenuItem>
       ))}
+      <MenuItem disabled={busy} onClick={() => snoozeUntil([finding])}>
+        Snooze until a date…
+      </MenuItem>
       {canIgnore(finding) && (
         <MenuItem disabled={busy} onClick={() => ignore(finding)}>
           Ignore…
@@ -380,25 +415,20 @@ export function IgnoreFindingDialog({
             if (!result) return;
             close();
             onIgnored?.(finding.id);
-            const toastId = `finding-rule-${result.id}`;
-            toast.add({
-              id: toastId,
+            undoToast({
+              id: `finding-rule-${result.id}`,
               title: "Finding ignored. It is listed under Snoozed & ignored.",
               type: "success",
               timeout: 5000,
-              actionProps: {
-                children: "Undo",
-                onClick: () => {
-                  toast.close(toastId);
-                  void mutate(
-                    `/api/findings/rules/${encodeURIComponent(result.id)}`,
-                    {},
-                    decodeAcceptedResponse,
-                    "Ignore undone. The finding is back in Needs attention.",
-                    "DELETE",
-                    { key },
-                  );
-                },
+              undo: () => {
+                void mutate(
+                  `/api/findings/rules/${encodeURIComponent(result.id)}`,
+                  {},
+                  decodeAcceptedResponse,
+                  "Ignore undone. The finding is back in Needs attention.",
+                  "DELETE",
+                  { key },
+                );
               },
             });
           });

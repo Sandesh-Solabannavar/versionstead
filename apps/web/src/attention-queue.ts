@@ -1,3 +1,4 @@
+import { highestVersion, listedFix } from "@versionstead/contracts/attention";
 import type { Dependency, Finding, Project } from "@versionstead/contracts/monitoring";
 import {
   compareFindings,
@@ -8,8 +9,9 @@ import {
   type AttentionGroup,
   type UpgradeOption,
 } from "./monitoring-view.ts";
-import { dependencyUpgradeCommand } from "./upgrade-commands.ts";
-import { parseSemver, updateKind, versionAtLeast } from "./versions.ts";
+import { updateKind, versionAtLeast } from "./versions.ts";
+
+export { highestVersion };
 
 /** One installed version of a package and the version its advisories list as fixed. */
 export type FixStep = { from: string; to: string };
@@ -46,17 +48,6 @@ const unique = <T>(items: readonly T[], key: (item: T) => string): T[] => [
 ];
 const advisoryId = (finding: Finding) => finding.advisoryUrl ?? finding.id;
 
-/** The highest of the listed fixed versions, or null when none can be compared. */
-export function highestVersion(versions: readonly (string | null)[]): string | null {
-  return versions.reduce<string | null>(
-    (highest, version) =>
-      parseSemver(version) && (highest === null || versionAtLeast(version, highest))
-        ? version
-        : highest,
-    null,
-  );
-}
-
 /**
  * Commands that move each direct copy to the highest fixed version its advisories list. That is the
  * provider's boundary, so a reached boundary is reported as "listed fix", never as safe. A copy that
@@ -71,12 +62,10 @@ function packageFix(
   const commands = new Map<string, UpgradeOption>();
   const newer: (string | null)[] = [];
   for (const dependency of direct) {
-    const to = highestVersion(
-      dependencyFindings(dependency, advisories).map((finding) => finding.availableVersion),
-    );
-    const command = dependencyUpgradeCommand(project, dependency, to);
-    if (!to || !command || !dependency.resolved) continue;
-    steps.set(dependency.resolved, { from: dependency.resolved, to });
+    const fix = listedFix(project, dependency, advisories);
+    if (!fix) continue;
+    const { from, to, command } = fix;
+    steps.set(from, { from, to });
     commands.set(command, { where: workspaceLabel(dependency.importer), command, version: to });
     const option = dependencyUpgradeOption(project, dependency);
     if (option && option.version !== to && versionAtLeast(option.version, to))
@@ -158,7 +147,7 @@ export type AttentionQueue = {
 
 /**
  * Needs attention as a queue: what the owner can fix now, what needs another route, what can wait,
- * and what was not checked. `gaps` adds targets that are incomplete without a finding of their own;
+ * and what was not checked. `gaps` adds targets that are incomplete or out of date without a finding;
  * New and a search leave those out, because they list only what matched.
  */
 export function attentionQueue(groups: readonly AttentionGroup[], gaps: boolean): AttentionQueue {
@@ -179,11 +168,14 @@ export function attentionQueue(groups: readonly AttentionGroup[], gaps: boolean)
     updates: sections("update"),
     lifecycle: sections("lifecycle"),
     other: sections("other"),
-    incomplete: groups.filter(
-      (group) =>
-        group.findings.some((finding) => finding.kind === "coverage") ||
-        (gaps && group.counts.incomplete > 0),
-    ),
+    // Checks that failed come before targets that are only out of date.
+    incomplete: groups
+      .filter(
+        (group) =>
+          group.findings.some((finding) => finding.kind === "coverage") ||
+          (gaps && (group.counts.incomplete > 0 || group.stale)),
+      )
+      .sort((a, b) => Number(onlyStale(a)) - Number(onlyStale(b))),
   };
 }
 
@@ -242,6 +234,10 @@ export function missedLookups(project: Project): { missed: number; total: number
     total: names(direct),
   };
 }
+
+/** Whether a target is listed only because its evidence is out of date: its last checks did finish. */
+export const onlyStale = (group: Pick<AttentionGroup, "counts" | "stale">) =>
+  group.stale && group.counts.incomplete === 0;
 
 /** One line on what a target's checks missed. */
 export function gapSummary({ evidence, project }: Pick<AttentionGroup, "evidence" | "project">) {

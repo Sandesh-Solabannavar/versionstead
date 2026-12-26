@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import type { OpenProjectTarget } from "./project-settings.ts";
 
 export const WindowTheme = Schema.Literals(["system", "light", "dark"]);
 export type WindowTheme = typeof WindowTheme.Type;
@@ -86,6 +87,8 @@ export const desktopChannels = {
   loginItemSet: "versionstead:login-item-set",
   commandItem: "versionstead:command-item",
   commandItemSet: "versionstead:command-item-set",
+  openLogsFolder: "versionstead:open-logs-folder",
+  openProject: "versionstead:open-project",
   globalToolUpdateStart: "versionstead:global-tool-update-start",
   globalToolUpdateCommand: "versionstead:global-tool-update-command",
   globalToolUpdateStatus: "versionstead:global-tool-update-status",
@@ -120,6 +123,8 @@ export interface DesktopBridge {
   setLoginItem?: (openAtLogin: boolean) => Promise<unknown>;
   commandItem?: () => Promise<unknown>;
   setCommandItem?: (installed: boolean) => Promise<unknown>;
+  openLogsFolder?: () => Promise<void>;
+  openProject?: (projectId: string, target: OpenProjectTarget) => Promise<void>;
   updateGlobalTool: (input: unknown) => Promise<unknown>;
   globalToolUpdateCommand: (input: unknown) => Promise<unknown>;
   globalToolUpdateStatus: () => Promise<unknown>;

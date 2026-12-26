@@ -139,22 +139,26 @@ export async function runTool(
 }
 
 /**
- * What `gh auth status --json hosts` says about github.com: true for a sign-in gh can use, false for none,
- * null when it cannot be told (offline, a locked keyring, or output this version does not understand).
+ * What `gh auth status --json hosts` says about github.com: signedIn is true for a sign-in gh can use (with
+ * its account), false for none, null when it cannot be told (offline, a locked keyring, or output this
+ * version does not understand).
  */
-export function gitHubSignedIn(output: string, at = Date.now()): boolean | null {
+export function gitHubSignIn(
+  output: string,
+  at = Date.now(),
+): Pick<ApplicationSnapshot["tools"]["github"], "signedIn" | "account"> {
   try {
     const { hosts } = decodeGitHubStatus(output);
     const accounts = hosts["github.com"] ?? [];
     const account = accounts.find((entry) => entry.active);
-    if (!account) return accounts.length ? null : false;
+    if (!account) return { signedIn: accounts.length ? null : false };
     // An expired token that gh renews on its next use is still a sign-in; --no-refresh reports it as failed.
     return account.state === "success" ||
       (account.refreshable === true && Date.parse(account.refreshTokenExpiresAt ?? "") > at)
-      ? true
-      : null;
+      ? { signedIn: true, account: account.login }
+      : { signedIn: null };
   } catch {
-    return null;
+    return { signedIn: null };
   }
 }
 const decodeGitHubStatus = Schema.decodeUnknownSync(
@@ -166,6 +170,7 @@ const decodeGitHubStatus = Schema.decodeUnknownSync(
           Schema.Struct({
             state: Schema.String,
             active: Schema.Boolean,
+            login: Schema.String,
             refreshable: Schema.optional(Schema.Boolean),
             refreshTokenExpiresAt: Schema.optional(Schema.String),
           }),
@@ -198,7 +203,7 @@ export async function discoverTools(
         // --no-refresh: gh rotates the stored credential when it renews one, and being stopped by the
         // timeout in the middle of that would sign the owner out. The output holds no token.
         // ponytail: gh without --json or --no-refresh reads as unknown; ask it another way if owners keep such versions.
-        const signedIn = await run("gh", [
+        const signIn = await run("gh", [
           "auth",
           "status",
           "--hostname",
@@ -206,8 +211,11 @@ export async function discoverTools(
           "--json",
           "hosts",
           "--no-refresh",
-        ]).then(gitHubSignedIn, () => null);
-        return { available: true, version, signedIn };
+        ]).then(
+          (output) => gitHubSignIn(output),
+          () => ({ signedIn: null }),
+        );
+        return { available: true, version, ...signIn };
       } catch {
         return { available: false, version: null };
       }

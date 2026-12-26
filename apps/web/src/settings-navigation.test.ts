@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { searchSettings, settingTargetId, workspaceHref } from "./settings-navigation.ts";
+import {
+  desktopSettingRows,
+  searchSettings,
+  settingTargetId,
+  workspaceHref,
+} from "./settings-navigation.ts";
 
 test("settings search finds actual controls across sections, ignores case, and matches every word", () => {
   assert.deepEqual(searchSettings("  "), []);
@@ -29,19 +34,36 @@ test("settings search finds actual controls across sections, ignores case, and m
   assert.equal(searchSettings("delivery")[0]?.target, "setting-notification-delivery");
   assert.equal(searchSettings("digest")[0]?.target, "setting-notification-delivery");
   assert.equal(searchSettings("daily digest")[0]?.target, "setting-notification-delivery");
+  assert.equal(searchSettings("diagnostics")[0]?.target, "setting-database-and-log");
 });
 
 test("desktop-only settings are found only where the desktop app shows them", () => {
-  assert.equal(searchSettings("startup", true)[0]?.target, "setting-open-versionstead-at-login");
+  const login = "Open Versionstead at login";
+  assert.equal(searchSettings("startup", [login])[0]?.target, "setting-open-versionstead-at-login");
   assert.equal(
-    searchSettings("open at login", true)[0]?.target,
+    searchSettings("open at login", [login])[0]?.target,
     "setting-open-versionstead-at-login",
   );
+  assert.equal(searchSettings("logs folder", ["Logs folder"])[0]?.target, "setting-logs-folder");
   assert.deepEqual(
-    searchSettings("startup").map((item) => item.target),
+    searchSettings("logs folder", [login]),
     [],
-    "a browser has no login setting to land on",
+    "an older desktop app has no such row",
   );
+  assert.deepEqual(searchSettings("logs folder"), []);
+  assert.deepEqual(searchSettings("startup"), [], "a browser has no login setting to land on");
+});
+
+test("the desktop rows follow the bridge methods they need", (t) => {
+  const bridge = (methods: object) =>
+    Object.assign(globalThis, { window: { versionstead: methods } });
+  t.after(() => Reflect.deleteProperty(globalThis, "window"));
+  assert.deepEqual(desktopSettingRows(), []);
+  const login = { loginItem: () => {}, setLoginItem: () => {} };
+  bridge(login);
+  assert.deepEqual(desktopSettingRows(), ["Open Versionstead at login"]);
+  bridge({ ...login, openLogsFolder: () => {} });
+  assert.deepEqual(desktopSettingRows(), ["Open Versionstead at login", "Logs folder"]);
 });
 
 test("Back keeps the last workspace filter and remote PC while rejecting utility and external URLs", () => {

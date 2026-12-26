@@ -147,3 +147,17 @@ test("a highlighted command a refresh removes is never run, and the highlight na
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(spies.mutate.mock.calls.flat()).not.toContain("/api/scans/cancel");
 });
+
+test("options are one line each under group headings, and a click runs the one shown", async () => {
+  const pages = page.getByRole("group", { name: "Pages" });
+  await expect.element(pages).toBeVisible();
+  await expect.element(page.getByRole("group", { name: "Actions" })).toBeVisible();
+  const options = page.getByRole("option").elements();
+  // A heading is not an option, and every option is as tall as one line.
+  expect(options.some((option) => option.textContent?.startsWith("Pages"))).toBe(false);
+  expect(Math.max(...options.map((option) => option.getBoundingClientRect().height))).toBeLessThan(
+    40,
+  );
+  await page.getByRole("option", { name: /^Projects/ }).click();
+  await expect.poll(() => spies.navigate).toHaveBeenCalledWith({ to: "/projects", hash: "" });
+});

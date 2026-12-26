@@ -108,6 +108,16 @@ test("a poll reads its settings from progress, never the snapshot, however the r
   assert.deepEqual(reads(), [status, progress]);
 });
 
+test("a poll carries what needs attention, and an older coordinator sends none", async (t) => {
+  const { core, reads, replies } = await coordinator(t);
+  const first = await pollCoordinator(null);
+  assert.deepEqual(first.attention, core.progressSnapshot().attention);
+  assert.deepEqual(first.attention, { fixable: 0, incomplete: 1 }, "this PC is not scanned yet");
+  replies[progress] = withField("attention", undefined);
+  assert.equal((await pollCoordinator(first)).attention, null, "old counts are not kept");
+  assert.deepEqual(reads(), [status, progress, status, progress]);
+});
+
 test("while a project command runs, the snapshot is read for its actions when the revision changes", async (t) => {
   const { core, reads } = await coordinator(t);
   const idle = await pollCoordinator(null);

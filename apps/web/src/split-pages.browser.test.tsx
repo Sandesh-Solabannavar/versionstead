@@ -1,3 +1,4 @@
+import type { DesktopBridge } from "@versionstead/contracts/desktop";
 import type {
   Dependency,
   Finding,
@@ -19,25 +20,35 @@ import "./index.css";
 import { AppearanceProvider } from "./theme";
 import { ApplicationProvider } from "./application";
 import { SharedTooltipProvider } from "./components/ui/shared-tooltip";
-import { Toaster } from "./components/ui/toast";
+import { Toaster, toast } from "./components/ui/toast";
 import { MonitoringProvider } from "./monitoring";
 import { attentionSearch } from "./monitoring-view";
 import { Attention } from "./pages/attention-page";
 import { Projects } from "./pages/projects-page";
+import { reportError } from "./ui";
+import { undoLast } from "./undo";
 import { Service } from "./pages/service-page";
 
 let container: HTMLDivElement;
 let root: Root;
 const posted: string[] = [];
+const snoozed: Record<string, unknown>[] = [];
+const patched: Record<string, unknown>[] = [];
+const deleted: string[] = [];
 
 beforeEach(async () => {
   await page.viewport(1280, 900);
   posted.length = 0;
+  snoozed.length = 0;
+  patched.length = 0;
+  deleted.length = 0;
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
 });
 
 afterEach(() => {
+  // Unmounting leaves a notice open, and its Undo on offer to the next test.
+  toast.close();
   root.unmount();
   container.remove();
   vi.restoreAllMocks();
@@ -150,7 +161,7 @@ const snapshot = (): MonitoringSnapshot => ({
   scanProgress: { active: null, queued: [] },
 });
 
-function open(path: string) {
+function open(path: string, data: () => MonitoringSnapshot = snapshot) {
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), {
       status,
@@ -165,10 +176,15 @@ function open(path: string) {
         notificationSummary: null,
         notificationNextAt: null,
       });
-    if (url.endsWith("/api/monitoring")) return json(snapshot());
+    if (url.endsWith("/api/monitoring")) return json(data());
+    if (url.endsWith("/api/settings") && init?.method === "PATCH") {
+      patched.push(JSON.parse(String(init.body)));
+      return json({ ...data().settings, ...patched.at(-1) });
+    }
     if (url.endsWith("/api/findings/rules") && init?.method === "POST") {
-      const { findingId } = JSON.parse(String(init.body)) as { findingId: string };
+      const { findingId, ...rule } = JSON.parse(String(init.body)) as { findingId: string };
       posted.push(findingId);
+      snoozed.push(rule);
       return json(
         {
           id: `rule-${findingId}`,
@@ -179,6 +195,10 @@ function open(path: string) {
         },
         201,
       );
+    }
+    if (url.includes("/api/findings/rules/") && init?.method === "DELETE") {
+      deleted.push(url.split("/").at(-1)!);
+      return json({ accepted: true });
     }
     return new Response("not found", { status: 404 });
   });
@@ -238,6 +258,133 @@ test("Needs attention opens on the worst fixable package, and snoozing it covers
   await userEvent.click(page.getByRole("menuitem", { name: "7 days" }));
   await expect.element(page.getByText(/2 findings snoozed/)).toBeVisible();
   expect(posted).toEqual(["a", "b"]);
+});
+
+const inDays = (days: number) => {
+  const date = new Date();
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+};
+/** What a date field holds for a local day: "2026-11-07". */
+const dayValue = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+const dateField = page.getByLabelText("Snooze until");
+
+test("Snooze until a date covers every advisory of a package, up to the start of that day here", async () => {
+  open("/");
+  await page.getByRole("button", { name: "Snooze vite" }).click();
+  await page.getByRole("menuitem", { name: "Until a date…" }).click();
+  await expect.element(dateField).toHaveFocus();
+  const save = page.getByRole("button", { name: "Snooze", exact: true });
+  await expect.element(save).toBeDisabled();
+  await expect.element(dateField).toHaveAttribute("min", dayValue(inDays(1)));
+
+  // Today has already started, so it would hide nothing: the field refuses it.
+  await dateField.fill(dayValue(inDays(0)));
+  await save.click();
+  await expect.element(dateField).toBeVisible();
+  expect(posted).toEqual([]);
+
+  await dateField.fill(dayValue(inDays(12)));
+  await save.click();
+  await expect.element(page.getByText(/2 findings snoozed/)).toBeVisible();
+  await expect.element(dateField).not.toBeInTheDocument();
+  expect(posted).toEqual(["a", "b"]);
+  const rule = { mode: "snooze", until: inDays(12).toISOString() };
+  expect(snoozed).toEqual([rule, rule]);
+});
+
+test("Snooze until a date is offered for one finding, an incomplete check and a selection, and a failure stays in its dialog", async () => {
+  let refuse = true;
+  open("/?filter=updates", () => ({
+    ...snapshot(),
+    projects: [failedProject("broken", ["The lockfile is malformed."]), ...snapshot().projects],
+    findings: [
+      ...snapshot().findings,
+      finding("gap", "broken", "coverage", {
+        kind: "coverage",
+        severity: "unknown",
+        packageName: null,
+        installedVersion: null,
+        availableVersion: null,
+        advisoryUrl: null,
+      }),
+    ],
+  }));
+  const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+    refuse && init?.method === "POST"
+      ? new Response(JSON.stringify({ error: "The finding no longer exists." }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        })
+      : answer(input, init),
+  );
+  const pick = async () => {
+    await dateField.fill(dayValue(inDays(3)));
+    await page.getByRole("button", { name: "Snooze", exact: true }).click();
+  };
+  await page.getByRole("button", { name: /^Actions for zod/ }).click();
+  await page.getByRole("menuitem", { name: "Snooze until a date…" }).click();
+  await pick();
+  await expect.element(page.getByRole("alert")).toHaveTextContent("The finding no longer exists.");
+  refuse = false;
+  await pick();
+  await expect.element(dateField).not.toBeInTheDocument();
+  expect(posted).toEqual(["u"]);
+
+  await page.getByRole("checkbox", { name: /^Select zod/ }).click();
+  await page.getByRole("button", { name: "Snooze until…" }).click();
+  await pick();
+  await expect.element(dateField).not.toBeInTheDocument();
+  expect(posted).toEqual(["u", "u"]);
+
+  await page.getByRole("button", { name: "broken", exact: true }).click();
+  await page.getByRole("button", { name: /^Snooze options for broken/ }).click();
+  await page.getByRole("menuitem", { name: "Snooze until a date…" }).click();
+  await pick();
+  await expect.poll(() => posted).toEqual(["u", "u", "gap"]);
+  // Focus goes on to the next target that was not checked, not back to the top of the list.
+  await expect
+    .poll(
+      () => document.activeElement?.closest<HTMLElement>("[data-finding-row]")?.dataset.findingRow,
+    )
+    .toMatch(/^gap:(?!broken)/);
+});
+
+test("a snooze that fails after its dialog closed is reported, and one that partly fails keeps its place", async () => {
+  const findings = [...snapshot().findings, finding("d", "shop", "ws", {})];
+  open("/", () => ({ ...snapshot(), findings }));
+  const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let refused = ["c", "d"];
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (init?.method !== "POST") return answer(input, init);
+    await held;
+    const { findingId } = JSON.parse(String(init.body)) as { findingId: string };
+    return refused.includes(findingId)
+      ? new Response(JSON.stringify({ error: "The finding no longer exists." }), { status: 400 })
+      : answer(input, init);
+  });
+  await page.getByRole("button", { name: "ws", exact: true }).click();
+  const pick = async () => {
+    await page.getByRole("button", { name: "Snooze ws" }).click();
+    await page.getByRole("menuitem", { name: "Until a date…" }).click();
+    await dateField.fill(dayValue(inDays(3)));
+    await page.getByRole("button", { name: "Snooze", exact: true }).click();
+  };
+  await pick();
+  await expect.element(page.getByRole("button", { name: "Snoozing…" })).toBeVisible();
+  // A second Escape closes a dialog whatever the page says, as this does.
+  document.querySelector<HTMLDialogElement>("dialog[open]")!.close();
+  await expect.element(dateField).not.toBeInTheDocument();
+  release();
+  await expect.element(page.getByText("The finding no longer exists.")).toBeVisible();
+
+  refused = ["d"];
+  await pick();
+  await expect.element(page.getByText(/1 finding snoozed; 1 finding failed/)).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Snooze ws" })).toHaveFocus();
 });
 
 test("a link to one kind opens it, and says so when there is nothing of that kind", async () => {
@@ -307,4 +454,256 @@ test("the scan timeline says in words what each row shows, and plans nothing whi
     .element(page.getByText("Schedules are paused, so nothing is planned."))
     .toBeVisible();
   await expect.element(page.getByText("One lookup failed.")).toBeVisible();
+});
+
+const failedProject = (id: string, errors: string[]): Project => ({
+  ...project(id, []),
+  packageManager: "unknown",
+  evidence: { status: "failed", lastAttempt: scanned, lastSuccess: null, coverage: [], errors },
+});
+
+test("projects that never scanned are not reported as clean, matching, or covered by a later success", async () => {
+  open("/projects", () => ({
+    ...snapshot(),
+    inventory: {
+      evidence: { ...evidence, lastSuccess: null, status: "failed" },
+      installations: [],
+    },
+    projects: [failedProject("broken", ["The lockfile is malformed."])],
+    findings: [],
+    history: [{ ...snapshot().history[0]!, status: "complete", errors: [] }],
+  }));
+  await expect.element(heading("broken")).toBeVisible();
+  const row = page.getByTestId("project-row");
+  await expect.element(row.getByText("No successful scan yet")).toBeVisible();
+  await expect.element(page.getByText("No successful scan yet").nth(1)).toBeVisible();
+  expect(document.body.textContent).not.toMatch(/unknown · checked|No recorded findings/);
+  await expect.element(page.getByText(/1 other target did not finish its checks/)).toBeVisible();
+  await page.getByRole("button", { name: /Version drift/ }).click();
+  await expect
+    .element(page.getByRole("heading", { name: "No versions to compare yet" }))
+    .toBeVisible();
+  await expect
+    .element(page.getByText(/Not compared, no successful scan yet: broken, This PC/))
+    .toBeVisible();
+});
+
+test("New lists what the owner has not marked as seen, up to the newest finding on screen", async () => {
+  let reviewedAt: string | undefined;
+  const data = () => {
+    const base = snapshot();
+    return {
+      ...base,
+      settings: { ...base.settings, ...(reviewedAt ? { reviewedAt } : {}) },
+      projects: base.projects.map((item) => ({
+        ...item,
+        evidence: { ...item.evidence, previousSuccess: null },
+      })),
+    };
+  };
+  open("/?filter=new", data);
+  const seen = page.getByRole("button", { name: "Mark all as seen" });
+  await expect.element(seen).toBeVisible();
+  // A search hides some of them, and marking those as seen too would be a surprise.
+  await page.getByRole("searchbox").fill("vite");
+  await expect.element(seen).not.toBeInTheDocument();
+  await page.getByRole("searchbox").fill("");
+  reviewedAt = scanned;
+  await seen.click();
+  await expect.poll(() => patched).toEqual([{ reviewedAt: scanned }]);
+  await expect
+    .element(
+      page.getByRole("heading", { name: "Nothing new since you last marked findings as seen" }),
+    )
+    .toBeVisible();
+});
+
+test("a failed check states its error once, and an out-of-date target says when it was last checked", async () => {
+  const message = "The lockfile is malformed.";
+  open("/?filter=coverage", () => ({
+    ...snapshot(),
+    projects: [failedProject("broken", [message]), project("shop", [])],
+    findings: [
+      finding("gap", "broken", "coverage", {
+        kind: "coverage",
+        severity: "unknown",
+        packageName: null,
+        installedVersion: null,
+        availableVersion: null,
+        description: message,
+        advisoryUrl: null,
+      }),
+    ],
+  }));
+  await expect.element(heading("broken")).toBeVisible();
+  expect(document.body.textContent!.split(message).length - 1).toBe(1);
+  await expect.element(page.getByText(/^Last checked/).first()).toBeVisible();
+  await page.getByRole("button", { name: "shop", exact: true }).click();
+  await expect.element(page.getByText(/older than twice its scan interval/)).toBeVisible();
+});
+
+test("an error message can be copied from its toast", async () => {
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  open("/service");
+  await expect.element(heading("Scan timeline")).toBeVisible();
+  reportError("The scan could not start.");
+  await page.getByRole("button", { name: "Copy error" }).click();
+  expect(write).toHaveBeenCalledWith("Versionstead needs attention\nThe scan could not start.");
+  await expect.element(page.getByRole("button", { name: "Error copied" })).toBeVisible();
+});
+
+test("a long project path keeps its folder name on one line", async () => {
+  const path = `/home/owner/${"nested-folder/".repeat(12)}the-project`;
+  open("/projects", () => ({ ...snapshot(), projects: [{ ...project("long", []), path }] }));
+  const shown = page.getByText(path, { exact: true });
+  await expect.element(shown).toBeVisible();
+  const box = shown.element().parentElement!;
+  expect(box.scrollWidth).toBeGreaterThan(box.clientWidth);
+  // Clipped on the left: the end of the path lines up with the end of its box.
+  expect(
+    Math.abs(shown.element().getBoundingClientRect().right - box.getBoundingClientRect().right),
+  ).toBeLessThan(2);
+});
+
+const row = (name: string) => page.getByRole("button", { name, exact: true });
+
+test("arrow keys walk the list and the detail follows; a narrow window only moves", async () => {
+  open("/");
+  await expect.element(heading("vite")).toBeVisible();
+  (row("vite").element() as HTMLElement).focus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(row("ws")).toHaveFocus();
+  await expect.element(heading("ws")).toBeVisible();
+  await userEvent.keyboard("{End}");
+  await expect.element(row("shop")).toHaveFocus();
+  // The ends stop instead of wrapping, and a modified arrow belongs to someone else.
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(row("shop")).toHaveFocus();
+  await userEvent.keyboard("{Alt>}{ArrowUp}{/Alt}");
+  await expect.element(row("shop")).toHaveFocus();
+  await userEvent.keyboard("{Home}");
+  await expect.element(row("vite")).toHaveFocus();
+
+  await page.viewport(700, 900);
+  await userEvent.click(page.getByRole("button", { name: "All findings" }));
+  (row("vite").element() as HTMLElement).focus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(row("ws")).toHaveFocus();
+  await expect.element(heading("ws")).not.toBeInTheDocument();
+});
+
+test("a right-click on a package row opens its menu, and snoozing there covers every advisory", async () => {
+  open("/");
+  await expect.element(heading("vite")).toBeVisible();
+  await userEvent.click(row("ws"), { button: "right" });
+  await expect.element(page.getByRole("menuitem", { name: "Copy package name" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  // It acts on the row under the pointer, and leaves the selected one alone.
+  await expect.element(heading("vite")).toBeVisible();
+
+  await userEvent.click(row("vite"), { button: "right" });
+  await expect.element(page.getByRole("menuitem", { name: "Copy upgrade command" })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Snooze 7 days" }).click();
+  await expect.poll(() => posted).toEqual(["a", "b"]);
+  await expect.element(page.getByText(/2 findings snoozed/)).toBeVisible();
+});
+
+test("Shift+F10 opens the focused row's menu, and closing it returns there", async () => {
+  open("/");
+  await expect.element(heading("vite")).toBeVisible();
+  (row("ws").element() as HTMLElement).focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  await expect.element(page.getByRole("menuitem", { name: "Snooze 7 days" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(row("ws")).toHaveFocus();
+});
+
+test("a dialog opened from a row's menu returns focus to that row", async () => {
+  open("/");
+  await expect.element(heading("vite")).toBeVisible();
+  await userEvent.click(row("vite"), { button: "right" });
+  await page.getByRole("menuitem", { name: "Ignore…" }).click();
+  await expect.element(page.getByRole("dialog")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  await expect.element(row("vite")).toHaveFocus();
+});
+
+test("selected text keeps the system's own menu", async () => {
+  open("/");
+  await expect.element(heading("vite")).toBeVisible();
+  const target = row("ws").element();
+  const rightClick = () =>
+    target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  window.getSelection()!.selectAllChildren(heading("vite").element());
+  // Nothing prevented it, so the browser or the desktop app shows its menu with Copy.
+  expect(rightClick()).toBe(true);
+  window.getSelection()!.removeAllRanges();
+  expect(rightClick()).toBe(false);
+});
+
+test("a table row and a project row open their menus on right-click", async () => {
+  open("/projects?project=shop");
+  await expect.element(heading("shop")).toBeVisible();
+  await userEvent.click(row("vite"), { button: "right" });
+  await expect.element(page.getByRole("menuitem", { name: "Copy path" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+  await userEvent.click(row("api"), { button: "right" });
+  await expect
+    .element(page.getByRole("menuitem", { name: "Remove from monitoring…" }))
+    .toBeVisible();
+});
+
+test("the desktop app opens a local project's folder or a terminal in it, and a browser offers neither", async () => {
+  open("/projects?project=shop");
+  await expect.element(heading("shop")).toBeVisible();
+  await userEvent.click(row("vite"), { button: "right" });
+  await expect.element(page.getByRole("menuitem", { name: "Copy path" })).toBeVisible();
+  await expect.element(page.getByRole("menuitem", { name: "Open folder" })).not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+
+  const openProject = vi
+    .fn()
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValue(new Error("/work"));
+  window.versionstead = {
+    openProject,
+    setWindowTheme: async () => {},
+  } as unknown as DesktopBridge;
+  try {
+    await userEvent.click(row("vite"), { button: "right" });
+    await page.getByRole("menuitem", { name: "Open folder" }).click();
+    expect(openProject.mock.lastCall).toEqual(["shop", "folder"]);
+    await userEvent.click(row("vite"), { button: "right" });
+    await page.getByRole("menuitem", { name: "Open terminal here" }).click();
+    expect(openProject.mock.lastCall).toEqual(["shop", "terminal"]);
+    await expect.element(page.getByText(/^A terminal could not be opened\./)).toBeVisible();
+
+    // The commands are run in that folder, so their dialog opens it too, and says so itself.
+    await page.getByRole("button", { name: "Details: upgrade commands for shop" }).click();
+    const dialog = page.getByRole("dialog", { name: "Upgrade commands for shop" });
+    await dialog.getByRole("switch", { name: "Include major updates" }).click();
+    await dialog.getByRole("button", { name: "Open terminal here" }).click();
+    expect(openProject).toHaveBeenCalledTimes(3);
+    await expect
+      .element(dialog.getByRole("status").getByText(/^A terminal could not be opened\./))
+      .toBeVisible();
+  } finally {
+    delete window.versionstead;
+  }
+});
+
+test("the last snooze can be undone while its notice is on screen, once", async () => {
+  open("/");
+  await expect.element(heading("vite")).toBeVisible();
+  expect(undoLast()).toBe(false);
+  await page.getByRole("button", { name: "Snooze vite" }).click();
+  await page.getByRole("menuitem", { name: "7 days" }).click();
+  await expect.element(page.getByRole("button", { name: "Undo" })).toBeVisible();
+  expect(undoLast()).toBe(true);
+  await expect.poll(() => deleted).toEqual(["rule-a", "rule-b"]);
+  expect(undoLast()).toBe(false);
 });

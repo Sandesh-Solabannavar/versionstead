@@ -28,6 +28,9 @@ export type PeerErrorKind =
   | "rate-limited"
   | "not-found"
   | "malformed"
+  // It answered with another error, or refused the connection outright.
+  | "rejected"
+  | "refused"
   | "transient";
 
 /** Classified paired-PC request error so the supervisor can distinguish permanent blocks from transient network failures. */
@@ -198,7 +201,7 @@ export function sharedEvidence(
   // not know, so the marker is never shared. Nor are the snooze and ignore rules: they hold the
   // owner's own reasons, and a receiving PC needs only each finding's `ruleId`. Nor is the resolved
   // history, which no receiving PC reads, the count of events waiting to notify, or the owner's
-  // quiet hours and digest time, which say when they want silence.
+  // quiet hours, digest time and what they have seen, which are theirs alone.
   const {
     features: _marker,
     findingRules: _rules,
@@ -206,7 +209,12 @@ export function sharedEvidence(
     notificationsWaiting: _waiting,
     ...evidence
   } = snapshot;
-  const { quietHours: _quiet, digestAt: _digest, ...settings } = snapshot.settings;
+  const {
+    quietHours: _quiet,
+    digestAt: _digest,
+    reviewedAt: _reviewed,
+    ...settings
+  } = snapshot.settings;
   // The declared value is request input: only an exact marker counts, anything else reads as none.
   const declared = /^settings-repositories-connections-v([1-9]\d{0,3})$/.exec(clientFeatures ?? "");
   const readsWave4 = declared !== null && Number(declared[1]) >= 10;
@@ -537,7 +545,7 @@ export async function peerRequest(
                     ? "not-found"
                     : response.statusCode === 429
                       ? "rate-limited"
-                      : "transient";
+                      : "rejected";
               reject(
                 new PeerRequestError(
                   kind,
@@ -572,7 +580,10 @@ export async function peerRequest(
                 "Could not reach the paired PC or verify its certificate. Check its network route, firewall, and pairing.",
               )
             : new PeerRequestError(
-                "transient",
+                // A refused tunnel port is this PC's own end of the SSH connection.
+                (error as NodeJS.ErrnoException).code === "ECONNREFUSED" && !options.tunnelPort
+                  ? "refused"
+                  : "transient",
                 "Could not reach the paired PC or verify its certificate. Check its network route, firewall, and pairing.",
               ),
         ),

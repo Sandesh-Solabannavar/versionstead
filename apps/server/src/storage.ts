@@ -442,7 +442,8 @@ export function inspectDatabase(dataDir: string): DatabaseHealth {
       pageCount,
       freelistCount,
       pageSize,
-      sizeBytes,
+      // Pages still in the write-ahead log are not in the file yet.
+      sizeBytes: Math.max(sizeBytes, pageCount * pageSize),
       reclaimableBytes: freelistCount * pageSize,
     };
   } catch (error) {

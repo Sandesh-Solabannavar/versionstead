@@ -1,4 +1,5 @@
 import type { ApplicationSnapshot } from "@versionstead/contracts/application";
+import type { DesktopBridge } from "@versionstead/contracts/desktop";
 import type { MonitoringSnapshot } from "@versionstead/contracts/monitoring";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { createRoot, type Root } from "react-dom/client";
@@ -14,6 +15,7 @@ afterEach(() => {
   container?.remove();
   vi.restoreAllMocks();
   localStorage.removeItem("versionstead.sidebar-width");
+  localStorage.removeItem("versionstead.sidebar-collapsed");
 });
 
 const at = "2026-12-20T00:00:00Z";
@@ -92,16 +94,24 @@ const application: ApplicationSnapshot = {
 };
 
 // The app's own router at `path`, served the fixtures below.
-function render(path: string) {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+function render(
+  path: string,
+  app = application,
+  answer?: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined,
+) {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
+    const answered = answer?.(url, init);
+    if (answered) return answered;
     return url.endsWith("/api/monitoring")
       ? Response.json(monitoring)
       : url.endsWith("/api/application")
-        ? Response.json(application)
+        ? Response.json(app)
         : new Response("not found", { status: 404 });
   });
   router.update({ history: createMemoryHistory({ initialEntries: [path] }) });
+  // The tests share one router, which otherwise stays on the page the last one left.
+  void router.load();
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
   root.render(<RouterProvider router={router} />);
@@ -119,6 +129,17 @@ test("Project settings opens from another settings page", async () => {
     .toHaveAttribute("aria-current", "true");
   await expect.element(page.getByRole("textbox", { name: "Project name" })).toHaveValue("shop");
   await expect.element(page.getByText("Something went wrong")).not.toBeInTheDocument();
+});
+
+test("the notices for code Versionstead includes are readable in the app", async () => {
+  await page.viewport(1280, 900);
+  render("/settings/general");
+  await userEvent.click(page.getByRole("link", { name: "General", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: "View notices" }));
+  const dialog = page.getByRole("dialog", { name: "Open source notices" });
+  await expect.element(dialog.getByText(/Copyright \(c\) 2026 T3 Tools Inc\./)).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).not.toBeInTheDocument();
 });
 
 test("the sidebar's edge resizes it within bounds, remembers the width, and resets on double click", async () => {
@@ -157,4 +178,393 @@ test("the sidebar's edge resizes it within bounds, remembers the width, and rese
   await userEvent.dblClick(edge);
   await expect.element(edge).toHaveAttribute("aria-valuenow", "205");
   expect(width()).toBe(205);
+});
+
+const sidebar = () => document.getElementById("workspace-sidebar")!;
+const shown = () => expect.poll(() => sidebar().getClientRects().length > 0);
+const sidebarButton = (name: "Show sidebar" | "Hide sidebar") => page.getByRole("button", { name });
+
+test("in a narrow window the sidebar starts hidden and opens over the page", async () => {
+  await page.viewport(800, 900);
+  render("/settings/general");
+  await expect.element(sidebarButton("Show sidebar")).toHaveAttribute("aria-expanded", "false");
+  await shown().toBe(false);
+  const workspace = document.querySelector<HTMLElement>(".workspace")!;
+  const width = workspace.getBoundingClientRect().width;
+  expect(width).toBe(800);
+
+  await userEvent.click(sidebarButton("Show sidebar"));
+  await shown().toBe(true);
+  expect(workspace.getBoundingClientRect().width).toBe(width);
+  // What the sidebar covers cannot take focus or clicks.
+  expect(workspace.inert).toBe(true);
+
+  // Escape closes it, and only it: the settings page stays, and focus is not lost with the sidebar.
+  await userEvent.click(page.getByRole("combobox", { name: "Search settings" }));
+  await userEvent.keyboard("{Escape}");
+  await shown().toBe(false);
+  await expect.element(sidebarButton("Show sidebar")).toHaveFocus();
+  expect(router.state.location.pathname).toBe("/settings/general");
+  expect(workspace.inert).toBe(false);
+
+  // So does a click beside it.
+  await userEvent.click(sidebarButton("Show sidebar"));
+  await shown().toBe(true);
+  document.elementFromPoint(790, 500)!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  await shown().toBe(false);
+
+  // Following a link closes it and lands on the new page.
+  await userEvent.click(sidebarButton("Show sidebar"));
+  await userEvent.click(page.getByRole("link", { name: "Scanning", exact: true }));
+  await expect.element(page.getByText("Scheduled scans", { exact: true })).toBeVisible();
+  await shown().toBe(false);
+  await expect.poll(() => document.activeElement?.id).toBe("content");
+
+  // So does a link to the page that is already open.
+  await userEvent.click(sidebarButton("Show sidebar"));
+  await userEvent.click(page.getByRole("link", { name: "Scanning", exact: true }));
+  await shown().toBe(false);
+  await expect.element(sidebarButton("Show sidebar")).toHaveFocus();
+
+  // The search shortcut opens it at the search field.
+  await userEvent.keyboard("/");
+  await expect.poll(() => document.activeElement?.id).toBe("settings-search");
+  await shown().toBe(true);
+});
+
+test("a narrow window leaves the choice made in a wide one alone", async () => {
+  await page.viewport(1280, 900);
+  render("/settings/general");
+  await userEvent.click(page.getByRole("link", { name: "General", exact: true }));
+  await expect.element(sidebarButton("Hide sidebar")).toBeVisible();
+  await page.viewport(800, 900);
+  await shown().toBe(false);
+  // Hidden by the window is not a changed setting.
+  await expect
+    .element(page.getByRole("button", { name: "Restore device defaults" }))
+    .toBeDisabled();
+  await page.viewport(1280, 900);
+  await shown().toBe(true);
+
+  await userEvent.click(sidebarButton("Hide sidebar"));
+  await page.viewport(800, 900);
+  await userEvent.click(sidebarButton("Show sidebar"));
+  await shown().toBe(true);
+  await page.viewport(1280, 900);
+  await shown().toBe(false);
+  expect(localStorage.getItem("versionstead.sidebar-collapsed")).toBe("true");
+});
+
+test("a gh sign-in shows as signed in, and the switch connects with it without a dialog", async () => {
+  await page.viewport(1280, 900);
+  const github = { kind: "github" as const, checkedAt: null, error: null };
+  const signedIn: ApplicationSnapshot = {
+    ...application,
+    providers: [{ ...github, enabled: false, account: null }],
+    tools: {
+      ...application.tools,
+      github: { available: true, version: "gh version 2.108.0", signedIn: true, account: "owner" },
+    },
+  };
+  const connected: ApplicationSnapshot = {
+    ...signedIn,
+    providers: [{ ...github, enabled: true, account: "owner" }],
+  };
+  const posted: unknown[] = [];
+  render("/settings/source-control", signedIn, (url, init) => {
+    if (!url.endsWith("/api/application/providers/connect")) return undefined;
+    posted.push(JSON.parse(String(init?.body)));
+    return Response.json(connected);
+  });
+  // The router outlives each test, so it may still show the previous one's page.
+  await userEvent.click(page.getByRole("link", { name: "Source control", exact: true }));
+  const toggle = page.getByRole("switch", { name: "Enable GitHub repository scans" });
+  await expect.element(toggle).toHaveAttribute("aria-checked", "false");
+  await expect.element(page.getByText(/Authenticated as.*with the gh CLI/)).toBeVisible();
+  await expect.element(page.getByText("Not connected")).not.toBeInTheDocument();
+
+  // Showing the sign-in must not use it: only the owner's click does.
+  expect(posted).toEqual([]);
+  await userEvent.click(toggle);
+  await expect.element(toggle).toHaveAttribute("aria-checked", "true");
+  expect(posted).toEqual([{ kind: "github", useCli: true }]);
+  await expect
+    .element(page.getByRole("dialog", { name: "Connect GitHub" }))
+    .not.toBeInTheDocument();
+});
+
+test("Back and Forward move between pages of the app and stop at its first page", async () => {
+  await page.viewport(1280, 900);
+  render("/settings/general");
+  // The router outlives each test, so load this one's page rather than keep the last one's.
+  await router.load();
+  const title = (name: string) => page.getByRole("heading", { name, level: 1, exact: true });
+  await expect.element(title("General")).toBeVisible();
+  // On the first page Back does nothing: in a browser it would leave the app.
+  const leave = vi.spyOn(window.history, "back");
+  await userEvent.keyboard("{Alt>}{ArrowLeft}{/Alt}");
+  await expect.element(title("General")).toBeVisible();
+  expect(leave).not.toHaveBeenCalled();
+  await userEvent.click(page.getByRole("link", { name: "Appearance", exact: true }));
+  await expect.element(title("Appearance")).toBeVisible();
+  await userEvent.keyboard("{Alt>}{ArrowLeft}{/Alt}");
+  await expect.element(title("General")).toBeVisible();
+  await userEvent.keyboard("{Alt>}{ArrowRight}{/Alt}");
+  await expect.element(title("Appearance")).toBeVisible();
+});
+
+test("a parent folder lists its projects to tick, and adds only those", async () => {
+  await page.viewport(1280, 900);
+  const added: string[] = [];
+  const found = {
+    path: "/work",
+    projects: ["admin", "docs", "shop", "wiki"].map((name) => ({
+      // Windows ignores case in a path, and the folder may have been renamed since it was added.
+      path: `/work/${name === "shop" ? "SHOP" : name}`,
+      name,
+      packageManager: "pnpm",
+    })),
+    unsupported: ["legacy"],
+    unreadable: [],
+    truncated: false,
+  };
+  let refuse = true;
+  render("/projects", application, (url, init) => {
+    if (url.endsWith("/api/projects/find")) {
+      expect([init?.method, init?.body]).toEqual(["POST", '{"path":"/work"}']);
+      return Response.json(found);
+    }
+    if (url.endsWith("/api/projects") && init?.method === "POST") {
+      const input = JSON.parse(String(init.body)) as { path: string; mode: string };
+      if (input.path === "/work/docs" && refuse)
+        return Response.json({ error: "The selected directory is missing." }, { status: 400 });
+      added.push(`${input.path} ${input.mode}`);
+      return Response.json(project(input.path), { status: 201 });
+    }
+    if (url.endsWith("/api/monitoring"))
+      return Response.json({
+        ...monitoring,
+        projects: [...monitoring.projects, ...added.map((entry) => project(entry.split(" ")[0]!))],
+      });
+    return undefined;
+  });
+  const project = (path: string) => ({
+    ...monitoring.projects[0]!,
+    id: path.slice(1).replace("/", "-"),
+    name: path.split("/").at(-1)!,
+    path,
+  });
+  await userEvent.click(page.getByRole("button", { name: "Add project", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: /^Several projects/ }));
+  await userEvent.fill(page.getByRole("textbox", { name: "Parent folder path" }), "/work");
+  await userEvent.click(page.getByRole("button", { name: "Find projects" }));
+
+  // Escape goes back one step with the path kept, instead of closing the dialog.
+  await expect.element(page.getByText("4 projects directly inside /work.")).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .element(page.getByRole("textbox", { name: "Parent folder path" }))
+    .toHaveValue("/work");
+  await userEvent.click(page.getByRole("button", { name: "Find projects" }));
+
+  // Nothing is ticked for the owner, and one already monitored cannot be added twice.
+  const box = (name: string) => page.getByRole("checkbox", { name: new RegExp(`^${name}`) });
+  await expect.element(box("admin")).not.toBeChecked();
+  await expect.element(box("shop")).toBeDisabled();
+  await expect.element(page.getByText(/legacy/)).toBeVisible();
+  const add = (name: string) => page.getByRole("button", { name, exact: true });
+  await expect.element(add("Add 0 projects")).toBeDisabled();
+
+  // One that fails stays ticked with its reason; the one before it is added and says so.
+  await userEvent.click(box("admin"));
+  await userEvent.click(box("docs"));
+  // Closing between two requests would hide why a later one failed, so it stays off for all of them.
+  const closeButton = page.getByRole("button", { name: "Close dialog" }).element();
+  const closable: boolean[] = [];
+  const watcher = new MutationObserver(() => closable.push(!closeButton.hasAttribute("disabled")));
+  watcher.observe(closeButton, { attributes: true, attributeFilter: ["disabled"] });
+  await userEvent.click(add("Add 2 projects"));
+  await expect
+    .element(
+      page
+        .getByRole("alert")
+        .getByText(/docs: The selected directory is missing.*1 project before it was added/),
+    )
+    .toBeVisible();
+  await expect.element(box("admin")).toBeDisabled();
+  await expect.element(box("docs")).toBeChecked();
+  await expect.poll(() => closable).toEqual([false, true]);
+  watcher.disconnect();
+  expect(added).toEqual(["/work/admin maintained"]);
+
+  refuse = false;
+  await userEvent.click(add("Add 1 project"));
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  expect(added).toEqual(["/work/admin maintained", "/work/docs maintained"]);
+});
+
+const openSeveral = async () => {
+  await userEvent.click(page.getByRole("button", { name: "Add project", exact: true }));
+  await userEvent.click(page.getByRole("button", { name: /^Several projects/ }));
+  await userEvent.fill(page.getByRole("textbox", { name: "Parent folder path" }), "/work");
+  await userEvent.click(page.getByRole("button", { name: "Find projects" }));
+};
+
+test("a failed search keeps the keyboard in the dialog, and closing it stops a running one", async () => {
+  await page.viewport(1280, 900);
+  const signals: AbortSignal[] = [];
+  render("/projects", application, (url, init) => {
+    if (!url.endsWith("/api/projects/find")) return undefined;
+    signals.push(init!.signal!);
+    if (signals.length === 1)
+      return Response.json({ error: "Network shares are not supported yet." }, { status: 400 });
+    return new Promise((_resolve, reject) =>
+      init!.signal!.addEventListener("abort", () => reject(new Error("Stopped by closing"))),
+    );
+  });
+  await openSeveral();
+  await expect.element(page.getByRole("alert").getByText(/Network shares/)).toBeVisible();
+  // Escape goes back one step instead of closing the dialog.
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("button", { name: /^Several projects/ })).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Close dialog" }));
+
+  // Escape stops a running search and keeps the path, whether a click or Enter started it.
+  await openSeveral();
+  const field = page.getByRole("textbox", { name: "Parent folder path" });
+  const searching = page.getByRole("button", { name: "Searching…" });
+  await expect.element(searching).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("button", { name: "Find projects" })).toBeEnabled();
+  expect(signals[1]!.aborted).toBe(true);
+  await expect.element(field).toHaveValue("/work");
+  await userEvent.click(field);
+  await userEvent.keyboard("{Enter}");
+  await expect.element(searching).toBeVisible();
+  // A second Enter does not start a second search.
+  await userEvent.keyboard("{Enter}");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("button", { name: "Find projects" })).toBeEnabled();
+  expect(signals.length).toBe(3);
+  expect(signals[2]!.aborted).toBe(true);
+
+  await userEvent.click(page.getByRole("button", { name: "Find projects" }));
+  await expect.poll(() => signals.length).toBe(4);
+  await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  expect(signals[3]!.aborted).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await expect.element(page.getByText("Stopped by closing")).not.toBeInTheDocument();
+});
+
+test("the project limit counts every project, also two branches of one repository", async () => {
+  await page.viewport(1280, 900);
+  const projects = Array.from({ length: 49 }, (_, index) => ({
+    ...monitoring.projects[0]!,
+    id: `p${index}`,
+    name: `p${index}`,
+    path: index < 2 ? "https://github.com/owner/one" : `/other/p${index}`,
+  }));
+  render("/projects", application, (url, init) => {
+    if (url.endsWith("/api/monitoring")) return Response.json({ ...monitoring, projects });
+    if (url.endsWith("/api/projects/find"))
+      return Response.json({
+        path: "/work",
+        projects: ["a", "b"].map((name) => ({
+          path: `/work/${name}`,
+          name,
+          packageManager: "npm",
+        })),
+        unsupported: [],
+        unreadable: [],
+        truncated: false,
+      });
+    if (url.endsWith("/api/projects") && init?.method === "POST")
+      return Response.json({ error: "The selected directory is missing." }, { status: 400 });
+    return undefined;
+  });
+  await openSeveral();
+  await userEvent.click(page.getByRole("button", { name: "Select all" }));
+  await expect.element(page.getByRole("alert").getByText(/you can add 1 more/)).toBeVisible();
+  const add = page.getByRole("button", { name: /^Add \d projects?$/ });
+  await expect.element(add).toBeDisabled();
+  await userEvent.click(page.getByRole("checkbox", { name: /^b/ }));
+  await userEvent.click(add);
+  // With none added before it, the reason does not claim any were.
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("a: The selected directory is missing. Untick it or try again.");
+});
+
+test("Diagnostics checks on request, copies a report without names, and says when a check fails", async () => {
+  await page.viewport(1280, 900);
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  let status = "ok";
+  let checkedAt = at;
+  let reads = 0;
+  render("/settings/general", application, (url) => {
+    if (!url.endsWith("/api/diagnostics")) return undefined;
+    reads += 1;
+    if (status === "refuse") return Response.json({ error: "Check refused." }, { status: 500 });
+    if (status === "slow") throw new DOMException("signal timed out", "TimeoutError");
+    return Response.json({
+      checkedAt,
+      database: { status, schemaVersion: 2, sizeBytes: 410_000, reclaimableBytes: 0 },
+      logBytes: 12_000,
+    });
+  });
+  const run = page.getByRole("button", { name: "Run checks" });
+  await expect.element(run).toBeVisible();
+  // Nothing is read until the owner asks, and there is nothing to copy before that.
+  expect(reads).toBe(0);
+  const copy = page.getByRole("button", { name: "Copy report" });
+  await expect.element(copy).not.toBeInTheDocument();
+  // Only the desktop app can open a folder.
+  await expect.element(page.getByText("Logs folder")).not.toBeInTheDocument();
+
+  await run.click();
+  await expect.element(page.getByText(/passed its check \(410 KB\)/)).toBeVisible();
+  // The time counts up by itself, so it stays outside what a screen reader is told.
+  const spoken = page.getByRole("status").filter({ hasText: "passed its check" });
+  expect(spoken.element().textContent).toBe(
+    "The database passed its check (410 KB). The log holds 12 KB.",
+  );
+  // The same answer again is still an answer: its text is put in anew, so it is announced again.
+  const first = spoken.element().firstElementChild;
+  checkedAt = "2026-12-20T00:00:05Z";
+  await run.click();
+  await expect.poll(() => spoken.element().firstElementChild !== first).toBe(true);
+  await copy.click();
+  expect(write.mock.calls[0]![0]).toMatch(/^Versionstead diagnostics\nVersion: 0\.0\.0\n/);
+  expect(write.mock.calls[0]![0]).not.toMatch(/shop|My PC|work/);
+
+  status = "damaged";
+  await run.click();
+  await expect.element(page.getByText(/database is damaged/)).toBeVisible();
+
+  // A check that did not run leaves the earlier result, which carries its own time.
+  status = "refuse";
+  await run.click();
+  await expect.element(page.getByText("Check refused.")).toBeVisible();
+  await expect.element(page.getByText(/database is damaged/)).toBeVisible();
+  status = "slow";
+  await run.click();
+  await expect.element(page.getByText("The coordinator took too long to respond.")).toBeVisible();
+});
+
+test("the desktop app opens the logs folder from Settings, and says when it cannot", async () => {
+  await page.viewport(1280, 900);
+  const openLogsFolder = vi.fn().mockRejectedValue(new Error("/home/me/logs"));
+  window.versionstead = {
+    openLogsFolder,
+    setWindowTheme: async () => {},
+  } as unknown as DesktopBridge;
+  try {
+    render("/settings/general");
+    await page.getByRole("button", { name: "Open logs folder" }).click();
+    await expect.element(page.getByText("The logs folder could not be opened.")).toBeVisible();
+    expect(openLogsFolder).toHaveBeenCalledOnce();
+  } finally {
+    delete window.versionstead;
+  }
 });
