@@ -2,6 +2,7 @@ import {
   globalToolFix,
   highestVersion,
   listedFix,
+  nothingChecked,
   toolAdvisories,
 } from "@versionstead/contracts/attention";
 import type {
@@ -352,6 +353,7 @@ export function gapSummary({ evidence, project }: Pick<AttentionGroup, "evidence
   if (evidence.status === "failed") return "The last check failed";
   if (evidence.status === "not-scanned") return "Not scanned yet";
   if (evidence.status === "unsupported") return "No supported inputs found";
+  if (project && nothingChecked(project)) return "None of its packages could be checked";
   const lookups = project && missedLookups(project);
   return lookups?.missed
     ? `${lookups.missed} of ${lookups.total} packages not looked up`

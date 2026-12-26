@@ -310,6 +310,13 @@ export function globalToolFix(
  * Whether evidence is older than twice its scan interval. A pause does not make it fresher, and
  * a target that never succeeded has no age to call stale.
  */
+// Git and private packages: no public source can check them, so they are counted, never called clean.
+export const outsidePublic = (item: Dependency) =>
+  item.origin === "git" || item.origin === "unknown";
+/** The project has packages and none could be checked: its lack of findings says nothing. */
+export const nothingChecked = (project: Pick<Project, "dependencies">) =>
+  project.dependencies.length > 0 && project.dependencies.every(outsidePublic);
+
 /**
  * Minutes between a project's automatic scans: its own, else the shared setting. A project whose
  * scans are paused is judged by the shared setting too, so its evidence still reads as out of date.

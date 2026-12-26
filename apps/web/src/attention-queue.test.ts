@@ -216,6 +216,17 @@ test("the queue sorts findings by what can be done and always lists targets with
     gapSummary({ evidence: { ...evidence, status: "partial" }, project: null }),
     "Some checks did not finish",
   );
+  // Every package comes from Git or a private registry: no check could run, so none "did not finish".
+  assert.equal(
+    gapSummary({
+      evidence,
+      project: project([
+        dependency("a", { origin: "git" }),
+        dependency("b", { origin: "unknown" }),
+      ]),
+    }),
+    "None of its packages could be checked",
+  );
   const now = Date.parse(evidence.lastSuccess) + 3 * 24 * 60 * 60_000;
   const fresh = { ...data, projects: [project([])], findings: [] };
   const [stale] = attentionQueue(attentionGroups(fresh, "all", "", now), true).incomplete.filter(
