@@ -1219,7 +1219,12 @@ test("a paired PC snoozes and ignores this PC's findings only while the owner al
   assert.notEqual(paired.canTriage, true);
   assert.equal(host.changeClientTriage(paired.id, true).sharing.clients[0].canTriage, true);
   assert.notEqual(host.snapshot().sharing.clients[0].canUpdate, true, "Updates stay off");
+  const logged: unknown[] = [];
+  host.audit = (event) => logged.push(event);
   await client.ruleComputer(computer.id, snooze);
+  assert.deepEqual(logged, [
+    { level: "info", event: "client.rule_added", fields: { client: paired.id, mode: "snooze" } },
+  ]);
   // Saved on the PC that owns the finding, naming who asked, and hidden in what the other PC reads next.
   const [rule] = hostCore.snapshot().findingRules;
   assert.deepEqual([rule.mode, rule.reason], ["snooze", `From ${paired.label}`]);

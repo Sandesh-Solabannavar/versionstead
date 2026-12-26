@@ -1219,7 +1219,9 @@ test("scan history narrows to one target or outcome, and says how an attempt sta
         status: "failed" as const,
         coverage: [],
         errors: ["The lockfile could not be read."],
-        trigger: "automatic" as const,
+        // A paired PC asked for it: the owner's history must not read "By you".
+        trigger: "manual" as const,
+        requestedBy: "Laptop",
         findings: { open: 2, opened: 1, resolved: 0 },
       },
     ],
@@ -1229,7 +1231,7 @@ test("scan history narrows to one target or outcome, and says how an attempt sta
     [...region.element().querySelectorAll("tbody tr")].map((line) => line.textContent ?? "");
   await expect.poll(() => rows().length).toBe(2);
   const api = rows().find((line) => line.startsWith("api"))!;
-  for (const part of ["Automatic", "2 open", "1 new"]) expect(api).toContain(part);
+  for (const part of ["Asked by Laptop", "2 open", "1 new"]) expect(api).toContain(part);
   // An attempt from before these were recorded says so, not "none".
   expect(rows().find((line) => line.startsWith("shop"))).toContain("Not recorded");
 

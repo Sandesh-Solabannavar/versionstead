@@ -83,6 +83,13 @@ export function applicationEvents(before: Watched, after: Watched): LogEvent[] {
     if (!clients.now.has(id)) add("info", "client.removed", { client: id });
   for (const id of clients.now)
     if (!clients.was.has(id)) add("info", "client.paired", { client: id });
+  // What a paired PC may do here: starting updates, and snoozing or ignoring this PC's findings.
+  for (const now of after.sharing.clients) {
+    const was = before.sharing.clients.find((client) => client.id === now.id);
+    const [canUpdate, canTriage] = [now.canUpdate === true, now.canTriage === true];
+    if (was && ((was.canUpdate === true) !== canUpdate || (was.canTriage === true) !== canTriage))
+      add("info", "client.permission", { client: now.id, canUpdate, canTriage });
+  }
 
   const computers = new Map(before.computers.map((computer) => [computer.id, computer]));
   const connected = ids(after.computers);
@@ -131,7 +138,11 @@ export function recordEvents(
   // Said at each start until the owner has read it: the start that lost them had no log open yet.
   if (app.connectionsLostAt)
     logger.warn("application.connections_unreadable", { since: app.connectionsLostAt });
+  application.audit = (event) => write([event]);
   const stops = [
+    () => {
+      application.audit = () => {};
+    },
     monitoring.subscribe((kind) => {
       if (kind !== "monitoring") return;
       write(scanEvents(seen, monitoring.history));

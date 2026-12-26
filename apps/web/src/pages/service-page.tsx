@@ -447,7 +447,11 @@ function ScanTable({ sort }: { sort: ReturnType<typeof useTableSort<Scan>> }) {
             {timestamp(scan.startedAt)}
             {scan.trigger && (
               <span className="table-subtext">
-                {scan.trigger === "manual" ? "By you" : "Automatic"}
+                {scan.requestedBy
+                  ? `Asked by ${scan.requestedBy}`
+                  : scan.trigger === "manual"
+                    ? "By you"
+                    : "Automatic"}
               </span>
             )}
           </td>

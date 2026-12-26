@@ -347,7 +347,7 @@ export async function startPeerServer(options: {
   ) => PairAnswer | Promise<PairAnswer>;
   authenticate: (token: string) => string | null;
   /** Everything this PC monitors, or the one project named; a refusal is thrown as `RemoteUpdateRefused`. */
-  scan: (projectId?: string) => void;
+  scan: (client: string, projectId?: string) => void;
   revoke: (id: string) => void;
   /** Called with the authenticated client's id; the application checks its permission. */
   updates: {
@@ -458,7 +458,7 @@ export async function startPeerServer(options: {
             return;
           }
           // Before the turn is taken: a request this PC refuses does not delay the next one.
-          options.scan(projectId);
+          options.scan(client, projectId);
           lastScan.set(client, Date.now());
           reply({ accepted: true }, 202);
           return;

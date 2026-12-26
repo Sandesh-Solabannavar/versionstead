@@ -291,6 +291,8 @@ export class MonitoringCoordinator {
   private due: Record<string, number>;
   private notified: Set<string>;
   private readonly queue = new Map<string, boolean>();
+  /** Target id to the paired PC whose request queued it. */
+  private readonly askedBy = new Map<string, string>();
   /** Quick retries already used per target; a scan that gets through clears it. */
   private readonly offlineRetries = new Map<string, number>();
   private inputsCheckedAt = 0;
@@ -914,7 +916,11 @@ export class MonitoringCoordinator {
     this.persist();
   }
 
-  requestScan(input: { target: "pc" | "projects" | "all" | "failed"; projectId?: string }): void {
+  /** `by` names the paired PC that asked; the attempts it starts carry that name. */
+  requestScan(
+    input: { target: "pc" | "projects" | "all" | "failed"; projectId?: string },
+    by?: string,
+  ): void {
     this.assertOpen();
     if (
       !["pc", "projects", "all", "failed"].includes(input.target) ||
@@ -934,11 +940,11 @@ export class MonitoringCoordinator {
         if (retryable(project.evidence)) this.enqueue(project.id, true);
     } else if (input.projectId) {
       this.project(input.projectId);
-      this.enqueue(input.projectId, true);
+      this.enqueue(input.projectId, true, by);
     } else {
-      if (input.target !== "projects") this.enqueue("pc", true);
+      if (input.target !== "projects") this.enqueue("pc", true, by);
       if (input.target !== "pc")
-        for (const project of this.state.projects) this.enqueue(project.id, true);
+        for (const project of this.state.projects) this.enqueue(project.id, true, by);
     }
     this.runQueue();
   }
@@ -1275,9 +1281,12 @@ export class MonitoringCoordinator {
       }),
     };
   }
-  private enqueue(id: string, manual = false) {
+  private enqueue(id: string, manual = false, by?: string) {
     // An owner's request for the target now scanning runs again afterwards; scheduled ones do not.
     if (id !== this.active || manual) {
+      // The owner asking for a scan already queued makes it the owner's.
+      if (by) this.askedBy.set(id, by);
+      else if (manual) this.askedBy.delete(id);
       this.queue.set(id, manual || this.queue.get(id) === true);
       // The queue is not saved. What the owner asked for is due from now until it starts, so a
       // coordinator that is killed first still runs it after the restart.
@@ -1394,7 +1403,9 @@ export class MonitoringCoordinator {
       coverage: [],
       errors: [],
       trigger: manual ? "manual" : "automatic",
+      ...(manual && this.askedBy.has(id) && { requestedBy: this.askedBy.get(id)! }),
     };
+    this.askedBy.delete(id);
     this.progress = {
       scanId: attempt.id,
       targetId: attempt.targetId,

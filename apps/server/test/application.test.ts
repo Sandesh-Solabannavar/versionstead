@@ -1696,6 +1696,9 @@ test("a connected PC is asked to scan one project, and a project it no longer ha
   const paired = await desk.app.pairComputer(den.app.createInvitation().invitation);
   const [{ id }] = paired.computers;
   const asked = t.mock.method(den.core, "requestScan");
+  const logged: { event: string; fields: Record<string, unknown> }[] = [];
+  den.app.audit = (event) => logged.push(event);
+  const [reader] = den.app.snapshot().sharing.clients;
 
   await assert.rejects(desk.app.scanComputer(id, randomUUID()), {
     message: `That project is no longer monitored on ${den.core.device.label}. Refresh to see its current projects.`,
@@ -1703,10 +1706,33 @@ test("a connected PC is asked to scan one project, and a project it no longer ha
   await desk.app.scanComputer(id, monitored.id);
   assert.deepEqual(asked.mock.calls.at(-1).arguments, [
     { target: "projects", projectId: monitored.id },
+    reader.label,
+  ]);
+  // The den's own history and log say who asked: its owner did not start this scan.
+  const attempt = () => den.core.snapshot().history[0];
+  while (!attempt() || attempt().status === "scanning")
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual([attempt().trigger, attempt().requestedBy], ["manual", reader.label]);
+  assert.deepEqual(logged, [
+    {
+      level: "info",
+      event: "client.scan_requested",
+      fields: { client: reader.id, target: "project" },
+    },
   ]);
   // The accepted request is the one that counts against the ten seconds between scans.
   await assert.rejects(desk.app.scanComputer(id), { message: /asked to scan recently/ });
   assert.equal(asked.mock.callCount(), 2);
+
+  // A pairing code the den refuses is in its log too, with how many tries the link has had.
+  const { identity } = parsePairingInvitation(den.app.createInvitation().invitation);
+  const wrong = Buffer.from(JSON.stringify({ ...identity, code: "A".repeat(43) }));
+  await assert.rejects(desk.app.pairComputer(wrong.toString("base64url")));
+  assert.deepEqual(logged.at(-1), {
+    level: "warn",
+    event: "pairing.refused",
+    fields: { attempts: 1 },
+  });
 });
 
 test("removing a connected PC says whether that PC was told to end this PC's access", async (t) => {
