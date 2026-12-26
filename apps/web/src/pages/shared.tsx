@@ -393,6 +393,8 @@ export function RuleMenuItems({
   const ruleId = finding.ruleId;
   if (ruleId !== undefined) {
     const rule = snapshot?.findingRules?.find((item) => item.id === ruleId);
+    // One rule can hide several findings: an advisory in each installed version.
+    const back = snapshot?.findings.filter((item) => item.ruleId === ruleId).length ?? 1;
     return (
       <MenuItem
         disabled={busy}
@@ -401,7 +403,9 @@ export function RuleMenuItems({
             `/api/findings/rules/${encodeURIComponent(ruleId)}`,
             {},
             decodeAcceptedResponse,
-            "The finding is back in Needs attention.",
+            back > 1
+              ? `${back} findings are back in Needs attention.`
+              : "The finding is back in Needs attention.",
             "DELETE",
             { key },
           ).then((result) => {

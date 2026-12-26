@@ -12,6 +12,7 @@ import {
   attentionQueue,
   comparePackages,
   gapSummary,
+  hiddenBy,
   highestVersion,
   installedCopies,
   majorUpdates,
@@ -128,6 +129,14 @@ test("a rule needs one finding per advisory, however many versions are installed
   ]);
   assert.equal(item!.advisories.length, 3);
   assert.equal(item!.ruleTargets.length, 2);
+  // What the two rules hide is three findings, the number Snoozed & ignored then grows by.
+  const other = advisory("ws", "a", { subjectId: "other" });
+  assert.deepEqual(
+    hiddenBy(item!.ruleTargets, [...item!.advisories, other, advisory("vite", "a")]).toSorted(
+      (a, b) => a.id.localeCompare(b.id),
+    ),
+    item!.advisories.toSorted((a, b) => a.id.localeCompare(b.id)),
+  );
   assert.equal(item!.fix, null);
   assert.deepEqual(installedCopies(item!.advisories), [
     { version: "1.0.0", advisories: 1, fix: "1.0.5", unlisted: 0 },

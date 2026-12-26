@@ -61,6 +61,26 @@ const unique = <T>(items: readonly T[], key: (item: T) => string): T[] => [
 ];
 const advisoryId = (finding: Finding) => finding.advisoryUrl ?? finding.id;
 
+// What a rule made from a finding covers, as the server's ruleScope keys it: an advisory in every
+// installed version, a package's updates whatever the version. Other kinds are matched by themselves.
+const ruleReach = (finding: Finding) =>
+  JSON.stringify([
+    finding.subjectId,
+    finding.kind,
+    finding.packageName ?? finding.name,
+    finding.kind === "advisory"
+      ? advisoryId(finding)
+      : finding.kind === "update"
+        ? null
+        : finding.id,
+  ]);
+/** The findings among `open` that rules made from `targets` hide: the number the owner is told. */
+export function hiddenBy(targets: readonly Finding[], open: readonly Finding[]): Finding[] {
+  const reach = new Set(targets.map(ruleReach));
+  // The targets themselves count even when `open` does not list them.
+  return [...new Set([...targets, ...open.filter((finding) => reach.has(ruleReach(finding)))])];
+}
+
 /**
  * Commands that move each direct copy to the highest fixed version its advisories list. That is the
  * provider's boundary, so a reached boundary is reported as "listed fix", never as safe. A copy that

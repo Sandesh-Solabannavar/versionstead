@@ -10,6 +10,7 @@ import {
 import {
   attentionQueue,
   gapSummary,
+  hiddenBy,
   knownExploited,
   majorUpdates,
   onlyStale,
@@ -191,6 +192,12 @@ export function Attention() {
         : [],
     [bulkSelectable, groups],
   );
+  // A rule hides an advisory in every installed version, so what the owner is told counts those.
+  const hiddenByRules = (targets: readonly Finding[]) =>
+    hiddenBy(
+      targets,
+      groups.flatMap((group) => group.findings.filter((finding) => finding.ruleId === undefined)),
+    );
   const activeSelection = useMemo(() => {
     if (!bulkSelectable || triageIds.size === 0) return [];
     return selectableFindings.filter((finding) => triageIds.has(finding.id));
@@ -265,6 +272,11 @@ export function Attention() {
   ) => {
     if (targets.length === 0 || bulkBusy) return;
     setBulkBusy(true);
+    // Counted before the rules exist: afterwards the hidden findings have left this list.
+    const hiddenCount = (ids: Iterable<string>) => {
+      const chosen = new Set(ids);
+      return hiddenByRules(targets.filter((finding) => chosen.has(finding.id))).length;
+    };
     const rows = visibleRows();
     const rowFindings = new Map([
       ...[...queue.fixable, ...queue.unresolved, ...queue.indirect].map(
@@ -347,8 +359,8 @@ export function Attention() {
         id: `bulk-finding-rule-${Date.now()}-${undoRuleIds[0]}`,
         title:
           failedIds.length > 0
-            ? `${plural(succeededIds.size, "finding")} ${verb}; ${plural(failedIds.length, "finding")} failed.${firstError ? ` ${firstError}` : ""}`
-            : `${plural(succeededIds.size, "finding")} ${verb}. Listed under Snoozed & ignored.`,
+            ? `${plural(hiddenCount(succeededIds), "finding")} ${verb}; ${plural(hiddenCount(failedIds), "finding")} failed.${firstError ? ` ${firstError}` : ""}`
+            : `${plural(hiddenCount(succeededIds), "finding")} ${verb}. Listed under Snoozed & ignored.`,
         type: failedIds.length > 0 ? "warning" : "success",
         timeout: 6000,
         undo: () => {
@@ -376,7 +388,7 @@ export function Attention() {
               title:
                 undoFailed > 0
                   ? `Undid ${plural(undoRuleIds.length - undoFailed, "rule")}; ${plural(undoFailed, "rule")} could not be removed.`
-                  : `${payload.mode === "snooze" ? "Snooze" : "Ignore"} undone for ${plural(succeededIds.size, "finding")}.`,
+                  : `${payload.mode === "snooze" ? "Snooze" : "Ignore"} undone for ${plural(hiddenCount(succeededIds), "finding")}.`,
               type: undoFailed > 0 ? "warning" : "success",
             });
           })();
@@ -732,7 +744,7 @@ export function Attention() {
                 aria-live="polite"
                 aria-atomic="true"
               >
-                {plural(activeSelection.length, "finding")} selected
+                {plural(hiddenByRules(activeSelection).length, "finding")} selected
               </span>
               <div className="row-actions">
                 <Button
@@ -1086,7 +1098,7 @@ export function Attention() {
       )}
       {bulkIgnoring && bulkIgnoring.length > 0 && (
         <BulkIgnoreDialog
-          findings={bulkIgnoring}
+          findings={hiddenByRules(bulkIgnoring)}
           saving={bulkBusy}
           close={() => {
             setBulkIgnoring(null);

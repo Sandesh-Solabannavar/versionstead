@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { projectScanInterval } from "@versionstead/contracts/attention";
 import type { Finding, MonitoringSnapshot, Project } from "@versionstead/contracts/monitoring";
 import { ProjectBadge } from "../project-icons";
+import { distinctAdvisories } from "../monitoring-view";
 import { projectSummary } from "../project-rows";
 import { Badge, EvidenceBadge, StaleBadge } from "../ui";
 import { SeverityBar, SplitRow } from "./split-view";
@@ -33,7 +34,7 @@ export function ProjectRow({
       detail={
         <>
           {projectSummary(project.evidence, open, snapshot.device.id, project.dependencies)}
-          <SeverityBar advisories={open.filter((finding) => finding.kind === "advisory")} />
+          <SeverityBar advisories={distinctAdvisories(open, snapshot.device.id)} />
         </>
       }
       trailing={

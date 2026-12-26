@@ -41,6 +41,7 @@ import {
   failedTargetCount,
   filterInstallations,
   groupInstallations,
+  distinctAdvisories,
   findingCounts,
   findingSummary,
   findingTotal,
@@ -162,6 +163,10 @@ test("attention groups retain incomplete targets, source/version identities, and
     other: 0,
     incomplete: 1,
   });
+  // The severity bar beside that count shows the same advisories, each once.
+  const copies = [advisory, { ...advisory, id: "advisory-two" }, update];
+  assert.deepEqual(distinctAdvisories(copies, "pc"), [advisory]);
+  assert.equal(distinctAdvisories(copies, "pc").length, findingCounts(copies, "pc").advisories);
   assert.equal(
     findingCounts([update, { ...update, id: "old-version", installedVersion: "0.9.0" }], "pc")
       .packages,

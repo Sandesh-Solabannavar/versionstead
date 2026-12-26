@@ -433,6 +433,40 @@ export const noun = (count: number, one: string, many = `${one}s`) => (count ===
 export const plural = (count: number, one: string, many?: string) =>
   `${count} ${noun(count, one, many)}`;
 
+// Project summary counts combine repeated importers; dependency rows retain them. A global
+// tool's findings (its update, its deprecation) share its manager, name, package and installed
+// version, so they are one package; their IDs, which keep installation/root identity, still
+// keep each finding apart in countedFinding.
+// ponytail: the same tool in two roots of one manager counts as one package; needs a root on the finding.
+const countedPackage = (finding: Finding, deviceId: string) =>
+  finding.subjectId === deviceId
+    ? JSON.stringify([finding.source, finding.name, finding.packageName, finding.installedVersion])
+    : JSON.stringify([
+        finding.subjectId,
+        finding.packageName ?? finding.name,
+        finding.installedVersion,
+      ]);
+const countedFinding = (finding: Finding, deviceId: string) =>
+  finding.subjectId === deviceId
+    ? finding.id
+    : JSON.stringify([
+        countedPackage(finding, deviceId),
+        finding.source,
+        finding.availableVersion,
+        finding.kind === "advisory" ? (finding.advisoryUrl ?? finding.id) : finding.kind,
+      ]);
+
+/** The advisories findingCounts counts, each once: what a severity bar beside that count shows. */
+export const distinctAdvisories = (findings: readonly Finding[], deviceId: string): Finding[] =>
+  [
+    ...new Map(
+      findings
+        .filter((finding) => finding.kind === "advisory")
+        .toReversed()
+        .map((finding) => [countedFinding(finding, deviceId), finding]),
+    ).values(),
+  ].toReversed();
+
 export function findingCounts(findings: readonly Finding[], deviceId: string) {
   const updates = new Set<string>();
   const advisories = new Set<string>();
@@ -445,36 +479,10 @@ export function findingCounts(findings: readonly Finding[], deviceId: string) {
       incomplete.add(finding.id);
       continue;
     }
-    // Project summary counts combine repeated importers; dependency rows retain them. A global
-    // tool's findings (its update, its deprecation) share its manager, name, package and installed
-    // version, so they are one package; their IDs, which keep installation/root identity, still
-    // keep each finding apart below.
-    // ponytail: the same tool in two roots of one manager counts as one package; needs a root on the finding.
-    const packageKey =
-      finding.subjectId === deviceId
-        ? JSON.stringify([
-            finding.source,
-            finding.name,
-            finding.packageName,
-            finding.installedVersion,
-          ])
-        : JSON.stringify([
-            finding.subjectId,
-            finding.packageName ?? finding.name,
-            finding.installedVersion,
-          ]);
     // A runtime line's lifecycle notice, or a kind from a newer version without a package, is not about a package.
     if ((finding.kind !== "lifecycle" && finding.kind !== "other") || finding.packageName !== null)
-      packages.add(packageKey);
-    const findingKey =
-      finding.subjectId === deviceId
-        ? finding.id
-        : JSON.stringify([
-            packageKey,
-            finding.source,
-            finding.availableVersion,
-            finding.kind === "advisory" ? (finding.advisoryUrl ?? finding.id) : finding.kind,
-          ]);
+      packages.add(countedPackage(finding, deviceId));
+    const findingKey = countedFinding(finding, deviceId);
     (finding.kind === "update"
       ? updates
       : finding.kind === "advisory"
