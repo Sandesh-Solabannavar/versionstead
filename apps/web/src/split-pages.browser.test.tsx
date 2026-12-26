@@ -1483,3 +1483,19 @@ test("Export copies the chosen format for the chosen scope, and Save file hands 
   expect(saved[0]!.address).toMatch(/^blob:/);
   await expect.element(dialog).not.toBeInTheDocument();
 });
+
+test("the dependency view chosen for a project is kept through a reload", async () => {
+  const history = createMemoryHistory({ initialEntries: ["/projects"] });
+  open("/projects", snapshot, history);
+  await expect.element(heading("shop")).toBeVisible();
+  const all = page
+    .getByRole("group", { name: "shop dependency visibility" })
+    .getByRole("button", { name: /^All/ });
+  await expect.element(all).toHaveAttribute("aria-pressed", "false");
+  await userEvent.click(all);
+  await expect.element(all).toHaveAttribute("aria-pressed", "true");
+
+  reload(history);
+  await expect.element(heading("shop")).toBeVisible();
+  await expect.element(all).toHaveAttribute("aria-pressed", "true");
+});
