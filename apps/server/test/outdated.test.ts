@@ -821,3 +821,71 @@ test("Bun 1.5 is run and Bun 1.6 is not", async (t) => {
   assert.equal(later.checked.size, 0);
   assert.ok(later.coverage.some((line) => line.includes("unverified")));
 });
+
+test("lookupDependencies narrows native outdated checks to in-range candidates, un-evaluable ranges, and failed registry reads", async () => {
+  const deps = [
+    dependency("current", ".", "2.0.0", {
+      name: "current-pkg",
+      packageName: "current-pkg",
+      requested: "^2.0.0",
+    }),
+    dependency("major-only", ".", "1.5.0", {
+      name: "major-pkg",
+      packageName: "major-pkg",
+      requested: "^1.0.0",
+    }),
+    dependency("in-range", ".", "1.0.0", {
+      name: "in-range-pkg",
+      packageName: "in-range-pkg",
+      requested: "^1.0.0",
+    }),
+    dependency("tag-range", ".", "1.0.0", {
+      name: "tag-pkg",
+      packageName: "tag-pkg",
+      requested: "latest",
+    }),
+    dependency("failed-reg", ".", "1.0.0", {
+      name: "failed-pkg",
+      packageName: "failed-pkg",
+      requested: "^1.0.0",
+    }),
+  ];
+  const seenTargets: string[][] = [];
+  const fetcher: typeof fetch = async (url, options) => {
+    const href = String(url);
+    if (href.endsWith("/querybatch")) {
+      const queries = JSON.parse(String(options?.body)).queries;
+      return Response.json({ results: queries.map(() => ({})) });
+    }
+    const name = decodeURIComponent(new URL(href).pathname.slice(1));
+    if (name === "failed-pkg") return new Response("error", { status: 503 });
+    if (name === "current-pkg")
+      return Response.json({ name, versions: { "2.0.0": {} }, "dist-tags": { latest: "2.0.0" } });
+    if (name === "major-pkg")
+      return Response.json({
+        name,
+        versions: { "1.5.0": {}, "2.0.0": {} },
+        "dist-tags": { latest: "2.0.0" },
+      });
+    if (name === "in-range-pkg")
+      return Response.json({
+        name,
+        versions: { "1.0.0": {}, "1.4.0": {}, "2.0.0": {} },
+        "dist-tags": { latest: "2.0.0" },
+      });
+    return Response.json({ name, versions: { "1.0.0": {} }, "dist-tags": { latest: "1.0.0" } });
+  };
+  await lookupDependencies(deps, fetcher, undefined, undefined, async (targets) => {
+    seenTargets.push(targets.map((dep) => dep.id).sort());
+    return { checked: new Map(), coverage: [] };
+  });
+  assert.deepEqual(seenTargets, [["failed-reg", "in-range", "tag-range"]]);
+
+  // When every direct dependency is current with a valid SemVer range, nativeCheck is skipped.
+  let called = 0;
+  await lookupDependencies([deps[0]!], fetcher, undefined, undefined, async () => {
+    called++;
+    return { checked: new Map(), coverage: [] };
+  });
+  assert.equal(called, 0);
+});

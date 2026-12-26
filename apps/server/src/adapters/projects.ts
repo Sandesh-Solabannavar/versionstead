@@ -3,8 +3,7 @@ import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
-import { isAlias, isScalar, parseAllDocuments, visit } from "yaml";
+import { Worker } from "node:worker_threads";
 import semver from "semver";
 import { parseTree, getNodeValue, type ParseError } from "jsonc-parser";
 import { decodeBunConfiguration } from "./bun-config.ts";
@@ -275,9 +274,11 @@ function outsideRegistry(addresses: readonly (string | null)[]): string[] {
 
 /**
  * For a dependency record's id: the records that depend on it, each with the range it asks for
- * (null where the lockfile records none). Kept for the scan that read the lockfile, never stored.
+ * (null where the lockfile records none). `sibling` links records that share one lockfile node
+ * (multiple workspaces declaring the same resolved package) without repeating all-pairs edges.
+ * Kept for the scan that read the lockfile, never stored.
  */
-export type Dependents = Map<string, { id: string; range: string | null }[]>;
+export type Dependents = Map<string, { id: string; range: string | null; sibling?: true }[]>;
 const linkSections = ["dependencies", "optionalDependencies", "peerDependencies"] as const;
 
 /** The records at each lockfile node: more than one when several workspaces declare the package. */
@@ -296,31 +297,48 @@ function noteDependents(
   find: (name: string, value: unknown) => readonly Dependency[] | undefined,
   ranges = true,
 ) {
-  if (typeof metadata !== "object" || metadata === null) return;
+  if (typeof metadata !== "object" || metadata === null || !parents.length) return;
+  // All records in a bucket share one lockfile node and are joined via star edges in joinSiblings,
+  // so one edge between representative hubs avoids O(workspaces^2) duplicate edges.
+  const parentHub = parents[0]!;
   for (const section of linkSections) {
     const listed = (metadata as Record<string, unknown>)[section];
     // Read only to explain a fix; a section in another shape says nothing and fails nothing.
     if (typeof listed !== "object" || listed === null || Array.isArray(listed)) continue;
-    for (const [name, value] of Object.entries(listed))
-      for (const child of find(name, value) ?? [])
-        for (const parent of parents) {
-          if (child.id === parent.id) continue;
-          const entry = { id: parent.id, range: ranges ? string(value) : null };
-          const known = dependents.get(child.id);
-          if (known) known.push(entry);
-          else dependents.set(child.id, [entry]);
-        }
+    for (const [name, value] of Object.entries(listed)) {
+      const children = find(name, value);
+      const childHub = children?.[0];
+      if (!childHub || childHub.id === parentHub.id) continue;
+      const entry = { id: parentHub.id, range: ranges ? string(value) : null };
+      const known = dependents.get(childHub.id);
+      if (known) known.push(entry);
+      else dependents.set(childHub.id, [entry]);
+    }
   }
 }
 
-/** One package declared by several workspaces is one node: what reaches one record reaches the others. */
+/**
+ * One package declared by several workspaces is one node: what reaches one record reaches the
+ * others. Star edges through each bucket's hub keep the graph linear in workspace count.
+ */
 function joinSiblings(dependents: Dependents, at: Nodes): Dependents {
-  for (const records of at.values())
-    for (const record of records.length > 1 ? records : [])
-      dependents.set(record.id, [
-        ...(dependents.get(record.id) ?? []),
-        ...records.filter(({ id }) => id !== record.id).map(({ id }) => ({ id, range: null })),
-      ]);
+  for (const records of at.values()) {
+    if (records.length <= 1) continue;
+    const hub = records[0]!;
+    let hubEdges = dependents.get(hub.id);
+    if (!hubEdges) {
+      hubEdges = [];
+      dependents.set(hub.id, hubEdges);
+    }
+    for (let i = 1; i < records.length; i++) {
+      const sibling = records[i]!;
+      hubEdges.push({ id: sibling.id, range: null, sibling: true });
+      const siblingEdges = dependents.get(sibling.id);
+      const toHub = { id: hub.id, range: null, sibling: true as const };
+      if (siblingEdges) siblingEdges.push(toHub);
+      else dependents.set(sibling.id, [toHub]);
+    }
+  }
   return dependents;
 }
 
@@ -347,41 +365,65 @@ export function fixPaths(inputs: Pick<ProjectInputs, "dependencies" | "dependent
     if (record.role !== "transitive")
       declared.set(record.id, (declared.get(record.id) ?? new Set()).add(record.role));
   }
+  type Traversed = {
+    development: Pick<FixPath, "developmentOnly">;
+    via: string[];
+    parentRanges: (string | null)[];
+  };
+  const memo = new Map<string, Traversed>();
+  const traverse = (copyId: string): Traversed => {
+    const cached = memo.get(copyId);
+    if (cached) return cached;
+    const roles = new Set(declared.get(copyId));
+    const via = new Set<string>();
+    // `passed`: a declared lockfile node already lies strictly between the copy and this node, so
+    // declarations above it are not what brings the copy in, though their roles still count.
+    // Sibling edges stay within the same lockfile node and therefore preserve `passed`.
+    const seen = new Set<string>();
+    const startPassed = roles.size > 0;
+    const queue: [id: string, passed: boolean][] = [[copyId, startPassed]];
+    seen.add(`${startPassed} ${copyId}`);
+    for (let next = queue.pop(); next; next = queue.pop()) {
+      const [currentId, arrivedPassed] = next;
+      const afterNode = arrivedPassed || declared.has(currentId);
+      for (const parent of dependents!.get(currentId) ?? []) {
+        const nextPassed = parent.sibling ? arrivedPassed : afterNode;
+        const parentRoles = declared.get(parent.id);
+        if (parentRoles && !nextPassed) via.add(names.get(parent.id) ?? "");
+        const visitKey = `${nextPassed} ${parent.id}`;
+        if (seen.has(visitKey)) continue;
+        seen.add(visitKey);
+        for (const role of parentRoles ?? []) roles.add(role);
+        queue.push([parent.id, nextPassed]);
+      }
+    }
+    const parents = (dependents!.get(copyId) ?? []).filter((edge) => !edge.sibling);
+    const computed: Traversed = {
+      development: roles.size
+        ? { developmentOnly: [...roles].every((role) => role === "development") }
+        : {},
+      via: [...via].sort(),
+      parentRanges: parents.map(({ range }) => alias(range, "").range),
+    };
+    memo.set(copyId, computed);
+    return computed;
+  };
   return (copy: Dependency, fix: string | null): FixPath => {
     if (!dependents) return {};
-    const roles = new Set(declared.get(copy.id));
-    const via = new Set<string>();
-    // `passed`: a declared package already lies between the copy and this record, so those above
-    // it are not what brings the copy in, though their roles still count.
-    const seen = new Set<string>();
-    const queue: [id: string, passed: boolean][] = [[copy.id, roles.size > 0]];
-    for (let next = queue.pop(); next; next = queue.pop())
-      for (const parent of dependents.get(next[0]) ?? []) {
-        const parentRoles = declared.get(parent.id);
-        if (parentRoles && !next[1]) via.add(names.get(parent.id) ?? "");
-        const passed = next[1] || parentRoles !== undefined;
-        if (seen.has(`${passed} ${parent.id}`)) continue;
-        seen.add(`${passed} ${parent.id}`);
-        for (const role of parentRoles ?? []) roles.add(role);
-        queue.push([parent.id, passed]);
-      }
-    const development = roles.size
-      ? { developmentOnly: [...roles].every((role) => role === "development") }
-      : {};
-    const parents = dependents.get(copy.id);
-    if (copy.role !== "transitive" || !parents?.length) return development;
-    const ranges = parents.map(({ range }) => alias(range, "").range);
+    const { development, via, parentRanges } = traverse(copy.id);
+    if (copy.role !== "transitive" || !parentRanges.length) return development;
     const usable = (range: string | null): range is string =>
       range !== null && semver.validRange(range) !== null;
     const reaches =
       !fix || !semver.valid(fix)
         ? undefined
-        : ranges.some((range) => usable(range) && semver.gtr(fix, range))
+        : parentRanges.some((range) => usable(range) && semver.gtr(fix, range))
           ? false
-          : ranges.every((range) => usable(range) && semver.satisfies(fix, range)) || undefined;
+          : parentRanges.every((range) => usable(range) && semver.satisfies(fix, range)) ||
+            undefined;
     return {
       ...development,
-      ...(via.size ? { broughtInBy: { names: [...via].sort().slice(0, 5), total: via.size } } : {}),
+      ...(via.length ? { broughtInBy: { names: via.slice(0, 5), total: via.length } } : {}),
       ...(reaches === undefined ? {} : { refreshReachesFix: reaches }),
     };
   };
@@ -633,68 +675,81 @@ async function npmInputs(
   };
 }
 
-// Runs only when parseYaml starts this module as its worker, and posts { documents } or { rejected }.
-// Several yaml paths rescan earlier input, which is quadratic on crafted files. Its duplicate-key check
-// and pretty errors are off: a Set per map finds duplicates with yaml's verdicts (and also rejects
-// repeated .nan keys). Anchors, aliases and collection keys, which pnpm never writes, are rejected as
-// unsupported before conversion.
-if (!isMainThread && typeof workerData?.pnpmLockfile === "string") {
-  let reply: unknown = { rejected: "malformed" };
-  try {
-    const documents = [
-      ...parseAllDocuments(workerData.pnpmLockfile, {
-        uniqueKeys: false,
-        prettyErrors: false,
-        schema: "core",
-      }),
-    ];
-    let rejected: "malformed" | "unsupported" | null =
-      documents.length < 1 || documents.length > 2 || documents.some((item) => item.errors.length)
-        ? "malformed"
-        : null;
-    const found = (verdict: "malformed" | "unsupported") => {
-      rejected = verdict;
-      return visit.BREAK;
-    };
-    for (const document of documents) {
-      if (rejected) break;
-      visit(document, {
-        Node: (_, node) => (isAlias(node) || node.anchor ? found("unsupported") : undefined),
-        Map(_, map) {
-          if (map.anchor || !map.items.every(({ key }) => isScalar(key)))
-            return found("unsupported");
-          const keys = new Set(map.items.map(({ key }) => (isScalar(key) ? key.value : key)));
-          if (keys.size < map.items.length) return found("malformed");
-        },
-      });
-    }
-    reply = rejected
-      ? { rejected }
-      : { documents: documents.map((document) => document.toJS({ maxAliasCount: 0 })) };
-  } catch {
-    // Malformed YAML or nesting deeper than the stack.
-  }
-  parentPort?.postMessage(reply);
+const malformedLockfile = "The pnpm lockfile is malformed.";
+const pnpmWorkerUrl = new URL(
+  import.meta.url.endsWith(".ts") ? "./pnpm-yaml-worker.ts" : "./pnpm-yaml-worker.js",
+  import.meta.url,
+);
+// Bounded LRU cache of validated pnpm YAML parses keyed by exact lockfile content digest.
+// Scoped per coordinator (like SourceCache) so independent callers and tests stay isolated.
+// Only successful parses are cached; malformed, unsupported, or aborted files are never stored.
+const maxYamlCacheEntries = 64;
+const maxYamlCacheEntryBytes = 4 * 1024 * 1024;
+const maxYamlCacheTotalBytes = 16 * 1024 * 1024;
+
+export type YamlParseCache = {
+  get(digest: string): readonly Record<string, unknown>[] | undefined;
+  set(digest: string, documents: readonly Record<string, unknown>[], bytes: number): void;
+};
+
+export function createYamlParseCache(): YamlParseCache {
+  const entries = new Map<
+    string,
+    { documents: readonly Record<string, unknown>[]; bytes: number }
+  >();
+  let totalBytes = 0;
+  return {
+    get(digest) {
+      const cached = entries.get(digest);
+      if (!cached) return undefined;
+      entries.delete(digest);
+      entries.set(digest, cached);
+      return cached.documents;
+    },
+    set(digest, documents, bytes) {
+      if (bytes > maxYamlCacheEntryBytes) return;
+      const existing = entries.get(digest);
+      if (existing) {
+        totalBytes -= existing.bytes;
+        entries.delete(digest);
+      }
+      entries.set(digest, { documents, bytes });
+      totalBytes += bytes;
+      while (entries.size > maxYamlCacheEntries || totalBytes > maxYamlCacheTotalBytes) {
+        const oldestKey = entries.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldest = entries.get(oldestKey)!;
+        totalBytes -= oldest.bytes;
+        entries.delete(oldestKey);
+      }
+    },
+  };
 }
 
-const malformedLockfile = "The pnpm lockfile is malformed.";
-
 // A large pnpm lockfile parses for seconds, which would stall every coordinator request, so the parse
-// runs on a worker thread that the scan's signal terminates; the caller validates the posted data.
+// runs on a dedicated minimal worker thread that the scan's signal terminates; the caller validates
+// the posted data and caches successful parses by exact content digest when a cache is supplied.
 // ponytail: the YAML pnpm writes parses in linear time, and anything else is cut off by the 30 s
 // deadline and the 1 GiB heap cap. Scans run one at a time, so a hostile lockfile can still delay the
 // queue by 30 s at each rescan; lower the deadline if that matters.
-function parseYaml(text: string, signal?: AbortSignal): Promise<Record<string, unknown>[]> {
+function parseYaml(
+  text: string,
+  signal?: AbortSignal,
+  cache?: YamlParseCache,
+): Promise<readonly Record<string, unknown>[]> {
+  if (signal?.aborted) {
+    return Promise.reject(new InputError("The scan stopped before the pnpm lockfile was parsed."));
+  }
+  const digest = cache ? createHash("sha256").update(text).digest("hex") : null;
+  if (cache && digest !== null) {
+    const cached = cache.get(digest);
+    if (cached) return Promise.resolve(cached);
+  }
+  const bytes = cache ? Buffer.byteLength(text, "utf8") : 0;
   return new Promise((resolveParsed, reject) => {
     const fail = (message: string, status?: InputError["status"]) =>
       reject(new InputError(message, status));
-    if (signal?.aborted) {
-      fail("The scan stopped before the pnpm lockfile was parsed.");
-      return;
-    }
-    // The worker reruns this file, so the server must stay unbundled: in a single-file bundle the
-    // worker would rerun the coordinator's entry point.
-    const worker = new Worker(new URL(import.meta.url), {
+    const worker = new Worker(pnpmWorkerUrl, {
       workerData: { pnpmLockfile: text },
       // It needs none, and under `node --watch` an inherited one makes it post the files it loads first.
       env: {},
@@ -716,8 +771,11 @@ function parseYaml(text: string, signal?: AbortSignal): Promise<Record<string, u
             "The pnpm lockfile uses YAML features pnpm does not write (anchors, aliases or collection keys).",
             "unsupported",
           );
-        else if (Array.isArray(reply.documents)) resolveParsed(reply.documents.map(object));
-        else fail(malformedLockfile);
+        else if (Array.isArray(reply.documents)) {
+          const parsed = reply.documents.map(object);
+          if (cache && digest !== null) cache.set(digest, parsed, bytes);
+          resolveParsed(parsed);
+        } else fail(malformedLockfile);
       } catch {
         fail(malformedLockfile);
       }
@@ -842,12 +900,14 @@ function pnpmLegacy(lock: Record<string, unknown>, format: string) {
 
 async function pnpmInputs(
   read: ProjectReader,
+  rootManifest: Record<string, unknown>,
   text: string,
   signal?: AbortSignal,
+  yamlCache?: YamlParseCache,
 ): Promise<ProjectInputs> {
   // pnpm 11 and later write two documents when they record their own version or config dependencies:
   // those first, the project last (https://pnpm.io/lockfile). Alone, they say nothing of the project.
-  const documents = await parseYaml(text, signal);
+  const documents = await parseYaml(text, signal, yamlCache);
   const format = String(documents.at(-1)!.lockfileVersion);
   const legacy = ["5.3", "5.4", "6.0"].includes(format);
   if (!legacy && format !== "9.0" && format !== "9")
@@ -880,10 +940,14 @@ async function pnpmInputs(
   // The record for each snapshot, to tell which package depends on which.
   const at: Nodes = new Map();
   for (const [importer, value] of selected) {
-    const importerPath = importer === "." ? "package.json" : `${importer}/package.json`;
-    const manifest = await read(importerPath, 1024 * 1024);
-    if (manifest === null) errors.push("A workspace importer has no readable package.json.");
-    const declared = manifest === null ? [] : declarations(parseJson(manifest), importer);
+    let declared: Declaration[];
+    if (importer === ".") {
+      declared = declarations(rootManifest, importer);
+    } else {
+      const manifest = await read(`${importer}/package.json`, 1024 * 1024);
+      if (manifest === null) errors.push("A workspace importer has no readable package.json.");
+      declared = manifest === null ? [] : declarations(parseJson(manifest), importer);
+    }
     const importerEntry = object(value);
     for (const [section, role] of sections) {
       if (importerEntry[section] === undefined) continue;
@@ -1595,6 +1659,7 @@ export async function inspectProject(
   root: string,
   signal?: AbortSignal,
   ownerScopes: readonly string[] = [],
+  yamlCache?: YamlParseCache,
 ): Promise<ProjectInputs> {
   const canonical = await selectDirectory(root);
   if (canonical !== root)
@@ -1603,6 +1668,7 @@ export async function inspectProject(
     (name, limit) => readSelectedFile(root, name, limit),
     signal,
     ownerScopes,
+    yamlCache,
   );
 }
 
@@ -1610,6 +1676,7 @@ export async function inspectProjectFiles(
   read: ProjectReader,
   signal?: AbortSignal,
   ownerScopes: readonly string[] = [],
+  yamlCache?: YamlParseCache,
 ): Promise<ProjectInputs> {
   const manifestText = await read("package.json", 1024 * 1024);
   if (manifestText === null)
@@ -1618,15 +1685,20 @@ export async function inspectProjectFiles(
       "unsupported",
     );
   const manifest = parseJson(manifestText);
-  const found: { manager: "npm" | "pnpm" | "yarn" | "bun"; file: string; text: string }[] = [];
-  for (const [manager, file] of [
+  const lockCandidates = [
     ["npm", "package-lock.json"],
     ["pnpm", "pnpm-lock.yaml"],
     ["bun", "bun.lock"],
     ["yarn", "yarn.lock"],
-  ] as const) {
-    const text = await read(file);
-    if (text !== null) found.push({ manager, file, text });
+  ] as const;
+  const lockTexts = await Promise.all(lockCandidates.map(([, file]) => read(file)));
+  const found: { manager: "npm" | "pnpm" | "yarn" | "bun"; file: string; text: string }[] = [];
+  for (let i = 0; i < lockCandidates.length; i++) {
+    const text = lockTexts[i];
+    if (text !== null && text !== undefined) {
+      const [manager, file] = lockCandidates[i]!;
+      found.push({ manager, file, text });
+    }
   }
   if (!found.length)
     throw new InputError(
@@ -1652,7 +1724,7 @@ export async function inspectProjectFiles(
     chosen.manager === "npm"
       ? await npmInputs(read, manifest, chosen.text)
       : chosen.manager === "pnpm"
-        ? await pnpmInputs(read, chosen.text, signal)
+        ? await pnpmInputs(read, manifest, chosen.text, signal, yamlCache)
         : chosen.manager === "yarn"
           ? await yarnInputs(read, manifest, chosen.text)
           : await bunInputs(read, manifest, chosen.text);
@@ -1662,7 +1734,20 @@ export async function inspectProjectFiles(
       `package.json names ${chosen.manager} as the package manager, so ${chosen.file} was read and ${unread.join(", ")} ${unread.length > 1 ? "were" : "was"} not.`,
     );
   }
-  const npmrc = await read(".npmrc", 100 * 1024);
+  // Runtime declarations are optional inputs: an unreadable one is a note, never a failed scan.
+  const runtimeFile = async (name: ".nvmrc" | ".node-version" | ".tool-versions") => {
+    try {
+      return { text: await read(name, 4 * 1024), unreadable: false };
+    } catch {
+      return { text: null, unreadable: true };
+    }
+  };
+  const [npmrc, nvmrcRead, nodeVersionRead, toolVersionsRead] = await Promise.all([
+    read(".npmrc", 100 * 1024),
+    runtimeFile(".nvmrc"),
+    runtimeFile(".node-version"),
+    runtimeFile(".tool-versions"),
+  ]);
   // A lockfile need not record a registry address (pnpm omits it for the standard layout), so a scope
   // the owner routes elsewhere is private here too, unless the project's own .npmrc names it, which
   // npm reads first.
@@ -1694,21 +1779,21 @@ export async function inspectProjectFiles(
     }
     return dep;
   });
-  // Runtime declarations are optional inputs: an unreadable one is a note, never a failed scan.
-  const runtimeFile = async (name: ".nvmrc" | ".node-version" | ".tool-versions") => {
-    try {
-      return await read(name, 4 * 1024);
-    } catch {
+  for (const [name, result] of [
+    [".nvmrc", nvmrcRead],
+    [".node-version", nodeVersionRead],
+    [".tool-versions", toolVersionsRead],
+  ] as const) {
+    if (result.unreadable) {
       inputs.runtimeFileUnreadable = true;
       inputs.coverage.push(
         `${name} could not be read safely; the versions it names were not checked for end of life.`,
       );
-      return null;
     }
-  };
-  const nvmrc = await runtimeFile(".nvmrc");
-  const nodeVersion = await runtimeFile(".node-version");
-  const toolVersions = await runtimeFile(".tool-versions");
+  }
+  const nvmrc = nvmrcRead.text;
+  const nodeVersion = nodeVersionRead.text;
+  const toolVersions = toolVersionsRead.text;
   const declared = declaredRuntimes(
     manifest,
     { nvmrc, nodeVersion, toolVersions },

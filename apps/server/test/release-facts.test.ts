@@ -1449,3 +1449,39 @@ test("a release deps.dev has no publish time for shows what is known, claims no 
   await scan();
   assert.equal(asked(), 3, "Once it has its time the release is cached");
 });
+
+test("lookupReleaseFacts flushes newly fetched entries in one batch transaction when writeSources is available", async () => {
+  const dir = await temporary();
+  const storage = new MonitoringStorage(dir);
+  let singleWrites = 0;
+  let batchWrites = 0;
+  const wrapped = {
+    readSource: (key: string) => storage.readSource(key),
+    writeSource: (key: string, value: unknown, fetchedAt: string) => {
+      singleWrites++;
+      storage.writeSource(key, value, fetchedAt);
+    },
+    writeSources: (entries: readonly { key: string; value: unknown; fetchedAt: string }[]) => {
+      batchWrites++;
+      storage.writeSources(entries);
+    },
+    pruneSources: (prefix: string, keep: number) => storage.pruneSources(prefix, keep),
+  };
+  try {
+    const candidates = Array.from({ length: 12 }, (_, i) => ({
+      name: `batch-pkg-${i}`,
+      version: "1.2.3",
+    }));
+    const result = await lookupReleaseFacts(candidates, wrapped, async (url) =>
+      Response.json(depsDev(requested(String(url)), "1.2.3")),
+    );
+    assert.equal(result.checked, 12);
+    assert.equal(batchWrites, 1, "All newly fetched entries flush in one transaction");
+    assert.equal(singleWrites, 0);
+    for (const candidate of candidates) {
+      assert.ok(storage.readSource(`deps.dev:npm:${candidate.name}@${candidate.version}`));
+    }
+  } finally {
+    storage.close();
+  }
+});

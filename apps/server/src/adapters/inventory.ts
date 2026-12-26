@@ -12,7 +12,15 @@ import {
   type Installation,
   type SystemPackages,
 } from "@versionstead/contracts/monitoring";
-import { identity, InputError, object, packageName, readSelectedFile, string } from "./projects.ts";
+import {
+  identity,
+  InputError,
+  object,
+  packageName,
+  readSelectedFile,
+  string,
+  type YamlParseCache,
+} from "./projects.ts";
 import {
   publicPackageVersions,
   checkCandidateAdvisories,
@@ -420,7 +428,10 @@ async function bunSource(directories?: readonly string[]): Promise<GlobalToolSou
  * PNPM_HOME exported only in a shell profile is not seen by the background service; capture it with
  * the npm and Bun sources if that leaves real installs unread.
  */
-export async function inspectPnpmGlobals(signal?: AbortSignal): Promise<PnpmGlobals> {
+export async function inspectPnpmGlobals(
+  signal?: AbortSignal,
+  yamlCache?: YamlParseCache,
+): Promise<PnpmGlobals> {
   const env = process.env;
   const home = homedir();
   const config =
@@ -457,7 +468,12 @@ export async function inspectPnpmGlobals(signal?: AbortSignal): Promise<PnpmGlob
     }
     const directory = pnpmGlobalDirectory(configured);
     if (!isAbsolute(directory)) throw new Error();
-    return await readPnpmGlobals(directory, { private: unlisted, scopes: [...scopes] }, signal);
+    return await readPnpmGlobals(
+      directory,
+      { private: unlisted, scopes: [...scopes] },
+      signal,
+      yamlCache,
+    );
   } catch {
     if (signal?.aborted) throw new InputError("The global tool scan was interrupted.");
     return {
@@ -850,8 +866,9 @@ export async function inspectInventory(
   }: {
     vendors?: typeof inspectVendorTools;
     system?: (signal?: AbortSignal) => Promise<SystemPackages | null>;
-    pnpm?: (signal?: AbortSignal) => Promise<PnpmGlobals>;
+    pnpm?: (signal?: AbortSignal, yamlCache?: YamlParseCache) => Promise<PnpmGlobals>;
   } = {},
+  yamlCache?: YamlParseCache,
 ): Promise<InventoryResult> {
   progress?.({ stage: "inventory", completed: null, total: null });
   const sources =
@@ -867,7 +884,7 @@ export async function inspectInventory(
     undefined,
     cache,
     undefined,
-    await pnpm(signal),
+    await pnpm(signal, yamlCache),
   );
   for (const old of previous) {
     const current = result.managers.find((source) => source.manager === old.manager);

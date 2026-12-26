@@ -328,3 +328,50 @@ test("an advisory finding in an indirect package carries its fix path; one in a 
     refreshReachesFix: undefined,
   });
 });
+
+test("many workspaces sharing one lockfile node keep exact roles, aliases, and transitive fix paths", async () => {
+  const workspaceCount = 40;
+  const files: Record<string, string> = {
+    "package.json": JSON.stringify({ devDependencies: { "alias-root": "npm:shared@^1.0.0" } }),
+  };
+  const importers: string[] = [
+    "  .:",
+    "    devDependencies:",
+    "      alias-root: {specifier: 'npm:shared@^1.0.0', version: shared@1.0.0}",
+  ];
+  for (let i = 0; i < workspaceCount; i++) {
+    const dir = `packages/w${i}`;
+    // Workspace 25 ships the package under its own alias; all others are devDependencies.
+    const section = i === 25 ? "dependencies" : "devDependencies";
+    const depName = i === 25 ? "alias-shipped" : "shared";
+    const spec = i === 25 ? "npm:shared@^1.0.0" : "^1.0.0";
+    files[`${dir}/package.json`] = JSON.stringify({ [section]: { [depName]: spec } });
+    importers.push(
+      `  ${dir}:`,
+      `    ${section}:`,
+      `      ${depName}: {specifier: '${spec}', version: ${i === 25 ? "shared@1.0.0" : "1.0.0"}}`,
+    );
+  }
+  files["pnpm-lock.yaml"] = `lockfileVersion: '9.0'
+importers:
+${importers.join("\n")}
+packages:
+  shared@1.0.0: {resolution: {integrity: sha512-x}}
+  leaf@1.0.0: {resolution: {integrity: sha512-x}}
+snapshots:
+  shared@1.0.0:
+    dependencies:
+      leaf: 1.0.0
+  leaf@1.0.0: {}
+`;
+  const inputs = await inspectProjectFiles(async (name) => files[name] ?? null);
+  const full = fixPaths(inputs);
+  const leaf = inputs.dependencies.find((d) => d.packageName === "leaf")!;
+  assert.deepEqual(full(leaf, null), {
+    developmentOnly: false,
+    broughtInBy: { names: ["alias-root", "alias-shipped", "shared"], total: 3 },
+  });
+  for (const dep of inputs.dependencies.filter((d) => d.packageName === "shared")) {
+    assert.deepEqual(full(dep, null), { developmentOnly: false });
+  }
+});
