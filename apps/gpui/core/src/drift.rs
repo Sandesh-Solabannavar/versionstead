@@ -1,15 +1,18 @@
 //! Packages in use at more than one version.
 
-use std::cmp::Ordering;
+use std::{cmp::Ordering, sync::Arc};
 
 use serde::Serialize;
 
 use crate::{
-    model::{DependencyOrigin, InstallOrigin, Manager, MonitoringSnapshot, Role, literals},
+    model::{
+        Dependency, DependencyOrigin, InstallOrigin, Installation, Manager, MonitoringSnapshot, Project,
+        Role, ScanEvidence, literals,
+    },
     text::{compare, grouped},
     upgrade::{dependency_upgrade_command, global_upgrade_command},
     versions::{compare_semver, parse_semver, version_at_least},
-    view::workspace_label,
+    view::{findings_retained, workspace_label},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -120,9 +123,9 @@ fn row<T>(
     })
 }
 
-/// Direct registry dependencies across the selected projects and their workspaces, and npm and Bun copies
-/// of the same global tool. Only SemVer versions from collected evidence are compared.
-pub fn version_drift(snapshot: &MonitoringSnapshot) -> Vec<DriftRow> {
+/// Every direct registry dependency that can be compared, by package.
+type ProjectCopies<'a> = Vec<(&'a str, Vec<(&'a Arc<Project>, &'a Dependency, &'a str)>)>;
+fn project_copies(snapshot: &MonitoringSnapshot) -> ProjectCopies<'_> {
     let uses = snapshot.projects.iter().flat_map(|project| {
         project
             .dependencies
@@ -133,7 +136,47 @@ pub fn version_drift(snapshot: &MonitoringSnapshot) -> Vec<DriftRow> {
                 parse_semver(Some(version)).map(|_| (project, item, version))
             })
     });
-    let projects = grouped(uses, |(_, item, _)| item.package_name.as_str());
+    grouped(uses, |(_, item, _)| item.package_name.as_str())
+}
+/// Every managed global tool that can be compared, by package.
+fn tool_copies(snapshot: &MonitoringSnapshot) -> Vec<(&str, Vec<&Installation>)> {
+    let tools = snapshot.inventory.installations.iter().filter(|item| {
+        item.origin == Some(InstallOrigin::Registry)
+            && item.manager.is_some()
+            && parse_semver(Some(&item.version)).is_some()
+    });
+    grouped(tools, |item| item.package_id.as_deref().unwrap_or(&item.name))
+}
+
+/// What a drift result rests on, so "none" is never said of nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct DriftCoverage {
+    /// How many packages had more than one copy to compare.
+    pub compared: usize,
+    /// Targets with no evidence at all.
+    pub unchecked: Vec<String>,
+    /// Targets with only earlier evidence.
+    pub earlier: Vec<String>,
+}
+pub fn drift_coverage(snapshot: &MonitoringSnapshot) -> DriftCoverage {
+    let targets = snapshot.projects.iter().map(|project| (project.name.as_str(), &project.evidence));
+    let targets: Vec<_> = targets.chain([("This PC", &snapshot.inventory.evidence)]).collect();
+    let named = |matches: fn(&ScanEvidence) -> bool| {
+        let targets = targets.iter().filter(|(_, evidence)| matches(evidence));
+        targets.map(|(name, _)| (*name).to_owned()).collect()
+    };
+    DriftCoverage {
+        compared: project_copies(snapshot).iter().filter(|(_, copies)| copies.len() > 1).count()
+            + tool_copies(snapshot).iter().filter(|(_, copies)| copies.len() > 1).count(),
+        unchecked: named(|evidence| evidence.last_success.is_none()),
+        earlier: named(|evidence| evidence.last_success.is_some() && findings_retained(evidence.status)),
+    }
+}
+
+/// Direct registry dependencies across the selected projects and their workspaces, and npm and Bun copies
+/// of the same global tool. Only SemVer versions from collected evidence are compared.
+pub fn version_drift(snapshot: &MonitoringSnapshot) -> Vec<DriftRow> {
+    let projects = project_copies(snapshot);
     let projects = projects.into_iter().filter_map(|(name, copies)| {
         row(
             DriftScope::Projects,
@@ -151,12 +194,7 @@ pub fn version_drift(snapshot: &MonitoringSnapshot) -> Vec<DriftRow> {
             },
         )
     });
-    let tools = snapshot.inventory.installations.iter().filter(|item| {
-        item.origin == Some(InstallOrigin::Registry)
-            && item.manager.is_some()
-            && parse_semver(Some(&item.version)).is_some()
-    });
-    let tools = grouped(tools, |item| item.package_id.as_deref().unwrap_or(&item.name));
+    let tools = tool_copies(snapshot);
     let tools = tools.into_iter().filter_map(|(name, copies)| {
         row(
             DriftScope::Global,

@@ -1,6 +1,6 @@
 //! Where the window is: the web interface's routes, without URLs.
 
-use gpui::{App, AppContext, Entity, Global};
+use gpui::{App, AppContext, Context, Entity, Global};
 use versionstead_core::{model::SummaryFilter, settings::SettingsPath, view::AttentionFilter};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,12 +58,43 @@ pub struct Nav {
     workspace: Route,
     /// Grows with every navigation, so a page can tell a repeated one from none.
     pub visits: u64,
+    /// The routes before and after this one, nearest last, for Back and Forward.
+    past: Vec<Route>,
+    future: Vec<Route>,
+}
+impl Nav {
+    fn show(&mut self, route: Route, cx: &mut Context<Self>) {
+        if !route.is_settings() {
+            self.workspace = route.clone();
+        }
+        self.route = route;
+        self.visits += 1;
+        cx.notify();
+    }
+    /// Moves to the nearest route of one list and leaves this one on the other. The first page has
+    /// nothing before it.
+    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let (from, to) = match forward {
+            true => (&mut self.future, &mut self.past),
+            false => (&mut self.past, &mut self.future),
+        };
+        if let Some(route) = from.pop() {
+            to.push(self.route.clone());
+            self.show(route, cx);
+        }
+    }
 }
 struct AppNav(Entity<Nav>);
 impl Global for AppNav {}
 
 pub fn init(cx: &mut App) {
-    let nav = cx.new(|_| Nav { route: Route::ATTENTION, workspace: Route::ATTENTION, visits: 0 });
+    let nav = cx.new(|_| Nav {
+        route: Route::ATTENTION,
+        workspace: Route::ATTENTION,
+        visits: 0,
+        past: Vec::new(),
+        future: Vec::new(),
+    });
     cx.set_global(AppNav(nav));
 }
 pub fn nav_entity(cx: &App) -> Entity<Nav> {
@@ -74,13 +105,16 @@ pub fn route(cx: &App) -> Route {
 }
 pub fn go(route: Route, cx: &mut App) {
     nav_entity(cx).update(cx, |nav, cx| {
-        if !route.is_settings() {
-            nav.workspace = route.clone();
+        if route != nav.route {
+            nav.past.push(nav.route.clone());
+            nav.future.clear();
         }
-        nav.route = route;
-        nav.visits += 1;
-        cx.notify();
+        nav.show(route, cx);
     });
+}
+/// The Back and Forward shortcuts.
+pub fn step(forward: bool, cx: &mut App) {
+    nav_entity(cx).update(cx, |nav, cx| nav.step(forward, cx));
 }
 pub fn back_to_workspace(cx: &mut App) {
     let route = nav_entity(cx).read(cx).workspace.clone();
@@ -94,4 +128,30 @@ pub fn review(filter: SummaryFilter, cx: &mut App) {
         SummaryFilter::All => AttentionFilter::All,
     };
     go(Route::Attention { filter: Some(filter), item: None }, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn back_and_forward_retrace_the_pages(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            init(cx);
+            step(false, cx);
+            assert_eq!(route(cx), Route::ATTENTION);
+            go(Route::PC, cx);
+            go(Route::PC, cx);
+            go(Route::PROJECTS, cx);
+            step(false, cx);
+            assert_eq!(route(cx), Route::PC);
+            step(false, cx);
+            assert_eq!(route(cx), Route::ATTENTION);
+            step(true, cx);
+            assert_eq!(route(cx), Route::PC);
+            go(Route::Service, cx);
+            step(true, cx);
+            assert_eq!(route(cx), Route::Service);
+        });
+    }
 }

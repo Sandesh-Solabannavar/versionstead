@@ -16,6 +16,7 @@ use gpui::{
     Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use gpui_component::input::{InputEvent, InputState};
+use serde_json::json;
 use versionstead_core::{
     attention::{
         AttentionQueue, FindingSection, PackageItem, attention_queue, current_row, finding_names, gap_key,
@@ -24,10 +25,10 @@ use versionstead_core::{
     computers::{LatestEvidence, latest_evidence},
     exports::ExportScope,
     model::{ConnectedComputer, FindingKind, MonitoringSnapshot, TargetKind},
-    text::{noun, plural, plural_of},
+    text::{noun, now_ms, plural, plural_of},
     view::{
-        AttentionFilter, AttentionGroup, attention_groups, finding_total, local_only_filter, rule_label,
-        suppressed_count, unique_row_labels,
+        AttentionFilter, AttentionGroup, attention_groups, finding_total, local_only_filter,
+        newest_detection, rule_label, suppressed_count, unique_row_labels,
     },
 };
 
@@ -44,10 +45,10 @@ use super::{
 use crate::{
     layers,
     nav::{self, Route},
-    store::{Connection, action, store, store_entity},
+    store::{Change, Connection, action, store, store_entity},
     ui::{
         Button, Field, Look, LookExt, Memo, ScanProgress, Select, Size, SplitRow, SplitState, SplitView,
-        TextLink, column, empty_state, look, narrow, page_heading, px, row, severity, split_chevron,
+        TextLink, column, empty_state, inline, look, narrow, page_heading, px, row, severity, split_chevron,
         split_glyph, split_group, tab, tab_strip, timestamp, tool_icon,
     },
 };
@@ -67,13 +68,16 @@ pub struct Attention {
     picked: HashSet<String>,
     /// A bulk rule is being saved.
     busy: bool,
-    memo: Memo<(u64, AttentionFilter, String, String), Derived>,
+    /// The minute is in the key because evidence also becomes stale with time.
+    memo: Memo<(u64, i64, AttentionFilter, String, String), Derived>,
     /// What was drawn last, for actions on the rows on screen.
     shown: Option<Rc<Derived>>,
     current: Option<String>,
     recover: Option<Recover>,
     /// The row that focus was moved to when its neighbour left, and the handle it has.
     focused: Option<(String, FocusHandle)>,
+    /// The pressed filter tab.
+    tab: FocusHandle,
 }
 
 /// Everything read from the snapshot under the current filter, target and search.
@@ -120,11 +124,12 @@ fn derive(
     filter: AttentionFilter,
     target: &str,
     search: &str,
+    now: i64,
     cx: &gpui::App,
 ) -> Derived {
     let kind = queue_kind(filter);
     let view = if kind.is_some() { AttentionFilter::All } else { filter };
-    let mut groups = attention_groups(snapshot, view, search);
+    let mut groups = attention_groups(snapshot, view, search, Some(now));
     groups.retain(|group| target == "all" || group.id == target);
     let local = local_only_filter(view);
     let queue = attention_queue(
@@ -133,7 +138,7 @@ fn derive(
     );
     // These tabs count what they list, from the same views.
     let total = |change| {
-        let groups = attention_groups(snapshot, change, "");
+        let groups = attention_groups(snapshot, change, "", None);
         finding_total(groups.iter().flat_map(|group| &group.findings), &snapshot.device.id)
     };
     let section = |group: &Arc<AttentionGroup>| FindingSection {
@@ -159,7 +164,12 @@ fn derive(
             .map(|finding| finding.id.clone())
             .collect(),
         rules: Rc::new(
-            snapshot.finding_rules.iter().flatten().map(|rule| (rule.id.clone(), rule_label(rule))).collect(),
+            snapshot
+                .finding_rules
+                .iter()
+                .flatten()
+                .map(|rule| (rule.id.clone(), rule_label(rule, now)))
+                .collect(),
         ),
         resolved_at: Rc::new(
             snapshot
@@ -173,7 +183,9 @@ fn derive(
         resolved: total(AttentionFilter::Resolved),
         hidden: suppressed_count(snapshot),
         remote: evidence
-            .map(|(id, evidence)| (id.clone(), attention_groups(&evidence.snapshot, filter, search).len()))
+            .map(|(id, evidence)| {
+                (id.clone(), attention_groups(&evidence.snapshot, filter, search, Some(now)).len())
+            })
             .collect(),
         groups,
         queue,
@@ -181,6 +193,11 @@ fn derive(
 }
 fn rule_targets(item: &PackageItem) -> Vec<String> {
     item.rule_targets.iter().map(|finding| finding.id.clone()).collect()
+}
+/// What a rule can hide of a target whose checks have gaps.
+fn gap_targets(group: &AttentionGroup) -> Vec<String> {
+    let gaps = group.findings.iter().filter(|finding| finding.kind == FindingKind::Coverage);
+    gaps.map(|finding| finding.id.clone()).collect()
 }
 
 impl Page for Attention {
@@ -207,6 +224,7 @@ impl Page for Attention {
             current: None,
             recover: None,
             focused: None,
+            tab: cx.focus_handle().tab_stop(true),
         };
         page.navigate(route, window, cx);
         page
@@ -449,20 +467,55 @@ impl Attention {
                 });
             }
         };
+        // It covers every finding, so it is offered only while every new one is listed.
+        let everything = view == AttentionFilter::New
+            && data.new > 0
+            && target == "all"
+            && self.search.read(cx).value().trim().is_empty();
+        let newest = newest_detection(&snapshot.findings).filter(|_| everything).map(str::to_owned);
+        let seen = newest.map(|newest| {
+            let key = action::setting("reviewedAt");
+            Button::new("mark-seen")
+                .small()
+                .label("Mark all as seen")
+                .disabled(!store(cx).connected() || store(cx).is_pending(&key))
+                .on_press(cx.listener(move |_, _, window, cx| {
+                    let (page, window) = (cx.weak_entity(), window.window_handle());
+                    let notice = "Marked all findings as seen.";
+                    Change::<serde_json::Value>::new(
+                        "/api/settings",
+                        json!({ "reviewedAt": newest }),
+                        notice,
+                    )
+                    .method("PATCH")
+                    .key(key.clone())
+                    .then(move |saved, cx| {
+                        // The button leaves with the last new finding, so focus moves to its tab.
+                        let _ = window.update(cx, |_, window, cx| {
+                            if let (Some(_), Some(page)) = (saved, page.upgrade()) {
+                                window.focus(&page.read(cx).tab.clone(), cx);
+                            }
+                        });
+                    })
+                    .send(cx);
+                }))
+        });
         row()
             .flex_wrap()
             .gap(px(10.))
             .mb(px(13.))
             .child(tab_strip(look).id("filters").role(Role::Group).aria_label("Filter findings").children(
                 tabs.map(|(filter, label, count)| {
-                    let page = page.clone();
-                    tab(look, label, label, count, view == filter, move |_, cx| {
+                    let (page, current) = (page.clone(), view == filter);
+                    let choose = move |_: &mut Window, cx: &mut gpui::App| {
                         if filter != view {
                             page.update(cx, |this, _| this.split.open = false);
                         }
                         let filter = Some(filter).filter(|filter| *filter != AttentionFilter::All);
                         nav::go(Route::Attention { filter, item: None }, cx);
-                    })
+                    };
+                    tab(look, label, label, count, current, choose)
+                        .when(current, |this| this.track_focus(&self.tab))
                 }),
             ))
             .child(
@@ -473,6 +526,7 @@ impl Attention {
                     .min_w_0()
                     .justify_end()
                     .gap(px(8.))
+                    .children(seen)
                     .child(
                         Select::new("target", "Show findings for", target.to_owned(), targets, choose)
                             .small(),
@@ -499,7 +553,7 @@ impl Attention {
                 .disabled(held)
                 .on_press(cx.listener(move |this, _, _, cx| this.snooze(active.to_vec(), days, cx)))
         });
-        let chosen = active.clone();
+        let (chosen, dated) = (active.clone(), active.clone());
         row()
             .id("bulk")
             .role(Role::Group)
@@ -528,6 +582,13 @@ impl Attention {
                     .flex_wrap()
                     .gap(px(7.))
                     .children(snooze)
+                    .child(
+                        Button::new("snooze-until").small().label("Snooze until…").disabled(held).on_press(
+                            cx.listener(move |this, _, window, cx| {
+                                this.snooze_until(dated.to_vec(), window, cx);
+                            }),
+                        ),
+                    )
                     .child(Button::new("ignore").small().label("Ignore…").disabled(held).on_press(
                         cx.listener(move |this, _, window, cx| this.ignore(chosen.to_vec(), window, cx)),
                     ))
@@ -542,15 +603,20 @@ impl Attention {
     }
 
     /// What replaces the lists when nothing is in them.
-    fn nothing(&self, look: &Look, data: &Derived, narrowed: bool) -> AnyElement {
+    fn nothing(&self, look: &Look, data: &Derived, reviewed_at: Option<&str>, narrowed: bool) -> AnyElement {
         let title = match self.filter {
             _ if narrowed => "No findings match this view",
             _ if !data.groups.is_empty() => "Collection is in progress",
+            AttentionFilter::New if reviewed_at.is_some() => {
+                "Nothing new since you last marked findings as seen"
+            }
             AttentionFilter::New => "Nothing new since each target's previous scan",
             AttentionFilter::Resolved => "No resolved findings recorded",
             _ => "No recorded findings",
         };
         let note = match self.filter {
+            // Said below, around its time.
+            AttentionFilter::New if reviewed_at.is_some() => None,
             AttentionFilter::New => Some(
                 "New means first detected after the target's previous successful scan. Targets last scanned by an older version start comparing at their next successful scan.",
             ),
@@ -567,10 +633,20 @@ impl Attention {
                 noun(data.hidden, "it", "them"),
             )
         });
+        let marked = reviewed_at.filter(|_| self.filter == AttentionFilter::New).map(|time| {
+            // A word at a time, so the line wraps as text does.
+            let words = |text: &'static str| {
+                text.split_inclusive(' ').map(|word| div().child(word).into_any_element())
+            };
+            let after = "as seen. Anything found after that is listed here until you mark it too.";
+            let time = row().mr(px(3.3)).child(timestamp(Some(time))).into_any_element();
+            inline(words("You marked everything detected up to ").chain([time]).chain(words(after)))
+        });
         let body = div()
             .child(
                 "Change your filters to inspect other evidence. Missing or unsupported checks cannot establish safety.",
             )
+            .children(marked)
             .children(note.map(|note| div().child(note)))
             .children(hidden.map(|hidden| div().child(hidden)));
         empty_state(look, title, body, Vec::new()).into_any_element()
@@ -594,6 +670,7 @@ impl Attention {
             cx.listener(move |this, _, window, cx| this.choose(&key, window, cx)),
         )
         .current(self.current.as_ref() == Some(&item.key), &self.split)
+        .menu(self.package_menu(item, cx))
         .track_focus(focus)
         .icon(tool_icon(look, &item.name, None, Some(item.package_name.as_ref().unwrap_or(&item.name)), 36.))
         .detail(item.subject_label.clone())
@@ -706,7 +783,15 @@ impl Attention {
                 .incomplete
                 .iter()
                 .map(|group| {
-                    let summary = gap_summary(&group.evidence, group.project.as_deref());
+                    let summary = if group.only_stale() {
+                        row()
+                            .gap(px(3.))
+                            .child("Last checked")
+                            .child(timestamp(group.evidence.last_success.as_deref()))
+                            .into_any_element()
+                    } else {
+                        gap_summary(&group.evidence, group.project.as_deref()).into_any_element()
+                    };
                     self.glyph_row(
                         look,
                         gap_key(group),
@@ -732,7 +817,7 @@ impl Attention {
         key: String,
         icon: &'static str,
         title: String,
-        detail: String,
+        detail: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let focus = self.focused.as_ref().filter(|(row, _)| *row == key).map(|(_, focus)| focus.clone());
@@ -825,7 +910,8 @@ impl Attention {
         let local = local_only_filter(self.filter);
         let empty = if local { data.groups.is_empty() } else { data.rows.is_empty() && kind.is_none() };
         if empty {
-            blocks.push(self.nothing(look, data, searching || target != "all"));
+            let reviewed_at = snapshot.settings.reviewed_at.as_deref();
+            blocks.push(self.nothing(look, data, reviewed_at, searching || target != "all"));
             return blocks;
         }
         let (picker, applier) = (cx.entity(), cx.entity());
@@ -887,8 +973,9 @@ impl Render for Attention {
             })
             .map_or_else(|| "all".to_owned(), |_| self.target.clone());
         let data = snapshot.as_ref().map(|snapshot| {
-            let key = (store(cx).version, self.filter, target.clone(), search.clone());
-            self.memo.get(key, || derive(snapshot, self.filter, &target, &search, cx))
+            let now = now_ms();
+            let key = (store(cx).version, now / 60_000, self.filter, target.clone(), search.clone());
+            self.memo.get(key, || derive(snapshot, self.filter, &target, &search, now, cx))
         });
         self.shown.clone_from(&data);
         let mut actions = vec![export_button(ExportScope::All, cx).into_any_element()];

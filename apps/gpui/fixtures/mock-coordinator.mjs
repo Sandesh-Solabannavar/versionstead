@@ -4,6 +4,7 @@
 import { createServer } from "node:http";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { attentionCounts } from "../../../packages/contracts/dist/attention.js";
 import { decodeMonitoringSnapshot } from "../../../packages/contracts/dist/monitoring.js";
 import { decodeApplicationSnapshot } from "../../../packages/contracts/dist/application.js";
 import { fixture } from "./fixture.mjs";
@@ -44,6 +45,7 @@ const changed = (kind) => {
 const progress = () => ({
   revision: `mock-${revision}`,
   settings: monitoring.settings,
+  attention: attentionCounts(monitoring, Date.now()),
   scanProgress: monitoring.scanProgress,
   notificationSummary: monitoring.notificationSummary,
   notificationNextAt: monitoring.notificationNextAt,
@@ -122,6 +124,39 @@ const server = createServer(async (request, response) => {
     return send(monitoring, 200, { ETag: etag });
   }
   if (path === "/api/application") return send(application);
+  if (path === "/api/diagnostics")
+    return send({
+      checkedAt: new Date().toISOString(),
+      database: { status: "ok", schemaVersion: 21, sizeBytes: 4_300_000, reclaimableBytes: 81_000 },
+      logBytes: 12_400,
+    });
+  if (path === "/api/projects/find") {
+    const found = (name, packageManager) => ({
+      path: `${input.path}/${name}`,
+      name,
+      packageManager,
+    });
+    // Long enough to stop it with Escape.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    return send({
+      path: input.path,
+      projects: [
+        found("billing", "npm"),
+        found("invoices", "pnpm"),
+        { path: monitoring.projects[0].path, name: "storefront", packageManager: "pnpm" },
+      ],
+      unsupported: ["legacy"],
+      unreadable: [],
+      truncated: false,
+    });
+  }
+  if (path === "/api/projects") {
+    const name = input.path.split("/").at(-1);
+    const project = { ...monitoring.projects[0], id: `added-${name}`, name, ...input };
+    monitoring.projects.push(project);
+    changed("monitoring");
+    return send(project);
+  }
   const computer = /^\/api\/application\/computers\/([^/]+)\/snapshot$/.exec(path)?.[1];
   if (computer) return send(computers[computer]);
   const [, updated, order] =
@@ -225,7 +260,11 @@ const server = createServer(async (request, response) => {
     return send(monitoring.projects[index]);
   }
   if (path === "/api/findings/rules") {
-    const rule = { id: `rule-${revision}`, mode: input.mode, createdAt: new Date().toISOString() };
+    const rule = {
+      id: `rule-new-${revision}`,
+      mode: input.mode,
+      createdAt: new Date().toISOString(),
+    };
     const target = monitoring.findings.find(({ id }) => id === input.findingId);
     if (!target) return send({ error: "This finding is no longer reported." }, 404);
     target.ruleId = rule.id;
@@ -238,6 +277,7 @@ const server = createServer(async (request, response) => {
       ...(input.days
         ? { until: new Date(Date.now() + input.days * 86_400_000).toISOString() }
         : {}),
+      ...(input.until ? { until: input.until } : {}),
       ...(input.untilNewerVersion ? { untilVersion: target.availableVersion } : {}),
       ...(input.reason ? { reason: input.reason } : {}),
     });

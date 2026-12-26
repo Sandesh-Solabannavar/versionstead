@@ -7,6 +7,7 @@ mod drift;
 pub mod everything;
 pub mod export_dialog;
 pub mod palette;
+mod parent_folder;
 mod project_detail;
 mod project_row;
 mod projects;

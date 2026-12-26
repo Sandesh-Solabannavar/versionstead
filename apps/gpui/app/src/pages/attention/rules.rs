@@ -1,25 +1,28 @@
 //! Snoozing or ignoring several findings at once, with one Undo for all of them.
 
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, rc::Rc, time::Duration};
 
 use gpui::{App, AsyncApp, Context, Window};
 use serde_json::{Value, json};
 use versionstead_core::{
+    attention::{PackageItem, gap_key},
     model::{FindingRule, RuleMode, RuleScope},
     text::{now_ms, plural},
 };
 
 use super::{
-    super::shared::{ReasonAnswer, ask_reason},
-    Attention, rule_targets,
+    super::shared::{Answer, ask_day, ask_reason, package_items},
+    Attention, gap_targets, rule_targets,
 };
 use crate::{
     client::{Client, Reply, blocking},
     store::{store, store_entity},
     toast::{self, Toast},
+    ui::{MenuItem, MenuItems},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(15);
+const FAILED: &str = "Selected findings could not be updated.";
 
 /// Where focus goes once a row has left.
 pub struct Recover {
@@ -84,6 +87,46 @@ impl Attention {
     pub(super) fn snooze(&mut self, ids: Vec<String>, days: u32, cx: &mut Context<Self>) {
         self.apply(ids, json!({ "mode": RuleMode::Snooze, "days": days }), None, cx);
     }
+    /// Asks for the day the findings come back first.
+    pub(super) fn snooze_until(&self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let one = store(cx).snapshot.as_ref().filter(|_| ids.len() == 1).and_then(|snapshot| {
+            snapshot.findings.iter().find(|finding| finding.id == ids[0]).map(|finding| finding.name.clone())
+        });
+        let what = one.unwrap_or_else(|| plural(ids.len(), "finding"));
+        let page = cx.weak_entity();
+        ask_day(&what, ids.len() != 1, window, cx, move |until, answer, cx| {
+            let rule = json!({ "mode": RuleMode::Snooze, "until": until });
+            let _ = page.update(cx, |this, cx| this.apply(ids.clone(), rule, Some(answer), cx));
+        });
+    }
+    /// What a package's own menu offers: everything its detail does, without opening it.
+    pub(super) fn package_menu(&self, item: &PackageItem, cx: &mut Context<Self>) -> MenuItems {
+        let (page, item) = (cx.entity(), item.clone());
+        Rc::new(move |_, cx| {
+            let held = page.read(cx).busy || !store(cx).connected();
+            let commands = item.fix.as_ref().map_or(&[][..], |fix| &fix.commands);
+            let project = item.project.as_deref();
+            let mut items = package_items(item.package_name.as_deref(), commands, None, project, cx);
+            let ids = rule_targets(&item);
+            let act = |label: String, run: fn(&mut Self, Vec<String>, &mut Window, &mut Context<Self>)| {
+                let (page, ids) = (page.clone(), ids.clone());
+                MenuItem::new(label, move |window, cx| {
+                    page.update(cx, |this, cx| run(this, ids.clone(), window, cx));
+                })
+                .disabled(held)
+            };
+            items.extend([
+                act("Snooze 7 days".into(), |this, ids, _, cx| this.snooze(ids, 7, cx)),
+                act("Snooze 30 days".into(), |this, ids, _, cx| this.snooze(ids, 30, cx)),
+                act("Snooze 90 days".into(), |this, ids, _, cx| this.snooze(ids, 90, cx)),
+                act("Snooze until a date…".into(), |this, ids, window, cx| {
+                    this.snooze_until(ids, window, cx)
+                }),
+                act("Ignore…".into(), Self::ignore),
+            ]);
+            items
+        })
+    }
     /// Asks for the reason first. The findings are the ones chosen now, whatever arrives meanwhile.
     pub(super) fn ignore(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let title = format!("Ignore {}?", plural(ids.len(), "finding"));
@@ -95,16 +138,24 @@ impl Attention {
             let _ = page.update(cx, |this, cx| this.apply(ids.clone(), rule, Some(answer), cx));
         });
     }
-    fn apply(&mut self, ids: Vec<String>, rule: Value, answer: Option<ReasonAnswer>, cx: &mut Context<Self>) {
+    fn apply(&mut self, ids: Vec<String>, rule: Value, answer: Option<Answer>, cx: &mut Context<Self>) {
         if ids.is_empty() || self.busy {
+            if let Some(answer) = answer {
+                answer.fail(FAILED.into(), cx);
+            }
             return;
         }
         self.busy = true;
         cx.notify();
+        let ignore = rule["mode"] == json!(RuleMode::Ignore);
         let rows = self.visible_rows(cx);
-        let packages = self.shown.iter().flat_map(|data| data.queue.packages());
-        let packages: std::collections::HashMap<_, _> =
-            packages.map(|item| (item.key.clone(), rule_targets(item))).collect();
+        let queues = || self.shown.iter().map(|data| &data.queue);
+        let packages = queues().flat_map(|queue| queue.packages());
+        let gaps = queues().flat_map(|queue| &queue.incomplete);
+        let listed: std::collections::HashMap<_, _> = packages
+            .map(|item| (item.key.clone(), rule_targets(item)))
+            .chain(gaps.map(|group| (gap_key(group), gap_targets(group))))
+            .collect();
         let client = store(cx).client.clone();
         let work = blocking(move || {
             add_rules(&ids, |id| {
@@ -128,26 +179,26 @@ impl Attention {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 if !outcome.done.is_empty() {
-                    let gone = |row: &str| match packages.get(row) {
-                        Some(ids) => ids.iter().all(|id| outcome.done.contains(id)),
+                    let gone = |row: &str| match listed.get(row) {
+                        // A target listed only as stale has no findings to hide, so its row stays.
+                        Some(ids) => !ids.is_empty() && ids.iter().all(|id| outcome.done.contains(id)),
                         None => outcome.done.contains(row),
                     };
                     this.recover(&rows, gone, false, cx);
                 }
                 cx.notify();
             });
-            cx.update(|cx| report(outcome, answer, cx));
+            cx.update(|cx| report(outcome, ignore, answer, cx));
         })
         .detach();
     }
 }
 
 /// Says what happened, in the dialog that asked when nothing was hidden, or else in a toast with Undo.
-fn report(outcome: Outcome, answer: Option<ReasonAnswer>, cx: &mut App) {
-    let verb = if answer.is_some() { "ignored" } else { "snoozed" };
-    let undone = if answer.is_some() { "Ignore" } else { "Snooze" };
+fn report(outcome: Outcome, ignore: bool, answer: Option<Answer>, cx: &mut App) {
+    let (verb, undone) = if ignore { ("ignored", "Ignore") } else { ("snoozed", "Snooze") };
     if outcome.done.is_empty() {
-        let error = outcome.error.unwrap_or_else(|| format!("Selected findings could not be {verb}."));
+        let error = outcome.error.unwrap_or_else(|| FAILED.into());
         match answer {
             Some(answer) if outcome.unauthorized => answer.done(cx),
             Some(answer) => answer.fail(error, cx),
@@ -167,12 +218,8 @@ fn report(outcome: Outcome, answer: Option<ReasonAnswer>, cx: &mut App) {
         Toast::warning(format!("{count} {verb}; {} failed.{error}", plural(outcome.failed, "finding")))
     };
     let rules: Vec<_> = outcome.rules.into_iter().map(|(_, id)| id).collect();
-    let id = format!("bulk-finding-rule-{}", now_ms());
-    let toast = toast.id(id.clone()).timeout(Duration::from_secs(6)).action("Undo", move |cx| {
-        toast::close(&id, cx);
-        undo(rules.clone(), format!("{undone} undone for {count}."), cx);
-    });
-    toast::add(toast, cx);
+    let toast = toast.id(format!("bulk-finding-rule-{}", now_ms())).timeout(Duration::from_secs(6));
+    toast::add(toast.undo(move |cx| undo(rules.clone(), format!("{undone} undone for {count}."), cx)), cx);
 }
 fn undo(rules: Vec<String>, done: String, cx: &mut App) {
     let (client, total) = (store(cx).client.clone(), rules.len());

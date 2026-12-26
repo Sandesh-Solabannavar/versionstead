@@ -439,6 +439,9 @@ record!(MonitoringSettings {
     quiet_hours: Option<QuietHours>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digest_at: Option<String>,
+    /// Findings detected up to this time are ones the owner marked as seen; absent until first used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewed_at: Option<String>,
 });
 /// Whether `value` is a local `HH:MM` time, as the settings schema reads it.
 pub fn is_hour_minute(value: &str) -> bool {
@@ -495,14 +498,56 @@ record!(MonitoringSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scan_progress: Option<ScanProgress>,
 });
+record!(
+    /// What needs attention: packages to fix now, and targets not fully checked.
+    #[derive(Copy, Eq)]
+    AttentionCounts { fixable: u32, incomplete: u32 }
+);
 record!(MonitoringProgress {
     revision: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     settings: Option<MonitoringSettings>,
+    /// Absent from a coordinator that does not count what needs attention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attention: Option<AttentionCounts>,
     scan_progress: ScanProgress,
     notification_summary: Option<NotificationSummary>,
     notification_next_at: Option<String>,
 });
+
+/// How many projects one coordinator monitors.
+pub const MAX_PROJECTS: usize = 50;
+record!(FoundProject { path: String, name: String, package_manager: PackageManager });
+record!(
+    /// The projects directly inside a folder; finding them selects none.
+    FoundProjects {
+        path: String,
+        projects: Vec<FoundProject>,
+        /// Folders with a package.json but not exactly one supported lockfile, or with links for either.
+        unsupported: Vec<String>,
+        unreadable: Vec<String>,
+        /// The folder holds more folders than were looked at.
+        truncated: bool,
+    }
+);
+literals!(DatabaseStatus {
+    Ok = "ok", Damaged = "damaged", Unreadable = "unreadable", Missing = "missing",
+});
+record!(DatabaseCheck {
+    status: DatabaseStatus,
+    schema_version: f64,
+    size_bytes: f64,
+    reclaimable_bytes: f64,
+});
+record!(
+    /// What Settings › Diagnostics reads on request. It holds no path, name or evidence, so it can be shared.
+    Diagnostics {
+        checked_at: String,
+        database: DatabaseCheck,
+        /// The current log file, without its rotated copies; null when there is none.
+        log_bytes: Option<f64>,
+    }
+);
 
 // Application state: preferences, providers, sharing, paired PCs, and release checks.
 record!(ApplicationPreferences {
@@ -516,6 +561,9 @@ record!(ToolStatus {
     /// Whether the tool's own sign-in was found; absent when it was not asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     signed_in: Option<bool>,
+    /// The account of that sign-in. It is not a connected provider: Versionstead holds no token for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
 });
 record!(TailscaleStatus {
     running: bool,
@@ -539,6 +587,10 @@ record!(SshTarget {
     port: Option<u32>,
 });
 record!(SshHostList { available: bool, hosts: Vec<SshTarget>, error: Option<String> });
+record!(
+    /// What to try about a connection error, and when it is tried again (`None`: not by itself).
+    ConnectionFailure { steps: Vec<String>, retry_at: Option<String> }
+);
 record!(ConnectedComputer {
     id: String,
     label: String,
@@ -552,6 +604,9 @@ record!(ConnectedComputer {
     enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ssh: Option<SshTarget>,
+    /// Absent when `error` already says it all, and from older coordinators.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure: Option<ConnectionFailure>,
 });
 record!(ComputerSnapshot {
     snapshot_digest: Option<String>,

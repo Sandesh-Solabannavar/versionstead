@@ -4,9 +4,9 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     AnyElement, AnyView, App, AppContext, Bounds, Context, Div, ElementId, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Pixels, Refineable, Render, RenderOnce, Role, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window, canvas,
-    div, prelude::FluentBuilder, relative,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Refineable, Render, RenderOnce, Role,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity,
+    Window, canvas, div, prelude::FluentBuilder, relative,
 };
 
 use super::{Button, Glyph, LookExt, look, px, row, scrolls, spacer};
@@ -71,6 +71,18 @@ pub fn with_tooltip(
     child: impl IntoElement,
 ) -> Stateful<Div> {
     div().id(id.into()).flex_none().tooltip(tooltip(text)).child(child)
+}
+/// A path on one line, shortened from the left so its folder name stays; hovering shows it whole.
+pub fn path_text(path: impl Into<SharedString>) -> Stateful<Div> {
+    let path = path.into();
+    div()
+        .id("path")
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis_start()
+        .tooltip(tooltip(path.clone()))
+        .child(path)
 }
 
 type Run = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -145,6 +157,41 @@ impl MenuItem {
     fn active(&self) -> bool {
         !self.disabled && !self.heading
     }
+}
+
+/// Builds a menu's items when it opens, so closed rows stay cheap.
+pub type MenuItems = Rc<dyn Fn(&mut Window, &mut App) -> Vec<MenuItem>>;
+
+/// Opens a row's own menu at the pointer on a right-click, and below the row on Shift+F10 or the Menu
+/// key. `place` tracks the row; `focus` is the control a dialog from the menu returns focus to.
+pub fn row_menu<E: InteractiveElement>(
+    row: E,
+    place: Place2D,
+    focus: Option<FocusHandle>,
+    items: MenuItems,
+) -> E {
+    let open = Rc::new(move |at: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+        cx.stop_propagation();
+        if let Some(focus) = &focus {
+            window.focus(focus, cx);
+        }
+        open_menu(items(window, cx), at, false, window, cx);
+    });
+    let keys = open.clone();
+    row.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+        open(Bounds::new(event.position, Default::default()), window, cx);
+    })
+    .on_key_down(move |event, window, cx| {
+        let held = event.keystroke.modifiers;
+        let asked = match event.keystroke.key.as_str() {
+            "menu" => !held.modified(),
+            "f10" => held.shift && held.number_of_modifiers() == 1,
+            _ => false,
+        };
+        if asked {
+            keys(place.get(), window, cx);
+        }
+    })
 }
 
 struct Menu {
@@ -355,7 +402,7 @@ impl Place2D {
 pub struct MenuButton {
     id: ElementId,
     button: Button,
-    items: Rc<dyn Fn(&mut Window, &mut App) -> Vec<MenuItem>>,
+    items: MenuItems,
 }
 impl MenuButton {
     /// `button` needs no click handler of its own.

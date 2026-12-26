@@ -22,6 +22,7 @@ const names = [
   "attention-queue",
   "project-rows",
   "version-drift",
+  "diagnostics",
 ];
 const modules = new Map();
 for (const name of names) {
@@ -53,13 +54,8 @@ function pageFunctions(page, wanted, scope) {
 }
 Object.assign(
   ts,
-  pageFunctions(
-    "attention-detail",
-    ["roleLabels", "packageRole", "advisoryTitle", "advisoryName"],
-    ts,
-  ),
+  pageFunctions("attention-detail", ["roleLabels", "packageRole", "advisoryTitle"], ts),
   pageFunctions("attention-page", ["findingNames"], ts),
-  pageFunctions("project-row", ["projectSummary"], ts),
   pageFunctions("project-detail", ["usedIn", "byName", "bySeverity"], ts),
   pageFunctions("tool-list", ["toolDetail"], ts),
   pageFunctions("shared", ["intervalOptions", "matchesProject", "matchesDependency"], ts),
@@ -401,6 +397,7 @@ const ago = (ms) => new Date(now - ms).toISOString();
 process.on("exit", () => {
   if (process.exitCode) return console.error("The web tests failed; nothing was written.");
   process.env.TZ = "UTC";
+  Date.now = () => now;
 
   const versions = [
     "1.2.3",
@@ -719,8 +716,16 @@ process.on("exit", () => {
     ],
   );
   golden("findingTotal", [findings, any], [[noted, "pc"]]);
-  golden("isNewFinding", [finding, present], [], (item, [previous]) =>
-    ts.isNewFinding(item, previous),
+  golden(
+    "isNewFinding",
+    [finding, present, any],
+    ["2026-11-30", "2026-12-01", "soon"].map((seen) => [{}, null, seen]),
+    (item, [previous], reviewedAt) => ts.isNewFinding(item, previous, reviewedAt ?? undefined),
+  );
+  golden(
+    "newestDetection",
+    [findings],
+    [[noted], [[]], [[{ detectedAt: "soon" }, { detectedAt: day }, { detectedAt: "2026-12-01" }]]],
   );
   golden(
     "dependencyFindings",
@@ -754,17 +759,44 @@ process.on("exit", () => {
     statuses.map((item) => [item]),
   );
   golden("failedTargetCount", [snapshot], [[here]]);
+  recorded.set("unfinished", []);
+  golden(
+    "unfinishedTargetCount",
+    [snapshot, any, any],
+    [here, { inventory: { evidence: { status: "failed" } }, projects: [] }].flatMap((value) =>
+      cross([value], ["pc", "project", "all"], ["pc", "legacy-admin", "gone"]),
+    ),
+    (value, kind, except) =>
+      ts.unfinishedTargetCount(
+        value,
+        (target) => kind === "all" || target.kind === kind || target.targetId === kind,
+        except,
+      ),
+    "unfinished",
+  );
   const views = [
     ...cross([here], filters, ["", " VITE ", "api-gateway", "registry", "nothing"]),
     ...cross([peer], filters, [""]),
   ];
-  golden("attentionGroups", [snapshot, or("all"), or("")], views);
+  const later = now + 3 * 86_400_000;
+  const dated = cross([here, peer], ["all", "coverage", "updates"], ["", "api"], [now, later]);
+  golden("attentionGroups", [snapshot, or("all"), or(""), any], [...views, ...dated], (...args) =>
+    ts.attentionGroups(...args.slice(0, 3), args[3] ?? undefined),
+  );
   golden(
     "localOnlyFilter",
     [any],
     filters.map((item) => [item]),
   );
-  golden("ruleLabel", [complete.rule], [[at("/monitoring/findingRules/0")]]);
+  golden(
+    "ruleLabel",
+    [complete.rule, or(now)],
+    [
+      [at("/monitoring/findingRules/0")],
+      [{ until: "2027-01-05T00:00:00.000Z" }],
+      [{ until: "2027-01-05T00:00:00.000Z" }, now + 30 * 86_400_000],
+    ],
+  );
   golden("suppressedCount", [snapshot], [[here]]);
   golden("deliveryStatus", [snapshot], [[here]]);
   golden(
@@ -853,15 +885,21 @@ process.on("exit", () => {
   );
   golden("scanDuration", [any, any]);
 
-  const queued = (...args) => ts.attentionQueue(ts.attentionGroups(...args.slice(0, 3)), args[3]);
-  const queueTypes = [snapshot, or("all"), or(""), or(true)];
+  const queued = (value, filter, query, gaps, time) =>
+    ts.attentionQueue(ts.attentionGroups(value, filter, query, time ?? undefined), gaps);
+  const queueTypes = [snapshot, or("all"), or(""), or(true), any];
   recorded.set(
     "queue",
     recorded
       .get("attentionGroups")
-      .flatMap(([value, filter, query]) => flags.map((gaps) => [value, filter, query, gaps])),
+      .flatMap(([value, filter, query, time]) =>
+        flags.map((gaps) => [value, filter, query, gaps, time]),
+      ),
   );
-  const queueViews = cross([here], filters, ["", "vite"], flags);
+  const queueViews = [
+    ...cross([here], filters, ["", "vite"], flags),
+    ...cross([here, peer], ["all"], [""], flags, [later]),
+  ];
   golden("highestVersion", [any]);
   golden(
     "attentionQueue",
@@ -933,8 +971,19 @@ process.on("exit", () => {
   );
   golden(
     "projectSummary",
-    [findings, any],
-    pc.projects.map(({ id }) => [pc.findings.filter(({ subjectId }) => subjectId === id), "pc"]),
+    [evidenceOf, findings, any],
+    [
+      ...pc.projects.map(({ id, evidence: read }) => [
+        read,
+        pc.findings.filter(({ subjectId }) => subjectId === id),
+        "pc",
+      ]),
+      ...cross(statuses, [null, day]).map(([status, lastSuccess]) => [
+        { status, lastSuccess },
+        [],
+        "pc",
+      ]),
+    ],
   );
 
   golden("dependencyRows", [project, findings], cross(allProjects, [noted]));
@@ -982,6 +1031,7 @@ process.on("exit", () => {
     (value) => ts.versionDrift(value).map((row) => ts.behindFirst(row.usages)),
     "versionDrift",
   );
+  golden("driftCoverage", [snapshot], [[here], [peer]]);
   recorded.set(
     "actions",
     recorded
@@ -1005,6 +1055,14 @@ process.on("exit", () => {
     ],
   );
   golden("intervalOptions", [any], [[[360, 60, 15, 60, 90, 1440]]]);
+
+  golden(
+    "fileSize",
+    [any],
+    [0, 1, 1000, 1001, 999_000, 999_001, 1_260_000, 52_428_800].map((size) => [size]),
+  );
+  golden("databaseText", [any]);
+  golden("diagnosticsReport", [any, complete.runtime, any, any]);
 
   const lines = Object.entries(cases).map(
     ([name, items]) => `${JSON.stringify(name)}: [\n${items.join(",\n")}\n]`,

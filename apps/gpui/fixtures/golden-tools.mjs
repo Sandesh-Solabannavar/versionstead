@@ -30,6 +30,7 @@ import { fixture } from "./fixture.mjs";
 
 process.env.TZ = "UTC";
 const now = Date.UTC(2026, 11, 22, 12);
+Date.now = () => now;
 const generatedAt = new Date(now).toISOString();
 
 const target = new URL("../core/tests/golden_tools.json", import.meta.url);
@@ -701,6 +702,8 @@ golden(
   [["Glass opacity"], ["Use deps.dev for release age, license and provenance"], ["  É a! "], [""]],
   settings.settingTargetId,
 );
+/** The rows this app has: it can open at login and open its logs folder. */
+const desktopRows = ["Open Versionstead at login", "Logs folder"];
 golden(
   "searchSettings",
   [
@@ -728,6 +731,9 @@ golden(
     "a",
     "scan  interval",
     "notifications",
+    "diagnostics",
+    "logs",
+    "notices",
     "nothing here",
   ].flatMap((query) => [
     [query, false],
@@ -735,7 +741,7 @@ golden(
   ]),
   (query, desktop) =>
     settings
-      .searchSettings(query, desktop)
+      .searchSettings(query, desktop ? desktopRows : [])
       .map((item) => ({ id: item.id, path: item.path, label: item.label, target: item.target })),
 );
 golden(
@@ -1158,6 +1164,7 @@ golden(
   ].flatMap((value) => [
     ...[true, false].map((available) => [value, { available, version: null }]),
     ...[true, false, null].map((signedIn) => [value, { available: true, version: null, signedIn }]),
+    [value, { available: true, version: null, signedIn: true, account: "octocat" }],
   ]),
   sourceControl.providerPresentation,
 );
@@ -1831,11 +1838,18 @@ golden(
     ["fixture", "re", true, true],
     ["fixture", "e", true, true],
     ["fixture", "update", true, true],
+    ...["ghsa", "GH", "vite-0001", "ghsa vite", "ghsa-express", "undo", "logs"].map((query) => [
+      "fixture",
+      query,
+      true,
+      true,
+    ]),
+    ["exported", "ghsa_x~y", true, true],
     [null, "", true, true],
     [null, "projects", true, true],
   ],
   (name, query, connected, desktop) =>
-    palette.paletteItems(snapshots[name] ?? null, query, connected, desktop),
+    palette.paletteItems(snapshots[name] ?? null, query, connected, desktop ? desktopRows : []),
 );
 golden(
   "paletteKey",

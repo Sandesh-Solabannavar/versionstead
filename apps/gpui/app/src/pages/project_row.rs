@@ -43,7 +43,7 @@ pub fn project_row(
         .icon(project_badge(look, &project.name, project.icon.as_ref(), 36.))
         .detail(
             column()
-                .child(project_summary(open, &snapshot.device.id))
+                .child(project_summary(evidence, open, &snapshot.device.id))
                 .children(severity_bar(look, advisories)),
         )
         .trailing(trailing)

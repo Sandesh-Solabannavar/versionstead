@@ -1,16 +1,17 @@
 //! A list beside the detail of its selected row. A narrow window shows one at a time.
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, point,
-    prelude::FluentBuilder, px as exact, transparent_black,
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    point, prelude::FluentBuilder, px as exact, transparent_black,
 };
 use versionstead_core::{model::Finding, model::Severity, text::Tone, view};
 
 use super::{
-    Button, Checkbox, Glyph, Look, LookExt, Place2D, SteadyHover, column, look, mix, px, row, with_tooltip,
+    Button, Checkbox, Glyph, Look, LookExt, MenuItems, Place2D, SteadyHover, column, look, mix, px, row,
+    row_menu, with_tooltip,
 };
 
 /// Whether the window is at most this wide, in CSS pixels under the current zoom.
@@ -25,10 +26,20 @@ pub struct SplitState {
     detail: FocusHandle,
     row: FocusHandle,
     place: Place2D,
+    rows: Rows,
+}
+/// The rows drawn last, in order, for the keys that move between them.
+type Rows = Rc<RefCell<Vec<ListedRow>>>;
+#[derive(Clone)]
+struct ListedRow {
+    focus: FocusHandle,
+    place: Place2D,
+    select: Run,
 }
 impl SplitState {
     pub fn new(open: bool, cx: &App) -> Self {
-        Self { open, detail: cx.focus_handle(), row: cx.focus_handle(), place: Place2D::default() }
+        let (detail, row) = (cx.focus_handle(), cx.focus_handle());
+        Self { open, detail, row, place: Place2D::default(), rows: Rows::default() }
     }
     pub fn show(&mut self, window: &mut Window, cx: &mut App) {
         self.open = true;
@@ -65,6 +76,7 @@ pub struct SplitView {
     go_back: Run,
     list: Vec<AnyElement>,
     detail: Vec<AnyElement>,
+    rows: Rows,
 }
 impl SplitView {
     /// `back` names what the narrow window's Back button returns to; `go_back` calls `SplitState::back`.
@@ -85,6 +97,7 @@ impl SplitView {
             go_back: Rc::new(go_back),
             list: Vec::new(),
             detail: Vec::new(),
+            rows: state.rows.clone(),
         }
     }
     pub fn list(mut self, items: impl IntoIterator<Item = AnyElement>) -> Self {
@@ -102,6 +115,8 @@ impl RenderOnce for SplitView {
         let look = look(cx);
         let single = narrow(window, 980.);
         let go_back = self.go_back;
+        // Its rows are drawn after this and list themselves again.
+        self.rows.borrow_mut().clear();
         div()
             .relative()
             .flex()
@@ -203,6 +218,8 @@ pub struct SplitRow {
     pick: Option<Pick>,
     select: Run,
     focus: Option<FocusHandle>,
+    rows: Option<Rows>,
+    menu: Option<MenuItems>,
 }
 impl SplitRow {
     pub fn new(
@@ -219,12 +236,20 @@ impl SplitRow {
             trailing: None,
             pick: None,
             focus: None,
+            rows: None,
+            menu: None,
             select: Rc::new(select),
         }
     }
-    /// Marks the row whose detail is shown.
+    /// The split this row is in, and whether its detail is the one shown.
     pub fn current(mut self, current: bool, state: &SplitState) -> Self {
         self.current = current.then(|| state.row.clone());
+        self.rows = Some(state.rows.clone());
+        self
+    }
+    /// What a right-click on the row offers.
+    pub fn menu(mut self, items: MenuItems) -> Self {
+        self.menu = Some(items);
         self
     }
     /// For code that moves focus to this row while another is current; the current row has the state's.
@@ -268,6 +293,15 @@ impl RenderOnce for SplitRow {
         });
         // A tracked handle brings its own tab stop, in place of the element's.
         let focus = focus.tab_stop(true);
+        let place = window
+            .use_keyed_state((self.id.clone(), "place"), cx, |_, _| Place2D::default())
+            .read(cx)
+            .clone();
+        if let Some(rows) = &self.rows {
+            let (focus, place, select) = (focus.clone(), place.clone(), select.clone());
+            rows.borrow_mut().push(ListedRow { focus, place, select });
+        }
+        let (rows, own, track) = (self.rows, focus.clone(), place.track());
         let ring = focus.is_focused(window) && window.last_input_was_keyboard();
         let press = select.clone();
         let mut any = self.pick.as_ref().is_some_and(|pick| pick.any);
@@ -301,8 +335,10 @@ impl RenderOnce for SplitRow {
                 }
             })
             .children(self.icon);
-        row()
+        let line = row()
             .id(self.id)
+            .relative()
+            .child(track)
             .group("split-row")
             .gap(px(11.))
             .py(px(9.))
@@ -337,6 +373,11 @@ impl RenderOnce for SplitRow {
                         cx.stop_propagation();
                         press(event, window, cx);
                     })
+                    .on_key_down(move |event, window, cx| {
+                        if let Some(rows) = &rows {
+                            move_row(rows, &own, event, window, cx);
+                        }
+                    })
                     .flex_1()
                     .min_w_0()
                     // 19.5 and 16.5 on the web. GPUI rounds each down, which would add up over the rows.
@@ -347,7 +388,40 @@ impl RenderOnce for SplitRow {
                     ),
             )
             .children(self.trailing.map(|trailing| column().flex_none().items_end().child(trailing)))
-            .on_click(move |event, window, cx| select(event, window, cx))
+            .on_click(move |event, window, cx| select(event, window, cx));
+        match self.menu {
+            Some(items) => row_menu(line, place, Some(focus), items),
+            None => line,
+        }
+    }
+}
+/// The row an unmodified arrow, Home or End key moves to from the one at `index`.
+fn next_row(key: &str, index: usize, count: usize) -> Option<usize> {
+    match key {
+        "down" => Some(index + 1).filter(|next| *next < count),
+        "up" => index.checked_sub(1),
+        "home" => Some(0),
+        "end" => count.checked_sub(1),
+        _ => None,
+    }
+}
+fn move_row(rows: &Rows, from: &FocusHandle, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+    let key = event.keystroke.key.as_str();
+    if event.keystroke.modifiers.modified() || !matches!(key, "down" | "up" | "home" | "end") {
+        return;
+    }
+    cx.stop_propagation();
+    let next = {
+        let rows = rows.borrow();
+        let index = rows.iter().position(|row| row.focus == *from);
+        index.and_then(|index| next_row(key, index, rows.len())).map(|next| rows[next].clone())
+    };
+    let Some(row) = next else { return };
+    window.focus(&row.focus, cx);
+    crate::shell::reveal(row.place.get(), cx);
+    // Beside the list the detail follows; in a narrow window it would replace the list instead.
+    if !narrow(window, 980.) {
+        (row.select)(&ClickEvent::default(), window, cx);
     }
 }
 /// `.split-glyph`: an icon in a 36px tile.
@@ -463,4 +537,17 @@ pub fn severity_bar<'a>(
             .aria_label(name)
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_row;
+
+    #[test]
+    fn arrows_stop_at_the_ends_of_the_list() {
+        assert_eq!([next_row("down", 0, 3), next_row("down", 2, 3)], [Some(1), None]);
+        assert_eq!([next_row("up", 2, 3), next_row("up", 0, 3)], [Some(1), None]);
+        assert_eq!([next_row("home", 2, 3), next_row("end", 0, 3)], [Some(0), Some(2)]);
+        assert_eq!(next_row("left", 1, 3), None);
+    }
 }

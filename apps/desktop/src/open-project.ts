@@ -56,7 +56,11 @@ export async function terminalCommand(
 export async function openTerminal(cwd: string, command?: Command | null): Promise<void> {
   const terminal = command === undefined ? await terminalCommand() : command;
   if (!terminal) throw new Error("No terminal was found.");
-  const { file, args } = terminal;
+  await launch(cwd, terminal);
+}
+
+/** Starts a program of its own in the folder; it outlives this app. */
+export async function launch(cwd: string, { file, args }: Command): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const child = spawn(file, args, {
       cwd,
@@ -65,14 +69,14 @@ export async function openTerminal(cwd: string, command?: Command | null): Promi
       stdio: "ignore",
       env: actionEnvironment(),
     });
-    // Some terminals stay until their window closes and others hand over at once, so only an early
+    // Some programs stay until their window closes and others hand over at once, so only an early
     // failure can be told apart.
     const timer = setTimeout(resolve, 1_000);
     child.once("error", reject);
     child.once("exit", (code) => {
       clearTimeout(timer);
       if (code === 0) resolve();
-      else reject(new Error("The terminal did not start."));
+      else reject(new Error("The program did not start."));
     });
     child.unref();
   });

@@ -1,5 +1,7 @@
 //! A paired PC: what it last sent, shown as This PC and Projects show this one's own.
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     Render, Role, StatefulInteractiveElement, Styled, Window, div, point, px as exact,
@@ -19,6 +21,7 @@ use super::{
     Page,
     project_detail::ProjectDetail,
     project_row::project_row,
+    shared::{connection_failure, project_items},
     tool_list::{ToolList, tool_coverage},
     tool_updates::{Updater, latest, update_all_button, update_state},
 };
@@ -250,7 +253,11 @@ impl Computer {
                 this.split.show(window, cx);
                 cx.notify();
             });
-            rows = rows.child(project_row(look, item, snapshot, selected, &self.split, select));
+            let project = item.project.clone();
+            rows = rows.child(
+                project_row(look, item, snapshot, selected, &self.split, select)
+                    .menu(Rc::new(move |_, cx| project_items(&project, None, cx))),
+            );
         }
         let detail = if let Some(id) = current {
             self.detail.update(cx, |detail, _| detail.show(&id, &search));
@@ -338,15 +345,10 @@ impl Render for Computer {
                 "This environment is disabled. Enable it in Connections to resume refreshing and scanning. Saved evidence is retained.",
             ));
         }
-        if let Some(error) = error {
-            let shown = if held.is_some() { " Showing what this PC last sent." } else { "" };
-            page = page.child(
-                page_notice(&look, true)
-                    .id("computer-error")
-                    .role(Role::Status)
-                    .child(format!("{error}{shown}")),
-            );
-        }
+        let shown = if held.is_some() { " Showing what it last sent." } else { "" };
+        page = page.children(
+            connection_failure(&look, computer, shown, cx).map(|failure| failure.mt_0().mb(px(18.))),
+        );
         let Some(held) = held else {
             return page.child(match latest {
                 LatestEvidence::None => message(

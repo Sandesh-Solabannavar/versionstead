@@ -7,7 +7,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, relative,
 };
 
-use super::{Button, LookExt, look, px};
+use super::{Button, LookExt, MenuItem, Place2D, look, px, row_menu};
 
 const PAGE: usize = 200;
 
@@ -48,6 +48,7 @@ pub struct Table {
     pad: f32,
     head: Option<AnyElement>,
     cells: Cells,
+    menu: Option<Rc<dyn Fn(usize, &mut Window, &mut App) -> Vec<MenuItem>>>,
 }
 impl Table {
     /// `id` should change with the filter or search, which starts the table at its first page again.
@@ -67,7 +68,13 @@ impl Table {
             pad: 13.,
             head: None,
             cells: Rc::new(cells),
+            menu: None,
         }
+    }
+    /// What a right-click on a row offers: the same as the menu at its end.
+    pub fn menu(mut self, items: impl Fn(usize, &mut Window, &mut App) -> Vec<MenuItem> + 'static) -> Self {
+        self.menu = Some(Rc::new(items));
+        self
     }
     /// The space above and below a row's content: 13 unless a place sets its own (10 in a split's detail).
     pub fn pad(mut self, pad: f32) -> Self {
@@ -113,20 +120,27 @@ impl RenderOnce for Table {
         let mut rows = Vec::with_capacity(shown);
         for row in 0..shown {
             let cells = (self.cells)(row, window, cx);
-            rows.push(
-                div()
-                    .id(row)
-                    .role(Role::Row)
-                    .flex()
-                    .items_center()
-                    .py(px(pad))
-                    .border_b_1()
-                    .border_color(look.border)
-                    .hover(|style| style.bg(look.muted))
-                    .children(self.columns.iter().zip(cells).enumerate().map(|(index, (column, cell))| {
-                        frame(index, column).id(index).role(Role::Cell).child(cell)
-                    })),
-            );
+            let line = div()
+                .id(row)
+                .role(Role::Row)
+                .flex()
+                .items_center()
+                .py(px(pad))
+                .border_b_1()
+                .border_color(look.border)
+                .hover(|style| style.bg(look.muted))
+                .children(self.columns.iter().zip(cells).enumerate().map(|(index, (column, cell))| {
+                    frame(index, column).id(index).role(Role::Cell).child(cell)
+                }));
+            rows.push(match self.menu.clone() {
+                Some(items) => {
+                    let id = (self.id.clone(), SharedString::from(format!("row-{row}")));
+                    let place = window.use_keyed_state(id, cx, |_, _| Place2D::default()).read(cx).clone();
+                    let line = line.relative().child(place.track());
+                    row_menu(line, place, None, Rc::new(move |window, cx| items(row, window, cx)))
+                }
+                None => line,
+            });
         }
         let remaining = self.rows - shown;
         let text = look.table_font.unwrap_or(11. * look.scale);

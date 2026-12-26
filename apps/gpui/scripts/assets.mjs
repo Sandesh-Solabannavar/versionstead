@@ -11,8 +11,8 @@ const lucide =
   `app-window arrow-down arrow-left arrow-right arrow-up circle-arrow-up arrow-up-right ban bell book
 bot box calendar-clock check chevron-down chevron-right chevrons-left-right-ellipsis circle circle-alert circle-check
 circle-dashed clock cloud code coffee copy cpu database download ellipsis external-link file-down flask-conical folder
-folder-cog folder-plus gamepad-2 git-branch git-compare-arrows globe hammer heart info keyboard laptop layers link-2
-loader-circle lock-keyhole log-in minus monitor moon octagon-alert octagon-x package paintbrush palette panel-left
+folder-cog folder-plus folder-tree gamepad-2 git-branch git-compare-arrows globe hammer heart info keyboard laptop layers link-2
+loader-circle lock-keyhole log-in minus monitor moon octagon-alert octagon-x package paintbrush palette panel-left panels-top-left
 pencil play plus refresh-cw rocket rotate-ccw search server settings-2 shield shield-alert shield-check smartphone sun
 terminal timer trash-2 triangle-alert wrench x zap`.split(/\s+/);
 /** Drawn heavier where the web interface sets \`stroke-width: 2.5\` (the scan timeline's marks). */

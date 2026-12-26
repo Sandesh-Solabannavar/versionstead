@@ -115,7 +115,10 @@ const ROWS: [(SettingsPath, &[&str]); 6] = [
             "Notification delivery",
         ],
     ),
-    (SettingsPath::General, &["Version", "Check for Versionstead releases"]),
+    (
+        SettingsPath::General,
+        &["Version", "Check for Versionstead releases", "Open source notices", "Database and log"],
+    ),
     (
         SettingsPath::Appearance,
         &[
@@ -134,12 +137,15 @@ const ROWS: [(SettingsPath, &[&str]); 6] = [
     (SettingsPath::Connections, &["Network access", "Tailscale network", "Background monitoring"]),
 ];
 // Rows only the desktop app renders; a search must not land on a row that is not there.
-const DESKTOP_ROWS: (SettingsPath, &[&str]) = (SettingsPath::General, &["Open Versionstead at login"]);
+const DESKTOP_ROWS: (SettingsPath, &[&str]) =
+    (SettingsPath::General, &["Open Versionstead at login", "Logs folder"]);
 /// Words a control answers to beyond its label, so the search lands on the control, not its page.
 fn row_keywords(label: &str) -> &'static str {
     match label {
         "Notification delivery" => "digest daily",
         "Open Versionstead at login" => "startup autostart",
+        "Database and log" => "diagnostics doctor health report troubleshoot",
+        "Logs folder" => "diagnostics troubleshoot",
         _ => "",
     }
 }

@@ -3,12 +3,12 @@
 use std::{rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    Window, div, point, px as exact,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    Styled, Window, div,
 };
 use gpui_component::input::{InputEvent, InputState};
 use versionstead_core::{
-    drift::{DriftRow, version_drift},
+    drift::{DriftCoverage, DriftRow, drift_coverage, version_drift},
     exports::ExportScope,
     model::{MonitoringSnapshot, TargetKind},
     projects::{OpenProject, matches_dependency, matches_project, open_projects},
@@ -18,13 +18,13 @@ use versionstead_core::{
 use super::{
     Page, add_project,
     drift::{drift_table, matching},
-    project_detail::{ProjectDetail, Removed, heading, open_dependency},
+    project_detail::{ProjectDetail, Removed, heading, open_dependency, remove_item},
     project_row::project_row,
-    shared::{ScanTarget, cancel_scan_button, export_button, scan_button, workspace_skeleton},
+    shared::{ScanTarget, cancel_scan_button, export_button, project_items, scan_button, workspace_skeleton},
 };
 use crate::{
     nav::Route,
-    shell::content_scroll,
+    shell::reveal,
     store::{Connection, action, store, store_entity},
     ui::{
         Button, Field, Look, LookExt, Memo, Place2D, ScanProgress, Size, SplitRow, SplitState, SplitView,
@@ -48,7 +48,7 @@ pub struct Projects {
     asked: Option<(String, Option<String>)>,
     /// Where the selected row was drawn, for scrolling to it.
     row: Place2D,
-    all: Memo<u64, (Vec<OpenProject>, Vec<DriftRow>)>,
+    all: Memo<u64, (Vec<OpenProject>, Vec<DriftRow>, DriftCoverage)>,
     found: Memo<(u64, String), Found>,
 }
 
@@ -113,11 +113,7 @@ impl Projects {
         // Its row has a place once it is drawn.
         cx.on_next_frame(window, |_, window, cx| {
             cx.on_next_frame(window, |this, _, cx| {
-                let (row, scroll) = (this.row.get(), content_scroll(cx));
-                let (shown, offset) = (scroll.bounds(), scroll.offset());
-                let below = (row.bottom() - shown.bottom()).max(exact(0.));
-                let above = (shown.top() - row.top()).max(exact(0.));
-                scroll.set_offset(point(offset.x, offset.y - below + above));
+                reveal(this.row.get(), cx);
                 cx.notify();
             });
             cx.notify();
@@ -141,9 +137,11 @@ impl Projects {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let version = store(cx).version;
-        let all = self.all.get(version, || (open_projects(snapshot), version_drift(snapshot)));
+        let all = self
+            .all
+            .get(version, || (open_projects(snapshot), version_drift(snapshot), drift_coverage(snapshot)));
         let search = self.query.read(cx).value().trim().to_lowercase();
-        let (projects, drift) = &*all;
+        let (projects, drift, coverage) = &*all;
         let found = self.found.get((version, search.clone()), || {
             let matches = |item: &&OpenProject| {
                 matches_project(&item.project, &search)
@@ -188,6 +186,17 @@ impl Projects {
                     this.select(Selection::Project(id.clone()), window, cx)
                 }),
             );
+            let (project, this) = (item.project.clone(), cx.weak_entity());
+            let row = row.menu(Rc::new(move |_, cx| {
+                let this = this.clone();
+                let removed = move |cx: &mut App| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.split.open = false;
+                        cx.notify();
+                    });
+                };
+                project_items(&project, Some(remove_item(&project, removed)), cx)
+            }));
             rows = rows.child(if selected {
                 let detail = self.detail.clone();
                 div()
@@ -204,7 +213,15 @@ impl Projects {
             });
         }
         let about = match drift.len() {
-            0 => "None in collected evidence".into(),
+            0 if coverage.compared == 0 => "Nothing to compare yet".into(),
+            0 => {
+                let matches = if coverage.compared == 1 { "matches" } else { "match" };
+                let missing = match coverage.unchecked.len() {
+                    0 => String::new(),
+                    count => format!(" · {} not compared", plural(count, "target")),
+                };
+                format!("{} {matches}{missing}", plural(coverage.compared, "shared package"))
+            }
             count => format!("{} at different versions", plural(count, "package")),
         };
         let across = split_group(look, "Across projects", None, None).child(
@@ -229,7 +246,7 @@ impl Projects {
                         "Packages your projects use at different versions, and npm and Bun copies of the same global tool. Computed from collected evidence; it creates no notifications.",
                     ))
                     .into_any_element(),
-                drift_table(look, drifting.clone(), drift.len(), snapshot, &search, window),
+                drift_table(look, drifting.clone(), drift.len(), coverage, snapshot, &search, window),
             ]
         } else if let Some(project) = current {
             self.detail.update(cx, |detail, _| detail.show(&project.id, &search));

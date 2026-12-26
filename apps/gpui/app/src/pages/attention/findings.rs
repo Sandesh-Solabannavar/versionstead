@@ -303,9 +303,20 @@ fn findings_table(
     let columns = finding_columns(&look(cx), findings, retained, &context, window);
     let (rows, compact) = (findings.len(), context.compact);
     let id = SharedString::from(format!("findings-{}", context.key));
+    // The menu at a row's end, which a right-click on the row also opens.
+    let menu = {
+        let (sections, ids, applied) = (sections.clone(), ids.clone(), context.actions.applied.clone());
+        Rc::new(move |row: usize, _: &mut Window, cx: &mut App| {
+            let FindingSection { group, findings } = &sections[index];
+            let (ids, applied) = (ids.clone(), applied.clone());
+            let hidden: RuleApplied = Rc::new(move |id, cx| applied(id, &ids, cx));
+            finding_items(&findings[row], group.project.as_deref(), Some(hidden), cx)
+        })
+    };
+    let own_menu = menu.clone();
     let cells = move |row_index: usize, _: &mut Window, cx: &mut App| {
         let look = look(cx);
-        let FindingSection { group, findings } = &sections[index];
+        let FindingSection { findings, .. } = &sections[index];
         let finding = &findings[row_index];
         let name = names.get(&finding.id).unwrap_or(&finding.name);
         let select = context.compact.then(|| {
@@ -356,14 +367,10 @@ fn findings_table(
             .child(finding_badges(&look, finding, context.cooldown_days).gap(px(4.)).max_w(px(CHECKS)))
             .children(rule.map(|rule| subtext(&look, rule.clone())));
         let quiet = |child: AnyElement| div().muted_text(&look).child(child).into_any_element();
-        let actions = {
-            let (id, project) = (finding.id.clone(), group.project.clone());
-            let (finding, ids, applied) = (finding.clone(), ids.clone(), context.actions.applied.clone());
-            let hidden: RuleApplied = Rc::new(move |_, cx| applied(&id, &ids, cx));
-            row_actions("actions", format!("Actions for {name}"), move |_, cx| {
-                finding_items(&finding, project.as_deref(), Some(hidden.clone()), cx)
-            })
-        };
+        let menu = menu.clone();
+        let actions = row_actions("actions", format!("Actions for {name}"), move |window, cx| {
+            menu(row_index, window, cx)
+        });
         let mut cells: Vec<_> = select.into_iter().collect();
         cells.extend([package.into_any_element(), version.into_any_element(), checks.into_any_element()]);
         if !context.compact {
@@ -373,7 +380,9 @@ fn findings_table(
         cells.push(row().child(actions).into_any_element());
         cells
     };
-    let table = Table::new(id, label, columns, rows, cells).pad(if compact { 10. } else { 13. });
+    let table = Table::new(id, label, columns, rows, cells)
+        .pad(if compact { 10. } else { 13. })
+        .menu(move |row, window, cx| own_menu(row, window, cx));
     match head {
         Some(head) => table.first_head(head),
         None => table,

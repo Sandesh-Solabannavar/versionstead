@@ -66,38 +66,43 @@ literals!(ProviderStatus { Attention = "attention", Available = "available", Ina
 pub struct ProviderPresentation {
     pub status: ProviderStatus,
     pub badge: Option<&'static str>,
+    /// Shown concealed, followed by `description`.
+    pub account: Option<String>,
     pub description: String,
 }
 /// CLI discovery and a validated provider account are separate capabilities.
 pub fn provider_presentation(provider: &ProviderConnection, tool: &ToolStatus) -> ProviderPresentation {
-    let shown = |status, badge, description| ProviderPresentation { status, badge, description };
+    let shown =
+        |status, badge, account, description| ProviderPresentation { status, badge, account, description };
     let set = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
     if let Some(error) = set(&provider.error) {
-        return shown(ProviderStatus::Attention, Some("Needs attention"), error);
+        return shown(ProviderStatus::Attention, Some("Needs attention"), None, error);
     }
     if let Some(account) = set(&provider.account) {
-        let account = format!("Authenticated as {account}");
         return if provider.enabled {
-            shown(ProviderStatus::Available, None, account)
+            shown(ProviderStatus::Available, None, Some(account), String::new())
         } else {
-            shown(ProviderStatus::Inactive, Some("Paused"), format!("{account} · Repository scans paused"))
+            let paused = " · Repository scans paused".into();
+            shown(ProviderStatus::Inactive, Some("Paused"), Some(account), paused)
         };
     }
     let cli = if provider.kind == ProviderKind::Github { "gh" } else { "glab" };
+    // Signed in through the CLI: nothing is wrong, the owner just has not turned scans on yet.
+    if tool.available && tool.signed_in == Some(true) {
+        let how = if tool.account.is_some() { " with" } else { "Signed in with" };
+        let description = format!("{how} the {cli} CLI · Turn on to scan repositories");
+        return shown(ProviderStatus::Available, None, tool.account.clone(), description);
+    }
     let description = match tool.signed_in {
         _ if !tool.available => format!(
             "{cli} CLI is not installed on this PC. Connect with a read-only token to scan selected repositories."
         ),
-        Some(true) => {
-            format!("{cli} CLI is signed in on this PC. Connect to let Versionstead use that sign-in.")
-        }
         Some(false) => format!(
             "{cli} CLI is not signed in on this PC. Run {cli} auth login, or connect with a read-only token."
         ),
-        None => format!("Available. Connect with a read-only token or your signed-in {cli} CLI."),
+        _ => format!("Available. Connect with a read-only token or your signed-in {cli} CLI."),
     };
-    // Not "Not authenticated": the CLI may well be signed in while Versionstead has no account.
-    shown(ProviderStatus::Attention, Some("Not connected"), description)
+    shown(ProviderStatus::Attention, Some("Not connected"), None, description)
 }
 
 /// Why protected connections are off on this monitoring host, or `None` when they are available. An

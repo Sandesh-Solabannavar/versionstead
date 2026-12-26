@@ -119,7 +119,7 @@ pub fn plan_pc(pc: Evidence) -> PcPlan {
         note.clone().unwrap_or_else(|| {
             let idle = match latest_version {
                 None => "Check for Versionstead updates",
-                _ if left_out > 0 => "Its updates need a look first",
+                _ if left_out > 0 => "Needs your review",
                 _ => UP_TO_DATE,
             };
             scan_hold.unwrap_or(idle).into()

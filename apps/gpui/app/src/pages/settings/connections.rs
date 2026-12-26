@@ -31,6 +31,7 @@ use crate::{
     client::Reply,
     layers::{self, LayerId, Place},
     nav::{self, Route},
+    pages::shared::connection_failure,
     store::{Change, action, change_application, store, store_entity},
     theme::look,
     ui::{
@@ -419,7 +420,7 @@ fn environment(look: &Look, computer: &ConnectedComputer, cx: &App) -> impl Into
         let parts = [div().child("Last received ").into_any_element(), timestamp(Some(at))];
         line(inline(parts).into_any_element()).ml(px(40.))
     });
-    let error = computer.error.clone().filter(|error| enabled && !error.is_empty());
+    let failure = enabled.then(|| connection_failure(look, computer, "", cx)).flatten();
     div()
         .px(px(16.))
         .py(px(15.))
@@ -479,7 +480,7 @@ fn environment(look: &Look, computer: &ConnectedComputer, cx: &App) -> impl Into
                 )
                 .child(menu),
         )
-        .children(error.map(|error| line(error.into_any_element()).ml(px(40.)).text_color(look.warning)))
+        .children(failure.map(|failure| failure.mt(px(10.)).ml(px(40.))))
         .children(received)
 }
 fn remove(id: &str, window: &mut Window, cx: &mut App) {

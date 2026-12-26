@@ -1,6 +1,6 @@
 # GPUI desktop
 
-`apps/gpui` is a second desktop application, written in Rust with [GPUI](https://gpui.rs). It has the same pages, wording and behavior as the Electron application and talks to the same coordinator. It runs from source on Linux; the released packages still contain the Electron application.
+`apps/gpui` is a second desktop application, written in Rust with [GPUI](https://gpui.rs). It has the same pages, wording and behavior as the Electron application of 0.4.21, apart from the differences below, and talks to the same coordinator. It runs from source on Linux; the released packages still contain the Electron application.
 
 ```sh
 pnpm desktop:gpui
@@ -18,7 +18,7 @@ This builds the workspace, then builds and starts the release binary. It needs t
 | Coordinator (scans, SQLite, pairing)        | `apps/server`, its own Node process | The same process, unchanged                                                                                                                                            |
 | Starting the coordinator, updates, commands | `apps/desktop/src/*.ts` in Electron | The same TypeScript, in `apps/desktop/src/helper.ts`: a Node process that starts for the first such request, reads JSON lines on stdin, and ends after 20 idle seconds |
 
-The helper keeps one implementation of the parts that install packages or run the owner's commands. An idle GPUI window has no Node process of its own.
+The helper keeps one implementation of the parts that install packages, run the owner's commands, or open a project's folder or a terminal in it. An idle GPUI window has no Node process of its own.
 
 ## Boundaries
 
@@ -37,12 +37,13 @@ The helper keeps one implementation of the parts that install packages or run th
 - Page text cannot be selected; the copy actions and text fields work as before. Dialogs and drawers have the solid colour that the web interface's blur averages to, as GPUI cannot blur what is behind them.
 - A lone Alt opens one list of the View and Window commands (with Edit in a text field) instead of three menus.
 - Spelling is not checked in text fields, and they cannot be resized.
-- Colors, times and files are chosen in the application's own color picker, a half-hour list, and the desktop's file dialog without a filter by type.
+- Colors, dates, times and files are chosen in the application's own color picker and calendar, a half-hour list, and the desktop's file dialog without a filter by type or a title of its own.
+- The open source notices are those of Versionstead's adapted code and icons; they do not list the Rust libraries yet.
 - Positions can differ by a few pixels: GPUI rounds row heights differently, and the column widths of tables are set by hand.
 
 ## Benchmark
 
-Measured on 2026-12-22, before the changes of 0.4.14 to 0.4.17 were ported, with `apps/gpui/scripts/benchmark.mjs`, on an Intel Core i5-6500T with integrated graphics, in a headless 1280×860 Wayland session, from source, against the same synthetic coordinator. Start-up times are medians of 14 launches; the rest are the means of two passes. Memory is the proportional set size of all the application's processes.
+Measured on 2026-12-22, before the changes of 0.4.14 to 0.4.21 were ported, with `apps/gpui/scripts/benchmark.mjs`, on an Intel Core i5-6500T with integrated graphics, in a headless 1280×860 Wayland session, from source, against the same synthetic coordinator. Start-up times are medians of 14 launches; the rest are the means of two passes. Memory is the proportional set size of all the application's processes.
 
 | Measure                                    | Electron   | GPUI       |
 | ------------------------------------------ | ---------- | ---------- |

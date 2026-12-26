@@ -61,12 +61,42 @@ pub fn iso(ms: i64) -> String {
 /// A local-time date in one of `jiff`'s strftime patterns, or an empty string for an impossible time.
 pub fn local_format(ms: i64, pattern: &str) -> String {
     Timestamp::from_millisecond(ms)
-        .map(|time| time.to_zoned(TimeZone::system()).strftime(pattern).to_string())
+        .map(|time| time.to_zoned_datetime(TimeZone::system()).strftime(pattern).to_string())
         .unwrap_or_default()
 }
 /// `toLocaleString()` in English: "12/22/2026, 3:04:05 PM".
 pub fn local_date_time(ms: i64) -> String {
     local_format(ms, "%-m/%-d/%Y, %-I:%M:%S %p")
+}
+/// The first and last day findings can be snoozed until: tomorrow, and a year from today.
+pub fn snooze_days(now: i64) -> (jiff::civil::Date, jiff::civil::Date) {
+    let today =
+        Timestamp::from_millisecond(now).unwrap_or_default().to_zoned_datetime(TimeZone::system()).date();
+    let add = |span: jiff::Span| today.checked_add(span).unwrap_or(today);
+    (add(jiff::Span::new().days(1)), add(jiff::Span::new().years(1)))
+}
+/// The day a key moves to in a calendar, between the first and last that can be chosen: arrows go by a day
+/// or a week, and Page Up and Page Down by a month. Without a day yet, any of them chooses the first.
+pub fn moved_day(
+    key: &str,
+    day: Option<jiff::civil::Date>,
+    (first, last): (jiff::civil::Date, jiff::civil::Date),
+) -> Option<jiff::civil::Date> {
+    let span = match key {
+        "left" => jiff::Span::new().days(-1),
+        "right" => jiff::Span::new().days(1),
+        "up" => jiff::Span::new().weeks(-1),
+        "down" => jiff::Span::new().weeks(1),
+        "pageup" => jiff::Span::new().months(-1),
+        "pagedown" => jiff::Span::new().months(1),
+        _ => return None,
+    };
+    let Some(day) = day else { return Some(first) };
+    Some(day.checked_add(span).unwrap_or(day).clamp(first, last))
+}
+/// The moment a day starts here, as the coordinator writes times.
+pub fn day_start(day: jiff::civil::Date) -> Option<String> {
+    Some(iso(day.to_zoned_datetime(TimeZone::system()).ok()?.timestamp().as_millisecond()))
 }
 /// "Dec 22".
 pub fn month_day(ms: i64) -> String {
@@ -149,6 +179,22 @@ mod tests {
         assert_eq!(time_ms("2026-01-02"), time_ms("2026-01-02T00:00:00.000Z"));
         assert_eq!(time_ms("nonsense"), None);
         assert_eq!(time_ms("2026-02-31"), None);
+    }
+
+    #[test]
+    fn a_snooze_ends_when_its_day_starts_here() {
+        let now = time_ms("2026-12-22T12:00:00Z").unwrap();
+        let (first, last) = snooze_days(now);
+        let start = |day| local_format(time_ms(&day_start(day).unwrap()).unwrap(), "%Y-%m-%d %H:%M");
+        assert_eq!(start(first), "2026-12-23 00:00");
+        assert_eq!(start(last), "2027-12-22 00:00");
+        let to = |key, day| moved_day(key, day, (first, last)).map(|day| day.to_string());
+        assert_eq!(to("down", None).as_deref(), Some("2026-12-23"));
+        assert_eq!(to("down", Some(first)).as_deref(), Some("2026-12-30"));
+        assert_eq!(to("pagedown", Some(first)).as_deref(), Some("2027-01-23"));
+        assert_eq!(to("left", Some(first)).as_deref(), Some("2026-12-23"));
+        assert_eq!(to("right", Some(last)).as_deref(), Some("2027-12-22"));
+        assert_eq!(to("tab", Some(first)), None);
     }
 
     #[test]

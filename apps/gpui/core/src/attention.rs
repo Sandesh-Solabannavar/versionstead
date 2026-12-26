@@ -200,7 +200,7 @@ pub struct AttentionQueue {
     pub incomplete: Vec<Arc<AttentionGroup>>,
 }
 
-/// `gaps` adds targets that are incomplete without a finding of their own; New and a search leave those
+/// `gaps` adds targets that are incomplete or out of date without a finding; New and a search leave those
 /// out, because they list only what matched.
 pub fn attention_queue(groups: &[Arc<AttentionGroup>], gaps: bool) -> AttentionQueue {
     let mut packages: Vec<_> = groups
@@ -220,6 +220,16 @@ pub fn attention_queue(groups: &[Arc<AttentionGroup>], gaps: bool) -> AttentionQ
     };
     let (fixable, rest): (Vec<_>, Vec<_>) = packages.into_iter().partition(|item| item.fix.is_some());
     let (unresolved, indirect) = rest.into_iter().partition(|item| !item.direct.is_empty());
+    let mut incomplete: Vec<_> = groups
+        .iter()
+        .filter(|group| {
+            group.findings.iter().any(|finding| finding.kind == FindingKind::Coverage)
+                || (gaps && (group.counts.incomplete > 0 || group.stale))
+        })
+        .cloned()
+        .collect();
+    // Checks that failed come before targets that are only out of date.
+    incomplete.sort_by_key(|group| group.only_stale());
     AttentionQueue {
         fixable,
         unresolved,
@@ -227,14 +237,7 @@ pub fn attention_queue(groups: &[Arc<AttentionGroup>], gaps: bool) -> AttentionQ
         updates: sections(FindingKind::Update),
         lifecycle: sections(FindingKind::Lifecycle),
         other: sections(FindingKind::Other),
-        incomplete: groups
-            .iter()
-            .filter(|group| {
-                group.findings.iter().any(|finding| finding.kind == FindingKind::Coverage)
-                    || (gaps && group.counts.incomplete > 0)
-            })
-            .cloned()
-            .collect(),
+        incomplete,
     }
 }
 impl AttentionQueue {
@@ -396,12 +399,8 @@ pub fn advisory_title(finding: &Finding) -> String {
         });
     if repeated { rest.as_str().trim().into() } else { title }
 }
-/// The last part of an advisory's address, which names it.
-pub fn advisory_name(url: &str) -> &str {
-    url.split('/').rfind(|part| !part.is_empty()).unwrap_or("Advisory")
-}
-/// "41 advisories · 106 updates", from the findings no rule hides.
-pub fn project_summary(open: &[Finding], device_id: &str) -> String {
+/// "41 advisories · 106 updates", from the findings no rule hides; without any, what that rests on.
+pub fn project_summary(evidence: &ScanEvidence, open: &[Finding], device_id: &str) -> String {
     let counts = finding_counts(open, device_id);
     let parts = [
         (counts.advisories, plural_of(counts.advisories, "advisory", "advisories")),
@@ -409,5 +408,13 @@ pub fn project_summary(open: &[Finding], device_id: &str) -> String {
         (counts.lifecycle, plural(counts.lifecycle, "lifecycle notice")),
     ];
     let parts: Vec<_> = parts.into_iter().filter(|(count, _)| *count > 0).map(|(_, text)| text).collect();
-    if parts.is_empty() { "No recorded findings".into() } else { parts.join(" · ") }
+    if !parts.is_empty() {
+        return parts.join(" · ");
+    }
+    match evidence.last_success {
+        None => "No successful scan yet",
+        Some(_) if findings_retained(evidence.status) => "No findings in earlier evidence",
+        Some(_) => "No recorded findings",
+    }
+    .into()
 }

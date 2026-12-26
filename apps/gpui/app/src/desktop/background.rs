@@ -13,8 +13,9 @@ use serde_json::{Value, json};
 use versionstead_core::{
     computers::valid_remote_delivery,
     model::{
-        BatchStatus, GlobalToolUpdateBatch, MonitoringProgress, MonitoringSettings, MonitoringSnapshot,
-        NotificationSummary, RemoteUpdateDelivery, RuntimeHost, RuntimeMode, SummaryFilter,
+        AttentionCounts, BatchStatus, GlobalToolUpdateBatch, MonitoringProgress, MonitoringSettings,
+        MonitoringSnapshot, NotificationSummary, RemoteUpdateDelivery, RuntimeHost, RuntimeMode,
+        SummaryFilter,
     },
 };
 
@@ -56,7 +57,7 @@ impl Global for Background {}
 pub fn init(cx: &mut App) {
     cx.set_global(Background::default());
     let (commands, mut chosen) = mpsc::unbounded();
-    let tray = Tray { commands, connected: None, paused: false };
+    let tray = Tray { commands, connected: None, paused: false, attention: None };
     // A desktop without a tray (or one that starts later) still shows the icon once it has a place for it.
     match tray.assume_sni_available(true).spawn() {
         Ok(tray) => cx.global_mut::<Background>().tray = Some(tray),
@@ -98,6 +99,7 @@ pub fn init(cx: &mut App) {
 
 #[derive(Clone, Copy)]
 enum Command {
+    Review,
     Open,
     Scan,
     Pause(bool),
@@ -108,6 +110,10 @@ enum Command {
 }
 fn run(command: Command, cx: &mut App) {
     match command {
+        Command::Review => {
+            crate::show_window(cx);
+            nav::review(SummaryFilter::All, cx);
+        }
         Command::Open => crate::show_window(cx),
         Command::Scan => act("POST", "/api/scans", json!({ "target": "all" }), cx),
         Command::Pause(paused) => act("PATCH", "/api/settings", json!({ "paused": paused }), cx),
@@ -188,17 +194,19 @@ struct Poll {
     runtime: Runtime,
     settings: MonitoringSettings,
     summary: Option<NotificationSummary>,
+    /// None from a coordinator that does not count what needs attention.
+    attention: Option<AttentionCounts>,
 }
 fn read_poll() -> Option<Poll> {
     let runtime = read_runtime()?;
     let get = |path| runtime.client.send("GET", path, None, None, TIMEOUT);
     get("/api/status").ok()?;
-    let (settings, summary) = match get("/api/monitoring/progress") {
+    let (settings, summary, attention) = match get("/api/monitoring/progress") {
         Ok(reply) => {
             let progress: MonitoringProgress = decode(&reply.body).ok()?;
-            (progress.settings, progress.notification_summary)
+            (progress.settings, progress.notification_summary, progress.attention)
         }
-        Err(error) if error.status == 404 => (None, None),
+        Err(error) if error.status == 404 => (None, None, None),
         Err(_) => return None,
     };
     // An older coordinator has these only in the whole snapshot.
@@ -209,7 +217,7 @@ fn read_poll() -> Option<Poll> {
             (snapshot.settings, summary.or(snapshot.notification_summary))
         }
     };
-    Some(Poll { runtime, settings, summary })
+    Some(Poll { runtime, settings, summary, attention })
 }
 /// Reads the coordinator's state for the tray, recovers it after a crash, and shows what a scan found.
 fn poll(cx: &mut App) {
@@ -225,8 +233,11 @@ fn poll(cx: &mut App) {
             state.runtime = found.as_ref().map(|poll| poll.runtime.clone());
             let connected = state.runtime.as_ref().map(|runtime| (runtime.host, runtime.mode));
             let paused = found.as_ref().is_some_and(|poll| poll.settings.paused);
+            let attention = found.as_ref().and_then(|poll| attention_text(poll.attention.as_ref()?));
             if let Some(tray) = &state.tray {
-                tray.update(|tray| (tray.connected, tray.paused) = (connected, paused));
+                tray.update(|tray| {
+                    (tray.connected, tray.paused, tray.attention) = (connected, paused, attention)
+                });
             }
             match found {
                 Some(found) => notify(found, cx),
@@ -449,10 +460,28 @@ fn report(cx: &mut App) {
     .detach();
 }
 
+/// "3 to fix · 1 not checked", or None when there is neither: that is not a claim that all is well.
+fn attention_text(counts: &AttentionCounts) -> Option<String> {
+    let parts = [(counts.fixable, "to fix"), (counts.incomplete, "not checked")];
+    let parts = parts.iter().filter(|(count, _)| *count > 0).map(|(count, what)| format!("{count} {what}"));
+    Some(parts.collect::<Vec<_>>().join(" · ")).filter(|text| !text.is_empty())
+}
+fn tooltip(connected: bool, paused: bool, attention: Option<&str>) -> String {
+    let state = [paused.then_some("scans paused"), attention];
+    let state = match state.into_iter().flatten().collect::<Vec<_>>().join(" · ") {
+        _ if !connected => "coordinator disconnected".into(),
+        state if state.is_empty() => "monitoring".into(),
+        state => state,
+    };
+    format!("Versionstead — {state}")
+}
+
 struct Tray {
     commands: mpsc::UnboundedSender<Command>,
     connected: Option<(RuntimeHost, RuntimeMode)>,
     paused: bool,
+    /// What needs attention, in words.
+    attention: Option<String>,
 }
 impl Tray {
     fn send(&self, command: Command) {
@@ -470,12 +499,8 @@ impl ksni::Tray for Tray {
         vec![ksni::Icon { width: 32, height: 32, data: icon_pixels() }]
     }
     fn tool_tip(&self) -> ksni::ToolTip {
-        let state = match (self.connected, self.paused) {
-            (None, _) => "coordinator disconnected",
-            (Some(_), true) => "scans paused",
-            (Some(_), false) => "monitoring",
-        };
-        ksni::ToolTip { title: format!("Versionstead — {state}"), ..Default::default() }
+        let title = tooltip(self.connected.is_some(), self.paused, self.attention.as_deref());
+        ksni::ToolTip { title, ..Default::default() }
     }
     fn activate(&mut self, _: i32, _: i32) {
         self.send(Command::Open);
@@ -489,7 +514,10 @@ impl ksni::Tray for Tray {
         let connected = self.connected.is_some();
         let own = self.connected == Some((RuntimeHost::Session, RuntimeMode::Interactive));
         let pause = if self.paused { "Resume scans" } else { "Pause scans" };
-        vec![
+        // Some trays show no tooltip, so the menu says it too.
+        let mut items: Vec<_> =
+            self.attention.iter().map(|attention| item(attention, true, Command::Review)).collect();
+        items.extend([
             item("Open Versionstead", true, Command::Open),
             item("Scan now", connected, Command::Scan),
             item(pause, connected, Command::Pause(!self.paused)),
@@ -498,7 +526,8 @@ impl ksni::Tray for Tray {
             item("Restart monitoring", own, Command::Restart),
             item("Stop monitoring", connected, Command::Stop),
             item("Quit Versionstead UI", true, Command::Quit),
-        ]
+        ]);
+        items
     }
 }
 /// The Electron application's tray mark: a white V on a blue rounded square, as ARGB in network order.
@@ -531,8 +560,18 @@ pub fn shutdown(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::icon_pixels;
+    use super::{attention_text, icon_pixels, tooltip};
+    use versionstead_core::model::AttentionCounts;
 
+    #[test]
+    fn the_tray_says_what_needs_attention() {
+        let text = |fixable, incomplete| attention_text(&AttentionCounts { fixable, incomplete });
+        assert_eq!(text(3, 1).as_deref(), Some("3 to fix · 1 not checked"));
+        assert_eq!([text(0, 2).as_deref(), text(0, 0).as_deref()], [Some("2 not checked"), None]);
+        assert_eq!(tooltip(true, true, Some("3 to fix")), "Versionstead — scans paused · 3 to fix");
+        assert_eq!(tooltip(true, false, None), "Versionstead — monitoring");
+        assert_eq!(tooltip(false, true, None), "Versionstead — coordinator disconnected");
+    }
     #[test]
     fn draws_the_mark() {
         let pixels = icon_pixels();

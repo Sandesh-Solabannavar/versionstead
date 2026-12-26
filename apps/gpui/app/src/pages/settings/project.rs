@@ -32,7 +32,8 @@ use crate::{
     theme::look,
     ui::{
         Answer, Button, Field, Glyph, Look, LookExt, Size, SplitRow, SplitState, SplitView, column,
-        detail_head, empty_state, fail_into, mix, open_confirm, project_badge, px, row, split_group,
+        detail_head, empty_state, fail_into, mix, open_confirm, path_text, project_badge, px, row,
+        split_group,
     },
 };
 
@@ -143,7 +144,7 @@ impl Section {
                     SplitRow::new(SharedString::from(group.key.clone()), group.name.clone(), choose)
                         .current(selected == Some((&pc.id, &group.key)), &self.split)
                         .icon(project_badge(look, &project.name, project.icon.as_ref(), 36.))
-                        .detail(location(project))
+                        .detail(path_text(location(project)))
                 });
                 split_group(look, pc.label.clone(), Some(pc.groups.len()), note)
                     .id(SharedString::from(pc.id.clone()))

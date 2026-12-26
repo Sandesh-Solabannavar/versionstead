@@ -12,7 +12,7 @@ use crate::{
         TargetKind, literals,
     },
     sources::safe_external_url,
-    text::iso,
+    text::{iso, time_ms},
     view::{compare_findings, finding_summary, findings_retained, rule_label, unique_row_labels},
 };
 
@@ -169,10 +169,16 @@ fn export_targets<'a>(snapshot: &'a MonitoringSnapshot, scope: &ExportScope) -> 
 }
 
 type Rules<'a> = HashMap<&'a str, &'a FindingRule>;
-fn rule_text(rules: &Rules<'_>, finding: &Finding) -> String {
+fn rule_text(rules: &Rules<'_>, finding: &Finding, generated_at: &str) -> String {
     match finding.rule_id.as_deref() {
         None => String::new(),
-        Some(id) => rules.get(id).map_or_else(|| "Snoozed or ignored".into(), |rule| rule_label(rule)),
+        Some(id) => rules.get(id).map_or_else(
+            || "Snoozed or ignored".into(),
+            |rule| {
+                // The year is named unless it is the export's own.
+                rule_label(rule, time_ms(generated_at).unwrap_or_default())
+            },
+        ),
     }
 }
 /// A paired computer's evidence is not in the snapshot, so "all" never claims to be everything.
@@ -254,7 +260,7 @@ fn markdown(title: &str, targets: &[Target<'_>], rules: &Rules<'_>, generated_at
                 markdown_text(&finding.source),
                 link.map_or(details.clone(), |link| format!("{details} {link}")),
                 markdown_text(&finding.last_seen_at),
-                markdown_text(&rule_text(rules, finding)),
+                markdown_text(&rule_text(rules, finding, generated_at)),
             ];
             lines.push(format!("| {} |", cells.join(" | ")));
         }
@@ -335,7 +341,7 @@ fn csv(targets: &[Target<'_>], rules: &Rules<'_>, generated_at: &str) -> String 
                 &finding.advisory_url.as_deref().and_then(safe_external_url).unwrap_or_default(),
                 &finding.detected_at,
                 &finding.last_seen_at,
-                &rule_text(rules, finding),
+                &rule_text(rules, finding, generated_at),
             ];
             row(&base, &cells, generated_at);
         }
@@ -393,7 +399,7 @@ fn json(
         fields
             .insert("advisoryUrl".into(), json!(finding.advisory_url.as_deref().and_then(safe_external_url)));
         fields.insert("summary".into(), json!(finding_summary(finding)));
-        let rule = rule_text(rules, finding);
+        let rule = rule_text(rules, finding, generated_at);
         fields.insert("snoozedOrIgnored".into(), json!((!rule.is_empty()).then_some(rule)));
         Value::Object(fields)
     };

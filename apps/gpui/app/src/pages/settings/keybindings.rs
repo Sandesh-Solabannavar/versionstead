@@ -107,7 +107,7 @@ impl Recorder {
             self.error = Some(format!("Already used by {other}. Disable or change that shortcut first."));
         } else if !recordable(&chord) {
             self.error = Some(
-                "This key is not supported. Use a letter, number, punctuation key, or function key.".into(),
+                "This key is not supported. Use a letter, number, punctuation key, or function key, or hold a modifier with an arrow key.".into(),
             );
         } else {
             let command = self.command;

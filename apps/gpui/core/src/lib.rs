@@ -4,6 +4,7 @@
 pub mod appearance;
 pub mod attention;
 pub mod computers;
+pub mod diagnostics;
 pub mod drift;
 pub mod everything;
 pub mod exports;

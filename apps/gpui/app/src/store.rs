@@ -848,13 +848,11 @@ pub fn show_summary(summary: &NotificationSummary, cx: &mut App) {
     let title = summary.title.clone();
     let toast = if summary.new_advisory_count > 0. { Toast::warning(title) } else { Toast::info(title) };
     toast::add(
-        toast.id(id.clone()).description(summary.body.clone()).timeout(Duration::from_secs(12)).action(
-            "Review",
-            move |cx| {
-                toast::close(&id, cx);
-                crate::nav::review(filter, cx);
-            },
-        ),
+        toast
+            .id(id)
+            .description(summary.body.clone())
+            .timeout(Duration::from_secs(12))
+            .action("Review", move |cx| crate::nav::review(filter, cx)),
         cx,
     );
 }

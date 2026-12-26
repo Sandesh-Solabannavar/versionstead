@@ -433,12 +433,18 @@ impl RenderOnce for ScanProgress {
                 EvidenceStatus::Failed => "Failed",
                 _ => "Unavailable",
             };
+            let others = view::unfinished_target_count(&snapshot, |kind, _| matches(kind), &last.target_id);
+            let others = match others {
+                0 => String::new(),
+                1 => " · 1 other target did not finish its checks".into(),
+                count => format!(" · {count} other targets did not finish their checks"),
+            };
             let received = if connected { "" } else { " · Last received evidence" };
             let took = match &last.finished_at {
                 Some(finished) => view::scan_duration(&last.started_at, finished),
                 None => "Current progress unavailable".into(),
             };
-            ([last.target_label.clone(), format!(" · {outcome}{received}")], took)
+            ([last.target_label.clone(), format!(" · {outcome}{others}{received}")], took)
         } else {
             return div().into_any_element();
         };

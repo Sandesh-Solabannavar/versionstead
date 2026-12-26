@@ -8,11 +8,11 @@ use serde_json::Value;
 use crate::model::literals;
 
 // read_bindings gives a clashing chord to the earlier command, so a command added later never takes a
-// chord an owner already saved for another one: the palette stays last and its default yields.
+// chord an owner already saved for another one: add new ones at the end, so their defaults yield.
 literals!(Command {
     Settings = "settings", Attention = "attention", Pc = "pc", Projects = "projects",
     Service = "service", Scan = "scan", Refresh = "refresh", Pause = "pause", Search = "search",
-    Palette = "palette",
+    Palette = "palette", Undo = "undo", Back = "back", Forward = "forward",
 });
 impl Command {
     pub const fn label(self) -> &'static str {
@@ -27,6 +27,9 @@ impl Command {
             Self::Pause => "Pause or resume scheduled scans",
             Self::Search => "Focus page search",
             Self::Palette => "Open command palette",
+            Self::Undo => "Undo the last snooze or ignore",
+            Self::Back => "Back",
+            Self::Forward => "Forward",
         }
     }
     pub const fn default_binding(self) -> &'static str {
@@ -41,6 +44,9 @@ impl Command {
             Self::Pause => "mod+shift+p",
             Self::Search => "/",
             Self::Palette => "mod+k",
+            Self::Undo => "mod+z",
+            Self::Back => "alt+arrowleft",
+            Self::Forward => "alt+arrowright",
         }
     }
 }
@@ -206,19 +212,26 @@ pub(crate) fn plain_key(key: &str) -> bool {
         _ => false,
     }
 }
-/// Whether an owner can record this chord for a command. Its modifiers are optional.
+const ARROWS: [&str; 4] = ["arrowup", "arrowdown", "arrowleft", "arrowright"];
+/// Whether an owner can record this chord for a command. Its modifiers are optional, except that a bare
+/// arrow key moves around the page.
 pub fn recordable(chord: &str) -> bool {
-    known_modifiers(chord).is_some_and(|(_, key)| plain_key(key))
+    known_modifiers(chord).is_some_and(|(_, key)| {
+        plain_key(key)
+            || ARROWS.contains(&key)
+                && split_chord(chord).0.iter().any(|part| ["mod", "ctrl", "meta", "alt"].contains(part))
+    })
 }
 /// Saved bindings; a missing or malformed chord is the default, and a repeated one is disabled.
 pub fn read_bindings(value: &Value) -> Bindings {
-    const NAMED: [&str; 6] = ["escape", "enter", "arrowup", "arrowdown", "arrowleft", "arrowright"];
     let mut result = Bindings::default();
     let mut used = HashSet::new();
     for command in Command::ALL {
         if let Some(chord) = value.get(command.as_str()).and_then(Value::as_str)
             && (chord.is_empty()
-                || known_modifiers(chord).is_some_and(|(_, key)| plain_key(key) || NAMED.contains(&key)))
+                || known_modifiers(chord).is_some_and(|(_, key)| {
+                    plain_key(key) || ["escape", "enter"].contains(&key) || ARROWS.contains(&key)
+                }))
         {
             result.set(*command, canonical_chord(chord));
         }
@@ -233,4 +246,19 @@ pub fn read_bindings(value: &Value) -> Bindings {
 pub fn binding_conflict(bindings: &Bindings, id: Command, chord: &str) -> Option<&'static str> {
     let same = |command: &&Command| **command != id && bindings.get(**command) == chord;
     Command::ALL.iter().find(|command| !chord.is_empty() && same(command)).map(|command| command.label())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_arrow_key_needs_a_modifier_to_be_recorded() {
+        for chord in ["alt+arrowleft", "mod+shift+arrowup", "mod+k", "/", "shift+f5"] {
+            assert!(recordable(chord), "{chord}");
+        }
+        for chord in ["arrowleft", "shift+arrowup", "enter", "mod+home", "hyper+a"] {
+            assert!(!recordable(chord), "{chord}");
+        }
+    }
 }

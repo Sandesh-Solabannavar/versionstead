@@ -12,7 +12,8 @@ use versionstead_core::{
     keys::{format_shortcut, platform_name},
     model::{
         ActionRun, ActionRunStatus, CheckStatus, Dependency, DependencyOrigin, EvidenceStatus, Finding,
-        FindingKind, MonitoringSnapshot, Project, ProjectAction, ProjectMode, ProviderKind, Role as Use,
+        FindingKind, MonitoringSnapshot, PackageManager, Project, ProjectAction, ProjectMode, ProviderKind,
+        Role as Use,
     },
     projects::{
         DependencyRow, DependencyTable, DependencyView, SecurityStep, copy_label, dependency_evidence,
@@ -27,7 +28,10 @@ use versionstead_core::{
     view::{self, AttentionFilter, Badge},
 };
 
-use super::shared::{ScanTarget, error_text, form_actions, package_items, scan_button};
+use super::shared::{
+    MenuRun, OpenTarget, ScanTarget, error_text, form_actions, has_folder, open_project, package_items,
+    project_items, scan_button,
+};
 use crate::{
     desktop::actions,
     layers::{self, LayerId, Place},
@@ -39,8 +43,8 @@ use crate::{
         Button, CommandBlock, Details, DialogFrame, DrawerFrame, Evidence, Glyph, Look, LookExt, Memo,
         MenuButton, MenuItem, Select, Size, Switch, Table, TextLink, badges, bullets, column, copy_text,
         detail_head, details_list, empty_state, evidence_badge, fail_into, finding_badges, look, notice,
-        project_badge, px, release_facts, row, row_actions, scroll_area, split_glyph, subtext, tab,
-        tab_strip, table_column, text_width, timestamp, tool_icon,
+        path_text, project_badge, px, release_facts, row, row_actions, scroll_area, split_glyph, subtext,
+        tab, tab_strip, table_column, text_width, timestamp, tool_icon,
     },
 };
 
@@ -122,15 +126,24 @@ impl ProjectDetail {
     }
 
     fn head(&self, look: &Look, project: &Arc<Project>, cx: &mut Context<Self>) -> AnyElement {
-        let mut about = project.package_manager.as_str().to_owned();
+        let mut about = String::new();
+        if project.package_manager != PackageManager::Unknown {
+            about += &format!("{} · ", project.package_manager.as_str());
+        }
         let repository = project.repository.as_ref().map(|repository| &repository.reference);
         if let Some(branch) = repository.or(project.git.as_ref().and_then(|git| git.branch.as_ref())) {
-            about += &format!(" · {branch}");
+            about += &format!("{branch} · ");
         }
         let workspaces = workspace_count(project);
         if workspaces > 1 {
-            about += &format!(" · {workspaces} workspaces");
+            about += &format!("{workspaces} workspaces · ");
         }
+        let success = project.evidence.last_success.as_deref();
+        about += match (success, &project.evidence.last_attempt) {
+            (Some(_), _) => "checked ",
+            (None, Some(_)) => "No successful scan yet",
+            (None, None) => "Not scanned yet",
+        };
         let own = self.computer.is_none();
         let mut actions = vec![evidence_badge(look, project.evidence.status).into_any_element()];
         if own {
@@ -141,31 +154,18 @@ impl ProjectDetail {
         }
         let (item, this) = (project.clone(), cx.weak_entity());
         let more = row_actions("more", format!("More actions for {}", project.name), move |_, cx| {
-            let mut items = package_items(None, &[], None, Some(&item));
-            if own {
-                let (id, name, this) = (item.id.clone(), item.name.clone(), this.clone());
-                let store = store(cx);
-                items.push(
-                    MenuItem::new("Remove from monitoring…", move |window, cx| {
-                        let this = this.clone();
-                        remove_project(&id, &name, window, cx, move |cx| {
-                            let _ = this.update(cx, |_, cx| cx.emit(Removed));
-                        });
-                    })
-                    .disabled(!store.connected() || store.is_pending(&action::remove_project(&item.id))),
-                );
-            }
-            items
+            let this = this.clone();
+            let removed = move |cx: &mut App| {
+                let _ = this.update(cx, |_, cx| cx.emit(Removed));
+            };
+            project_items(&item, own.then(|| remove_item(&item, removed)), cx)
         });
         actions.push(more.into_any_element());
         detail_head(
             look,
             project_badge(look, &project.name, project.icon.as_ref(), 36.),
             project.name.clone(),
-            row()
-                .flex_wrap()
-                .child(format!("{about} · checked "))
-                .child(timestamp(project.evidence.last_success.as_deref())),
+            row().flex_wrap().child(about).children(success.map(|time| timestamp(Some(time)))),
             actions,
         )
         .into_any_element()
@@ -175,7 +175,7 @@ impl ProjectDetail {
             .flex_wrap()
             .justify_between()
             .gap(px(9.))
-            .child(div().min_w_0().max_w(px(600.)).mono(look).muted_text(look).child(project.path.clone()))
+            .child(path_text(project.path.clone()).max_w(px(600.)).mono(look).muted_text(look))
             .when(self.computer.is_none(), |this| {
                 let (store, key) = (store(cx), action::project_mode(&project.id));
                 let id = project.id.clone();
@@ -339,11 +339,13 @@ impl ProjectDetail {
         let (rows, project, computer) = (listing.clone(), project.clone(), self.computer.clone());
         let cooldown = cooldown_days(self.computer.as_deref(), cx);
         let label = format!("{} dependencies", project.name);
+        let (listed, owner) = (listing.clone(), project.clone());
         Table::new(SharedString::from(id), label, columns, listing.table.rows.len(), move |index, _, cx| {
             let item = &rows.table.rows[index];
             let name = rows.names.get(&item.key).cloned().unwrap_or_default();
             dependency_cells(&look(cx), &project, item, name, computer.clone(), cooldown)
         })
+        .menu(move |index, _, cx| dependency_items(&owner, &listed.table.rows[index], cx))
         .pad(10.)
         .into_any_element()
     }
@@ -480,7 +482,7 @@ pub(super) fn heading(id: &'static str, text: impl Into<SharedString>) -> Statef
     div().id(id).role(Role::Heading).aria_label(text.clone()).child(text)
 }
 /// Text that wraps by word beside parts with another font or a tooltip, which one text element cannot hold.
-fn words(text: &str) -> impl Iterator<Item = AnyElement> {
+pub fn words(text: &str) -> impl Iterator<Item = AnyElement> {
     text.split_inclusive(' ').map(|word| SharedString::from(word.to_owned()).into_any_element())
 }
 /// `.dialog-body > p`: a paragraph of 12px text, 12px below what is above it.
@@ -582,7 +584,7 @@ fn runtime_notice(
     let rules = snapshot.finding_rules.as_deref().unwrap_or_default();
     let lines = notices.iter().map(|item| {
         let rule = rules.iter().find(|rule| Some(&rule.id) == item.rule_id.as_ref());
-        let rule = rule.map(|rule| format!(" ({})", view::rule_label(rule))).unwrap_or_default();
+        let rule = rule.map(|rule| format!(" ({})", view::rule_label(rule, now_ms()))).unwrap_or_default();
         format!("{}: {}{rule}", item.name, view::finding_summary(item))
     });
     let open = notices.iter().any(|item| item.rule_id.is_none());
@@ -720,6 +722,12 @@ fn column_widths(look: &Look, rows: &[DependencyRow], cooldown: u32, window: &Wi
     // The cells' own padding, and a pixel for rounding.
     [package + 51., version + 19., checks + 19., least + 19.]
 }
+/// What can be done with a dependency: its "…" menu and its row's right-click menu.
+fn dependency_items(project: &Project, item: &DependencyRow, cx: &App) -> Vec<MenuItem> {
+    let lead = &item.items[0];
+    let package = (lead.origin == DependencyOrigin::Registry).then_some(lead.package_name.as_str());
+    package_items(package, &row_upgrades(project, item), None, Some(project), cx)
+}
 fn dependency_cells(
     look: &Look,
     project: &Arc<Project>,
@@ -759,10 +767,8 @@ fn dependency_cells(
     let checks =
         row().flex_wrap().gap(px(4.)).max_w(px(220.)).children(badges(look, &check_badges(item, cooldown)));
     let (project, item) = (project.clone(), item.clone());
-    let actions = row_actions("actions", format!("Actions for {name}"), move |_, _| {
-        let lead = &item.items[0];
-        let package = (lead.origin == DependencyOrigin::Registry).then_some(lead.package_name.as_str());
-        package_items(package, &row_upgrades(&project, &item), None, Some(&project))
+    let actions = row_actions("actions", format!("Actions for {name}"), move |_, cx| {
+        dependency_items(&project, &item, cx)
     });
     vec![
         package.into_any_element(),
@@ -1055,6 +1061,19 @@ impl Render for Upgrades {
             one(plan.commands.len(), "Upgrade command copied.", "Upgrade commands copied."),
         );
         let say = Self::say(&this, done);
+        let terminal = (!plan.commands.is_empty() && has_folder(&project, cx)).then(|| {
+            let (id, this) = (project.id.clone(), this.downgrade());
+            Button::new("terminal").label("Open terminal here").on_click(move |_, cx| {
+                let this = this.clone();
+                let failed = move |error: &'static str, cx: &mut App| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.status = error.into();
+                        cx.notify();
+                    });
+                };
+                open_project(&id, OpenTarget::Terminal, failed, cx);
+            })
+        });
         let body = div()
             .child(row().gap(px(8.)).child(switch).child(div().small(&look).child("Include major updates")))
             .child(quiet(
@@ -1089,6 +1108,7 @@ impl Render for Upgrades {
                     .child(
                         Button::new("close").label("Close").on_click(move |_, cx| layers::close(layer, cx)),
                     )
+                    .children(terminal)
                     .child(
                         Button::new("copy-all")
                             .primary()
@@ -1106,6 +1126,14 @@ impl Render for Upgrades {
     }
 }
 
+/// A menu's "Remove from monitoring…". `removed` runs once the project is gone.
+pub fn remove_item(project: &Project, removed: impl Fn(&mut App) + 'static) -> MenuRun {
+    let (id, name, removed) = (project.id.clone(), project.name.clone(), Rc::new(removed));
+    Rc::new(move |window, cx| {
+        let removed = removed.clone();
+        remove_project(&id, &name, window, cx, move |cx| removed(cx));
+    })
+}
 /// Confirms removing a project. A failure shows here, and the dialog stays until the request ends.
 struct RemoveProject {
     layer: LayerId,

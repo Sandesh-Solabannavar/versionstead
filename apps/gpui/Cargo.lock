@@ -6395,16 +6395,16 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "versionstead-core"
-version = "0.4.17"
+version = "0.4.21"
 dependencies = [
- "jiff 0.2.46",
+ "jiff 1.1.1",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "versionstead-gpui"
-version = "0.4.17"
+version = "0.4.21"
 dependencies = [
  "anyhow",
  "futures",

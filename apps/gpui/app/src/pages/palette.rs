@@ -1,5 +1,5 @@
-//! The command palette: one list of pages, settings, projects, packages and actions, and a field that
-//! searches it. Escape clears the search, then closes it.
+//! The command palette: one list of pages, settings, projects, packages, advisories and actions under
+//! headings, and a field that searches it. Escape clears the search, then closes it.
 
 use std::sync::Arc;
 
@@ -15,8 +15,8 @@ use versionstead_core::{
     keys::format_shortcut,
     model::MonitoringSnapshot,
     palette::{
-        PaletteAction, PaletteIndex, PaletteItem, PaletteKey, ScanChoice, active_index, palette_items,
-        palette_key, results_notice,
+        PaletteAction, PaletteGroup, PaletteIndex, PaletteItem, PaletteKey, ScanChoice, active_index,
+        palette_items, palette_key, results_notice,
     },
     settings::SettingsPath,
 };
@@ -29,7 +29,7 @@ use crate::{
     shell::{request_scan, set_paused},
     store::{Change, action, store, store_entity},
     theme::look,
-    ui::{DialogFrame, Field, LookExt, column, kbd, px, row, scroll_area},
+    ui::{DialogFrame, Field, Glyph, LookExt, kbd, px, row, scroll_area},
 };
 
 struct Palette {
@@ -92,7 +92,9 @@ impl Palette {
         match palette_key(key, false, active, self.items.len(), false) {
             Some(PaletteKey::Active(index)) => {
                 self.active = Some(self.items[index].id.clone());
-                self.scroll.scroll_to_item(index + 1);
+                // Every group before it, and its own, has a heading; the first option shows its heading too.
+                let headings = (1..=index).filter(|at| starts_group(&self.items, *at)).count() + 1;
+                self.scroll.scroll_to_item(if index == 0 { 1 } else { index + headings + 1 });
                 cx.notify();
             }
             Some(PaletteKey::Choose(index)) => self.choose(index, window, cx),
@@ -161,44 +163,90 @@ fn run(action: PaletteAction, window: &mut Window, cx: &mut App) {
     }
 }
 
+fn starts_group(items: &[PaletteItem], index: usize) -> bool {
+    index == 0 || items[index].group != items[index - 1].group
+}
+fn group_icon(group: PaletteGroup) -> &'static str {
+    match group {
+        PaletteGroup::Pages => "panels-top-left",
+        PaletteGroup::Actions => "zap",
+        PaletteGroup::Projects => "folder",
+        PaletteGroup::Packages => "package",
+        PaletteGroup::GlobalTools => "terminal",
+        PaletteGroup::Advisories => "shield-alert",
+        PaletteGroup::Settings => "settings-2",
+        PaletteGroup::Appearance => "palette",
+    }
+}
+
 impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = look(cx);
         let selected = active_index(&self.items, self.active.as_deref());
         let bindings = &prefs(cx).bindings;
-        let options = self.items.iter().enumerate().map(|(index, item)| {
+        let options = self.items.iter().enumerate().flat_map(|(index, item)| {
+            let group = item.group.as_str();
+            let heading = starts_group(&self.items, index).then(|| {
+                div()
+                    .flex_none()
+                    .pt(px(8.))
+                    .pb(px(4.))
+                    .px(px(10.))
+                    .text_size(look.font(11.))
+                    .strong()
+                    .muted_text(&look)
+                    .child(group)
+                    .into_any_element()
+            });
+            // A page or an action is named by its heading; other options say where they are.
+            let detail = Some(&item.detail).filter(|detail| !matches!(detail.as_str(), "Page" | "Action"));
             let shortcut =
                 item.command.map(|command| format_shortcut(bindings.get(command), cfg!(target_os = "macos")));
-            column()
+            let option = row()
                 .id(SharedString::from(item.id.clone()))
                 .role(Role::ListBoxOption)
-                .aria_label(item.label.clone())
+                .aria_label(format!("{}, {}", item.label, detail.map_or(group, |detail| detail)))
                 .aria_selected(index == selected)
                 .flex_none()
-                .gap(px(3.))
+                .gap(px(9.))
                 .px(px(10.))
-                .py(px(8.))
+                .py(px(7.))
                 .rounded(px(8.))
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .when(index == selected, |this| this.bg(look.card).border_color(look.border))
                 .hover(move |style| style.bg(look.card).border_color(look.border))
                 .cursor_pointer()
-                .child(item.label.clone())
-                .child(
-                    row()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(10.))
-                                .line_height(relative(1.5))
-                                .muted_text(&look)
-                                .child(item.detail.clone()),
-                        )
-                        .children(shortcut.filter(|text| !text.is_empty()).map(|text| kbd(&look, text))),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)))
+                .child(Glyph::new(group_icon(item.group)).size(14.).color(look.muted_foreground))
+                // The name gives way last: the detail beside it shrinks first.
+                .child(div().flex_none().max_w(relative(0.7)).truncate().child(item.label.clone()))
+                .children(detail.map(|detail| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(10.))
+                        .line_height(relative(1.5))
+                        .muted_text(&look)
+                        .child(detail.clone())
+                }))
+                .children(shortcut.filter(|text| !text.is_empty()).map(|text| kbd(&look, text).ml_auto()))
+                .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)));
+            heading.into_iter().chain([option.into_any_element()])
         });
+        let typed = !self.query.read(cx).value().is_empty();
+        let hint = |keys: &[&'static str], text: &'static str| {
+            row().gap(px(4.)).children(keys.iter().map(|key| kbd(&look, *key))).child(text)
+        };
+        let hints = row()
+            .flex_wrap()
+            .gap_x(px(16.))
+            .gap_y(px(6.))
+            .mt(px(12.))
+            .text_size(look.font(11.))
+            .muted_text(&look)
+            .child(hint(&["↑", "↓"], "Move"))
+            .child(hint(&["Enter"], "Open"))
+            .child(hint(&["Esc"], if typed { "Clear" } else { "Close" }));
         let height = px(420.).min(window.viewport_size().height * 0.6);
         let count = self.items.len();
         let body = div()
@@ -213,7 +261,7 @@ impl Render for Palette {
             .child(
                 Field::new(
                     &self.query,
-                    "Search or run a command: pages, settings, projects, packages, and actions",
+                    "Search or run a command: pages, settings, projects, packages, advisories, and actions",
                 )
                 .search()
                 .font(12. / look.scale),
@@ -242,7 +290,8 @@ impl Render for Palette {
                         .muted_text(&look)
                         .child(results_notice(0)),
                 )
-            });
+            })
+            .child(hints);
         DialogFrame::new(self.layer, "Command palette", body)
     }
 }

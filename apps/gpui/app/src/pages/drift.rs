@@ -8,7 +8,7 @@ use gpui::{
     relative,
 };
 use versionstead_core::{
-    drift::{DriftRow, DriftScope, UsageAction, behind_first, usage_action, version_drift},
+    drift::{DriftCoverage, DriftRow, DriftScope, UsageAction, behind_first, usage_action, version_drift},
     model::{EvidenceStatus, MonitoringSnapshot},
     text::plural,
     versions::parse_semver,
@@ -61,6 +61,7 @@ pub fn drift_table(
     look: &Look,
     rows: Rc<Vec<DriftRow>>,
     total: usize,
+    coverage: &DriftCoverage,
     snapshot: &MonitoringSnapshot,
     search: &str,
     window: &Window,
@@ -73,8 +74,28 @@ pub fn drift_table(
             );
             empty_state(look, "No drifting packages match this search", text, Vec::new())
         } else {
-            let text = "Every direct registry dependency resolves to one version across selected projects, and npm and Bun copies of each global tool match. Only SemVer versions from collected evidence are compared; failed or unscanned projects, and a PC scan that failed or never ran, contribute their last collected versions or none.";
-            empty_state(look, "No version drift in collected evidence", text, Vec::new())
+            let DriftCoverage { compared, unchecked, earlier } = coverage;
+            let title =
+                if *compared > 0 { "No version drift in compared packages" } else { "No versions to compare yet" };
+            let found = if *compared > 0 {
+                let resolve = if *compared == 1 { "resolves" } else { "each resolve" };
+                format!("{} with more than one copy {resolve} to one version.", plural(*compared, "package"))
+            } else {
+                "No package has more than one copy in collected evidence.".into()
+            };
+            let mut text = vec![format!(
+                "{found} Only direct registry dependencies, and npm and Bun global tools, with SemVer versions are compared."
+            )];
+            if !unchecked.is_empty() {
+                text.push(format!("Not compared, no successful scan yet: {}.", unchecked.join(", ")));
+            }
+            if !earlier.is_empty() {
+                text.push(format!(
+                    "Compared from earlier evidence, the latest scan did not succeed: {}.",
+                    earlier.join(", ")
+                ));
+            }
+            empty_state(look, title, column().gap(px(8.)).children(text), Vec::new())
         }
         .into_any_element();
     }

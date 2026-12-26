@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import {
   decodeGlobalToolUpdateBatchRequest,
@@ -6,8 +7,10 @@ import {
 import { decodeAcceptedResponse } from "@versionstead/contracts/monitoring";
 import {
   decodeActionRequest,
+  decodeOpenProjectRequest,
   decodeRunActionRequest,
 } from "@versionstead/contracts/project-settings";
+import { toolDirectories, toolExecutable } from "@versionstead/server/adapters/tool-paths";
 import {
   coordinatorRequest,
   ensureCoordinator,
@@ -17,12 +20,14 @@ import {
   restartCoordinator,
   StartupError,
   type CoordinatorPoll,
+  dataDir,
 } from "./coordinator.js";
 import {
   currentUpdateItems,
   GlobalToolUpdateRunner,
   globalToolUpdateDependencies,
 } from "./global-tool-updates.js";
+import { launch, openProject } from "./open-project.js";
 import { ProjectActionRunner, projectActionShell } from "./project-actions.js";
 
 /**
@@ -58,6 +63,15 @@ const monitoring = async (verb: string, connect: () => Promise<unknown>) => {
     );
   }
 };
+/** Electron's `shell.openPath` for the native window: shows a folder in the desktop's file manager. */
+const openPath = async (path: string) => {
+  const file = await toolExecutable("xdg-open", toolDirectories());
+  if (!file) return "No file manager was found.";
+  return launch(path, { file, args: [path] }).then(
+    () => "",
+    () => "It was refused.",
+  );
+};
 const runId = (input: unknown) => {
   if (typeof input !== "string" || !/^[a-f0-9-]{36}$/.test(input))
     throw new Error("Invalid command identifier.");
@@ -81,6 +95,17 @@ const operations: Record<string, (input: unknown) => unknown> = {
     ),
   "tool-stop": () => updates.stopAll(),
   "tool-status": () => ({ runs: updates.read(), batch: updates.readBatch() }),
+  "open-project": async (input) => {
+    const { projectId, target } = decodeOpenProjectRequest(input);
+    const project = (await snapshot())?.projects.find((item) => item.id === projectId);
+    if (!project) throw new Error("This selected project is unavailable. Refresh and retry.");
+    // The native window runs on Linux only, where no folder has to be shown inside its parent.
+    await openProject(project, target, { openPath, showItemInFolder: () => {} });
+  },
+  "open-logs": async () => {
+    if (await openPath(join(dataDir, "logs")))
+      throw new Error("The logs folder could not be opened.");
+  },
   "action-shell": () => projectActionShell(),
   "action-run": async (input) => {
     const { projectId, actionId, expectedCommand } = decodeRunActionRequest(input);

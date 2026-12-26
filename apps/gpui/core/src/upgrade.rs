@@ -329,7 +329,7 @@ pub fn update_all_entries(snapshot: &MonitoringSnapshot, now: i64) -> Vec<Update
             let published = update.and_then(|update| update.published_at.as_deref());
             let held = update.and_then(|update| update.rule_id.as_ref()).map(|id| {
                 let rule = snapshot.finding_rules.iter().flatten().find(|rule| rule.id == *id);
-                rule.map_or_else(|| "Snoozed or ignored".into(), rule_label)
+                rule.map_or_else(|| "Snoozed or ignored".into(), |rule| rule_label(rule, now))
             });
             UpdateAllEntry {
                 kind: update_kind(Some(&item.version), item.available_version.as_deref()),

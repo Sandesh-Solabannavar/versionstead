@@ -16,6 +16,7 @@ use versionstead_core::{
 };
 
 use super::{
+    parent_folder::ParentFolder,
     repository_picker::{Picked, RepositoryPicker},
     shared::{error_text, field_label, form_actions, form_field},
 };
@@ -37,6 +38,7 @@ pub const MODES: [(ProjectMode, &str); 2] =
 enum Source {
     Sources,
     Local,
+    Parent,
     Url,
     Provider(ProviderKind),
 }
@@ -48,10 +50,11 @@ struct AddProject {
     path: Entity<InputState>,
     mode: ProjectMode,
     picker: Option<Entity<RepositoryPicker>>,
+    parent: Option<Entity<ParentFolder>>,
     error: Option<SharedString>,
     folder_error: Option<SharedString>,
     /// Two for each source on screen: its row, and its "Setup required" button.
-    stops: [FocusHandle; 14],
+    stops: [FocusHandle; 16],
     added: Option<String>,
 }
 
@@ -105,6 +108,7 @@ fn show(source: Option<ProviderKind>, window: &mut Window, cx: &mut App) {
                 path,
                 mode: ProjectMode::Maintained,
                 picker: None,
+                parent: None,
                 error: None,
                 folder_error: None,
                 stops: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -147,6 +151,12 @@ fn choices(look: &Look, query: &str, cx: &App) -> Vec<Choice> {
         |name: &str, about, icon, source| Choice { name: name.into(), about, icon, source, setup: None };
     let mut list = vec![
         choice("Local folder", "Browse a folder on this PC", glyph("folder-plus"), Some(Source::Local)),
+        choice(
+            "Several projects",
+            "Choose from the projects inside one folder on this PC",
+            glyph("folder-tree"),
+            Some(Source::Parent),
+        ),
         choice("Git URL", "Monitor a GitHub or GitLab repository URL", glyph("link-2"), Some(Source::Url)),
     ];
     let mut providers = [ProviderKind::Github, ProviderKind::Gitlab].map(|kind| (kind, ready(kind, cx)));
@@ -176,7 +186,10 @@ fn choices(look: &Look, query: &str, cx: &App) -> Vec<Choice> {
     let query = query.to_lowercase();
     list.retain(|choice| {
         // The planned ones are found by the provider's name alone.
-        let name = choice.name.to_lowercase();
+        let mut name = choice.name.to_lowercase();
+        if choice.source == Some(Source::Parent) {
+            name += " parent folder";
+        }
         let planned = choice.source.is_none() && choice.setup.is_none();
         name.strip_suffix(" repository").filter(|_| planned).unwrap_or(&name).contains(&query)
     });
@@ -189,7 +202,7 @@ impl AddProject {
         self.error = None;
         let field = match source {
             Source::Sources => {
-                self.picker = None;
+                (self.picker, self.parent) = (None, None);
                 self.query.update(cx, |query, cx| query.set_value("", window, cx));
                 &self.query
             }
@@ -198,6 +211,14 @@ impl AddProject {
                 self.mode = ProjectMode::Maintained;
                 self.path.update(cx, |path, cx| path.set_value("", window, cx));
                 &self.path
+            }
+            Source::Parent => {
+                let layer = self.layer;
+                let parent = cx.new(|cx| ParentFolder::new(layer, window, cx));
+                cx.subscribe_in(&parent, window, |this, _, event, window, cx| this.picked(event, window, cx))
+                    .detach();
+                self.parent = Some(parent);
+                return cx.notify();
             }
             Source::Url => &self.url,
             Source::Provider(kind) => return self.choose_provider(kind, None, window, cx),
@@ -217,14 +238,17 @@ impl AddProject {
         self.error = None;
         let layer = self.layer;
         let picker = cx.new(|cx| RepositoryPicker::new(layer, kind, repository, window, cx));
-        cx.subscribe_in(&picker, window, |this, _, event, window, cx| match event {
-            Picked::Back => this.go(Source::Sources, window, cx),
-            Picked::Added(project) => this.added = Some(project.clone()),
-            Picked::Done => layers::close(this.layer, cx),
-        })
-        .detach();
+        cx.subscribe_in(&picker, window, |this, _, event, window, cx| this.picked(event, window, cx))
+            .detach();
         self.picker = Some(picker);
         cx.notify();
+    }
+    fn picked(&mut self, event: &Picked, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            Picked::Back => self.go(Source::Sources, window, cx),
+            Picked::Added(project) => self.added = Some(project.clone()),
+            Picked::Done => layers::close(self.layer, cx),
+        }
     }
     fn setup(&mut self, cx: &mut Context<Self>) {
         layers::close(self.layer, cx);
@@ -428,35 +452,10 @@ impl AddProject {
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.folder_error = None;
         cx.notify();
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: None,
+        browse_folder(window, cx, |this, path, window, cx| match path {
+            Ok(path) => this.path.update(cx, |field, cx| field.set_value(path, window, cx)),
+            Err(error) => this.folder_error = Some(error.into()),
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let chosen = chosen.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let path = match chosen {
-                    Ok(Ok(None)) | Err(_) => return,
-                    Ok(Ok(Some(paths))) => {
-                        // The same folder under one name, however it was reached.
-                        let path = paths.first().and_then(|path| path.canonicalize().ok());
-                        path.and_then(|path| path.to_str().map(str::to_owned))
-                    }
-                    Ok(Err(_)) => None,
-                };
-                match path {
-                    Some(path) => this.path.update(cx, |field, cx| field.set_value(path, window, cx)),
-                    None => {
-                        let error = "The folder picker could not be opened. Enter a local path instead.";
-                        this.folder_error = Some(error.into());
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
     fn folder_ready(&self, cx: &App) -> bool {
         let store = store(cx);
@@ -558,6 +557,9 @@ impl Render for AddProject {
             (Source::Provider(kind), Some(picker)) => {
                 (format!("Select {} repositories", provider_name(kind)), picker.clone().into_any_element())
             }
+            (Source::Parent, _) => {
+                ("Add several projects".into(), div().children(self.parent.clone()).into_any_element())
+            }
             (Source::Local, _) => ("Select a project folder".into(), self.render_local(&look, cx)),
             (Source::Url, _) => ("Add from Git URL".into(), self.render_url(&look, cx)),
             _ => ("Add project".into(), self.render_sources(&look, cx)),
@@ -566,6 +568,37 @@ impl Render for AddProject {
     }
 }
 
+/// Asks for a folder in the system's picker. `chosen` does not run when it is cancelled.
+pub fn browse_folder<V: 'static>(
+    window: &mut Window,
+    cx: &mut Context<V>,
+    chosen: impl FnOnce(&mut V, Result<String, &'static str>, &mut Window, &mut Context<V>) + 'static,
+) {
+    let answer = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: None,
+    });
+    cx.spawn_in(window, async move |this, cx| {
+        let answer = answer.await;
+        let _ = this.update_in(cx, |this, window, cx| {
+            let path = match answer {
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Ok(Some(paths))) => {
+                    // The same folder under one name, however it was reached.
+                    let path = paths.first().and_then(|path| path.canonicalize().ok());
+                    path.and_then(|path| path.to_str().map(str::to_owned))
+                }
+                Ok(Err(_)) => None,
+            };
+            let failed = "The folder picker could not be opened. Enter a local path instead.";
+            chosen(this, path.ok_or(failed), window, cx);
+            cx.notify();
+        });
+    })
+    .detach();
+}
 /// Goes one step back in the dialog, to what it names.
 pub fn back_button(label: &'static str) -> Button {
     Button::new("back").ghost().size(Size::Small).icon("arrow-left").label(label)

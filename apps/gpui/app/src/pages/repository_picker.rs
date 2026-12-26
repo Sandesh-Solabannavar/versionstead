@@ -376,11 +376,11 @@ impl RepositoryPicker {
     }
 }
 /// `.repository-list`
-fn list_box(look: &Look) -> gpui::Div {
+pub fn list_box(look: &Look) -> gpui::Div {
     div().rounded(px(8.)).border_1().border_color(look.border).overflow_hidden()
 }
 /// A repository's name with a quiet line below it.
-fn named(look: &Look, name: &str, about: String) -> gpui::Div {
+pub fn named(look: &Look, name: &str, about: String) -> gpui::Div {
     div()
         .flex_1()
         .min_w_0()

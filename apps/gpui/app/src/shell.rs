@@ -9,7 +9,10 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div, point,
     prelude::FluentBuilder, relative, size,
 };
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::{
+    FocusTrapElement,
+    input::{InputEvent, InputState},
+};
 use serde_json::{Value, json};
 use versionstead_core::{
     appearance::{self, Appearance, Theme},
@@ -17,7 +20,7 @@ use versionstead_core::{
     keys::{Bindings, Command, KeyPress, has_command_modifier, key_chord},
     model::{AppUpdateStatus, RuntimeHost},
     settings::{SETTINGS_SECTIONS, SettingItem, SettingsPath, search_settings},
-    text::plural,
+    text::{now_ms, plural},
     view::{AttentionFilter, attention_groups, boot_host_badge, platform_label, restart_advice},
 };
 
@@ -34,6 +37,8 @@ use crate::{
 /// The build this interface expects from a coordinator.
 const FEATURES: &str = "settings-repositories-connections-v10";
 const COLLECTOR: &str = "npm-bun-global-v1";
+/// The width up to which the page needs the room more than the sidebar does.
+const SIDEBAR_BESIDE: f32 = 900.;
 
 /// What the look depends on beyond the preferences.
 struct Surroundings {
@@ -47,6 +52,14 @@ impl Global for ContentScroll {}
 /// The scroll position of the page; a page moves it to a row it was asked to show.
 pub fn content_scroll(cx: &App) -> ScrollHandle {
     cx.global::<ContentScroll>().0.clone()
+}
+/// Scrolls the page just far enough to show what was last drawn at `bounds`.
+pub fn reveal(bounds: Bounds<Pixels>, cx: &App) {
+    let scroll = content_scroll(cx);
+    let (shown, offset) = (scroll.bounds(), scroll.offset());
+    let below = (bounds.bottom() - shown.bottom()).max(Pixels::ZERO);
+    let above = (shown.top() - bounds.top()).max(Pixels::ZERO);
+    scroll.set_offset(point(offset.x, offset.y - below + above));
 }
 pub fn init(cx: &mut App) {
     cx.set_global(Surroundings { system_dark: true, zoom_level: 0. });
@@ -149,7 +162,10 @@ pub struct Shell {
     visits: u64,
     page: OpenPage,
     titlebar: FocusHandle,
+    toggle: FocusHandle,
     sidebar: FocusHandle,
+    /// In a narrow window the sidebar is open over the page. The saved choice is for wide windows.
+    sidebar_over: bool,
     sidebar_scroll: ScrollHandle,
     content: FocusHandle,
     /// The control that last had focus in the titlebar, the sidebar and the page, for F6.
@@ -168,7 +184,8 @@ pub struct Shell {
     dismissed_connection: bool,
     /// The start time of the coordinator whose older-build banner was dismissed.
     dismissed_build: Option<String>,
-    attention: RefCell<Memo<u64, usize>>,
+    /// By the store's version and the minute: evidence also becomes stale with time.
+    attention: RefCell<Memo<(u64, i64), usize>>,
     alt_tap: bool,
     modifiers_held: bool,
     _subscriptions: Vec<Subscription>,
@@ -202,6 +219,10 @@ impl Shell {
                 InputEvent::PressEnter { .. } => this.authenticate(cx),
                 _ => cx.notify(),
             }),
+            // Read when the window crosses the width, so a sidebar over the page never outlives it.
+            cx.observe_window_bounds(window, |this, window, _| {
+                this.sidebar_over &= narrow(window, SIDEBAR_BESIDE);
+            }),
             cx.observe_window_appearance(window, |_, window, cx| {
                 set_system_dark(crate::theme::is_dark(window.appearance()), cx);
             }),
@@ -223,7 +244,9 @@ impl Shell {
             visits: 0,
             page,
             titlebar: cx.focus_handle(),
+            toggle: cx.focus_handle(),
             sidebar: cx.focus_handle(),
+            sidebar_over: false,
             sidebar_scroll: ScrollHandle::new(),
             content,
             last_focus: [None, None, None],
@@ -250,6 +273,7 @@ impl Shell {
             return;
         }
         self.visits = visits;
+        self.cover(false, window, cx);
         if route.same_page(&self.route) {
             (self.page.navigate.clone())(&route, window, cx);
         } else {
@@ -264,6 +288,27 @@ impl Shell {
         window.set_window_title(&format!("{} · Versionstead", page_title(&route)));
         self.route = route;
         cx.notify();
+    }
+
+    fn sidebar_shown(&self, window: &Window, cx: &App) -> bool {
+        if narrow(window, SIDEBAR_BESIDE) { self.sidebar_over } else { !prefs(cx).sidebar_collapsed }
+    }
+    /// Opens or closes the sidebar over a narrow window's page. One that hides hands its focus on.
+    fn cover(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_over != open {
+            self.sidebar_over = open;
+            if !open && self.sidebar.contains_focused(window, cx) {
+                window.focus(&self.toggle, cx);
+            }
+            cx.notify();
+        }
+    }
+    fn show_sidebar(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if narrow(window, SIDEBAR_BESIDE) {
+            self.cover(shown, window, cx);
+        } else {
+            prefs::update(cx, |prefs| prefs.sidebar_collapsed = !shown);
+        }
     }
 
     fn authenticate(&mut self, cx: &mut Context<Self>) {
@@ -301,7 +346,11 @@ impl Shell {
     /// what had focus before.
     fn cycle(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         let areas = [&self.titlebar, &self.sidebar, &self.content];
-        let shown = |area: usize| area != 1 || !prefs(cx).sidebar_collapsed;
+        let shown = |area: usize| match area {
+            1 => self.sidebar_shown(window, cx),
+            2 => !self.sidebar_over,
+            _ => true,
+        };
         let current = areas.iter().position(|area| area.contains_focused(window, cx)).or(self.last_area);
         let step = if back { 2 } else { 1 };
         let mut next = current.map_or(if back { 2 } else { 0 }, |area| (area + step) % 3);
@@ -358,6 +407,19 @@ impl Shell {
         if event.is_held || layers::any_open(cx) {
             return;
         }
+        if event.keystroke.key == "escape" && !held.modified() {
+            // The settings search keeps Escape only while there is something in it to clear.
+            let search = self.settings_search.read(cx).focus_handle(cx).is_focused(window);
+            if typing(window) && !search {
+                return;
+            }
+            if self.sidebar_over {
+                self.cover(false, window, cx);
+            } else if self.route.is_settings() {
+                nav::back_to_workspace(cx);
+            }
+            return;
+        }
         if event.keystroke.key == "f6" && !held.control && !held.alt && !held.platform {
             if toast::toasts(cx).read(cx).is_empty() {
                 self.cycle(held.shift, window, cx);
@@ -389,12 +451,15 @@ impl Shell {
                     (self.page.search)(cx)
                 };
                 if let Some(field) = field {
-                    if self.route.is_settings() && prefs(cx).sidebar_collapsed {
-                        prefs::update(cx, |prefs| prefs.sidebar_collapsed = false);
+                    if self.route.is_settings() && !self.sidebar_shown(window, cx) {
+                        self.show_sidebar(true, window, cx);
                     }
                     field.update(cx, |field, cx| field.focus(window, cx));
                 }
             }
+            Command::Undo => toast::undo_last(cx),
+            Command::Back => nav::step(false, cx),
+            Command::Forward => nav::step(true, cx),
             Command::Refresh => store_entity(cx).update(cx, |store, cx| {
                 store.refresh(cx);
                 store.refresh_application(cx);
@@ -433,8 +498,9 @@ impl Shell {
     /// The targets behind the sidebar's count. A paired PC whose evidence is missing counts as one.
     fn attention_count(&self, cx: &App) -> usize {
         let store = store(cx);
-        *self.attention.borrow_mut().get(store.version, || {
-            let groups = |snapshot| attention_groups(snapshot, AttentionFilter::All, "").len();
+        let now = now_ms();
+        *self.attention.borrow_mut().get((store.version, now / 60_000), || {
+            let groups = |snapshot| attention_groups(snapshot, AttentionFilter::All, "", Some(now)).len();
             let own = store.snapshot.as_deref().map_or(0, groups);
             let computers = store.application.iter().flat_map(|application| &application.computers);
             let theirs = computers.map(|computer| {
@@ -449,7 +515,7 @@ impl Shell {
     }
 
     fn render_titlebar(&self, look: &Look, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let collapsed = prefs(cx).sidebar_collapsed;
+        let collapsed = !self.sidebar_shown(window, cx);
         let store = store(cx);
         let settings = self.route.is_settings();
         let (status, online) = match store.connection {
@@ -500,9 +566,10 @@ impl Shell {
                             .icon("panel-left")
                             .aria_label(if collapsed { "Show sidebar" } else { "Hide sidebar" })
                             .expanded(!collapsed)
-                            .on_click(|_, cx| {
-                                prefs::update(cx, |prefs| prefs.sidebar_collapsed = !prefs.sidebar_collapsed);
-                            }),
+                            .track_focus(&self.toggle)
+                            .on_press(cx.listener(move |this, _, window, cx| {
+                                this.show_sidebar(collapsed, window, cx);
+                            })),
                     )
                     .child(
                         row()
@@ -553,13 +620,7 @@ impl Shell {
             )
     }
 
-    fn render_sidebar(
-        &self,
-        look: &Look,
-        width: f32,
-        small: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_sidebar(&self, look: &Look, width: f32, small: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let store = store(cx);
         let settings = self.route.is_settings();
         let connected = store.connected();
@@ -580,7 +641,8 @@ impl Shell {
         };
         div()
             .id("sidebar")
-            .track_focus(&self.sidebar)
+            // Over the page its focus trap tracks the handle.
+            .when(!self.sidebar_over, |this| this.track_focus(&self.sidebar))
             .role(Role::Complementary)
             .relative()
             .flex_none()
@@ -635,7 +697,7 @@ impl Shell {
                             .child("Local workspace"),
                     ),
             )
-            .child(self.render_resizer(look, width, cx))
+            .when(!self.sidebar_over, |this| this.child(self.render_resizer(look, width, cx)))
     }
 
     fn render_resizer(&self, look: &Look, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1256,11 +1318,31 @@ impl Render for Shell {
         self.remember_focus(window, cx);
         let prefs = prefs(cx);
         let width = self.drag_width.unwrap_or(prefs.sidebar_width);
-        let collapsed = prefs.sidebar_collapsed;
+        let (shown, over) = (self.sidebar_shown(window, cx), self.sidebar_over);
+        // Over the page it leaves a strip of it to click on.
+        let width = if over { width.min(window.viewport_size().width / px(1.) - 48.) } else { width };
         let scroll = content_scroll(cx);
         let keys = scroll.clone();
-        let sidebar = (!collapsed)
-            .then(|| self.render_sidebar(&look, width, narrow(window, 700.), cx).into_any_element());
+        let sidebar = shown.then(|| self.render_sidebar(&look, width, narrow(window, 700.), cx));
+        let (beside, cover) = if over { (None, sidebar) } else { (sidebar, None) };
+        let cover = cover.map(|sidebar| {
+            div()
+                .absolute()
+                .inset_0()
+                .top(px(layers::TITLEBAR))
+                .occlude()
+                .bg(gpui::black().opacity(0.4))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.cover(false, window, cx)),
+                )
+                .child(
+                    sidebar
+                        .h_full()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .focus_trap("sidebar", &self.sidebar),
+                )
+        });
         let content = div().flex_1().min_w_0().min_h_0().flex().flex_col().child(
             scroll_area("content", &scroll)
                 .track_focus(&self.content)
@@ -1319,7 +1401,8 @@ impl Render for Shell {
                     )
             })
             .child(self.render_titlebar(&look, window, cx))
-            .child(div().flex_1().min_h_0().flex().children(sidebar).child(content))
+            .child(div().flex_1().min_h_0().flex().children(beside).child(content))
+            .children(cover)
             .child(layers::layers(cx))
             .child(toast::toasts(cx))
     }

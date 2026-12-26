@@ -8,11 +8,11 @@ use gpui::{
 };
 use versionstead_core::{
     attention::{self, PackageFix, PackageItem, installed_copies},
-    model::{Finding, FindingKind, TargetKind},
+    model::{Finding, FindingKind, ScanEvidence, TargetKind},
     sources::safe_external_url,
-    text::{Tone, plural_of},
+    text::{Tone, now_ms, plural_of},
     upgrade::dependency_why_command,
-    view::{AttentionGroup, SNOOZE_DAYS, update_kind_badges},
+    view::{AttentionGroup, SNOOZE_DAYS, advisory_name, rule_label, update_kind_badges},
 };
 
 use super::{
@@ -57,7 +57,7 @@ impl Attention {
         let snooze = {
             let (page, ids) = (page.clone(), ids.clone());
             move |_: &mut Window, _: &mut gpui::App| {
-                SNOOZE_DAYS
+                let mut items: Vec<_> = SNOOZE_DAYS
                     .into_iter()
                     .map(|days| {
                         let (page, ids) = (page.clone(), ids.clone());
@@ -65,7 +65,12 @@ impl Attention {
                             page.update(cx, |this, cx| this.snooze(ids.clone(), days, cx));
                         })
                     })
-                    .collect()
+                    .collect();
+                let (page, ids) = (page.clone(), ids.clone());
+                items.push(MenuItem::new("Until a date…", move |window, cx| {
+                    page.update(cx, |this, cx| this.snooze_until(ids.clone(), window, cx));
+                }));
+                items
             }
         };
         let (package, project) = (item.package_name.clone(), item.project.clone());
@@ -83,8 +88,8 @@ impl Attention {
                 .disabled(held)
                 .on_press(cx.listener(move |this, _, window, cx| this.ignore(ids.clone(), window, cx)))
                 .into_any_element(),
-            row_actions("more", format!("More actions for {}", item.name), move |_, _| {
-                package_items(package.as_deref(), &[], None, project.as_deref())
+            row_actions("more", format!("More actions for {}", item.name), move |_, cx| {
+                package_items(package.as_deref(), &[], None, project.as_deref(), cx)
             })
             .into_any_element(),
         ];
@@ -156,12 +161,23 @@ impl Attention {
         let label = group.title().to_owned();
         let mut actions = target_badges(look, group, cx);
         actions.push(target_scan(group, "Scan again", cx));
-        let about = "Checks that did not finish could hide a problem.";
+        let about = if group.only_stale() {
+            "The evidence is older than twice its scan interval, so newer problems may be missing."
+        } else {
+            "Checks that did not finish could hide a problem."
+        };
         let icon = target_icon(look, group, 36.);
         let mut blocks = vec![detail_head(look, icon, label.clone(), about, actions).into_any_element()];
         let page = cx.entity();
-        let gaps = group.findings.iter().filter(|finding| finding.kind == FindingKind::Coverage);
-        blocks.extend(gaps.map(|finding| {
+        let gaps = || group.findings.iter().filter(|finding| finding.kind == FindingKind::Coverage);
+        // A gap's description already holds the scan's errors, so the evidence below repeats none of them.
+        let unsaid = |evidence: &ScanEvidence| {
+            let mut evidence = evidence.clone();
+            evidence.errors.retain(|error| !gaps().any(|finding| finding.description.contains(error)));
+            Evidence::new(&evidence)
+        };
+        let now = now_ms();
+        blocks.extend(gaps().map(|finding| {
             let rules = snapshot.finding_rules.iter().flatten();
             let rule = rules.into_iter().find(|rule| Some(&rule.id) == finding.rule_id.as_ref());
             let (id, finding, page, key) =
@@ -172,9 +188,9 @@ impl Attention {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(div().flex_1().min_w_0().child(finding.description.clone()).children(rule.map(
-                    |rule| row().child(badge(look, Tone::Neutral, versionstead_core::view::rule_label(rule))),
-                )))
+                .child(div().flex_1().min_w_0().child(finding.description.clone()).children(
+                    rule.map(|rule| row().child(badge(look, Tone::Neutral, rule_label(rule, now)))),
+                ))
                 .child(
                     Button::new("details")
                         .ghost()
@@ -196,7 +212,7 @@ impl Attention {
                 ))
                 .into_any_element()
         }));
-        let evidence = Evidence::new(if pc { &snapshot.inventory.evidence } else { &group.evidence });
+        let evidence = unsaid(if pc { &snapshot.inventory.evidence } else { &group.evidence });
         let evidence = match &group.project {
             Some(project) => evidence.fingerprint(project.input_fingerprint.clone().flatten()),
             None => evidence,
@@ -206,7 +222,7 @@ impl Attention {
             div()
                 .child(evidence)
                 .children(updates.map(|updates| {
-                    div().id("updates").child(Evidence::new(updates).title("Global tool upgrade checks"))
+                    div().id("updates").child(unsaid(updates).title("Global tool upgrade checks"))
                 }))
                 .into_any_element(),
         );
@@ -326,7 +342,7 @@ fn no_fix_card(look: &Look, item: &PackageItem) -> Div {
 fn advisory(look: &Look, finding: &Finding, version: bool, narrow: bool) -> AnyElement {
     let id = finding.id.clone();
     let link = finding.advisory_url.as_deref().and_then(safe_external_url).map(|url| {
-        let name: SharedString = attention::advisory_name(&url).to_owned().into();
+        let name: SharedString = advisory_name(&url).to_owned().into();
         let look = *look;
         row()
             .id("source")

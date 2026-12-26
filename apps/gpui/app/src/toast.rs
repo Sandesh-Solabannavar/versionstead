@@ -3,8 +3,9 @@
 use std::{rc::Rc, time::Duration};
 
 use gpui::{
-    App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, relative,
+    App, AppContext, ClipboardItem, Context, Entity, Global, InteractiveElement, IntoElement, ParentElement,
+    Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    relative,
 };
 use versionstead_core::text::Tone;
 
@@ -24,6 +25,10 @@ pub struct Toast {
     description: Option<SharedString>,
     timeout: Duration,
     action: Option<(SharedString, Run)>,
+    /// Its action takes something back, which the Undo shortcut also does while it shows.
+    undo: bool,
+    /// Its error is on the clipboard.
+    copied: bool,
 }
 impl Toast {
     fn new(tone: Tone, title: impl Into<SharedString>) -> Self {
@@ -35,6 +40,8 @@ impl Toast {
             description: None,
             timeout,
             action: None,
+            undo: false,
+            copied: false,
         }
     }
     pub fn success(title: impl Into<SharedString>) -> Self {
@@ -61,9 +68,19 @@ impl Toast {
         self.timeout = timeout;
         self
     }
+    /// A button that closes the toast and then runs this.
     pub fn action(mut self, label: impl Into<SharedString>, run: impl Fn(&mut App) + 'static) -> Self {
         self.action = Some((label.into(), Rc::new(run)));
         self
+    }
+    pub fn undo(self, run: impl Fn(&mut App) + 'static) -> Self {
+        Self { undo: true, ..self.action("Undo", run) }
+    }
+    fn text(&self, between: &str) -> String {
+        match &self.description {
+            Some(description) => format!("{}{between}{description}", self.title),
+            None => self.title.to_string(),
+        }
     }
 }
 
@@ -102,11 +119,21 @@ pub fn add(toast: Toast, cx: &mut App) {
         cx.notify();
     });
 }
-pub fn close(id: &str, cx: &mut App) {
-    toasts(cx).update(cx, |this, cx| {
-        this.items.retain(|(_, item)| item.id != id);
-        cx.notify();
-    });
+/// Undoes what the newest toast offers. Once that toast has gone, nothing: it may be long forgotten.
+pub fn undo_last(cx: &mut App) {
+    let toasts = toasts(cx);
+    let last = toasts.read(cx).items.iter().rfind(|(_, item)| item.undo).map(|(serial, _)| *serial);
+    if let Some(serial) = last {
+        act(&toasts, serial, cx);
+    }
+}
+fn act(toasts: &Entity<Toasts>, serial: u64, cx: &mut App) {
+    let found = toasts.read(cx).items.iter().find(|(item, _)| *item == serial);
+    let run = found.and_then(|(_, toast)| toast.action.clone());
+    toasts.update(cx, |this, cx| this.remove(serial, cx));
+    if let Some((_, run)) = run {
+        run(cx);
+    }
 }
 /// Reports a failed action; a newer failure replaces it.
 pub fn report_error(description: impl Into<SharedString>, cx: &mut App) {
@@ -144,6 +171,15 @@ impl Render for Toasts {
             }))
             .children(self.items.iter().enumerate().map(|(index, (serial, toast))| {
                 let serial = *serial;
+                let quiet_button = |id: &'static str, icon: &'static str, label: &'static str| {
+                    Button::new((id, serial))
+                        .icon(icon)
+                        .aria_label(label)
+                        .variant(Variant::Ghost)
+                        .w(px(24.))
+                        .h(px(24.))
+                        .muted()
+                };
                 let icon = match toast.tone {
                     Tone::Success => "circle-check",
                     Tone::Warning => "triangle-alert",
@@ -155,10 +191,7 @@ impl Render for Toasts {
                 div()
                     .id(("toast", serial))
                     .role(Role::Alert)
-                    .aria_label(match &toast.description {
-                        Some(description) => format!("{}. {description}", toast.title),
-                        None => toast.title.to_string(),
-                    })
+                    .aria_label(toast.text(". "))
                     .occlude()
                     .when(behind, |this| {
                         this.h(px(12.)).mx(px(8. * (last - index) as f32)).overflow_hidden().rounded_b_none()
@@ -196,21 +229,33 @@ impl Render for Toasts {
                                             .map(|text| div().text_color(look.muted_foreground).child(text)),
                                     ),
                             )
-                            .children(toast.action.as_ref().map(|(label, run)| {
-                                let run = run.clone();
+                            .children(toast.action.as_ref().map(|(label, _)| {
+                                let toasts = cx.entity();
                                 Button::new(("toast-action", serial))
                                     .label(label.clone())
                                     .size(Size::Small)
-                                    .on_click(move |_, cx| run(cx))
+                                    .on_click(move |_, cx| act(&toasts, serial, cx))
+                            }))
+                            .children((toast.tone == Tone::Error).then(|| {
+                                // The result shows here: another toast would replace the error.
+                                let (icon, label) = match toast.copied {
+                                    true => ("check", "Error copied"),
+                                    false => ("copy", "Copy error"),
+                                };
+                                let text = toast.text("\n");
+                                quiet_button("toast-copy", icon, label).tooltip(label).on_press(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                        let toast = this.items.iter_mut().find(|(item, _)| *item == serial);
+                                        if let Some((_, toast)) = toast {
+                                            toast.copied = true;
+                                        }
+                                        cx.notify();
+                                    },
+                                ))
                             }))
                             .child(
-                                Button::new(("toast-close", serial))
-                                    .icon("x")
-                                    .aria_label("Close toast")
-                                    .variant(Variant::Ghost)
-                                    .w(px(24.))
-                                    .h(px(24.))
-                                    .muted()
+                                quiet_button("toast-close", "x", "Close toast")
                                     .on_press(cx.listener(move |this, _, _, cx| this.remove(serial, cx))),
                             )
                     })

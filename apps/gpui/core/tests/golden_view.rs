@@ -9,8 +9,8 @@ use std::{
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use versionstead_core::{
-    attention::*, drift::*, model::*, projects::*, release::*, text::time_ms, upgrade::*, versions::*,
-    view::*,
+    attention::*, diagnostics::*, drift::*, model::*, projects::*, release::*, text::time_ms, upgrade::*,
+    versions::*, view::*,
 };
 
 static GOLDEN: LazyLock<Value> = LazyLock::new(|| {
@@ -161,8 +161,9 @@ const RUNS: &[(&str, Run)] = &[
     ("findingTotal", |i| json(finding_total(&i.get::<Vec<_>>(0), i.string(1)))),
     ("isNewFinding", |i| {
         let previous: Vec<Option<String>> = i.get(1);
-        json(is_new_finding(&i.get(0), previous.first().map(Option::as_deref)))
+        json(is_new_finding(&i.get(0), previous.first().map(Option::as_deref), i.text(2)))
     }),
+    ("newestDetection", |i| json(newest_detection(&i.get::<Vec<_>>(0)))),
     ("dependencyFindings", |i| json(dependency_findings(&i.get(0), &i.get::<Vec<_>>(1)))),
     ("heldDependencies", |i| json(sorted(held_dependencies(&i.get(0), &i.get::<Vec<_>>(1))))),
     ("installationFindings", |i| json(installation_findings(&i.get::<Vec<_>>(0), i.string(1), &i.get(2)))),
@@ -178,9 +179,14 @@ const RUNS: &[(&str, Run)] = &[
     ("findingsRetained", |i| json(findings_retained(i.get(0)))),
     ("latestScanNotice", |i| json(latest_scan_notice(i.get(0)))),
     ("failedTargetCount", |i| json(failed_target_count(&i.get(0)))),
-    ("attentionGroups", |i| json(attention_groups(&i.get(0), i.get(1), i.string(2)))),
+    ("unfinishedTargetCount", |i| {
+        let wanted = i.string(1);
+        let matches = |kind: TargetKind, id: &str| wanted == "all" || kind.as_str() == wanted || id == wanted;
+        json(unfinished_target_count(&i.get(0), matches, i.string(2)))
+    }),
+    ("attentionGroups", |i| json(attention_groups(&i.get(0), i.get(1), i.string(2), i.get(3)))),
     ("localOnlyFilter", |i| json(local_only_filter(i.get(0)))),
-    ("ruleLabel", |i| json(rule_label(&i.get(0)))),
+    ("ruleLabel", |i| json(rule_label(&i.get(0), i.get(1)))),
     ("suppressedCount", |i| json(suppressed_count(&i.get(0)))),
     ("deliveryStatus", |i| json(delivery_status(&i.get(0)))),
     ("snoozeChoices", |i| json(snooze_choices(&i.get(0)))),
@@ -208,7 +214,7 @@ const RUNS: &[(&str, Run)] = &[
         json(highest_version(versions.iter().map(Option::as_deref)))
     }),
     ("attentionQueue", |i| {
-        let queue = attention_queue(&attention_groups(&i.get(0), i.get(1), i.string(2)), i.flag(3));
+        let queue = attention_queue(&attention_groups(&i.get(0), i.get(1), i.string(2), i.get(4)), i.flag(3));
         json!({
             "major": major_updates(&queue.updates),
             "names": finding_names(&queue.updates),
@@ -225,7 +231,7 @@ const RUNS: &[(&str, Run)] = &[
     ("gapSummary", |i| json(gap_summary(&i.get(0), i.get::<Option<_>>(1).as_ref()))),
     ("advisoryTitle", |i| json(advisory_title(&i.get(0)))),
     ("advisoryName", |i| json(advisory_name(i.string(0)))),
-    ("projectSummary", |i| json(project_summary(&i.get::<Vec<_>>(0), i.string(1)))),
+    ("projectSummary", |i| json(project_summary(&i.get(0), &i.get::<Vec<_>>(1), i.string(2)))),
     // projects
     ("dependencyRows", |i| json(dependency_rows(&i.get(0), &i.get::<Vec<_>>(1)))),
     ("compareProjects", |i| {
@@ -248,6 +254,7 @@ const RUNS: &[(&str, Run)] = &[
     }),
     // drift
     ("versionDrift", |i| json(version_drift(&i.get(0)))),
+    ("driftCoverage", |i| json(drift_coverage(&i.get(0)))),
     ("behindFirst", |i| version_drift(&i.get(0)).iter().map(|row| json(behind_first(&row.usages))).collect()),
     ("usageAction", |i| {
         let usage = DriftUsage {
@@ -265,6 +272,10 @@ const RUNS: &[(&str, Run)] = &[
             i.text(3),
         ))
     }),
+    // diagnostics
+    ("fileSize", |i| json(file_size(i.get(0)))),
+    ("databaseText", |i| json(database_text(&i.get(0)))),
+    ("diagnosticsReport", |i| json(diagnostics_report(&i.get(0), &i.get(1), i.string(2), i.flag(3)))),
 ];
 
 #[test]
@@ -298,7 +309,7 @@ fn pages_open_on_what_matters() {
         |badges: Vec<Badge>| badges.into_iter().map(|badge| badge.label).collect::<Vec<_>>().join(", ");
     let finding = |id: &str| snapshot.findings.iter().find(|finding| finding.id == id).unwrap();
 
-    let queue = attention_queue(&attention_groups(&snapshot, AttentionFilter::All, ""), true);
+    let queue = attention_queue(&attention_groups(&snapshot, AttentionFilter::All, "", None), true);
     let rows = queue.row_keys();
     let open = |kind, key: &str, index| current_row(&rows, kind, key, index);
     assert_eq!(rows.first().unwrap(), "package:storefront:vite");

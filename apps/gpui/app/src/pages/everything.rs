@@ -246,11 +246,16 @@ impl Everything {
                 Some(Err(error)) => (None, Some(error.clone())),
                 None => (None, None),
             };
+            let hold = error.or_else(|| remote_update_hold(computer, status, None, own));
+            // A PC that dropped off keeps its last status, and then the hold is about reaching it.
+            let reachable =
+                computer.enabled != Some(false) && computer.error.as_ref().is_none_or(String::is_empty);
+            let refused = reachable && status.is_some_and(|status| !status.allowed);
             plan_pc(Evidence {
                 id: &computer.id,
                 label: &computer.label,
                 local: false,
-                hold: error.or_else(|| remote_update_hold(computer, status, None, own)),
+                hold: if refused { hold.map(|hold| format!("Needs permission: {hold}")) } else { hold },
                 snapshot: store.computer_evidence.get(&computer.id).map(|evidence| &*evidence.snapshot),
                 status,
                 latest_version,
@@ -349,11 +354,9 @@ fn pc_row(look: &Look, row: &Row, first: bool, window: &mut Window, cx: &mut App
     let quiet = |text: String| div().font_size(look, 12.).muted_text(look).child(text);
     let open = window.use_keyed_state(SharedString::from(format!("tools-{}", plan.id)), cx, |_, _| false);
     let expanded = *open.read(cx);
-    let summary = match &plan.skipped {
-        None => plan_text(plan),
-        Some(reason) if reason != UP_TO_DATE && stage.is_none() => format!("Skipped: {reason}"),
-        Some(reason) => reason.clone(),
-    };
+    let summary = plan.skipped.clone().unwrap_or_else(|| plan_text(plan));
+    // A planned update names it below, as "from → to".
+    let version = plan.app.from.as_ref().filter(|_| plan.app.to.is_none());
     let review = |left_out: usize| {
         let what = if left_out == 1 { "it" } else { "them" };
         let place = if plan.local { "This PC" } else { "that PC’s page" };
@@ -365,6 +368,7 @@ fn pc_row(look: &Look, row: &Row, first: bool, window: &mut Window, cx: &mut App
         .child(
             head()
                 .child(div().flex_1().min_w_0().strong().child(name.to_owned()))
+                .children(version.map(|version| quiet(format!("Version {version}"))))
                 .children(stage.map(|stage| {
                     let badge = |tone| badge(look, tone, stage.text());
                     match stage {

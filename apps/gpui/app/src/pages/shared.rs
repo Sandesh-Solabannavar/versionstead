@@ -3,27 +3,34 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::{
+    calendar::{Calendar, CalendarState, Matcher},
+    input::{InputEvent, InputState},
+};
 use serde_json::{Value, json};
 use versionstead_core::{
     exports::{ExportScope, plain_text},
-    model::{EvidenceStatus, Finding, FindingRule, Project, RuleMode, TargetKind},
+    model::{ConnectedComputer, EvidenceStatus, Finding, FindingRule, Project, RuleMode, TargetKind},
     sources::safe_external_url,
+    text::{day_start, local_format, moved_day, now_ms, snooze_days, time_ms},
     upgrade::npm_package_url,
     view::{self, UpgradeOption},
 };
 
+use super::project_detail::words;
 use crate::{
+    desktop::helper,
     layers::{self, LayerId},
     shell::request_scan,
-    store::{Change, action, store},
+    store::{Change, action, change_application, store},
     toast::{self, Toast},
     ui::{
-        Button, DialogFrame, Field, Look, LookExt, MenuItem, Size, Variant, fail_into, look, px, row,
-        skeleton_box,
+        Button, DialogFrame, Field, Look, LookExt, MenuItem, Size, Variant, bullets, fail_into, inline, look,
+        notice, px, row, skeleton_box, timestamp,
     },
 };
 
@@ -156,12 +163,53 @@ pub fn export_button(scope: ExportScope, cx: &App) -> Button {
         .on_click(move |window, cx| super::export_dialog::open(scope.clone(), window, cx))
 }
 
+/// Whether a project's folder is on this PC. A paired PC's project has its folder there, and a provider's
+/// repository has none. The path is compared too, so the folder that opens is always the one shown.
+pub fn has_folder(project: &Project, cx: &App) -> bool {
+    project.repository.is_none()
+        && store(cx).snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.projects.iter().any(|item| item.id == project.id && item.path == project.path)
+        })
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OpenTarget {
+    Folder,
+    Terminal,
+}
+/// Opens a project's folder, or a terminal in it. The helper looks the folder up by the project's ID.
+pub fn open_project(
+    project: &str,
+    target: OpenTarget,
+    failed: impl FnOnce(&'static str, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let (name, error) = match target {
+        OpenTarget::Folder => ("folder", "The folder could not be opened. Check that it still exists."),
+        OpenTarget::Terminal => (
+            "terminal",
+            "A terminal could not be opened. Check that the folder still exists and that this PC has a terminal app.",
+        ),
+    };
+    let input = json!({ "projectId": project, "target": name });
+    helper::call(
+        "open-project",
+        input,
+        move |result: Result<(), String>, cx| {
+            if result.is_err() {
+                failed(error, cx);
+            }
+        },
+        cx,
+    );
+}
+
 /// Where a package can be copied or opened from.
 pub fn package_items(
     package: Option<&str>,
     upgrades: &[UpgradeOption],
     advisory: Option<&str>,
     project: Option<&Project>,
+    cx: &App,
 ) -> Vec<MenuItem> {
     let mut items: Vec<MenuItem> = upgrades
         .iter()
@@ -191,7 +239,91 @@ pub fn package_items(
     if let (Some(project), None) = (project, repository) {
         items.push(MenuItem::copy("Copy path", project.path.clone(), "Path copied."));
     }
+    if let Some(project) = project.filter(|project| has_folder(project, cx)) {
+        let open = |label: &'static str, target| {
+            let id = project.id.clone();
+            MenuItem::new(label, move |_, cx| {
+                open_project(&id, target, toast::report_error, cx);
+            })
+        };
+        items.push(open("Open folder", OpenTarget::Folder));
+        items.push(open("Open terminal here", OpenTarget::Terminal));
+    }
     items
+}
+/// What can be done with a project: its "…" menu and its row's right-click menu. Removing is for this
+/// PC's own.
+pub fn project_items(project: &Project, remove: Option<MenuRun>, cx: &App) -> Vec<MenuItem> {
+    let mut items = package_items(None, &[], None, Some(project), cx);
+    if let Some(remove) = remove {
+        let store = store(cx);
+        let busy = !store.connected() || store.is_pending(&action::remove_project(&project.id));
+        let run = move |window: &mut Window, cx: &mut App| remove(window, cx);
+        items.push(MenuItem::new("Remove from monitoring…", run).disabled(busy));
+    }
+    items
+}
+pub type MenuRun = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Why a paired PC could not be read, what to try, and when it is tried again.
+pub fn connection_failure(look: &Look, computer: &ConnectedComputer, note: &str, cx: &App) -> Option<Div> {
+    let error = computer.error.as_ref().filter(|error| !error.is_empty())?;
+    let store = store(cx);
+    let (id, key) = (computer.id.clone(), action::environment(&computer.id));
+    let waits = !store.connected() || store.is_pending(&key) || computer.enabled == Some(false);
+    let failure = computer.failure.as_ref();
+    let steps = failure.map(|failure| failure.steps.clone()).unwrap_or_default();
+    let again = failure.map(|failure| match failure.retry_at.as_deref() {
+        None => div().child("It is not tried again until you pair again or choose Retry now."),
+        Some(at) if time_ms(at).is_some_and(|time| time > now_ms()) => inline(
+            words("Tries again ").chain([row().child(timestamp(Some(at))).child(".").into_any_element()]),
+        ),
+        Some(_) => div().child("Tries again in a moment."),
+    });
+    Some(
+        notice(look, true)
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .justify_between()
+            .gap_x(px(20.))
+            .gap_y(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .flex_basis(px(300.))
+                    // Only the failure is announced: the time to the next try changes on its own.
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("failure-{id}")))
+                            .role(Role::Status)
+                            .child(format!("{error}{note}")),
+                    )
+                    .when(!steps.is_empty(), |this| {
+                        this.child(
+                            bullets(steps)
+                                .id("steps")
+                                .role(Role::List)
+                                .aria_label("What to try")
+                                .mb(px(6.))
+                                .text_color(look.foreground),
+                        )
+                    })
+                    .children(again),
+            )
+            .child(
+                Button::new(SharedString::from(format!("retry-{id}")))
+                    .small()
+                    .label("Retry now")
+                    .aria_label(format!("Retry now: {}", computer.label))
+                    .disabled(waits)
+                    .on_click(move |_, cx| {
+                        let notice = "Paired evidence refreshed.";
+                        let change = Change::new("computers/refresh", json!({ "id": id }), notice);
+                        change_application(change.key(key.clone()), cx);
+                    }),
+            ),
+    )
 }
 
 /// Runs with the finding's ID once a rule was added to it or removed from it.
@@ -208,24 +340,57 @@ pub fn finding_items(
         .snapshot
         .as_ref()
         .map_or_else(Vec::new, |snapshot| view::finding_upgrade_commands(finding, project, snapshot));
-    let mut items =
-        package_items(finding.package_name.as_deref(), &upgrades, finding.advisory_url.as_deref(), project);
+    let (package, advisory) = (finding.package_name.as_deref(), finding.advisory_url.as_deref());
+    let mut items = package_items(package, &upgrades, advisory, project, cx);
     items.extend(rule_items(finding, applied, cx));
     items
 }
-fn remove_rule(rule: &str, key: String, notice: &'static str) -> Change<Value> {
+fn remove_rule(rule: &str, key: String, notice: impl Into<String>) -> Change<Value> {
     // Rule IDs are UUIDs the coordinator made, but the path is still built from checked characters.
     let rule: String = rule.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     Change::new(format!("/api/findings/rules/{rule}"), json!({}), notice).method("DELETE").key(key)
 }
-/// Says a finding was hidden, with Undo.
-fn rule_toast(rule: &FindingRule, key: String, title: &'static str, undone: &'static str, cx: &mut App) {
-    let (id, rule) = (format!("finding-rule-{}", rule.id), rule.id.clone());
-    let toast = Toast::success(title).id(id.clone()).action("Undo", move |cx| {
-        toast::close(&id, cx);
-        remove_rule(&rule, key.clone(), undone).send(cx);
-    });
-    toast::add(toast, cx);
+/// What says that a finding was hidden, and that this was undone.
+struct RuleNotice {
+    done: &'static str,
+    undone: &'static str,
+}
+const SNOOZED: RuleNotice = RuleNotice {
+    done: "Finding snoozed. It is listed under Snoozed & ignored.",
+    undone: "Snooze undone. The finding is back in Needs attention.",
+};
+const IGNORED: RuleNotice = RuleNotice {
+    done: "Finding ignored. It is listed under Snoozed & ignored.",
+    undone: "Ignore undone. The finding is back in Needs attention.",
+};
+/// Hides a finding by a rule and says so, with Undo. A failure goes to the dialog that asked, if one did.
+fn add_rule(
+    finding: &str,
+    mut rule: Value,
+    notice: &'static RuleNotice,
+    answer: Option<Answer>,
+    applied: Option<RuleApplied>,
+    cx: &mut App,
+) {
+    let (id, key) = (finding.to_owned(), action::finding_rule(finding));
+    rule["findingId"] = json!(id);
+    let mut change = Change::<FindingRule>::new("/api/findings/rules", rule, "").key(key.clone());
+    if let Some(answer) = answer.clone() {
+        change = change.on_error(move |error, cx| answer.fail(error, cx));
+    }
+    change
+        .then(move |rule, cx| {
+            let Some(rule) = rule else { return };
+            if let Some(answer) = answer {
+                answer.done(cx);
+            }
+            if let Some(applied) = applied {
+                applied(&id, cx);
+            }
+            let toast = Toast::success(notice.done).id(format!("finding-rule-{}", rule.id));
+            toast::add(toast.undo(move |cx| remove_rule(&rule.id, key.clone(), notice.undone).send(cx)), cx);
+        })
+        .send(cx);
 }
 /// Snooze, ignore, or bring back a finding; the coordinator derives the rule's scope from the finding.
 pub fn rule_items(finding: &Finding, applied: Option<RuleApplied>, cx: &App) -> Vec<MenuItem> {
@@ -254,41 +419,27 @@ pub fn rule_items(finding: &Finding, applied: Option<RuleApplied>, cx: &App) -> 
     let mut items: Vec<MenuItem> = view::snooze_choices(finding)
         .into_iter()
         .map(|choice| {
-            let (id, key, applied) = (id.clone(), key.clone(), applied.clone());
+            let (id, applied) = (id.clone(), applied.clone());
             MenuItem::new(choice.label, move |_, cx| {
-                let mut body = json!(choice.body);
-                body["findingId"] = json!(id);
-                let (id, applied, undo) = (id.clone(), applied.clone(), key.clone());
-                Change::<FindingRule>::new("/api/findings/rules", body, "")
-                    .key(key.clone())
-                    .then(move |rule, cx| {
-                        let Some(rule) = rule else { return };
-                        if let Some(applied) = applied {
-                            applied(&id, cx);
-                        }
-                        rule_toast(
-                            &rule,
-                            undo,
-                            "Finding snoozed. It is listed under Snoozed & ignored.",
-                            "Snooze undone. The finding is back in Needs attention.",
-                            cx,
-                        );
-                    })
-                    .send(cx);
+                add_rule(&id, json!(choice.body), &SNOOZED, None, applied.clone(), cx);
             })
-            .disabled(busy)
         })
         .collect();
+    let (name, until) = (finding.name.clone(), applied.clone());
+    items.push(MenuItem::new("Snooze until a date…", move |window, cx| {
+        let (id, applied) = (id.clone(), until.clone());
+        ask_day(&name, false, window, cx, move |until, answer, cx| {
+            let rule = json!({ "mode": RuleMode::Snooze, "until": until });
+            add_rule(&id, rule, &SNOOZED, Some(answer), applied.clone(), cx);
+        });
+    }));
     if view::can_ignore(finding) {
         let finding = finding.clone();
-        items.push(
-            MenuItem::new("Ignore…", move |window, cx| {
-                ignore_finding(&finding, applied.clone(), window, cx);
-            })
-            .disabled(busy),
-        );
+        items.push(MenuItem::new("Ignore…", move |window, cx| {
+            ignore_finding(&finding, applied.clone(), window, cx);
+        }));
     }
-    items
+    items.into_iter().map(|item| item.disabled(busy)).collect()
 }
 /// Asks why a finding is ignored; the reason stays listed with the rule.
 pub fn ignore_finding(finding: &Finding, applied: Option<RuleApplied>, window: &mut Window, cx: &mut App) {
@@ -297,65 +448,46 @@ pub fn ignore_finding(finding: &Finding, applied: Option<RuleApplied>, window: &
         view::finding_summary(finding),
         finding.subject_label
     );
-    let (id, key) = (finding.id.clone(), action::finding_rule(&finding.id));
-    let title = format!("Ignore {}?", finding.name);
-    ask_reason(
-        title,
-        description,
-        "Ignore finding",
-        "Ignore finding",
-        window,
-        cx,
-        move |reason, answer, cx| {
-            let body = json!({ "findingId": id, "mode": RuleMode::Ignore, "reason": reason });
-            let (id, applied, undo, failed) = (id.clone(), applied.clone(), key.clone(), answer.clone());
-            Change::<FindingRule>::new("/api/findings/rules", body, "")
-                .key(key.clone())
-                .on_error(move |error, cx| failed.fail(error, cx))
-                .then(move |rule, cx| {
-                    let Some(rule) = rule else { return };
-                    answer.done(cx);
-                    if let Some(applied) = applied {
-                        applied(&id, cx);
-                    }
-                    rule_toast(
-                        &rule,
-                        undo,
-                        "Finding ignored. It is listed under Snoozed & ignored.",
-                        "Ignore undone. The finding is back in Needs attention.",
-                        cx,
-                    );
-                })
-                .send(cx);
-        },
-    );
+    let (id, title) = (finding.id.clone(), format!("Ignore {}?", finding.name));
+    let label = "Ignore finding";
+    ask_reason(title, description, label, label, window, cx, move |reason, answer, cx| {
+        let rule = json!({ "mode": RuleMode::Ignore, "reason": reason });
+        add_rule(&id, rule, &IGNORED, Some(answer), applied.clone(), cx);
+    });
 }
 
-type Submit = Rc<dyn Fn(String, ReasonAnswer, &mut App)>;
-struct Reason {
+enum Question {
+    /// 3 to 200 characters.
+    Reason(Entity<InputState>),
+    /// The day findings come back.
+    Day(Entity<CalendarState>),
+}
+type Submit = Rc<dyn Fn(String, Answer, &mut App)>;
+/// A dialog that asks one thing before findings are hidden.
+struct Ask {
     layer: LayerId,
     title: SharedString,
     description: SharedString,
     label: SharedString,
     busy_label: SharedString,
-    input: Entity<InputState>,
+    question: Question,
     pending: bool,
     error: Option<SharedString>,
     submit: Submit,
 }
-/// Tells an open reason dialog how its action went.
+/// Tells an open question how its action went.
 #[derive(Clone)]
-pub struct ReasonAnswer {
+pub struct Answer {
     layer: LayerId,
-    view: gpui::WeakEntity<Reason>,
+    view: gpui::WeakEntity<Ask>,
 }
-impl ReasonAnswer {
+impl Answer {
     pub fn done(&self, cx: &mut App) {
         layers::close(self.layer, cx);
     }
     pub fn fail(&self, error: String, cx: &mut App) {
         layers::set_dismissible(self.layer, true, cx);
-        fail_into(&self.view, |this: &mut Reason, error| {
+        fail_into(&self.view, |this: &mut Ask, error| {
             this.pending = false;
             this.error = Some(error.into());
         })(error, cx);
@@ -370,7 +502,7 @@ pub fn ask_reason(
     busy_label: impl Into<SharedString>,
     window: &mut Window,
     cx: &mut App,
-    submit: impl Fn(String, ReasonAnswer, &mut App) + 'static,
+    submit: impl Fn(String, Answer, &mut App) + 'static,
 ) {
     let (title, description) = (title.into(), description.into());
     let (label, busy_label) = (label.into(), busy_label.into());
@@ -378,19 +510,19 @@ pub fn ask_reason(
         let input = cx.new(|cx| InputState::new(window, cx));
         input.update(cx, |input, cx| input.focus(window, cx));
         cx.new(|cx| {
-            cx.subscribe(&input, |this: &mut Reason, _, event, cx| match event {
+            cx.subscribe(&input, |this: &mut Ask, _, event, cx| match event {
                 InputEvent::PressEnter { .. } => this.send(cx),
                 _ => cx.notify(),
             })
             .detach();
-            let submit = Rc::new(submit);
-            Reason {
+            let (question, submit) = (Question::Reason(input), Rc::new(submit));
+            Ask {
                 layer,
                 title,
                 description,
                 label,
                 busy_label,
-                input,
+                question,
                 pending: false,
                 error: None,
                 submit,
@@ -398,35 +530,117 @@ pub fn ask_reason(
         })
     });
 }
-impl Reason {
-    /// The coordinator keeps a reason without control, zero-width and bidirectional characters, so the
-    /// length that counts is the cleaned one.
-    fn reason(&self, cx: &App) -> Option<String> {
-        let reason = plain_text(&self.input.read(cx).value());
-        (3..=200).contains(&reason.encode_utf16().count()).then_some(reason)
+/// Asks for the day `what` comes back. `submit` gets the moment that day starts here.
+pub fn ask_day(
+    what: &str,
+    many: bool,
+    window: &mut Window,
+    cx: &mut App,
+    submit: impl Fn(String, Answer, &mut App) + 'static,
+) {
+    let title = format!("Snooze {what}?").into();
+    let description = format!(
+        "{} Needs attention, counts, and notifications until the day you choose begins. Until then, look under Snoozed & ignored.",
+        if many { "They leave" } else { "It leaves" }
+    )
+    .into();
+    layers::dialog(window, cx, |layer, window, cx| {
+        let (first, last) = snooze_days(now_ms());
+        let calendar = cx.new(|cx| {
+            let outside = Matcher::interval(Some(first), Some(last));
+            CalendarState::new(window, cx).disabled_matcher(outside)
+        });
+        window.focus(&calendar.read(cx).focus_handle.clone(), cx);
+        cx.new(|cx| {
+            cx.observe(&calendar, |_, _, cx| cx.notify()).detach();
+            Ask {
+                layer,
+                title,
+                description,
+                label: "Snooze".into(),
+                busy_label: "Snoozing…".into(),
+                question: Question::Day(calendar),
+                pending: false,
+                error: None,
+                submit: Rc::new(submit),
+            }
+        })
+    });
+}
+impl Ask {
+    fn value(&self, cx: &App) -> Option<String> {
+        match &self.question {
+            // The coordinator keeps a reason without control, zero-width and bidirectional characters, so
+            // the length that counts is the cleaned one.
+            Question::Reason(input) => {
+                let reason = plain_text(&input.read(cx).value());
+                (3..=200).contains(&reason.encode_utf16().count()).then_some(reason)
+            }
+            Question::Day(calendar) => day_start(calendar.read(cx).date().start()?),
+        }
     }
     fn send(&mut self, cx: &mut Context<Self>) {
-        let Some(reason) = self.reason(cx).filter(|_| !self.pending && store(cx).connected()) else { return };
+        let Some(value) = self.value(cx).filter(|_| !self.pending && store(cx).connected()) else { return };
         (self.pending, self.error) = (true, None);
         cx.notify();
         layers::set_dismissible(self.layer, false, cx);
-        let answer = ReasonAnswer { layer: self.layer, view: cx.weak_entity() };
-        (self.submit.clone())(reason, answer, cx);
+        let answer = Answer { layer: self.layer, view: cx.weak_entity() };
+        (self.submit.clone())(value, answer, cx);
     }
 }
-impl Render for Reason {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Render for Ask {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = look(cx);
         let layer = self.layer;
-        let ready = !self.pending && store(cx).connected() && self.reason(cx).is_some();
-        let body = div()
-            .child(form_field(
-                &look,
-                "Reason (3 to 200 characters)",
-                Field::new(&self.input, "Reason (3 to 200 characters)").disabled(self.pending),
-            ))
-            .children(self.error.clone().map(|error| error_text(&look, error)))
-            .child(
+        let value = self.value(cx);
+        let ready = !self.pending && store(cx).connected() && value.is_some();
+        let field = match &self.question {
+            Question::Reason(input) => {
+                let label = "Reason (3 to 200 characters)";
+                form_field(&look, label, Field::new(input, label).disabled(self.pending))
+            }
+            Question::Day(calendar) => {
+                let day = value.as_deref().and_then(time_ms).map(|day| local_format(day, "%A, %B %-d, %Y"));
+                let keyed =
+                    calendar.read(cx).focus_handle.is_focused(window) && window.last_input_was_keyboard();
+                // The component moves by key without showing where, so its keys are taken first and choose.
+                let picker = div()
+                    .id("calendar")
+                    .role(Role::Group)
+                    .aria_label("Snooze until. Arrow keys choose a day, Page Up and Page Down a month.")
+                    .rounded(px(8.))
+                    .when(keyed, |this| this.ring(&look))
+                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        let key = event.keystroke.key.as_str();
+                        let Question::Day(calendar) = &this.question else { return };
+                        if event.keystroke.modifiers.modified()
+                            || this.pending
+                            || !calendar.read(cx).focus_handle.is_focused(window)
+                        {
+                            return;
+                        }
+                        if key == "enter" {
+                            cx.stop_propagation();
+                            return this.send(cx);
+                        }
+                        let day = calendar.read(cx).date().start();
+                        if let Some(day) = moved_day(key, day, snooze_days(now_ms())) {
+                            cx.stop_propagation();
+                            calendar.update(cx, |calendar, cx| calendar.set_date(day, window, cx));
+                        }
+                    }))
+                    .child(Calendar::new(calendar));
+                form_field(&look, "Snooze until", picker).child(
+                    div()
+                        .id("day")
+                        .role(Role::Status)
+                        .muted_text(&look)
+                        .child(day.unwrap_or_else(|| "Choose a day up to one year ahead.".into())),
+                )
+            }
+        };
+        let body =
+            div().child(field).children(self.error.clone().map(|error| error_text(&look, error))).child(
                 form_actions()
                     .child(
                         Button::new("cancel")
@@ -435,7 +649,7 @@ impl Render for Reason {
                             .on_click(move |_, cx| layers::close(layer, cx)),
                     )
                     .child(
-                        Button::new("ignore")
+                        Button::new("submit")
                             .primary()
                             .label(if self.pending { self.busy_label.clone() } else { self.label.clone() })
                             .disabled(!ready)

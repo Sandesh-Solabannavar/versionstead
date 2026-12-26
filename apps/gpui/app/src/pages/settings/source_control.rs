@@ -179,33 +179,39 @@ impl Section {
             ProviderKind::Gitlab => &application.tools.gitlab,
         };
         let shown = provider_presentation(provider, tool);
-        let account = provider.account.clone().filter(|account| !account.is_empty());
-        let connected = account.is_some();
+        let connected = provider.account.as_ref().is_some_and(|account| !account.is_empty());
         let failed = provider.error.as_ref().is_some_and(|error| !error.is_empty());
         let waits = unavailable(&action::provider(kind), cx);
         let storage = application.credential_storage_available;
-        let description = match &account {
-            Some(account) if !failed => {
+        let description = match &shown.account {
+            Some(account) => {
                 let parts = [
                     div().child("Authenticated as ").into_any_element(),
                     self.account(look, kind, account, cx).into_any_element(),
                 ];
-                let paused =
-                    (!provider.enabled).then(|| div().child(" · Repository scans paused").into_any_element());
-                inline(parts).children(paused).into_any_element()
+                // A word at a time, so the line wraps as text does.
+                inline(parts.into_iter().chain(words(&shown.description))).into_any_element()
             }
-            _ => div()
+            None => div()
                 .id(SharedString::from(format!("status-{title}")))
                 .when(failed, |this| this.role(Role::Alert))
                 .child(shown.description)
                 .into_any_element(),
         };
+        let signed_in = tool.available && tool.signed_in == Some(true);
         let toggle = Switch::new(
             SharedString::from(format!("enable-{title}")),
             format!("Enable {title} repository scans"),
             connected && provider.enabled,
             move |on, window, cx| {
                 if !connected {
+                    // The CLI's sign-in is all that is needed; Connect in the details takes a token instead.
+                    if signed_in {
+                        let notice = format!("{title} connected from your signed-in CLI.");
+                        let body = json!({ "kind": kind, "useCli": true });
+                        let change = Change::new("providers/connect", body, notice);
+                        return change_application(change.key(action::provider(kind)), cx);
+                    }
                     return connect(kind, window, cx);
                 }
                 let notice = format!("{title} scans {}.", if on { "enabled" } else { "paused" });

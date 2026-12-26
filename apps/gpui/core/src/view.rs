@@ -18,7 +18,7 @@ use crate::{
         TargetKind, UpdateStatus, literals, vendor_updatable,
     },
     release::{ReleaseAgeKind, release_age},
-    text::{Tone, compare, month_day, noun, plural, time_ms},
+    text::{Tone, compare, local_format, month_day, noun, plural, time_ms},
     upgrade::{dependency_upgrade_command, global_upgrade_command},
     versions::{parse_semver, update_badge, version_at_least},
 };
@@ -705,16 +705,35 @@ pub fn finding_total<'a>(findings: impl IntoIterator<Item = &'a Finding>, device
     counts.updates + counts.advisories + counts.lifecycle + counts.other + counts.incomplete
 }
 
-/// Whether a finding appeared after its target's previous successful scan. `Some(None)` means the latest
-/// success was the first, so everything is new; `None` (older evidence) is unknown, so nothing is.
-pub fn is_new_finding(finding: &Finding, previous_success: Option<Option<&str>>) -> bool {
-    match previous_success {
-        None => false,
-        Some(None) => true,
-        Some(Some(previous)) => time_ms(&finding.detected_at)
-            .zip(time_ms(previous))
-            .is_some_and(|(detected, previous)| detected > previous),
+/// Whether the owner has not seen a finding yet: detected after the time they last marked everything as
+/// seen. Until they first do, new means found after the target's previous successful scan. `Some(None)`
+/// means the latest success was the first, so everything is new; `None` (older evidence) is unknown, so
+/// nothing is.
+pub fn is_new_finding(
+    finding: &Finding,
+    previous_success: Option<Option<&str>>,
+    reviewed_at: Option<&str>,
+) -> bool {
+    let after = |time| {
+        time_ms(&finding.detected_at).zip(time_ms(time)).is_some_and(|(detected, time)| detected > time)
+    };
+    match (reviewed_at, previous_success) {
+        (Some(reviewed), _) => after(reviewed),
+        (None, None) => false,
+        (None, Some(None)) => true,
+        (None, Some(Some(previous))) => after(previous),
     }
+}
+/// The latest detection among findings on screen: what "Mark all as seen" records, so one that arrives
+/// while the owner is reading stays new. `None` when no time can be read.
+pub fn newest_detection(findings: &[Finding]) -> Option<&str> {
+    let times = findings.iter().rev().filter_map(|finding| Some((time_ms(&finding.detected_at)?, finding)));
+    times.max_by_key(|(time, _)| *time).map(|(_, finding)| finding.detected_at.as_str())
+}
+
+/// The last part of an advisory's address, which names it.
+pub fn advisory_name(url: &str) -> &str {
+    url.split('/').rfind(|part| !part.is_empty()).unwrap_or("Advisory")
 }
 
 pub(crate) fn concerns_dependency(finding: &Finding, dependency: &Dependency) -> bool {
@@ -952,6 +971,24 @@ pub fn failed_target_count(snapshot: &MonitoringSnapshot) -> usize {
     usize::from(pc) + snapshot.projects.iter().filter(|project| retryable(&project.evidence)).count()
 }
 
+/// Targets other than `except` whose checks failed or left gaps. The idle scan line names only the last
+/// scan, so without this a success would cover up a failure just before it.
+pub fn unfinished_target_count(
+    snapshot: &MonitoringSnapshot,
+    matches: impl Fn(TargetKind, &str) -> bool,
+    except: &str,
+) -> usize {
+    let Inventory { evidence, update_evidence, .. } = &snapshot.inventory;
+    let pc = retryable(evidence) || update_evidence.as_ref().is_some_and(retryable);
+    let projects = snapshot.projects.iter();
+    let projects =
+        projects.map(|project| (TargetKind::Project, project.id.as_str(), retryable(&project.evidence)));
+    std::iter::once((TargetKind::Pc, snapshot.device.id.as_str(), pc))
+        .chain(projects)
+        .filter(|(kind, id, failed)| *failed && *id != except && matches(*kind, id))
+        .count()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct AttentionGroup {
     pub id: String,
@@ -963,18 +1000,26 @@ pub struct AttentionGroup {
     pub counts: FindingCounts,
     pub active: bool,
     pub queued: bool,
+    /// Its evidence is out of date and no scan of it is running or waiting.
+    pub stale: bool,
 }
 impl AttentionGroup {
     /// How a list names the group: the PC the window is on reads "This PC".
     pub fn title(&self) -> &str {
         if self.kind == TargetKind::Pc { "This PC" } else { &self.label }
     }
+    /// Whether it is listed only because its evidence is out of date: its last checks did finish.
+    pub fn only_stale(&self) -> bool {
+        self.stale && self.counts.incomplete == 0
+    }
 }
 
+/// Pass `now` to also list, under all, targets with nothing to show but evidence that is out of date.
 pub fn attention_groups(
     snapshot: &MonitoringSnapshot,
     filter: AttentionFilter,
     query: &str,
+    now: Option<i64>,
 ) -> Vec<Arc<AttentionGroup>> {
     let search = query.trim().to_lowercase();
     let kind = match filter {
@@ -990,6 +1035,8 @@ pub fn attention_groups(
     } else {
         snapshot.findings.iter().collect()
     };
+    let settings = &snapshot.settings;
+    let reviewed_at = settings.reviewed_at.as_deref();
     // Snoozed and ignored findings appear only in their own view.
     let hidden_view = filter == AttentionFilter::Suppressed;
     // A snoozed incomplete check takes its target out of the incomplete count; its evidence keeps its status.
@@ -1014,7 +1061,7 @@ pub fn attention_groups(
                 finding.subject_id == id
                     && finding.rule_id.is_some() == hidden_view
                     && kind.is_none_or(|kind| finding.kind == kind)
-                    && (filter != AttentionFilter::New || is_new_finding(finding, since))
+                    && (filter != AttentionFilter::New || is_new_finding(finding, since, reviewed_at))
                     && (matches_target
                         || format!(
                             "{} {} {} {}",
@@ -1031,8 +1078,13 @@ pub fn attention_groups(
         findings.sort_by(compare_findings);
         let active = scanning(snapshot, id) || evidence.status == EvidenceStatus::Scanning;
         let queued = queued(snapshot, id);
+        let interval =
+            if project.is_some() { settings.project_interval_minutes } else { settings.pc_interval_minutes };
+        let stale = !active
+            && !queued
+            && now.is_some_and(|now| evidence_stale(evidence.last_success.as_deref(), interval, now));
         let listed = match filter {
-            AttentionFilter::All => incomplete || active || queued,
+            AttentionFilter::All => incomplete || active || queued || stale,
             AttentionFilter::Coverage => incomplete,
             _ => false,
         };
@@ -1059,6 +1111,7 @@ pub fn attention_groups(
             counts,
             active,
             queued,
+            stale,
         }))
     };
     let Inventory { evidence, update_evidence, .. } = &snapshot.inventory;
@@ -1097,7 +1150,7 @@ pub fn local_only_filter(filter: AttentionFilter) -> bool {
 }
 
 /// What a rule says about its finding: until when it is snoozed, or why it is ignored.
-pub fn rule_label(rule: &FindingRule) -> String {
+pub fn rule_label(rule: &FindingRule, now: i64) -> String {
     if rule.mode == RuleMode::Ignore {
         return match rule.reason.as_deref() {
             Some(reason) if !reason.is_empty() => format!("Ignored: {reason}"),
@@ -1108,7 +1161,10 @@ pub fn rule_label(rule: &FindingRule) -> String {
         return format!("Snoozed until a version newer than {version}");
     }
     match rule.until.as_deref().and_then(time_ms) {
-        Some(until) => format!("Snoozed until {}", month_day(until)),
+        Some(until) if local_format(until, "%Y") == local_format(now, "%Y") => {
+            format!("Snoozed until {}", month_day(until))
+        }
+        Some(until) => format!("Snoozed until {}", local_format(until, "%b %-d, %Y")),
         None => "Snoozed".into(),
     }
 }
