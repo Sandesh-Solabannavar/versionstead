@@ -352,3 +352,31 @@ test("Bun project registry configuration blocks scoped, private and unsupported 
     assert(!inputs.dependencies.some((d) => d.origin === "registry"));
   }
 });
+
+test("a Bun cache or lockfile setting leaves the packages checked, and a setting that cannot be read is an error, never a clean result", async () => {
+  for (const config of [
+    "[install.cache]\ndisable = false",
+    '[install.cache]\ndir = "~/.bun/install/cache"\ndisableManifest = true',
+    "[install.lockfile]\nsave = true",
+  ]) {
+    const inputs = await inspectProjectFiles(read({ ...fixture(), "bunfig.toml": config }));
+    assert.equal(inputs.dependencies.find((d) => d.name === "shared").origin, "registry", config);
+    assert.deepEqual(inputs.errors, [], config);
+  }
+  // Which registry these name cannot be told without a TOML parser, so nothing is called public.
+  for (const config of [
+    '[install.registry]\nurl = "https://registry.npmjs.org"',
+    'install.registry = "https://private.example"',
+    '[install]\nregistry = { url = "https://registry.npmjs.org" }',
+  ]) {
+    const inputs = await inspectProjectFiles(read({ ...fixture(), "bunfig.toml": config }));
+    assert(!inputs.dependencies.some((d) => d.origin === "registry"), config);
+    assert.match(inputs.errors.join("\n"), /bunfig\.toml/, config);
+    assert.doesNotMatch(inputs.errors.join("\n"), /private\.example/, "No setting is quoted");
+  }
+  // A registry the owner named is theirs to check: a coverage note, as before, and no error.
+  const named = await inspectProjectFiles(
+    read({ ...fixture(), "bunfig.toml": '[install]\nregistry = "https://private.example"' }),
+  );
+  assert.deepEqual(named.errors, []);
+});

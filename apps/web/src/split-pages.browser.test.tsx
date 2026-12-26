@@ -1483,3 +1483,43 @@ test("Export copies the chosen format for the chosen scope, and Save file hands 
   expect(saved[0]!.address).toMatch(/^blob:/);
   await expect.element(dialog).not.toBeInTheDocument();
 });
+
+test("the dependency view chosen for a project is kept through a reload", async () => {
+  const history = createMemoryHistory({ initialEntries: ["/projects"] });
+  open("/projects", snapshot, history);
+  await expect.element(heading("shop")).toBeVisible();
+  const all = page
+    .getByRole("group", { name: "shop dependency visibility" })
+    .getByRole("button", { name: /^All/ });
+  await expect.element(all).toHaveAttribute("aria-pressed", "false");
+  await userEvent.click(all);
+  await expect.element(all).toHaveAttribute("aria-pressed", "true");
+
+  reload(history);
+  await expect.element(heading("shop")).toBeVisible();
+  await expect.element(all).toHaveAttribute("aria-pressed", "true");
+});
+
+test("the Ignore dialog and its result count every finding the rules hide, not one per advisory", async () => {
+  // One of vite's two advisories is in two installed versions: two rules, three findings.
+  const copies = (): MonitoringSnapshot => ({
+    ...snapshot(),
+    findings: [
+      ...snapshot().findings,
+      finding("a2", "shop", "vite", {
+        severity: "critical",
+        installedVersion: "2.0.0",
+        advisoryUrl: "https://example.test/a",
+      }),
+    ],
+  });
+  open("/", copies);
+  await expect.element(heading("vite")).toBeVisible();
+  await userEvent.click(row("vite"), { button: "right" });
+  await page.getByRole("menuitem", { name: "Ignore…" }).click();
+  await expect.element(page.getByRole("heading", { name: "Ignore 3 findings?" })).toBeVisible();
+  await userEvent.fill(page.getByLabelText(/^Reason/), "Not reachable here");
+  await userEvent.click(page.getByRole("button", { name: "Ignore 3 findings" }));
+  await expect.element(page.getByText(/3 findings ignored/)).toBeVisible();
+  expect(posted.length).toBe(2);
+});

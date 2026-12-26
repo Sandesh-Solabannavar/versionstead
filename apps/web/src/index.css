@@ -2755,6 +2755,12 @@ input {
   position: relative;
   z-index: 1;
 }
+/* A long note ("Release date unknown, first seen ... wait until ...") wraps inside its column. */
+.tool-row-status [data-slot="badge"] {
+  flex-shrink: 1;
+  justify-content: flex-start;
+  white-space: normal;
+}
 .tool-row-chevron {
   flex-shrink: 0;
   width: 15px;
@@ -2795,8 +2801,10 @@ input {
   .tool-row td.tool-row-version {
     padding: 8px 8px 0 64px;
   }
+  /* Its own line under the version, so a long note never covers the new version. */
   .tool-row td.tool-row-status {
-    padding: 8px 14px 0 8px;
+    grid-column: 1 / -1;
+    padding: 8px 14px 0 64px;
   }
   .tool-row td.tool-row-action {
     grid-row: 1;
@@ -2804,7 +2812,7 @@ input {
     align-self: center;
   }
   .tool-row-status .package-checks {
-    justify-content: flex-end;
+    max-width: none;
   }
 }
 /* A connected PC's page: notices above its tools, and its projects below them. */

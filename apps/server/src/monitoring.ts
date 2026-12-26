@@ -480,16 +480,18 @@ export class MonitoringCoordinator {
       attempt.finishedAt = timestamp();
       attempt.errors = ["The coordinator stopped before this scan finished."];
     }
-    for (const evidence of [
-      this.state.inventory.evidence,
-      this.state.inventory.updateEvidence,
-      ...this.state.projects.map((p) => p.evidence),
-    ]) {
+    for (const [id, evidence] of [
+      ["pc", this.state.inventory.evidence],
+      ["pc", this.state.inventory.updateEvidence],
+      ...this.state.projects.map((p) => [p.id, p.evidence] as const),
+    ] as const) {
       if (evidence.status === "scanning") {
         evidence.status = "failed";
         evidence.errors = [
           "The coordinator stopped before this scan finished; previous evidence is retained.",
         ];
+        // Overdue at once, so the schedule runs it again instead of waiting out the interval.
+        this.due[id] = Date.now();
       }
     }
     this.pruneNotifications();
@@ -810,7 +812,13 @@ export class MonitoringCoordinator {
           );
         ({ result, checked } = await ask(checked.latestVersion));
       }
-      const deprecated = result.signals?.get(checked.id)?.deprecated;
+      const signals = result.signals?.get(checked.id);
+      const deprecated = signals?.deprecated;
+      // The registry answered and does not list this release: there is nothing to call checked.
+      if (signals && deprecated === undefined)
+        throw new InputError(
+          `The public npm registry lists no release ${checked.resolved!} of this package, so nothing was checked. Ask without a version for the latest release.`,
+        );
       return {
         name,
         version: checked.resolved!,
@@ -1271,6 +1279,9 @@ export class MonitoringCoordinator {
     // An owner's request for the target now scanning runs again afterwards; scheduled ones do not.
     if (id !== this.active || manual) {
       this.queue.set(id, manual || this.queue.get(id) === true);
+      // The queue is not saved. What the owner asked for is due from now until it starts, so a
+      // coordinator that is killed first still runs it after the restart.
+      if (manual) this.due[id] = Date.now();
       this.emit("progress");
     }
   }

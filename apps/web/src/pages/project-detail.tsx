@@ -13,6 +13,7 @@ import { PathText } from "../components/path-text";
 import { ToolIcon } from "../components/tool-icons";
 import { MenuItem } from "../components/ui/menu";
 import { Switch } from "../components/ui/switch";
+import { usePlaceState } from "../lib/place-state";
 import { useLiveMonitoringSnapshot, useMonitoring } from "../monitoring";
 import { actionKeys } from "../monitoring-actions";
 import {
@@ -764,7 +765,11 @@ export function ProjectDetail({
   const { connection, pending, mutate } = useMonitoring();
   const own = useLiveMonitoringSnapshot();
   const snapshot = remote ?? own;
-  const [chosen, setChosen] = useState<DependencyView | null>(null);
+  // Kept like the selected row is: a reload or Back shows the view that was open.
+  const [chosen, setChosen] = usePlaceState<DependencyView | null>(
+    `project.view.${project.id}`,
+    null,
+  );
   const [upgrading, setUpgrading] = useState(false);
   const tabs = useRef<HTMLDivElement>(null);
   const cooldownDays = snapshot?.settings.releaseCooldownDays ?? 3;

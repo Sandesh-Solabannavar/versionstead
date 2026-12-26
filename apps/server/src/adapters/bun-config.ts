@@ -16,6 +16,9 @@ function publicUrl(value: string) {
   }
 }
 
+// Tables of [install] that say nothing about where a package comes from.
+const elsewhere = ["install.cache", "install.lockfile", "install.security"];
+
 export function decodeBunConfiguration(text: string) {
   let globalDir: string | null = null;
   let registry: GlobalToolSource["registry"] | null = null;
@@ -25,8 +28,13 @@ export function decodeBunConfiguration(text: string) {
   // ponytail: literal single-line Bun settings are supported; add TOML parsing when real configs need other forms.
   let section = "";
   for (const line of text.split(/\r?\n/)) {
-    // Valid dotted/quoted TOML settings need a parser before their registry can be trusted.
-    if (/^\s*["']?install(?:["']?\s*\.|["']?\s*=)/.test(line)) unsupported = true;
+    // Valid dotted/quoted TOML settings need a parser before their registry can be trusted. Only
+    // install.registry and install.scopes choose a registry (bun.com/docs/runtime/bunfig), so a
+    // plain dotted key for anything else, such as install.exact, changes nothing here.
+    if (
+      /^\s*(?:["']install["']|install\s*=|install\s*\.\s*(?:["']|registry\b|scopes\b))/.test(line)
+    )
+      unsupported = true;
     if (
       !line.trim().startsWith("#") &&
       /globalDir|\\[uUx]/.test(line) &&
@@ -36,7 +44,7 @@ export function decodeBunConfiguration(text: string) {
     const heading = /^\s*\[([^\]]+)\]\s*(?:#.*)?$/.exec(line);
     if (heading) {
       section = heading[1]!;
-      if (/install/.test(section) && !["install", "install.scopes"].includes(section))
+      if (/install/.test(section) && !["install", "install.scopes", ...elsewhere].includes(section))
         unsupported = true;
       continue;
     }

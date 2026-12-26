@@ -103,7 +103,8 @@ test("a coding agent reads findings with their evidence and rescans after a fix"
         dependencies.map((d) => [
           d.id,
           {
-            deprecated: undefined,
+            // The registry lists the releases a package check asks about, with no deprecation.
+            deprecated: d.id === "package-check" ? null : undefined,
             installScript: null,
             candidateDeprecated: undefined,
             candidateAdvisories,

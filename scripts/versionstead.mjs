@@ -14,7 +14,9 @@ const workspace = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const dist = (file) => pathToFileURL(resolve(workspace, "apps/server/dist", file)).href;
 // The installed app runs this script with its own exe and ELECTRON_RUN_AS_NODE=1.
 const electron = process.versions.electron !== undefined;
-const fail = (message, code = 1) => {
+// For findings and scan, 1 means a finding is open; a command that could not run confirms nothing (3).
+const failed = ["findings", "scan"].includes(process.argv[2]) ? 3 : 1;
+const fail = (message, code = failed) => {
   console.error(message);
   process.exit(code);
 };
@@ -213,7 +215,8 @@ try {
         dataDir: resolveData(),
         out,
         err: (line) => console.error(line),
-        service: (sink, report) => service("status", { sink, report }),
+        // With this command's data directory, so a service installed for another one is not reported as this one's.
+        service: (sink, report) => service("status", { sink, report, dataDir: context.dataDir }),
       };
       if (command.kind === "pair") process.exitCode = await cli.pairCommand(context);
       else if (command.kind === "mcp")
@@ -250,5 +253,5 @@ try {
       ? error.message
       : "The command failed. Run versionstead status for details.",
   );
-  process.exitCode = 1;
+  process.exitCode = failed;
 }

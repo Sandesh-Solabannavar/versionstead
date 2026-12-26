@@ -78,8 +78,9 @@ test("a package is checked at its latest release or a named one, through the pub
       url: "https://osv.dev/vulnerability/GHSA-aaaa-bbbb-cccc",
     },
   ]);
-  // A release the registry does not list was not checked for deprecation, and says so by absence.
-  assert.equal("deprecated" in (await coordinator.checkPackage("example", "1.5.0")), false);
+  // A release the registry does not list does not exist: "checked, no advisories" would be a
+  // clean answer about nothing, which an agent that invented the version would trust.
+  await assert.rejects(coordinator.checkPackage("example", "1.5.0"), /lists no release 1\.5\.0/);
   assert.ok(asked.includes("example@2.0.0") && asked.includes("example@1.0.0"));
 
   await assert.rejects(coordinator.checkPackage("missing"), /named no latest release/);

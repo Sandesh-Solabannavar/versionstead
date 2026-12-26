@@ -291,6 +291,10 @@ export async function checkNativeVersions(
       ...safeEnvironment(),
       npm_config_userconfig: userConfig,
       npm_config_globalconfig: globalConfig,
+      // npm writes a debug log naming the project's folder on every run and removes the owner's oldest
+      // past ten, and bun outdated writes registry metadata to its cache: both go to this run's folder.
+      npm_config_logs_dir: join(configuration, "npm-logs"),
+      BUN_INSTALL_CACHE_DIR: join(configuration, "bun-cache"),
       ...(pnpm11 ? { pnpm_config_pm_on_fail: "ignore", pnpm_config_fetch_timeout: "12000" } : {}),
     };
     const groups = new Map<string, Dependency[]>();
