@@ -38,7 +38,7 @@ import {
   useTableSort,
   WorkspaceSkeleton,
 } from "./shared";
-import { filterScans, scanFindings, scanTargets } from "../scan-timeline";
+import { filterScans, scanFindings, scanTargets, uncheckedScan } from "../scan-timeline";
 import { ScanTimeline } from "./scan-timeline-view";
 import { useLoginItem } from "../login-item";
 import { useApplication } from "../application";
@@ -166,8 +166,7 @@ export function Service() {
           <dd>
             {last ? (
               <>
-                {last.targetLabel}{" "}
-                {last.cancelled ? <Badge>Cancelled</Badge> : <EvidenceBadge status={last.status} />}
+                {last.targetLabel} <ScanOutcome scan={last} />
               </>
             ) : (
               "No scans have been attempted"
@@ -461,7 +460,7 @@ function ScanTable({ sort }: { sort: ReturnType<typeof useTableSort<Scan>> }) {
               : "Not finished"}
           </td>
           <td>
-            {scan.cancelled ? <Badge>Cancelled</Badge> : <EvidenceBadge status={scan.status} />}
+            <ScanOutcome scan={scan} />
           </td>
           <td>
             <ScanFindings scan={scan} />
@@ -479,7 +478,7 @@ function ScanTable({ sort }: { sort: ReturnType<typeof useTableSort<Scan>> }) {
             ))}
             {scan.coverage.length > 0 ? (
               <details className="scan-coverage">
-                <summary>{plural(scan.coverage.length, "check")} covered</summary>
+                <summary>{plural(scan.coverage.length, "coverage note")}</summary>
                 {scan.coverage.join(" · ")}
               </details>
             ) : (
@@ -490,6 +489,13 @@ function ScanTable({ sort }: { sort: ReturnType<typeof useTableSort<Scan>> }) {
       )}
     />
   );
+}
+
+function ScanOutcome({ scan }: { scan: Pick<Scan, "status" | "cancelled" | "findings"> }) {
+  if (scan.cancelled) return <Badge>Cancelled</Badge>;
+  // Not the reassuring "Collected": the inputs were read, and nothing in them could be checked.
+  if (uncheckedScan(scan)) return <Badge tone="warning">Not checked</Badge>;
+  return <EvidenceBadge status={scan.status} />;
 }
 
 function ScanFindings({ scan }: { scan: Scan }) {

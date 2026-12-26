@@ -150,6 +150,18 @@ test("scan history is filtered by target and by outcome, and names each target o
   ]);
 });
 
+test("a scan in which no package could be checked is not a complete one", () => {
+  const findings = { open: 0, opened: 0, resolved: 0, nothingChecked: true };
+  const unchecked = scan("app", -10, { findings });
+  assert.deepEqual(filterScans([unchecked], "all", "complete"), []);
+  assert.deepEqual(filterScans([unchecked], "all", "partial"), [unchecked]);
+  const { rows } = scanTimeline(snapshot({ history: [unchecked] }), now);
+  assert.equal(rows[1]!.marks[0]!.outcome, "partial");
+  // A scan that failed stays a failed one.
+  const failed = scan("app", -10, { status: "failed", findings });
+  assert.deepEqual(filterScans([failed], "all", "failed"), [failed]);
+});
+
 test("an attempt's findings read as open, new and resolved, or as not recorded", () => {
   assert.equal(scanFindings(scan("app", -10)), null);
   const counts = (open: number, opened: number, resolved: number) =>

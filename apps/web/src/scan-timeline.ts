@@ -37,12 +37,18 @@ const ranks: readonly TimelineOutcome[] = [
   "complete",
 ];
 
-const outcome = (scan: Pick<ScanRecord, "status" | "cancelled">): TimelineOutcome =>
+/** The inputs were read but no package could be checked: such a scan is never shown as a clean one. */
+export const uncheckedScan = (scan: Pick<ScanRecord, "status" | "findings">) =>
+  scan.status === "complete" && scan.findings?.nothingChecked === true;
+
+const outcome = (scan: Pick<ScanRecord, "status" | "cancelled" | "findings">): TimelineOutcome =>
   scan.cancelled
     ? "cancelled"
-    : scan.status === "complete" || scan.status === "scanning" || scan.status === "failed"
-      ? scan.status
-      : "partial";
+    : uncheckedScan(scan)
+      ? "partial"
+      : scan.status === "complete" || scan.status === "scanning" || scan.status === "failed"
+        ? scan.status
+        : "partial";
 
 /**
  * Recent and planned scans for each current target, over about three schedule steps back and two
@@ -133,11 +139,9 @@ export function scanTimeline(
 }
 
 /** Scan history narrowed to one target ("all" for every target) and one outcome ("any" for every outcome). */
-export function filterScans<T extends Pick<ScanRecord, "targetId" | "status" | "cancelled">>(
-  history: readonly T[],
-  target: string,
-  result: string,
-): T[] {
+export function filterScans<
+  T extends Pick<ScanRecord, "targetId" | "status" | "cancelled" | "findings">,
+>(history: readonly T[], target: string, result: string): T[] {
   return history.filter(
     (scan) =>
       (target === "all" || scan.targetId === target) &&

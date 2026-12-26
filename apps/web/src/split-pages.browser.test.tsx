@@ -1223,6 +1223,37 @@ test("a column heading sorts its table: ascending, descending, then the order it
   expect(targets()).toEqual(["api", "shop"]);
 });
 
+test("scan history does not call a scan that could check no package collected, or its notes checks", async () => {
+  open("/service", () => ({
+    ...snapshot(),
+    history: [
+      {
+        id: "scan-private",
+        kind: "project" as const,
+        targetId: "api",
+        targetLabel: "api",
+        startedAt: new Date(Date.now() - 60_000).toISOString(),
+        finishedAt: new Date(Date.now() - 50_000).toISOString(),
+        status: "complete" as const,
+        coverage: ["Versions: not covered", "Advisories: not covered"],
+        errors: [],
+        findings: { open: 0, opened: 0, resolved: 0, nothingChecked: true },
+      },
+    ],
+  }));
+  const region = page.getByRole("region", { name: "Scan history" });
+  const line = () => region.element().querySelector("tbody tr")?.textContent ?? "";
+  await expect.poll(line).toContain("Nothing checked");
+  expect(line()).toContain("Not checked");
+  expect(line()).toContain("2 coverage notes");
+  expect(line()).not.toContain("Collected");
+  // The newest attempt is summarized above the table in the same words.
+  const last = [...document.querySelectorAll("dt")].find(
+    (term) => term.textContent === "Last scan",
+  );
+  expect(last?.parentElement?.textContent).toContain("Not checked");
+});
+
 test("scan history narrows to one target or outcome, and says how an attempt started and what it found", async () => {
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
   open("/service", () => ({

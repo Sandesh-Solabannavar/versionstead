@@ -1,3 +1,4 @@
+import { nothingChecked, outsidePublic } from "@versionstead/contracts/attention";
 import type { Finding, MonitoringSnapshot, Project } from "@versionstead/contracts/monitoring";
 
 /** What the command line and the MCP tools call this computer; every other target is a project id. */
@@ -31,13 +32,6 @@ function distinct(findings: readonly Finding[], project: Project | null): Findin
     ]);
   return [...new Map(findings.map((f) => [key(f), f])).values()];
 }
-
-// Git and private packages: no public source can check them, so they are counted, never called clean.
-const outsidePublic = (item: Project["dependencies"][number]) =>
-  item.origin === "git" || item.origin === "unknown";
-/** The project has packages and none could be checked: its lack of findings says nothing. */
-export const nothingChecked = (project: Pick<Project, "dependencies">) =>
-  project.dependencies.length > 0 && project.dependencies.every(outsidePublic);
 
 export function select(snapshot: MonitoringSnapshot, target: string) {
   const project = snapshot.projects.find((item) => item.id === target) ?? null;

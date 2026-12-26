@@ -6,6 +6,7 @@ import {
   attentionCounts,
   dependencyUpgradeCommand,
   highestVersion,
+  nothingChecked,
   parseSemver,
   projectScanInterval,
 } from "@versionstead/contracts/attention";
@@ -89,7 +90,7 @@ import { isCve, loadExploited } from "./adapters/exploited.ts";
 import type { ProviderAlert, ProviderAlerts } from "./adapters/repositories.ts";
 import { nodeConflict, pcRuntimes } from "./adapters/runtimes.ts";
 import { StartupFailure } from "./runtime.ts";
-import { nothingChecked, severities } from "./targets.ts";
+import { severities } from "./targets.ts";
 export { InputError } from "./adapters/projects.ts";
 
 type Mutable<T> = T extends readonly (infer U)[]
