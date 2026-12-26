@@ -1171,7 +1171,12 @@ test("paired PCs never receive the owner's quiet hours, digest time, or what the
     assert.equal("reviewedAt" in shared.settings, false, String(features));
     assert.equal(shared.settings.paused, true, "everything else a receiving PC reads stays");
     assert.equal(shared.settings.notificationScope, "advisories");
-    assert.equal(/22:13|06:47|17:41/.test(JSON.stringify(shared)), false, "no copy of the times");
+    // Quoted, as a setting's value is: a scan time such as 08:17:41 is not a copy of the digest time.
+    assert.equal(
+      /"(22:13|06:47|17:41)"/.test(JSON.stringify(shared)),
+      false,
+      "no copy of the times",
+    );
   }
 });
 
