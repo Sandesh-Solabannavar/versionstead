@@ -589,8 +589,8 @@ export function Attention() {
                               ? "Evidence could not be read"
                               : "Loading evidence…"}{" "}
                         · Last received {timestamp(computer.checkedAt)}
-                        {/* The reason itself: a PC that ended the pairing is not unreachable. */}
-                        {computer.error ? ` · ${computer.error} Earlier evidence is kept.` : ""}
+                        {/* The reason itself, which already says the evidence is kept: a PC that ended the pairing is not unreachable. */}
+                        {computer.error ? ` · ${computer.error}` : ""}
                       </p>
                     </div>
                     <Button
