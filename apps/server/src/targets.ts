@@ -32,21 +32,24 @@ function distinct(findings: readonly Finding[], project: Project | null): Findin
   return [...new Map(findings.map((f) => [key(f), f])).values()];
 }
 
+// Git and private packages: no public source can check them, so they are counted, never called clean.
+const outsidePublic = (item: Project["dependencies"][number]) =>
+  item.origin === "git" || item.origin === "unknown";
+/** The project has packages and none could be checked: its lack of findings says nothing. */
+export const nothingChecked = (project: Pick<Project, "dependencies">) =>
+  project.dependencies.length > 0 && project.dependencies.every(outsidePublic);
+
 export function select(snapshot: MonitoringSnapshot, target: string) {
   const project = snapshot.projects.find((item) => item.id === target) ?? null;
   if (!project && target !== THIS_PC) return null;
   const subjectId = project?.id ?? snapshot.device.id;
   const all = snapshot.findings.filter((finding) => finding.subjectId === subjectId);
-  // Git and private packages: no public source can check them, so they are counted, never called clean.
-  const outside = (project?.dependencies ?? []).filter(
-    (item) => item.origin === "git" || item.origin === "unknown",
-  );
+  const outside = (project?.dependencies ?? []).filter(outsidePublic);
   return {
     project,
     subjectId,
     outsidePublicChecks: new Set(outside.map((item) => item.packageName)).size,
-    /** The project has packages and none could be checked: its lack of findings says nothing. */
-    nothingChecked: outside.length > 0 && outside.length === project!.dependencies.length,
+    nothingChecked: !!project && nothingChecked(project),
     visible: distinct(
       all.filter((finding) => finding.ruleId === undefined),
       project,

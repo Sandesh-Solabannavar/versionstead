@@ -809,7 +809,22 @@ snapshots:
   );
   const uncheckedJson = await run(findingsCommand, { target: project.id, json: true });
   assert.equal(JSON.parse(uncheckedJson.out).targets[0].outsidePublicChecks, 1);
+  // The scan itself records it as an incomplete check, so the window and the tools show it too, and
+  // neither the target's line nor its history row reads as a clean result.
+  const [gap] = JSON.parse(uncheckedJson.out).targets[0].findings;
+  assert.equal(gap.kind, "coverage");
+  assert.match(gap.description, /^None of this project's packages could be checked/);
+  assert.match(
+    unchecked.out,
+    /complete, last attempt \S+, but none of its packages could be checked/,
+  );
+  assert.equal(coordinator.snapshot().history[0].findings?.nothingChecked, true);
   await rm(join(projectRoot, ".npmrc"));
+  // Checked again from the public registry, the gap is gone.
+  const rechecked = await run(scanCommand, { target: project.id, wait: true });
+  assert.equal(rechecked.code, 0);
+  assert.doesNotMatch(rechecked.out, /could be checked/);
+  assert.equal(coordinator.snapshot().history[0].findings?.nothingChecked, undefined);
 
   const queued = await run(scanCommand, { target: project.id });
   assert.equal(queued.code, 0);

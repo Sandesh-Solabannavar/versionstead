@@ -500,7 +500,7 @@ export async function findingsCommand(
         target.updateEvidence
           ? `installed software ${checkState(target.evidence)}; update checks ${checkState(target.updateEvidence)}`
           : checkState(target.evidence)
-      }`,
+      }${target.nothingChecked ? ", but none of its packages could be checked" : ""}`,
     );
     for (const f of target.findings)
       context.out(
