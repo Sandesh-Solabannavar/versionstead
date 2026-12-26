@@ -1301,6 +1301,24 @@ test(
   },
 );
 
+test("every page the interface has is served, so a reload or a direct address finds it", async () => {
+  const { readWebFile } = await import("../dist/web-files.js");
+  const router = await readFile(new URL("../../web/src/router.tsx", import.meta.url), "utf8");
+  const pages = [...router.matchAll(/^  path: "([^"]+)",$/gm)].map(([, path]) =>
+    path!.replace("$computerId", "0b94c2f1-45ef-43d1-9ddc-a3ca661c08dd"),
+  );
+  assert.ok(pages.length > 10 && pages.includes("/find"), "The router's pages were read");
+  const webRoot = await mkdtemp(join(tmpdir(), "versionstead-test-"));
+  try {
+    await writeFile(join(webRoot, "index.html"), "<main>Versionstead</main>");
+    const missing = [];
+    for (const page of pages) if (!(await readWebFile(webRoot, page))) missing.push(page);
+    assert.deepEqual(missing, []);
+  } finally {
+    await rm(webRoot, { recursive: true, force: true });
+  }
+});
+
 test("static serving exposes built routes/assets, never arbitrary workspace paths", async () => {
   const webRoot = await mkdtemp(join(tmpdir(), "versionstead-test-"));
   await mkdir(join(webRoot, "assets"));
