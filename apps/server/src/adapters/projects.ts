@@ -1243,6 +1243,12 @@ async function bunInputs(
       throw new InputError("Bun project registry configuration cannot be read safely.");
     }
     const privateRegistry = configuration.registry !== null && configuration.registry !== "public";
+    // A registry the owner named is theirs to check. One that could not be read is a check that
+    // did not happen, and must not read as a clean result.
+    if (configuration.registry === "unknown")
+      errors.push(
+        "bunfig.toml has an install setting Versionstead cannot read, so this project's packages were not checked against public sources.",
+      );
     const blocked = new Set(configuration.blockedScopes);
     for (let index = 0; index < dependencies.length; index++) {
       const dep = dependencies[index]!;
