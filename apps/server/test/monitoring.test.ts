@@ -1544,6 +1544,61 @@ test("durable attempts preserve successful evidence on failure and restart; new 
   assert.equal(coordinator.snapshot().notifications.length, 1);
 });
 
+test("a scan cut off by a crash runs again after the restart, and so do the scans the owner asked for that had not started", async (t) => {
+  const root = await temporary(t);
+  const roots = [join(root, "first"), join(root, "second")];
+  for (const folder of roots) await npmFixture(folder);
+  let hold = false;
+  const releases: (() => void)[] = [];
+  const lookup = async (dependencies) => {
+    if (hold) await new Promise<void>((resolve) => releases.push(resolve));
+    return { dependencies, advisories: new Map(), coverage: [], errors: [] };
+  };
+  const before = new MonitoringCoordinator({
+    dataDir: join(root, "state"),
+    dependencyLookup: lookup,
+  });
+  t.after(async () => {
+    for (const release of releases) release();
+    await before.close();
+  });
+  before.changeSettings({ paused: true });
+  const projects = [];
+  for (const path of roots) projects.push(await before.addProject({ path, mode: "maintained" }));
+  for (const project of projects) await scan(before, project.id);
+  // Both were just scanned, so neither is due again for an hour.
+  before.changeSettings({ paused: false });
+  hold = true;
+  before.requestScan({ target: "projects" });
+  await waitFor(() => releases.length === 1);
+  assert.equal(before.progressSnapshot().scanProgress.active.targetId, projects[0].id);
+  assert.equal(before.progressSnapshot().scanProgress.queued.length, 1);
+
+  // What a kill leaves on disk: the saved state, read while the first scan is still running.
+  const reader = new MonitoringStorage(join(root, "state"));
+  const left = reader.read()!;
+  reader.close();
+  await mkdir(join(root, "restarted"));
+  const copy = new MonitoringStorage(join(root, "restarted"));
+  copy.write(left);
+  copy.close();
+  hold = false;
+  const after = new MonitoringCoordinator({
+    dataDir: join(root, "restarted"),
+    dependencyLookup: lookup,
+  });
+  t.after(() => after.close());
+  const evidence = () => after.snapshot().projects.map((project) => project.evidence);
+  assert.equal(evidence()[0].status, "failed");
+  const queuedAttempt = evidence()[1].lastAttempt;
+  // Nobody asks again: the schedule picks both up.
+  await waitFor(
+    () =>
+      evidence().every((item) => item.status === "complete") &&
+      evidence()[1].lastAttempt !== queuedAttempt,
+  );
+});
+
 test("single scan queue coalesces repeated requests and paused schedules catch up only once", async (t) => {
   let coordinator;
   t.after(() => coordinator?.close());
