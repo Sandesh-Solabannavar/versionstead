@@ -117,7 +117,9 @@ export function ruleLabel(
   rule: Pick<FindingRule, "mode" | "until" | "untilVersion" | "reason" | "pattern">,
   now = Date.now(),
 ): string {
-  const base = ruleEnd(rule, now);
+  // A snooze has a reason only when a paired PC made it: that PC's name.
+  const end = ruleEnd(rule, now);
+  const base = rule.mode === "snooze" && rule.reason ? `${end} (${rule.reason})` : end;
   return rule.pattern ? `${base} — rule for ${patternText(rule.pattern)}` : base;
 }
 

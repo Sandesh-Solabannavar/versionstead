@@ -2264,6 +2264,11 @@ test("snoozed and ignored findings leave counts and badges, and a snoozed gap ke
     "Ignored: Pinned for compatibility",
   );
   assert.equal(ruleLabel({ mode: "ignore" }), "Ignored");
+  // A snooze a paired PC made keeps that PC's name as its reason: the label says who made it.
+  assert.equal(
+    ruleLabel({ mode: "snooze", untilVersion: "1.3.0", reason: "From Desk" }),
+    "Snoozed until a version newer than 1.3.0 (From Desk)",
+  );
   // A rule without a readable end never throws while the page renders.
   assert.equal(ruleLabel({ mode: "snooze" }), "Snoozed");
   assert.equal(ruleLabel({ mode: "snooze", until: "not a date" }), "Snoozed");

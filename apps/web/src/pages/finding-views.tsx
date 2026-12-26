@@ -471,7 +471,10 @@ export const FindingsTable = memo(
               <td>
                 <FindingBadge finding={finding} cooldownDays={cooldownDays} />
                 {finding.ruleId !== undefined && rules.get(finding.ruleId) && (
-                  <span className="table-subtext">{ruleLabel(rules.get(finding.ruleId)!)}</span>
+                  <span className="table-subtext">
+                    {ruleLabel(rules.get(finding.ruleId)!)}, made{" "}
+                    {timestamp(rules.get(finding.ruleId)!.createdAt)}
+                  </span>
                 )}
               </td>
               {!compact && (
