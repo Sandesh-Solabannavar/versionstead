@@ -329,3 +329,52 @@ test("a tool row has a menu: its package's links, and snoozing its update withou
   // The menu did not open the row's details.
   expect(page.getByText("Installation evidence").elements().length).toBe(0);
 });
+
+test("a long release-wait note stays inside its own cell, beside the button and under the version", async () => {
+  const seen = new Date().toISOString();
+  show({
+    ...snapshot,
+    findings: [
+      {
+        id: "zeta-update",
+        kind: "update",
+        severity: "low",
+        subjectId: "pc",
+        subjectLabel: "My PC",
+        name: "zeta",
+        packageName: "zeta",
+        installedVersion: "1.0.0",
+        availableVersion: "2.0.0",
+        source: "npm global",
+        description: "zeta 2.0.0 is available",
+        advisoryUrl: null,
+        detectedAt: seen,
+        lastSeenAt: seen,
+      },
+    ],
+  });
+  const note = page.getByText(/^Release date unknown, first seen/);
+  const overlap = (a: DOMRect, b: DOMRect) =>
+    a.left < b.right - 0.5 &&
+    b.left < a.right - 0.5 &&
+    a.top < b.bottom - 0.5 &&
+    b.top < a.bottom - 0.5;
+  // 1100 is the page beside the sidebar in a 1440 px window.
+  for (const width of [1100, 390]) {
+    await page.viewport(width, 900);
+    await expect.element(note).toBeVisible();
+    const chip = note.element();
+    const row = chip.closest("tr")!;
+    const box = chip.getBoundingClientRect();
+    const cell = chip.closest("td")!.getBoundingClientRect();
+    expect(box.left, `${width}px: left edge`).toBeGreaterThanOrEqual(cell.left - 0.5);
+    expect(box.right, `${width}px: right edge`).toBeLessThanOrEqual(cell.right + 0.5);
+    for (const other of row.querySelectorAll(".tool-row-version strong, .tool-row-action button"))
+      expect(overlap(box, other.getBoundingClientRect()), `${width}px: ${other.textContent}`).toBe(
+        false,
+      );
+    // The new version is shown whole.
+    const version = row.querySelector(".tool-row-version")!;
+    expect(version.scrollWidth, `${width}px: version`).toBeLessThanOrEqual(version.clientWidth);
+  }
+});
