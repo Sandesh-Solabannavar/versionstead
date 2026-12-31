@@ -25,11 +25,11 @@
     "test:e2e:ci": "e2e run --exclude-tag agent"
   },
   "devDependencies": {
-    "@ai-sdk/openai": "^4.0.141",
-    "@ai-sdk/openai-compatible": "^3.0.109",
+    "@ai-sdk/openai": "^4.0.144",
+    "@ai-sdk/openai-compatible": "^3.0.112",
     "@e2e-dev/web": "^0.17.2",
     "@types/node": "24.19.5",
-    "ai": "^7.1.15",
+    "ai": "^7.1.20",
     "e2e": "^0.26.1",
     "electron-builder": "26.18.0",
     "typescript": "7.1.2",

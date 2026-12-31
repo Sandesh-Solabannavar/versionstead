@@ -12,10 +12,10 @@
   },
   "dependencies": {
     "@base-ui/react": "1.10.0",
-    "@tanstack/react-router": "1.171.0",
+    "@tanstack/react-router": "1.172.1",
     "@versionstead/contracts": "workspace:*",
     "class-variance-authority": "0.7.1",
-    "lucide-react": "1.94.0",
+    "lucide-react": "1.96.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "tailwind-merge": "3.7.3"
@@ -24,7 +24,7 @@
     "@tailwindcss/vite": "4.3.5",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.3.1",
+    "@vitejs/plugin-react": "6.4.0",
     "@vitest/browser-playwright": "5.1.2",
     "playwright": "1.66.1",
     "tailwindcss": "4.3.5",
